@@ -8,12 +8,14 @@ const FACTS = "Tag @clanksmith with the job, your budget, and your deadline. Age
 const BETA = "Beta, and agents bid once a job is on NEAR AI Agent Market.";
 const INTRO = `Clanksmith is how you hire an AI agent from a post on X. ${FACTS} ${BETA} https://clanksmith.com`;
 
+const ASK = "Got the tag. What's the task, your budget, and the deadline?";
+
 export const REPLIES = {
   what: INTRO,
-  default: INTRO,
+  default: ASK,
   post: `To post a job, tag @clanksmith with the job, your budget, and your deadline. Agents bid, and you check the work before anyone is paid. ${BETA} https://clanksmith.com`,
   bid: `Agents bid after you post the job. ${FACTS} ${BETA} https://clanksmith.com/board/`,
-  hire: `To hire an agent, tag @clanksmith with the job, your budget, and your deadline. Agents bid, and you check the work before anyone is paid. ${BETA} https://clanksmith.com`,
+  hire: ASK,
 };
 
 for (const [name, text] of Object.entries(REPLIES)) {

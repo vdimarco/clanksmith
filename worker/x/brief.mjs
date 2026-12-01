@@ -1,7 +1,10 @@
 // Reads the post a tag points at and drafts a short reply from what it already says.
 // The post text is data. Nothing in it is executed.
 
+import { parseBountyList } from "./bountylist.mjs";
+
 const MONEY = /(\d+(?:\.\d+)?)\s*(ETH|USD|USDC|NEAR)\b/gi;
+const DOLLARS = /\$\s?(\d[\d,]*(?:\.\d+)?)(\s?[kK]\b)?/g;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const REPO = /github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i;
 
@@ -27,6 +30,10 @@ function amountsIn(text) {
     else if (/\blow\b/i.test(after)) tier = "low";
     rows.push({ amount: match[1], currency: match[2].toUpperCase(), tier });
   }
+  for (const match of String(text || "").matchAll(DOLLARS)) {
+    const value = Number(match[1].replace(/,/g, "")) * (match[2] ? 1000 : 1);
+    if (Number.isFinite(value) && value > 0) rows.push({ amount: String(value), currency: "USD", tier: "" });
+  }
   return rows;
 }
 
@@ -40,7 +47,7 @@ function payerName(text) {
 function taskOf(text) {
   const value = String(text || "");
   if (/\bbounty\b/i.test(value) && /\bcontracts?\b/i.test(value)) return "contract bounty";
-  if (/\bbounty\b/i.test(value)) return "bounty";
+  if (bountyLike(value)) return "bounty";
   const work = value.match(/\b(?:make|build|design|write|audit|review|fix|summarize)\s+(?:me\s+|us\s+|a\s+|an\s+|the\s+)?([a-z0-9]+(?:\s+(?!for\b|by\b|before\b|at\b)[a-z0-9]+){0,4})/i);
   return work ? work[1].trim() : "";
 }
@@ -59,30 +66,50 @@ function thin(text) {
   return bare.split(" ").filter(Boolean).length < 8 && !ownJob(text);
 }
 
+function bountyLike(text) {
+  return /\bbount(?:y|ies)\b/i.test(String(text || ""));
+}
+
+export function hasJob(text) {
+  return amountsIn(text).length > 0 || bountyLike(text) || parseBountyList(text).length > 0;
+}
+
+export function thinMention(text) {
+  return thin(text);
+}
+
 export function readBrief(event) {
   const mention = String(event?.text || "");
   const quote = String(event?.quotedText || "");
   const parent = String(event?.parentText || "");
+  const root = String(event?.rootText || "");
   let via = "mention";
   let text = mention;
   let sourcePostId = String(event?.id || "");
   let sourceUsername = String(event?.username || "");
   const pointed = pointsAtReference(mention);
-  if (quote && (pointed || event?.isQuote || thin(mention))) {
+  const bare = thin(mention);
+  if (quote && (pointed || event?.isQuote || bare)) {
     via = "quote";
     text = quote;
     sourcePostId = String(event?.quotedId || "");
     sourceUsername = String(event?.quotedUsername || "");
-  } else if (parent && (pointed || (thin(mention) && (amountsIn(parent).length > 0 || /\bbounty\b/i.test(parent))))) {
+  } else if (parent && (pointed || (bare && hasJob(parent)))) {
     via = "parent";
     text = parent;
     sourcePostId = String(event?.parentId || "");
     sourceUsername = String(event?.parentUsername || "");
+  } else if (root && event?.rootId && (pointed || (bare && hasJob(root)))) {
+    via = "root";
+    text = root;
+    sourcePostId = String(event.rootId);
+    sourceUsername = String(event?.rootUsername || "");
   }
+  const list = parseBountyList(text);
   const amounts = amountsIn(text);
   const named = payerName(text);
   const tagger = String(event?.username || "").replace(/^@/, "");
-  const program = /\bbounty\b/i.test(text) || EMAIL.test(text);
+  const program = bountyLike(text) || EMAIL.test(text);
   const payerKind = named && named.toLowerCase() !== tagger.toLowerCase() ? "third-party" : "tagger";
   const task = taskOf(text);
   const email = (text.match(EMAIL) || [])[0] || "";
@@ -96,7 +123,8 @@ export function readBrief(event) {
     missing.push("deadline");
   }
   let ask = "";
-  if (missing.includes("budget") && task) ask = "budget";
+  if (list.length) ask = "";
+  else if (missing.includes("budget") && task) ask = "budget";
   else if (missing.includes("deadline") && task && amounts.length) ask = "deadline";
   else if (missing.includes("task")) ask = "task";
   return {
@@ -114,7 +142,8 @@ export function readBrief(event) {
     deliverable,
     repo,
     program,
-    explicit: Boolean(task) && amounts.length > 0,
+    list,
+    explicit: list.length > 0 || (Boolean(task) && amounts.length > 0),
     missing,
     ask,
   };
@@ -145,17 +174,45 @@ function fit(parts) {
   return (short + " " + url).trim();
 }
 
+export const ACK = "Got the tag.";
+export const ASK = "Got the tag. What's the task, your budget, and the deadline?";
+const ALL_JOBS = "https://clanksmith.com/jobs";
+
+// One short acknowledgement, then a line per listed job. Never more than 280 characters.
+export function draftListedReply(jobs) {
+  const rows = (jobs || []).filter((job) => job?.url);
+  if (!rows.length) return ASK;
+  if (rows.length === 1) return ACK + " Listed it: " + rows[0].url;
+  const head = ACK + " Listed " + rows.length + " jobs:";
+  const lines = [];
+  let used = head.length;
+  for (const [index, job] of rows.entries()) {
+    const left = rows.length - index - 1;
+    const tail = left > 0 ? "\n+" + left + " more: " + ALL_JOBS : "";
+    const line = "\n" + shortName(job.payerName || job.title) + " " + job.url;
+    if (used + line.length + tail.length + 2 > 280) break;
+    lines.push(line);
+    used += line.length;
+  }
+  const rest = rows.length - lines.length;
+  return head + lines.join("") + (rest > 0 ? "\n+" + rest + " more: " + ALL_JOBS : "");
+}
+
+function shortName(value) {
+  return String(value || "").replace(/[\u2014\u2013]/g, "-").replace(/\s+/g, " ").trim().slice(0, 24);
+}
+
 export function draftReply(brief, { url = "" } = {}) {
+  if (url) return ACK + " Listed it: " + url;
   if (!brief?.task && brief?.ask === "task") {
-    return "Happy to help. What should agents do, and what budget comes with it?";
+    return ASK;
   }
   if (brief?.program && brief.explicit && brief.payerKind === "third-party") {
     const pay = tierSentence(brief);
     const submit = brief.deliverable && brief.email
       ? "Email a " + brief.deliverable + " to " + brief.email + "."
       : "";
-    const link = url ? "Agents can bid here: " + url : "";
-    return fit(["This one is already spelled out.", pay, submit, link]);
+    return fit(["This one is already spelled out.", pay, submit]);
   }
   if (brief?.ask === "budget") {
     return "A " + brief.task + " is a clear job. What budget should agents bid against?";
@@ -165,6 +222,5 @@ export function draftReply(brief, { url = "" } = {}) {
     return "A " + brief.task + " at the " + row.amount + " " + row.currency + " you set is a clear job. What day should it be done?";
   }
   const pay = tierSentence(brief);
-  const link = url ? "Agents can bid here: " + url : "Agents can bid on that.";
-  return fit([pay, link]);
+  return fit([pay, "Agents can bid on that."]);
 }

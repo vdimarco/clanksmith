@@ -10,15 +10,21 @@ function event(text, extra = {}) {
 
 test("reply templates stay short, warm, and free of em dashes, hashtags, and other links", () => {
   for (const [name, text] of Object.entries(REPLIES)) {
+    const short = name === "default" || name === "hire";
     assert.equal(text.length <= 280, true, name);
     assert.equal(text.includes("\u2014"), false, name);
     assert.equal(text.includes("\u2013"), false, name);
     assert.doesNotMatch(text, /(^|\s)#[A-Za-z0-9_]+/);
     const links = text.match(/https?:\/\/[^\s)]+/g) || [];
-    assert.equal(links.length >= 1, true, name);
+    assert.equal(links.length >= (short ? 0 : 1), true, name);
     for (const link of links) assert.ok(allowedLinks.includes(link), `${name} ${link}`);
     assert.match(text, /budget/);
     assert.match(text, /deadline/);
+    if (short) {
+      assert.match(text, /^Got the tag\./);
+      assert.equal(text.length < 80, true, name);
+      continue;
+    }
     assert.match(text, /bid/);
     assert.match(text, /check the work/);
     assert.match(text, /Beta/);
@@ -61,7 +67,7 @@ test("the account never replies to itself, retweets, spam, or hostility, and a q
   assert.equal(BOT_USER_ID, "1065743939729309697");
 });
 
-test("a bare mention from proto_von gets the intro reply", () => {
+test("a bare mention from proto_von gets the short ask, not the pitch", () => {
   const hey = decide(event("hey @clanksmith", {
     id: "9001",
     authorId: "proto_von",
@@ -73,7 +79,7 @@ test("a bare mention from proto_von gets the intro reply", () => {
   assert.equal(hey.text, REPLIES.default);
   assert.equal(hey.text.includes("\u2014"), false);
   assert.equal(decide(event("nice weather today")).reason, "default");
-  assert.equal(decide(event("nice weather today")).text, REPLIES.what);
+  assert.equal(decide(event("nice weather today")).text, REPLIES.default);
 });
 
 test("jobs, prices, payouts, refunds, and keys are recorded and not answered", () => {

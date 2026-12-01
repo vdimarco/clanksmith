@@ -382,7 +382,7 @@ test("the webhook returns 200 before the model finishes, and a retry does not po
 const BOUNTY = "Aktionariat's contract bounty pays 3 ETH for high-impact bugs (takeover or drain of a token, market or payment hub) and 1 ETH for medium. Email bugs@aktionariat.com with a Hardhat PoC against master. github.com/aktionariat/contracts";
 const WARM = "This one is already spelled out. Aktionariat pays 3 ETH for a high-impact bug and 1 ETH for a medium one. Email a Hardhat PoC against master to bugs@aktionariat.com.";
 const BOARD = "https://clanksmith.com/jobs/x2121989097954697556";
-const LISTED = WARM + " Agents can bid here: " + BOARD;
+const LISTED = "Got the tag. Listed it: " + BOARD;
 
 function aktionariat(mentionId) {
   return {
