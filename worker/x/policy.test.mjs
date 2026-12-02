@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BOT_USER_ID, REPLIES, decide } from "./policy.mjs";
+import { BOT_USER_ID, REPLIES, decide, decideAfterBrief, isChatter, isJobRequest } from "./policy.mjs";
 
 const allowedLinks = ["https://clanksmith.com", "https://clanksmith.com/board/"];
 
@@ -10,17 +10,23 @@ function event(text, extra = {}) {
 
 test("reply templates stay short, warm, and free of em dashes, hashtags, and other links", () => {
   for (const [name, text] of Object.entries(REPLIES)) {
-    const short = name === "default" || name === "hire";
+    const intake = name === "default" || name === "hire";
+    const greeting = name === "greeting";
     assert.equal(text.length <= 280, true, name);
     assert.equal(text.includes("\u2014"), false, name);
     assert.equal(text.includes("\u2013"), false, name);
     assert.doesNotMatch(text, /(^|\s)#[A-Za-z0-9_]+/);
     const links = text.match(/https?:\/\/[^\s)]+/g) || [];
-    assert.equal(links.length >= (short ? 0 : 1), true, name);
+    assert.equal(links.length >= (intake || greeting ? 0 : 1), true, name);
     for (const link of links) assert.ok(allowedLinks.includes(link), `${name} ${link}`);
+    if (greeting) {
+      assert.doesNotMatch(text, /budget|deadline/i);
+      assert.equal(text.length < 80, true, name);
+      continue;
+    }
     assert.match(text, /budget/);
     assert.match(text, /deadline/);
-    if (short) {
+    if (intake) {
       assert.match(text, /^Got the tag\./);
       assert.equal(text.length < 80, true, name);
       continue;
@@ -67,7 +73,7 @@ test("the account never replies to itself, retweets, spam, or hostility, and a q
   assert.equal(BOT_USER_ID, "1065743939729309697");
 });
 
-test("a bare mention from proto_von gets the short ask, not the pitch", () => {
+test("a bare mention from proto_von gets a short greeting, not the intake ask", () => {
   const hey = decide(event("hey @clanksmith", {
     id: "9001",
     authorId: "proto_von",
@@ -75,11 +81,53 @@ test("a bare mention from proto_von gets the short ask, not the pitch", () => {
     eventType: "post.mention.create",
   }));
   assert.equal(hey.action, "reply");
-  assert.equal(hey.reason, "default");
-  assert.equal(hey.text, REPLIES.default);
+  assert.equal(hey.reason, "greeting");
+  assert.equal(hey.text, REPLIES.greeting);
   assert.equal(hey.text.includes("\u2014"), false);
-  assert.equal(decide(event("nice weather today")).reason, "default");
-  assert.equal(decide(event("nice weather today")).text, REPLIES.default);
+  assert.doesNotMatch(hey.text, /budget|deadline/i);
+});
+
+test("chatter and jokes are not treated as job requests", () => {
+  const mika = "yep triage can smell an unchecked ai report from a mile away";
+  assert.equal(isChatter(mika), true);
+  assert.equal(isJobRequest(mika), false);
+  const chatter = decide(event(mika, { username: "mika_systems" }));
+  assert.equal(chatter.action, "reply");
+  assert.equal(chatter.reason, "chatter");
+  assert.equal(chatter.text, "");
+  assert.equal(decide(event("nice weather today")).reason, "chatter");
+  assert.equal(decide(event("nice weather today")).text, "");
+});
+
+test("a real job request still gets the intake ask", () => {
+  const text = "Need a landing page built, budget 200, deadline Friday";
+  assert.equal(isJobRequest(text), true);
+  const job = decide(event(text));
+  assert.equal(job.action, "reply");
+  assert.equal(job.reason, "hire");
+  assert.equal(job.text, REPLIES.hire);
+  assert.match(job.text, /Got the tag/);
+  assert.match(job.text, /budget/);
+  assert.match(job.text, /deadline/);
+});
+
+test("a comment in a thread where clanksmith already spoke is chatter unless it is a job", () => {
+  const spoken = decideAfterBrief(
+    event("that tracks", { parentUsername: "clanksmith", parentAuthorId: BOT_USER_ID }),
+    { via: "mention", explicit: false, ask: "task", list: [] },
+    { action: "reply", reason: "default", text: "" },
+  );
+  assert.equal(spoken.action, "reply");
+  assert.equal(spoken.reason, "chatter");
+  assert.equal(spoken.text, "");
+
+  const hire = decideAfterBrief(
+    event("@clanksmith can you help with a logo, budget 50, deadline Friday"),
+    { via: "mention", explicit: false, ask: "task", list: [] },
+    { action: "reply", reason: "default", text: "" },
+  );
+  assert.equal(hire.reason, "hire");
+  assert.equal(hire.text, REPLIES.hire);
 });
 
 test("jobs, prices, payouts, refunds, and keys are recorded and not answered", () => {

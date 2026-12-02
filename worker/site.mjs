@@ -1,9 +1,11 @@
 // Response rules for the clanksmith.com Worker.
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
+// /x/post publishes as @clanksmith for callers that cannot use the X connector.
 // Every other path is a static asset from ../site.
 import { collectJobs, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
+import { handleOutboundPost } from "./x/post.mjs";
 import { handleJobSubmission } from "./x/submit-http.mjs";
 
 const SECURITY = {
@@ -59,6 +61,7 @@ export async function handleRequest(request, env, options = {}) {
     }
   }
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
+  if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
   if (url.pathname === "/jobs" || url.pathname.startsWith("/jobs/")) {
     const inbox = options.jobsInbox || await boardInbox(env);

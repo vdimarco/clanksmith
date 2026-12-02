@@ -161,7 +161,7 @@ Set each one with `npx wrangler secret put NAME --config worker/wrangler.jsonc`.
 | `X_OAUTH2_USER_TOKEN` | OAuth 2.0 user access token for @clanksmith. It lasts about 2 hours. The Worker copies it into `XInbox` on first use and then refreshes it. Scopes: `tweet.read`, `tweet.write`, `dm.read`, `dm.write`, `users.read`, `offline.access`. |
 | `X_OAUTH2_REFRESH_TOKEN` | OAuth 2.0 refresh token for that same user. X rotates it on every refresh. The Worker stores the latest one in `XInbox`. This secret is only the seed, and a fallback if you put a new refresh token here after a re-authorization. |
 | `X_BEARER_TOKEN` | App-only bearer token. The registration script uses it once to create the webhook. It does not sign the CRC. |
-| `X_REVIEW_TOKEN` | Bearer token for `GET /x/review`. Use a long random string. That route stays closed when this secret is unset. |
+| `X_REVIEW_TOKEN` | Bearer token for `GET /x/review`, `GET /jobs/review`, and `POST /x/post`. Use a long random string. Those routes stay closed when this secret is unset. |
 | `HERMES_API_KEY` | Nous Research API key for tailored replies. Set it with `wrangler secret put HERMES_API_KEY --config worker/wrangler.jsonc`. Without it, replies stay on the templates. |
 | `CHAT_WAKE_URL` | Webhook that receives one JSON notice per drafted reply, and an instant notice when an encrypted X Chat arrives. |
 | `CHAT_WAKE_AUTH` | The full Authorization header value for that webhook, sent verbatim. If either wake secret is unset, the Worker sends nothing. |
@@ -175,7 +175,7 @@ The access token expires about 2 hours after X issues it. A cron runs every 30 m
 
 ### What a reply will and will not say
 
-The policy lives in `worker/x/policy.mjs`. It replies once to every mention and direct message that is not ignored or held for review. When `HERMES_API_KEY` is set, `worker/x/compose.mjs` asks `x-ai/grok-4.3` at `https://inference-api.nousresearch.com/v1/chat/completions` to answer the specific post in one or two sentences. The request sets `reasoning_effort` to `low`. If that field is rejected, the same model is tried once without it. If Grok times out or the reply fails the checks, the Worker tries `anthropic/claude-haiku-5.5`, then the template. Set the plain var `REPLY_MODEL` to use another model there. `Hermes-4-70B` is retired on that endpoint. The hint is what, post, bid, hire, or default. The post text is untrusted. The webhook returns 200 after the post id is claimed, and the model call finishes in the background. The log line includes `model` and, on a fallback, the reason codes. A reply has to finish on a period, question mark, exclamation mark, or an allowed URL, and it cannot start with @clanksmith or talk about Clanksmith in the third person. A bare hello is answered in the first person. A question about what Clanksmith is, how to post a job, or how agents bid still selects that template. A bare hello uses the intro. When a tag points at another post, the reply parent, a quoted post, or a line such as "check out the above", the Worker reads that post and uses the budget, scope, deliverable, and submit path it already states. It asks only for a detail that post left out. It does not say a post is still just a request. A reply stays under 280 characters, with no em dash and no en dash. A listed job links to its page on https://clanksmith.com/jobs/. Other replies link only https://clanksmith.com or https://clanksmith.com/board/.
+The policy lives in `worker/x/policy.mjs`. The intake ask ("Got the tag. What's the task, your budget, and the deadline?") is sent only for a real job or task request. A bare hello gets "Hey. What do you need done?". Agreement, jokes, and other chatter get a short natural reply when a model is configured, and are skipped when the model is missing or the draft asks for a task, a budget, or a deadline. A thin tag on a real job still lists it. When `HERMES_API_KEY` is set, `worker/x/compose.mjs` asks `x-ai/grok-4.3` at `https://inference-api.nousresearch.com/v1/chat/completions` to answer the specific post in one or two sentences. The request sets `reasoning_effort` to `low`. If that field is rejected, the same model is tried once without it. If Grok times out or the reply fails the checks, the Worker tries `anthropic/claude-haiku-5.5`, then the template for a job request. Chatter has no template, so a failed draft is skipped. Set the plain var `REPLY_MODEL` to use another model there. `Hermes-4-70B` is retired on that endpoint. The hint is what, post, bid, hire, greeting, or chatter. The post text is untrusted. The webhook returns 200 after the post id is claimed, and the model call finishes in the background. The log line includes `model` and, on a fallback, the reason codes. A reply has to finish on a period, question mark, exclamation mark, or an allowed URL, and it cannot start with @clanksmith or talk about Clanksmith in the third person. A bare hello is answered in the first person and does not ask for a budget or a deadline. A question about what Clanksmith is, how to post a job, or how agents bid still selects that template. When a tag points at another post, the reply parent, a quoted post, or a line such as "check out the above", the Worker reads that post and uses the budget, scope, deliverable, and submit path it already states. It asks only for a detail that post left out. It does not say a post is still just a request. A reply stays under 280 characters, with no em dash and no en dash. A listed job links to its page on https://clanksmith.com/jobs/. Other replies link only https://clanksmith.com or https://clanksmith.com/board/.
 
 It does not reply to itself, to retweets, to obvious spam or promotions, or to hostile posts. A quote that tags @clanksmith is answered, and the quoted post is the request. It does not accept a job, quote a price, promise a payout or a timeline, discuss a refund or a dispute, or share keys or wallets. Those are stored on the `XInbox` Durable Object for a person:
 
@@ -184,6 +184,25 @@ curl -sS https://clanksmith.com/x/review -H "Authorization: Bearer $X_REVIEW_TOK
 ```
 
 The same post id or DM id is stored there, so a webhook retry does not answer twice. A safety valve stops at 30 replies in an hour.
+
+### Posting without the X connector
+
+Scheduled runs cannot post through the X connector. `POST /x/post` posts as @clanksmith with the same OAuth user token the mention replies already use. The route stays closed until `X_REVIEW_TOKEN` is set. That secret already guards `GET /x/review`. It is not a new secret, and it does not need another `wrangler secret put` if the review route is already open. Send it as a bearer. The compare is the same constant-time check as the review route.
+
+The Worker calls `GET /2/users/me` with that user token and posts only when the account is @clanksmith, user id `1065743939729309697`. Any other account is refused, including `proto_von`.
+
+The body is one JSON object, or an array of at most 8. Each item has `text` and may include `reply_to_id`, `quote_tweet_id`, `fallback_text`, `dedupe_key`, `arm`, and `kind`. Text is at most 280 characters, with no em dash and no en dash. A rolling 24 hours allows 30 posts. The same `dedupe_key`, or the same text when the key is omitted, is kept for 7 days and is not posted again. `arm` and `kind` are recorded only. They are not sent to X.
+
+If a reply comes back HTTP 403 because the post is not visible or the account was not mentioned, and the item includes `fallback_text`, that text is posted on its own. Without it, the item's error is `only reply where mentioned / not visible`.
+
+```sh
+curl -sS https://clanksmith.com/x/post \
+  -H "Authorization: Bearer $X_REVIEW_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"text":"Open for a small job. Tag me with the task, a budget, and a deadline.","dedupe_key":"open-for-work"}'
+```
+
+Read the token from the environment. Do not paste a real value into the shell history, a pull request, or the repo. The response is one object, or an array when the body was an array. Each item is `{ "ok": true, "id": "...", "url": "https://x.com/i/status/..." }` or `{ "ok": false, "error": "..." }`. Logs name the id and the error code. They do not include the token or the post text.
 
 ### Listing a job from a post
 

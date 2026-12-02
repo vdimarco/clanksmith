@@ -7,13 +7,13 @@ import { normalizeWebhook } from "./events.mjs";
 import { HOURLY_REPLY_LIMIT } from "./inbox.mjs";
 import { createListing, listingMode, marketFor } from "./listing.mjs";
 import { chatNotice, postNotify, replyNotice } from "./notify.mjs";
-import { BOT_USER_ID, decide } from "./policy.mjs";
+import { BOT_USER_ID, decide, decideAfterBrief } from "./policy.mjs";
 import { deliverReply } from "./send.mjs";
 import { crcResponseToken, sameSecret, verifyWebhookSignature } from "./sign.mjs";
 import { hydrateEvent, readToken, wantsText } from "./source.mjs";
 
 const MAX_BODY = 262144;
-const SILENT = new Set(["self", "retweet", "empty", "spam"]);
+const SILENT = new Set(["self", "retweet", "empty", "spam", "unsure", "chatter"]);
 
 export function replyMode(env) {
   const mode = String(env?.X_REPLY_MODE || "off").trim().toLowerCase();
@@ -210,8 +210,12 @@ export async function handleX(request, env, deps = {}) {
 }
 
 function useBrief(decision, brief) {
-  if (decision.reason === "what" || decision.reason === "post" || decision.reason === "bid") return false;
+  if (decision.reason === "what" || decision.reason === "post" || decision.reason === "bid" || decision.reason === "chatter" || decision.reason === "greeting") return false;
   return brief.via !== "mention" || brief.explicit || brief.ask === "budget" || brief.ask === "deadline";
+}
+
+function shouldPost(composed) {
+  return Boolean(composed?.text) && composed.source !== "skip";
 }
 
 async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }) {
@@ -230,7 +234,15 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
       hydrated = event;
     }
     const brief = readBrief(hydrated);
-    const shaped = useBrief(decision, brief);
+    const chosen = decideAfterBrief(hydrated, brief, decision);
+    if (chosen.action !== "reply") {
+      console.log(JSON.stringify({ event: "x.reply", mode, id: event.id, source: "skip", reason: chosen.reason }));
+      if (!SILENT.has(chosen.reason)) {
+        await postNotify(env, replyNotice({ event, outcome: "skipped", reason: chosen.reason }), { fetchImpl: deps.notifyFetch });
+      }
+      continue;
+    }
+    const shaped = useBrief(chosen, brief);
     let board = null;
     let boards = [];
     if (shaped && brief.explicit && brief.list.length) {
@@ -287,7 +299,7 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
       }
     }
     const linked = board?.job?.url || (listing?.url && (mode !== "live" || listing.sent) ? listing.url : "");
-    let composed = { text: decision.text, source: "template" };
+    let composed = { text: chosen.text, source: chosen.text ? "template" : "skip" };
     if (boards.length) {
       composed = { text: draftListedReply(boards.map((row) => row.job)), source: "brief" };
     } else if (brief.list.length) {
@@ -300,35 +312,46 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
     } else if (shaped && (brief.task || brief.ask)) {
       composed = { text: draftReply(brief, { url: linked }), source: "brief" };
       if (listing?.reason) composed.listing = listing.reason;
-    } else {
+    } else if (chosen.reason === "chatter" || chosen.reason === "greeting" || chosen.text) {
       try {
         composed = await composeReply({
           event: hydrated,
-          reason: decision.reason,
-          template: decision.text,
+          reason: chosen.reason,
+          template: chosen.text || "",
           env,
           fetchImpl: deps.llmFetch,
         });
       } catch {
-        composed = { text: decision.text, source: "template" };
+        composed = chosen.reason === "chatter" || !chosen.text
+          ? { text: "", source: "skip" }
+          : { text: chosen.text, source: "template" };
       }
+    } else {
+      composed = { text: "", source: "skip" };
+    }
+    if (!shouldPost(composed)) {
+      console.log(JSON.stringify({ event: "x.reply", mode, id: event.id, source: "skip", reason: chosen.reason, ...(Array.isArray(composed.fallback) && composed.fallback.length ? { fallback: composed.fallback } : {}) }));
+      if (!SILENT.has(chosen.reason)) {
+        await postNotify(env, replyNotice({ event, composed, outcome: "skipped", reason: chosen.reason }), { fetchImpl: deps.notifyFetch });
+      }
+      continue;
     }
     if (mode === "dry-run") {
       console.log(JSON.stringify(replyLog("dry-run", event, composed)));
-      await postNotify(env, replyNotice({ event, composed, outcome: "dry-run", reason: decision.reason }), { fetchImpl: deps.notifyFetch });
+      await postNotify(env, replyNotice({ event, composed, outcome: "dry-run", reason: chosen.reason }), { fetchImpl: deps.notifyFetch });
       continue;
     }
     try {
       await postReply(event, composed.text, env, deps, tokenProvider);
       console.log(JSON.stringify(replyLog("live", event, composed)));
-      await postNotify(env, replyNotice({ event, composed, outcome: "sent", reason: decision.reason }), { fetchImpl: deps.notifyFetch });
+      await postNotify(env, replyNotice({ event, composed, outcome: "sent", reason: chosen.reason }), { fetchImpl: deps.notifyFetch });
     } catch (error) {
       const status = error.status >= 400 && error.status <= 599 ? error.status : 0;
       if (status && status !== 400) {
         try {
           await postReply(event, composed.text, env, deps, tokenProvider);
           console.log(JSON.stringify(replyLog("live", event, composed)));
-          await postNotify(env, replyNotice({ event, composed, outcome: "sent", reason: decision.reason }), { fetchImpl: deps.notifyFetch });
+          await postNotify(env, replyNotice({ event, composed, outcome: "sent", reason: chosen.reason }), { fetchImpl: deps.notifyFetch });
           continue;
         } catch (retryError) {
           const retryStatus = retryError.status >= 400 && retryError.status <= 599 ? retryError.status : status;

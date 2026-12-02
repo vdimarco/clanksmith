@@ -136,12 +136,14 @@ test("a new list post is saved and repeating the tag finds the same jobs", async
   assert.match(first.reply.text, /x2127000000000000001-1\n/);
 });
 
-test("a thin tag under a post with no job falls back to the short ask, not the pitch", async () => {
+test("a thin tag under a post with no job is skipped, not answered with the intake ask", async () => {
   const posts = { "2127800000000000001": { username: "chat", data: { author_id: "5", conversation_id: "2127800000000000001", text: "good morning everyone, long day ahead" } } };
   const { reply, boards } = await run(tag({ parent: "2127800000000000001" }), posts, { env: { HERMES_API_KEY: "" } });
   assert.equal(boards.length, 0);
-  assert.equal(reply.text, ASK);
-  assert.equal(reply.text.length < 80, true);
+  assert.equal(reply.source, "skip");
+  assert.equal(reply.reason, "unsure");
+  assert.equal(reply.text, undefined);
+  assert.equal(JSON.stringify(reply).includes("Got the tag"), false);
 });
 
 test("a single job in the parent post is listed with the same acknowledgement", async () => {
