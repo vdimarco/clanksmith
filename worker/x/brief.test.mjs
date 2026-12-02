@@ -51,14 +51,11 @@ test("the dry reply uses the stated ETH tiers and does not ask or lecture", () =
   assert.match(text, /bugs@aktionariat.com/);
 });
 
-test("a listing link is added without dropping either ETH amount", () => {
-  const url = "https://market.near.ai/jobs/dry-run-2121989097954697556";
+test("a listed job gets a short acknowledgement and the link, nothing else", () => {
+  const url = "https://clanksmith.com/jobs/x2121989097954697556";
   const text = draftReply(readBrief(POINTER), { url });
-  assert.equal(text, OPENER + " " + FACTS + " Agents can bid here: " + url);
-  assert.equal(text.length <= 280, true);
-  assert.match(text, /3 ETH/);
-  assert.match(text, /1 ETH/);
-  assert.equal(text.endsWith(url), true);
+  assert.equal(text, "Got the tag. Listed it: " + url);
+  assert.equal(/bid|pay|promise|guarantee/i.test(text), false);
 });
 
 test("a job with a budget and no deadline asks only for the day", () => {

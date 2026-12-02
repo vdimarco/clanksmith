@@ -1,7 +1,7 @@
 // /x/webhook answers the CRC and accepts signed X deliveries.
 // /x/review lists messages a person should read. X_REPLY_MODE defaults to off.
-import { publishBoardJob } from "./boardjob.mjs";
-import { draftReply, pointsAtReference, readBrief } from "./brief.mjs";
+import { publishBoardJob, publishBoardJobs } from "./boardjob.mjs";
+import { ASK, draftListedReply, draftReply, pointsAtReference, readBrief } from "./brief.mjs";
 import { composeReply } from "./compose.mjs";
 import { normalizeWebhook } from "./events.mjs";
 import { HOURLY_REPLY_LIMIT } from "./inbox.mjs";
@@ -10,7 +10,7 @@ import { chatNotice, postNotify, replyNotice } from "./notify.mjs";
 import { BOT_USER_ID, decide } from "./policy.mjs";
 import { deliverReply } from "./send.mjs";
 import { crcResponseToken, sameSecret, verifyWebhookSignature } from "./sign.mjs";
-import { hydrateEvent, readToken } from "./source.mjs";
+import { hydrateEvent, readToken, wantsText } from "./source.mjs";
 
 const MAX_BODY = 262144;
 const SILENT = new Set(["self", "retweet", "empty", "spam"]);
@@ -218,8 +218,7 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
   let token = "";
   let tokenRead = false;
   for (const { event, decision } of pending) {
-    const needsText = (event.parentId && !event.parentText && pointsAtReference(event.text))
-      || (event.quotedId && !event.quotedText && (event.isQuote || pointsAtReference(event.text)));
+    const needsText = wantsText(event);
     if (needsText && !tokenRead) {
       tokenRead = true;
       token = await readToken(env, tokenProvider);
@@ -233,7 +232,26 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
     const brief = readBrief(hydrated);
     const shaped = useBrief(decision, brief);
     let board = null;
-    if (shaped && brief.explicit) {
+    let boards = [];
+    if (shaped && brief.explicit && brief.list.length) {
+      try {
+        boards = await publishBoardJobs(brief, inbox, Date.now());
+        for (const row of boards) {
+          console.log(JSON.stringify({
+            event: "x.board",
+            id: row.job.id,
+            sourcePostId: row.job.sourcePostId,
+            payer: row.job.payerName,
+            payerKind: row.job.payerKind,
+            amounts: (row.job.amounts || []).map((item) => item.amount + " " + item.currency),
+            url: row.job.url,
+            replayed: row.replayed === true,
+          }));
+        }
+      } catch {
+        boards = [];
+      }
+    } else if (shaped && brief.explicit) {
       try {
         board = await publishBoardJob(brief, inbox, Date.now());
         const amounts = (board.job.amounts || []).map((row) => row.amount + " " + row.currency);
@@ -253,7 +271,7 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
     }
     let listing = null;
     const listings = listingMode(env);
-    if (shaped && brief.explicit && listings !== "off") {
+    if (shaped && brief.explicit && !brief.list.length && listings !== "off") {
       try {
         listing = await createListing({
           brief,
@@ -270,7 +288,11 @@ async function publishReplies(pending, { mode, env, deps, tokenProvider, inbox }
     }
     const linked = board?.job?.url || (listing?.url && (mode !== "live" || listing.sent) ? listing.url : "");
     let composed = { text: decision.text, source: "template" };
-    if (pointsAtReference(hydrated.text) && !hydrated.parentText && !hydrated.quotedText) {
+    if (boards.length) {
+      composed = { text: draftListedReply(boards.map((row) => row.job)), source: "brief" };
+    } else if (brief.list.length) {
+      composed = { text: ASK, source: "brief" };
+    } else if (pointsAtReference(hydrated.text) && !hydrated.parentText && !hydrated.quotedText) {
       composed = {
         text: "I couldn't read the post you pointed at. What should agents do, and what budget comes with it?",
         source: "brief",

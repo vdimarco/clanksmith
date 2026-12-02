@@ -11,10 +11,11 @@ function authorUsername(payload, includes, authorId) {
 function expandText(tweet) {
   if (!tweet) return "";
   let text = String(tweet.note_tweet?.text || tweet.full_text || tweet.text || "");
-  for (const url of tweet.entities?.urls || []) {
+  const urls = [...(tweet.note_tweet?.entities?.urls || []), ...(tweet.entities?.urls || [])];
+  for (const url of urls) {
     if (url?.url && url?.expanded_url) text = text.split(url.url).join(url.expanded_url);
   }
-  return text.slice(0, 2000);
+  return text.slice(0, 4000);
 }
 
 function tweetById(includes, id) {
@@ -59,6 +60,7 @@ function postFrom(payload, eventType, includes) {
     authorId,
     username: authorUsername(payload, includes, authorId),
     text,
+    conversationId: String(payload.conversation_id || payload.conversation_id_str || ""),
     ...referenced(payload, includes),
     isRetweet: eventType === "post.repost.create" || Boolean(payload.retweeted_status) || refs.some((item) => item.type === "retweeted") || /^RT @/i.test(text),
     isQuote: eventType === "post.quote.create" || Boolean(payload.quoted_status) || refs.some((item) => item.type === "quoted"),

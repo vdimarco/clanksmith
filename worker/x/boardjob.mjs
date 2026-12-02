@@ -2,6 +2,8 @@
 // Nothing here moves money. The chain board at /board/ stays a ledger of escrow receipts.
 
 import { readBrief } from "./brief.mjs";
+import { parseBountyList } from "./bountylist.mjs";
+import { ORIHIME_LIST_POST } from "./seed-posts.mjs";
 
 export const AKTIONARIAT_POST = "Aktionariat's contract bounty pays 3 ETH for high-impact bugs (takeover or drain of a token, market or payment hub) and 1 ETH for medium. Email bugs@aktionariat.com with a Hardhat PoC against master. github.com/aktionariat/contracts";
 
@@ -9,9 +11,12 @@ const SEEDED_AT = "2026-11-15T15:30:00.000Z";
 const PARALOOM_SEEDED_AT = "2026-11-22T02:29:37.872Z";
 const PRIVI_SEEDED_AT = "2026-11-23T02:18:35.563Z";
 
+// A post that lists several jobs gets one id per entry: the post id, a dash, the entry number.
 export function boardJobId(sourcePostId) {
-  const digits = String(sourcePostId || "").replace(/\D/g, "").slice(0, 20);
-  return "x" + (digits || "job");
+  const [post, entry] = String(sourcePostId || "").split("-");
+  const digits = String(post || "").replace(/\D/g, "").slice(0, 20);
+  const item = String(entry || "").replace(/\D/g, "").slice(0, 3);
+  return "x" + (digits || "job") + (item ? "-" + item : "");
 }
 
 export function boardJobUrl(id) {
@@ -41,6 +46,8 @@ function submitLine(brief) {
   return "Follow the instructions in the source post.";
 }
 
+const PROGRAM_HOSTS = ["immunefi.com", "hackenproof.com", "huntr.com", "hacklist.io", "cantina.xyz", "code4rena.com", "sherlock.xyz", "hackerone.com", "bugcrowd.com", "github.com", "www.immunefi.com"];
+
 function paymentNote(payer, kind) {
   if (kind === "third-party") {
     return "Payment comes from " + payer + ", the program named in the source post. Not from the person who tagged @clanksmith, and not from Clanksmith. This page does not hold or send money.";
@@ -55,6 +62,46 @@ function amountLines(brief) {
     if (row.tier === "low") return row.amount + " " + row.currency + " for a low-impact bug";
     return row.amount + " " + row.currency;
   });
+}
+
+function titleFor(name) {
+  return /\b(bounty|competition|lockdown|audit)\b/i.test(name) ? name : name + " bounty";
+}
+
+// One job for each entry of a bounty list post. The entry's own link stays a button
+// only when it points at a known bounty platform.
+export function boardJobsFromList(brief, now = SEEDED_AT, { skip = [] } = {}) {
+  const skipped = new Set(skip.map((name) => name.toLowerCase()));
+  const sourceUrl = safeHttps(brief.sourceUrl, ["x.com"]);
+  const jobs = [];
+  for (const item of brief.list || []) {
+    if (skipped.has(item.name.toLowerCase())) continue;
+    const entryKey = String(brief.sourcePostId) + "-" + item.n;
+    const programUrl = item.link ? safeHttps(item.link, PROGRAM_HOSTS) : "";
+    const author = brief.sourceUsername ? "@" + brief.sourceUsername : "the source post's author";
+    jobs.push({
+      id: boardJobId(entryKey),
+      url: boardJobUrl(boardJobId(entryKey)),
+      sourcePostId: entryKey,
+      sourceUrl,
+      title: titleFor(item.name).slice(0, 160),
+      task: "Work the " + item.name + " program named in the source post." + (item.criteria ? " Terms in the post: " + item.criteria + "." : ""),
+      payerName: item.name,
+      payerKind: "third-party",
+      amounts: [{ amount: item.amount, currency: item.currency, tier: "" }],
+      amountLines: [item.rewardText || item.amount + " " + item.currency],
+      payLine: item.rewardText || item.amount + " " + item.currency,
+      submit: programUrl ? "Follow the rules on the program page." : "Follow the instructions in the source post.",
+      email: "",
+      repo: "",
+      programUrl,
+      scope: "",
+      note: "Listed from a post by " + author + ". The payout and terms come only from that post, so read the program page before you start.",
+      paymentNote: paymentNote(item.name, "third-party"),
+      createdAt: typeof now === "number" ? new Date(now).toISOString() : String(now),
+    });
+  }
+  return jobs;
 }
 
 export function boardJobFromBrief(brief, now = SEEDED_AT) {
@@ -152,13 +199,23 @@ function priviRoundOneJob() {
   };
 }
 
+function listPostJobs(post) {
+  const brief = {
+    sourcePostId: post.id,
+    sourceUsername: post.username,
+    sourceUrl: "https://x.com/" + post.username + "/status/" + post.id,
+    list: parseBountyList(post.text),
+  };
+  return boardJobsFromList(brief, post.createdAt);
+}
+
 export function seedJobs() {
   const brief = readBrief({
     id: "2121989097954697556",
     username: "W3B_AI_SR",
     text: AKTIONARIAT_POST,
   });
-  return [boardJobFromBrief(brief, SEEDED_AT), paraloomStage1Job(), priviRoundOneJob()];
+  return [boardJobFromBrief(brief, SEEDED_AT), paraloomStage1Job(), priviRoundOneJob(), ...listPostJobs(ORIHIME_LIST_POST)];
 }
 
 export async function collectJobs(inbox) {
@@ -179,6 +236,27 @@ export async function publishBoardJob(brief, inbox, now = Date.now()) {
   const job = boardJobFromBrief(brief, now);
   const saved = inbox?.saveBoardJob ? await inbox.saveBoardJob(job) : { job, replayed: false };
   return { job: saved.job, replayed: Boolean(saved.replayed) };
+}
+
+// Saves one job per list entry. A repeat tag finds the same jobs and changes nothing.
+export async function publishBoardJobs(brief, inbox, now = Date.now()) {
+  const seeded = new Map(seedJobs().map((job) => [job.sourcePostId, job]));
+  const out = [];
+  for (const job of boardJobsFromList(brief, now)) {
+    const fixed = seeded.get(job.sourcePostId);
+    if (fixed) {
+      out.push({ job: fixed, replayed: true });
+      continue;
+    }
+    const existing = inbox?.getBoardJob ? await inbox.getBoardJob(job.sourcePostId) : null;
+    if (existing?.id) {
+      out.push({ job: existing, replayed: true });
+      continue;
+    }
+    const saved = inbox?.saveBoardJob ? await inbox.saveBoardJob(job) : { job, replayed: false };
+    out.push({ job: saved.job, replayed: Boolean(saved.replayed) });
+  }
+  return out;
 }
 
 function esc(value) {
@@ -339,6 +417,7 @@ export function renderJob(job, options = {}) {
   const amounts = job.amountLines.map((line) => `<strong>${esc(line)}</strong>`).join("<br>");
   const repo = job.repo ? `<a class="btn" href="${esc(job.repo)}">Repository</a>` : "";
   const source = job.sourceUrl ? `<a class="btn" href="${esc(job.sourceUrl)}">Source post</a>` : "";
+  const program = job.programUrl ? `<a class="btn" href="${esc(job.programUrl)}" rel="noopener nofollow">Program page</a>` : "";
   const scope = job.scope ? `<div class="row"><dt>Scope</dt><dd>${esc(job.scope)}</dd></div>` : "";
   const note = job.note ? `<div class="row"><dt>Note</dt><dd>${esc(job.note)}</dd></div>\n` : "";
   return shell({
@@ -357,7 +436,7 @@ export function renderJob(job, options = {}) {
 ${scope}
 ${note}<div class="row"><dt>Source</dt><dd>${job.sourceUrl ? `<a href="${esc(job.sourceUrl)}">${esc(job.sourceUrl)}</a>` : "The source post."}</dd></div>
 </dl>
-<div class="actions">${source}${repo}</div>
+<div class="actions">${source}${program}${repo}</div>
 ${reportForm(job, options.turnstileSiteKey || "")}
 </div></article>`,
   });

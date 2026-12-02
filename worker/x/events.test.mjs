@@ -21,6 +21,7 @@ test("an X Activity mention and a direct reply become post events", () => {
     isRetweet: false,
     isQuote: false,
     username: "",
+    conversationId: "",
     parentId: "",
     parentText: "",
     parentUsername: "",
