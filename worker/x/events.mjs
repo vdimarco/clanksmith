@@ -40,13 +40,17 @@ function referenced(payload, includes) {
     || "");
   const parent = tweetById(includes, parentId) || payload.in_reply_to_status || null;
   const quoted = tweetById(includes, quotedId) || payload.quoted_status || null;
+  const parentAuthorId = String(parent?.author_id || parent?.user?.id_str || parent?.user?.id || "");
+  const quotedAuthorId = String(quoted?.author_id || quoted?.user?.id_str || quoted?.user?.id || "");
   return {
     parentId,
     parentText: expandText(parent),
-    parentUsername: nameOf(includes, parent?.author_id || parent?.user?.id_str || parent?.user?.id, parent?.user?.screen_name || parent?.username),
+    parentUsername: nameOf(includes, parentAuthorId || parent?.author_id, parent?.user?.screen_name || parent?.username),
+    parentAuthorId,
     quotedId,
     quotedText: expandText(quoted),
-    quotedUsername: nameOf(includes, quoted?.author_id || quoted?.user?.id_str || quoted?.user?.id, quoted?.user?.screen_name || quoted?.username),
+    quotedUsername: nameOf(includes, quotedAuthorId || quoted?.author_id, quoted?.user?.screen_name || quoted?.username),
+    quotedAuthorId,
   };
 }
 

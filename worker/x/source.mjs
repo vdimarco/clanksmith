@@ -67,7 +67,7 @@ async function fetchPost(id, { fetchImpl, token }) {
   if (!text) return null;
   const authorId = payload?.data?.author_id;
   const username = (payload?.includes?.users || []).find((user) => String(user.id) === String(authorId))?.username || "";
-  return { id: String(payload.data.id || id), text, username, conversationId: String(payload.data.conversation_id || "") };
+  return { id: String(payload.data.id || id), text, username, authorId: authorId ? String(authorId) : "", conversationId: String(payload.data.conversation_id || "") };
 }
 
 // Reads the parent and the quoted post, then the thread root when the tag is still thin.
@@ -81,17 +81,18 @@ export async function hydrateEvent(event, { fetchImpl, token } = {}) {
         ...next,
         parentText: post.text,
         parentUsername: post.username || next.parentUsername || "",
+        parentAuthorId: post.authorId || next.parentAuthorId || "",
         conversationId: next.conversationId || post.conversationId,
       };
     }
   }
   if (wantsQuote(next)) {
     const post = await fetchPost(next.quotedId, { fetchImpl, token });
-    if (post) next = { ...next, quotedText: post.text, quotedUsername: post.username || next.quotedUsername || "" };
+    if (post) next = { ...next, quotedText: post.text, quotedUsername: post.username || next.quotedUsername || "", quotedAuthorId: post.authorId || next.quotedAuthorId || "" };
   }
   if (wantsRoot(next)) {
     const post = await fetchPost(next.conversationId, { fetchImpl, token });
-    if (post) next = { ...next, rootId: post.id, rootText: post.text, rootUsername: post.username };
+    if (post) next = { ...next, rootId: post.id, rootText: post.text, rootUsername: post.username, rootAuthorId: post.authorId || "" };
   }
   return next;
 }

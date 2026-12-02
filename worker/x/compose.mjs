@@ -8,6 +8,8 @@
  * @property {string} [X_REPLY_MODE] off, dry-run, or live.
  */
 
+import { isGreeting } from "./policy.mjs";
+
 export const HERMES_URL = "https://inference-api.nousresearch.com/v1/chat/completions";
 export const DEFAULT_REPLY_MODEL = "x-ai/grok-4.3";
 export const FALLBACK_REPLY_MODEL = "anthropic/claude-haiku-5.5";
@@ -72,10 +74,17 @@ function visible(content) {
     .trim();
 }
 
-export function replyProblems(text, { authorHandle = "" } = {}) {
+export function replyProblems(text, { authorHandle = "", reason = "" } = {}) {
   const problems = [];
   const value = String(text || "").trim();
+  if (value === "NO_REPLY") {
+    problems.push("no-reply");
+    return problems;
+  }
   if (!value) problems.push("empty");
+  if ((reason === "chatter" || reason === "greeting") && /\b(?:budget|deadline|what(?:'s| is|s) the task)\b/i.test(value)) {
+    problems.push("intake");
+  }
   if (value.length > 280) problems.push("length");
   if (value.includes("\u2014") || value.includes("\u2013")) problems.push("dash");
   if (/(^|\s)#[A-Za-z0-9_]+/.test(value)) problems.push("hashtag");
@@ -109,16 +118,6 @@ export function replyProblems(text, { authorHandle = "" } = {}) {
   return problems;
 }
 
-export function isGreeting(text) {
-  const bare = String(text || "")
-    .replace(/@clanksmith\b/gi, " ")
-    .replace(/[^a-zA-Z'\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-  return /^(hey|hi|hello|yo|sup|hiya|howdy|what'?s up|whats up|good morning|good evening|good afternoon|hi there|hey there)?$/.test(bare)
-    && bare.length > 0;
-}
 
 function userMessage(event, reason, repair) {
   const handle = clip(event.username).replace(/^@/, "");
@@ -131,8 +130,10 @@ function userMessage(event, reason, repair) {
   if (parent) lines.push("Parent: " + parent);
   const quoted = clip(event.quotedText);
   if (quoted) lines.push("Quoted: " + quoted);
-  if (isGreeting(event.text)) {
-    lines.push("This post is only a greeting. Reply in the first person. Do not start with @clanksmith. Do not describe Clanksmith in the third person. Greet them and ask what they want done. End with . or ? or ! or the site URL.");
+  if (reason === "chatter") {
+    lines.push("This is casual chatter, agreement, or a joke, not a job request. Write a short, plain, on-topic reply. No hype. Do not ask for a task, a budget, or a deadline. Do not pitch the product. If a reply would be forced or off-topic, output exactly NO_REPLY.");
+  } else if (reason === "greeting" || isGreeting(event.text)) {
+    lines.push("This post is only a greeting. Reply in the first person. Do not start with @clanksmith. Do not describe Clanksmith in the third person. Greet them and ask what they want done. Do not ask for a budget or a deadline. End with . or ? or ! or the site URL.");
   }
   if (repair) lines.push("The previous draft was rejected: " + repair + ". Write a finished first-person reply.");
   return lines.join("\n");
@@ -188,7 +189,10 @@ function remember(reasons, reason) {
 
 export async function composeReply({ event, reason, template, env = {}, fetchImpl = globalThis.fetch, timeoutMs = HERMES_TIMEOUT_MS }) {
   const apiKey = env.HERMES_API_KEY;
-  if (!apiKey) return { text: template, source: "template", fallback: ["missing-key"] };
+  if (!apiKey) {
+    if (reason === "chatter" || !template) return { text: "", source: "skip", fallback: ["missing-key"] };
+    return { text: template, source: "template", fallback: ["missing-key"] };
+  }
   const authorHandle = event?.username || "";
   const reasons = [];
   let repair = "";
@@ -199,7 +203,7 @@ export async function composeReply({ event, reason, template, env = {}, fetchImp
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const text = await complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning });
-        const problems = replyProblems(text, { authorHandle });
+        const problems = replyProblems(text, { authorHandle, reason });
         if (problems.length) {
           for (const problem of problems) remember(reasons, problem);
           repair = problems.join(", ");
@@ -214,12 +218,13 @@ export async function composeReply({ event, reason, template, env = {}, fetchImp
         const code = error?.name === "AbortError" ? "timeout" : (error?.reason || "error");
         remember(reasons, code);
         if (error?.draft) {
-          for (const problem of replyProblems(error.draft, { authorHandle })) remember(reasons, problem);
+          for (const problem of replyProblems(error.draft, { authorHandle, reason })) remember(reasons, problem);
         }
         repair = code;
         break;
       }
     }
   }
+  if (reason === "chatter" || !template) return { text: "", source: "skip", model: lastModel, fallback: reasons };
   return { text: template, source: "template", model: lastModel, fallback: reasons };
 }

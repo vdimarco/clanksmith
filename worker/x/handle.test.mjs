@@ -102,7 +102,7 @@ test("dry-run logs the reply it would send and does not call X", async () => {
   assert.equal(called, 0);
 });
 
-test("a bare hey mention from proto_von is replied to with the intro", async () => {
+test("a bare hey mention from proto_von is replied to with a short greeting, not the intake ask", async () => {
   const inbox = createMemoryInbox();
   const sent = [];
   const mention = {
@@ -125,7 +125,8 @@ test("a bare hey mention from proto_von is replied to with the intro", async () 
   });
   assert.equal(response.status, 200);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].text, REPLIES.default);
+  assert.equal(sent[0].text, REPLIES.greeting);
+  assert.doesNotMatch(sent[0].text, /budget|deadline/i);
   assert.equal(sent[0].reply.in_reply_to_tweet_id, "9001");
   assert.equal(sent[0].text.includes("\u2014"), false);
 });
@@ -313,10 +314,10 @@ test("a drafted reply and an encrypted chat each wake the chat once", async () =
   assert.equal(notices[0].author, "@proto_von");
   assert.equal(notices[0].author_id, "42");
   assert.equal(notices[0].their_text, "hey @clanksmith");
-  assert.equal(notices[0].reply_text, REPLIES.default);
+  assert.equal(notices[0].reply_text, REPLIES.greeting);
   assert.equal(notices[0].source, "template");
   assert.equal(notices[0].outcome, "dry-run");
-  assert.equal(notices[0].reason, "default");
+  assert.equal(notices[0].reason, "greeting");
   assert.equal(notices[1].type, "chat");
   assert.equal(notices[1].event_id, "chat-9");
   assert.equal(notices[1].sender_id, "8");
@@ -572,4 +573,140 @@ test("live listing mode does not escrow a third-party ETH bounty", async () => {
   assert.equal(reply.text, LISTED);
   assert.equal(reply.text.includes("market.near.ai"), false);
   assert.equal(JSON.stringify(rows).includes("buyer-secret"), false);
+});
+
+const MIKA = {
+  data: {
+    event_type: "post.mention.create",
+    filter: { user_id: "1065743939729309697" },
+    payload: {
+      id: "2128196652913627486",
+      author_id: "mika",
+      text: "yep triage can smell an unchecked ai report from a mile away",
+    },
+    includes: { users: [{ id: "mika", username: "mika_systems" }] },
+  },
+};
+
+const JOB = {
+  data: {
+    event_type: "post.mention.create",
+    filter: { user_id: "1065743939729309697" },
+    payload: {
+      id: "7001",
+      author_id: "42",
+      text: "Need a landing page built, budget 200, deadline Friday @clanksmith",
+    },
+  },
+};
+
+test("the mika_systems chatter does not get the intake ask, and is skipped without a model", async () => {
+  const inbox = createMemoryInbox();
+  const sent = [];
+  const logs = [];
+  const original = console.log;
+  console.log = (...parts) => logs.push(parts.join(" "));
+  try {
+    const response = await handleX(postRequest(MIKA), env({
+      X_BOT_USERNAME: "clanksmith",
+      X_OAUTH2_USER_TOKEN: "user-token-value",
+    }), {
+      inbox,
+      fetchImpl: async (_url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ data: { id: "9" } }) };
+      },
+      now: () => Date.parse("2026-12-02T13:00:00.000Z"),
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(sent.length, 0);
+  const line = logs.map((entry) => { try { return JSON.parse(entry); } catch { return null; } }).find((entry) => entry && entry.event === "x.reply");
+  assert.equal(line.source, "skip");
+  assert.equal(line.reason, "chatter");
+  assert.equal(JSON.stringify(logs).includes("Got the tag"), false);
+});
+
+test("the mika_systems chatter can get a short natural reply, never the intake ask", async () => {
+  const inbox = createMemoryInbox();
+  const sent = [];
+  const response = await handleX(postRequest(MIKA), env({
+    X_BOT_USERNAME: "clanksmith",
+    X_OAUTH2_USER_TOKEN: "user-token-value",
+    HERMES_API_KEY: "hermes-test-key",
+  }), {
+    inbox,
+    llmFetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ finish_reason: "stop", message: { content: "Triage that sloppy is usually obvious from the first paragraph." } }] }),
+    }),
+    fetchImpl: async (_url, opts) => {
+      sent.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ data: { id: "9" } }) };
+    },
+    now: () => Date.parse("2026-12-02T13:01:00.000Z"),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, "Triage that sloppy is usually obvious from the first paragraph.");
+  assert.doesNotMatch(sent[0].text, /Got the tag|budget|deadline/i);
+});
+
+test("a model that answers chatter with the intake ask is discarded, and nothing is posted", async () => {
+  const inbox = createMemoryInbox();
+  const sent = [];
+  const logs = [];
+  const original = console.log;
+  console.log = (...parts) => logs.push(parts.join(" "));
+  try {
+    const response = await handleX(postRequest(MIKA), env({
+      X_BOT_USERNAME: "clanksmith",
+      X_OAUTH2_USER_TOKEN: "user-token-value",
+      HERMES_API_KEY: "hermes-test-key",
+    }), {
+      inbox,
+      llmFetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ finish_reason: "stop", message: { content: "Got the tag. What's the task, your budget, and the deadline?" } }] }),
+      }),
+      fetchImpl: async (_url, opts) => {
+        sent.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ data: { id: "9" } }) };
+      },
+      now: () => Date.parse("2026-12-02T13:02:00.000Z"),
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(sent.length, 0);
+  const line = logs.map((entry) => { try { return JSON.parse(entry); } catch { return null; } }).find((entry) => entry && entry.event === "x.reply");
+  assert.equal(line.source, "skip");
+  assert.ok(line.fallback && line.fallback.includes("intake"));
+});
+
+test("a real job request still gets the intake ask when no model is configured", async () => {
+  const inbox = createMemoryInbox();
+  const sent = [];
+  const response = await handleX(postRequest(JOB), env({
+    X_BOT_USERNAME: "clanksmith",
+    X_OAUTH2_USER_TOKEN: "user-token-value",
+  }), {
+    inbox,
+    fetchImpl: async (_url, opts) => {
+      sent.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ data: { id: "9" } }) };
+    },
+    now: () => Date.parse("2026-12-02T13:03:00.000Z"),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, REPLIES.hire);
+  assert.match(sent[0].text, /^Got the tag\./);
+  assert.match(sent[0].text, /budget/);
+  assert.match(sent[0].text, /deadline/);
 });
