@@ -1,7 +1,7 @@
 // One inbox for @clanksmith. Storage claims are transactional, so a webhook retry
 // cannot pass the dedupe check twice.
 import { DurableObject } from "cloudflare:workers";
-import { addReview, allowSubmit, claimReply, listBoardJobs, listReviews, listSubmissionIds, readBoardJob, readListing, readSubmission, readSubmissionKey, releaseClaim, remember, storeBoardJob, storeListing, storeSubmission, storeSubmissionKey } from "./inbox.mjs";
+import { addReview, allowSubmit, claimReply, completeOutbound, listBoardJobs, listReviews, listSubmissionIds, readBoardJob, readListing, readSubmission, readSubmissionKey, releaseClaim, releaseOutbound, remember, reserveOutbound, storeBoardJob, storeListing, storeSubmission, storeSubmissionKey } from "./inbox.mjs";
 import { createTokenKeeper } from "./token.mjs";
 
 export class XInbox extends DurableObject {
@@ -52,6 +52,15 @@ export class XInbox extends DurableObject {
       await storeSubmissionKey(this.ctx.storage, body.key, body.id);
       return Response.json({ ok: true });
     }
+    if (url.pathname === "/outbound/reserve" && request.method === "POST") {
+      return Response.json(await reserveOutbound(this.ctx.storage, body));
+    }
+    if (url.pathname === "/outbound/complete" && request.method === "POST") {
+      return Response.json(await completeOutbound(this.ctx.storage, body));
+    }
+    if (url.pathname === "/outbound/release" && request.method === "POST") {
+      return Response.json(await releaseOutbound(this.ctx.storage, body));
+    }
     if (url.pathname === "/oauth/access") {
       const accessToken = await this.tokens().accessToken(body || {});
       return Response.json({ accessToken });
@@ -99,5 +108,8 @@ export function durableInbox(namespace) {
     getSubmissionKey: (key) => call("/submission-key?key=" + encodeURIComponent(key)).then((body) => body.record || null),
     saveSubmissionKey: (key, id) => call("/submission-key", { key, id }),
     accessToken: (opts = {}) => call("/oauth/access", opts).then((body) => body.accessToken || null),
+    reserveOutbound: (opts) => call("/outbound/reserve", opts),
+    completeOutbound: (opts) => call("/outbound/complete", opts),
+    releaseOutbound: (opts) => call("/outbound/release", opts),
   };
 }

@@ -2,6 +2,10 @@
 // The Durable Object passes its storage. Tests pass an in-memory storage with the same methods.
 
 export const HOURLY_REPLY_LIMIT = 30;
+export const DAILY_POST_LIMIT = 30;
+export const POST_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const POST_DEDUPE_MS = 7 * 24 * 60 * 60 * 1000;
+const POST_PENDING_MS = 2 * 60 * 1000;
 const REVIEW_LIMIT = 50;
 
 function hourKey(now) {
@@ -138,6 +142,60 @@ export async function storeBoardJob(storage, job) {
   });
 }
 
+function outboundKey(key) {
+  return "out:dedupe:" + key;
+}
+
+// One slot in a rolling 24h window, and one record so the same key or text is not posted twice in 7 days.
+export async function reserveOutbound(storage, { key, now, limit = DAILY_POST_LIMIT } = {}) {
+  return transact(storage, async (tx) => {
+    const at = Number(now);
+    const dedupeKey = outboundKey(key);
+    let existing = await tx.get(dedupeKey);
+    if (existing && at - Number(existing.at) >= POST_DEDUPE_MS) {
+      await tx.delete(dedupeKey);
+      existing = null;
+    }
+    if (existing && at - Number(existing.at) < POST_DEDUPE_MS) {
+      if (existing.id) return { ok: false, reason: "duplicate", id: String(existing.id), url: String(existing.url || "") };
+      if (existing.pending && at - Number(existing.at) < POST_PENDING_MS) return { ok: false, reason: "duplicate" };
+    }
+    let stamps = ((await tx.get("out:stamps")) || []).filter((row) => row && at - Number(row.at) < POST_WINDOW_MS);
+    const holding = stamps.some((row) => row.key === key);
+    if (!holding && stamps.length >= limit) return { ok: false, reason: "rate" };
+    if (!holding) stamps = stamps.concat([{ at, key }]);
+    await tx.put("out:stamps", stamps);
+    await tx.put(dedupeKey, { at, pending: true });
+    return { ok: true };
+  });
+}
+
+export async function completeOutbound(storage, { key, id, url }) {
+  return transact(storage, async (tx) => {
+    const dedupeKey = outboundKey(key);
+    const existing = await tx.get(dedupeKey);
+    await tx.put(dedupeKey, {
+      at: Number(existing?.at) || Date.now(),
+      id: String(id || ""),
+      url: String(url || ""),
+      pending: false,
+    });
+    return { ok: true };
+  });
+}
+
+export async function releaseOutbound(storage, { key }) {
+  return transact(storage, async (tx) => {
+    const dedupeKey = outboundKey(key);
+    const existing = await tx.get(dedupeKey);
+    if (existing?.id) return { ok: true };
+    if (existing?.pending) await tx.delete(dedupeKey);
+    const stamps = ((await tx.get("out:stamps")) || []).filter((row) => row?.key !== key);
+    await tx.put("out:stamps", stamps);
+    return { ok: true };
+  });
+}
+
 function memoryStorage() {
   const map = new Map();
   const storage = {
@@ -176,5 +234,8 @@ export function createMemoryInbox() {
     listSubmissionIds: () => listSubmissionIds(storage),
     getSubmissionKey: (key) => readSubmissionKey(storage, key),
     saveSubmissionKey: (key, id) => storeSubmissionKey(storage, key, id),
+    reserveOutbound: (opts) => reserveOutbound(storage, opts),
+    completeOutbound: (opts) => completeOutbound(storage, opts),
+    releaseOutbound: (opts) => releaseOutbound(storage, opts),
   };
 }

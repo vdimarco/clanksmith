@@ -1,7 +1,8 @@
 {
   // Existing Worker for clanksmith.com and www.clanksmith.com.
   // Deploying this name updates that Worker, so the custom domains stay attached.
-  // index.js sends www and plain HTTP to the apex, sends /mcp to the relay, handles /x/webhook, and serves ../site for every other path.
+  // index.js sends www and plain HTTP to the apex, sends /mcp to the relay, handles /x/webhook and /x/post, and serves ../site for every other path.
+  // POST /x/post uses the existing X_REVIEW_TOKEN bearer. It does not add a secret.
   // Market writes stay off unless CLANKSMITH_LIVE_WRITES is true and AGENT_MARKET_DRY_RUN is false.
   // AGENT_MARKET_AGENT_TOKEN and AGENT_MARKET_BUYER_KEY are secrets. Set them with `wrangler secret put`. They are not in this file.
   // X replies stay off until X_REPLY_MODE is set with `wrangler secret put`. It is not a plain var here, because a deploy would reset it.
