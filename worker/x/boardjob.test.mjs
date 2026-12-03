@@ -152,6 +152,7 @@ test("the job page and the index show the payout and do not move money", () => {
     assert.equal(html.includes("\u2014"), false);
     assert.equal(html.includes("\u2013"), false);
     assert.equal(html.includes("<script"), false);
+    assert.match(html, /href="https:\/\/x\.com\/clanksmith"[^>]*>Follow @clanksmith on X</);
   }
   assert.match(page, /bugs@aktionariat.com/);
   assert.match(page, /https:\/\/x\.com\/W3B_AI_SR\/status\/2121989097954697556/);
