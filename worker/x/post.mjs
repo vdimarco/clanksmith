@@ -319,7 +319,8 @@ export async function handleOutboundPost(request, env, deps = {}) {
   const session = {
     token,
     tokenProvider,
-    fetchImpl: deps.fetchImpl || globalThis.fetch,
+    // Workers throw "Illegal invocation" when fetch is called as a method of another object.
+    fetchImpl: deps.fetchImpl || ((...args) => globalThis.fetch(...args)),
     inbox,
     now: deps.now ? deps.now() : Date.now(),
   };
