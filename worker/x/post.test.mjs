@@ -271,3 +271,28 @@ test("a 401 on users/me refreshes the user token once", async () => {
   assert.equal(fetchImpl.tweets()[0].authorization, "Bearer user-token-refreshed");
   assert.equal(JSON.stringify(row.logs).includes("user-token-refreshed"), false);
 });
+
+test("the default fetch is not called with the session as this", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = function strict(url, opts = {}) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+    const target = String(url);
+    if (target.includes("/users/me")) {
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ data: { id: BOT_USER_ID, username: "clanksmith" } }) });
+    }
+    return Promise.resolve({ ok: true, status: 201, json: async () => ({ data: { id: "9001" } }) });
+  };
+  try {
+    const inbox = createMemoryInbox();
+    const { value } = await quiet(() => handleOutboundPost(request({ text: "default fetch", dedupe_key: "bind-1" }), env(), {
+      inbox,
+      tokenProvider: async () => USER,
+      now: () => Date.parse("2026-12-02T12:00:00.000Z"),
+    }));
+    const payload = await value.json();
+    assert.equal(value.status, 200);
+    assert.equal(payload.ok, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
