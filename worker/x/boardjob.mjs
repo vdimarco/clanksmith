@@ -364,12 +364,13 @@ function shell({ title, description, canonical, body }) {
 <a href="/jobs">Jobs</a>
 <a href="/board/">Board</a>
 <a href="/#request">Post a job</a>
+<a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
 </nav>
 <a class="btn" href="/#request">Post a job</a>
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/board/">Board</a></nav></div></footer>
 </div>
 </body>
 </html>`;
@@ -388,7 +389,7 @@ export function renderIndex(jobs) {
     title: "Jobs from a post on X",
     description: "Bounties Clanksmith listed from a post. The program pays. Clanksmith does not hold or send the money.",
     canonical: "https://clanksmith.com/jobs",
-    body: `<section class="hero"><div class="w"><h1 class="d">Jobs from a post.</h1><p class="lede">Each card is a bounty a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p></div></section><section class="w list">${list}</section>`,
+    body: `<section class="hero"><div class="w"><h1 class="d">Jobs from a post.</h1><p class="lede">Each card is a bounty a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><p class="lede"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></p></div></section><section class="w list">${list}</section>`,
   });
 }
 
