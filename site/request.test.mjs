@@ -50,7 +50,22 @@ test("the work order is on the page before the script runs", () => {
   assert.match(html, /id="request-mode"/);
   assert.match(html, /Speed\.<\/b> Set a metric and a target/);
   assert.match(html, /Quality\.<\/b> Set a metric, whether higher or lower is better/);
+  assert.match(html, /id="top-jobs"/);
+  assert.match(html, /Top jobs\./);
+  assert.match(html, /href="\/jobs\?sort=trending"/);
+  assert.match(html, /href="\/jobs\?sort=top"/);
+  assert.match(html, /href="\/jobs\?sort=new"/);
+  assert.match(html, /src="\/top-jobs\.js"/);
+  assert.match(html, /Payment on these jobs comes from the program, not from Clanksmith/);
   assert.doesNotMatch(html, /—/);
+  assert.doesNotMatch(html, /–/);
+  const feed = readFileSync(new URL("./top-jobs.js", import.meta.url), "utf8");
+  assert.match(feed, /\/jobs\.json\?sort=/);
+  assert.match(feed, /limit=8/);
+  assert.equal(feed.includes("innerHTML"), false);
+  assert.equal(feed.includes("\u2014"), false);
+  assert.equal(feed.includes("\u2013"), false);
+  assert.equal(feed.includes("proto_von"), false);
 });
 
 test("the board uses the live page copy and absolute share tags", () => {

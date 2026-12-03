@@ -76,6 +76,18 @@ section[id],.ticket{scroll-margin-top:16px}
 .modes b{font-weight:600}
 .hero-links{display:flex;flex-wrap:wrap;gap:14px 26px;margin-top:28px;font-weight:600}
 .hero-links a{display:inline-flex;align-items:center;min-height:44px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:16px}
+.filters{display:flex;flex-wrap:wrap;gap:6px}
+.filters a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;border:2px solid var(--ink);text-decoration:none;font:700 .95rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.03em;text-transform:uppercase}
+.pg .filters a[aria-current="page"]{background:var(--ink);color:var(--paper)}
+.pg .filters a:hover,.pg .filters a[aria-current="page"]:hover{background:var(--hot);color:var(--ink)}
+.joblist{margin-top:8px;border-top:2px solid var(--ink)}
+.job{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:baseline;padding:8px 2px;border-bottom:1px solid var(--ink);text-decoration:none}
+.job:hover{background:var(--sheet)}
+.job-title{font-weight:600;font-size:1rem;line-height:1.3;min-width:0}
+.job-pay{font:900 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;text-align:right;max-width:46vw;overflow-wrap:anywhere}
+.job-meta{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;color:var(--steel);font-size:.82rem;line-height:1.35}
+.tag{display:inline-flex;align-items:center;padding:0 6px;border:1px solid var(--ink);color:var(--ink);font:700 .78rem/1.35 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase}
 
 .ticket{background:var(--sheet);border:2px solid var(--ink)}
 .ticket-h{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;padding:8px 16px 6px;border-bottom:2px solid var(--ink)}
@@ -297,6 +309,27 @@ Clanksmith
 </div>
 </section>
 
+<section class="sec" id="top-jobs">
+<div class="w sec-g">
+<p class="sec-n"><b>Jobs</b>Open listings</p>
+<div>
+<h2 class="d">Top jobs.</h2>
+<p class="sub">Payment on these jobs comes from the program, not from Clanksmith.</p>
+<div class="bar">
+<nav class="filters" id="top-jobs-sort" aria-label="Top jobs">
+<a href="/jobs?sort=trending" data-sort="trending" aria-current="page">Trending</a>
+<a href="/jobs?sort=top" data-sort="top">Biggest payout</a>
+<a href="/jobs?sort=new" data-sort="new">Newest</a>
+</nav>
+</div>
+<div id="top-jobs-list">
+<p class="steel">Loading listings. <a href="/jobs?sort=trending">See all jobs</a>.</p>
+</div>
+<p class="hero-links"><a id="top-jobs-all" href="/jobs?sort=trending">See all jobs</a></p>
+</div>
+</div>
+</section>
+
 <section class="sec" id="how">
 <div class="w sec-g">
 <p class="sec-n"><b>01</b>How it works</p>
@@ -428,6 +461,7 @@ node scripts/verify.mjs mainnet   <i># all 14 checks passed</i></pre>
 </footer>
 </div>
 <script src="/chain.js" defer></script>
+<script src="/top-jobs.js" defer></script>
 <script type="module" src="/request.mjs"></script>
 </body>
 </html>
