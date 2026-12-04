@@ -152,6 +152,7 @@ test("the job page and the index show the payout and do not move money", () => {
     assert.equal(html.includes("\u2014"), false);
     assert.equal(html.includes("\u2013"), false);
     assert.equal(html.includes("<script"), false);
+    assert.match(html, /href="https:\/\/x\.com\/clanksmith"[^>]*>Follow @clanksmith on X</);
   }
   assert.match(page, /bugs@aktionariat.com/);
   assert.match(page, /https:\/\/x\.com\/W3B_AI_SR\/status\/2121989097954697556/);
@@ -202,4 +203,75 @@ test("the seeded post is not stored a second time", async () => {
   assert.equal(published.replayed, true);
   assert.equal(published.job.id, "x2121989097954697556");
   assert.equal((await inbox.listBoardJobs()).length, 0);
+});
+
+test("the jobs index is a compact filterable list", () => {
+  const now = Date.parse("2026-12-03T23:59:00.000Z");
+  const top = renderIndex(seedJobs(), { sort: "top", now });
+  assert.ok(top.indexOf("Base Everest") < top.indexOf("Lido Lend"));
+  assert.match(top, /class="job"/);
+  assert.match(top, /class="job-title"/);
+  assert.match(top, /class="job-pay"/);
+  assert.match(top, /class="job-program"/);
+  assert.match(top, /class="job-age"/);
+  assert.match(top, /class="tag"/);
+  assert.match(top, /2d ago/);
+  assert.match(top, /<a href="\/jobs\?sort=top" aria-current="page">Biggest payout<\/a>/);
+  assert.match(top, /<a href="\/jobs\?sort=top&amp;kind=bounty">Bounty<\/a>/);
+  assert.match(top, /Payment on these jobs comes from the program, not from Clanksmith/);
+  assert.match(top, /href="https:\/\/x\.com\/clanksmith"[^>]*>Follow @clanksmith on X</);
+  assert.equal(top.includes("<script"), false);
+  assert.equal(top.includes("\u2014"), false);
+  assert.equal(top.includes("\u2013"), false);
+  assert.equal(top.includes("proto_von"), false);
+
+  const contest = renderIndex(seedJobs(), { sort: "new", kind: "contest", now });
+  assert.match(contest, /huntr Lockdown/);
+  assert.equal(contest.includes("Morpho Midnight"), false);
+  assert.match(contest, /<a href="\/jobs\?sort=new&amp;kind=contest" aria-current="page">Contest<\/a>/);
+
+  const none = renderIndex(seedJobs(), { sort: "top", kind: "job", now });
+  assert.match(none, /No listings in this view/);
+
+  const nasty = renderIndex([{
+    id: "x1",
+    title: "<script>alert(1)</script>",
+    payerName: "A&B",
+    payLine: "$5",
+    createdAt: "2026-12-03T00:00:00.000Z",
+  }], { sort: "new", now });
+  assert.equal(nasty.includes("<script>alert"), false);
+  assert.match(nasty, /&lt;script&gt;/);
+  assert.match(nasty, /A&amp;B/);
+});
+
+test("query params rank the jobs page and /jobs.json feeds the homepage", async () => {
+  const page = await handleRequest(new Request("https://clanksmith.com/jobs?sort=top&kind=contest"), {});
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /huntr Lockdown/);
+  assert.equal(html.includes("Morpho Midnight"), false);
+  assert.match(html, /<a href="\/jobs\?sort=top&amp;kind=contest" aria-current="page">Contest<\/a>/);
+
+  const json = await handleRequest(new Request("https://clanksmith.com/jobs.json?sort=top&limit=2"), {
+    ASSETS: { fetch() { throw new Error("json should not read assets"); } },
+  });
+  assert.equal(json.status, 200);
+  assert.match(json.headers.get("content-type"), /application\/json/);
+  assert.equal(json.headers.get("cache-control"), "public, max-age=60");
+  const data = await json.json();
+  assert.equal(data.sort, "top");
+  assert.equal(data.kind, "");
+  assert.equal(data.jobs.length, 2);
+  assert.match(data.jobs[0].title, /Base Everest/);
+  assert.match(data.jobs[0].pay, /\$250,000/);
+  assert.equal(data.jobs[0].program, "Base Everest");
+  assert.match(data.jobs[0].href, /^\/jobs\/x/);
+  assert.equal(data.jobs[0].kind, "bounty");
+  assert.ok(data.jobs[0].tags.includes("Bounty"));
+  assert.match(data.jobs[1].title, /Morpho Midnight/);
+  const packed = JSON.stringify(data);
+  assert.equal(packed.includes("\u2014"), false);
+  assert.equal(packed.includes("\u2013"), false);
+  assert.equal(packed.includes("proto_von"), false);
 });

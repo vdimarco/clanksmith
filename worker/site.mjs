@@ -2,8 +2,8 @@
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
-// Every other path is a static asset from ../site.
-import { collectJobs, jobsResponse } from "./x/boardjob.mjs";
+// /jobs.json is the same list, for the homepage. Every other path is a static asset from ../site.
+import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
 import { handleJobSubmission } from "./x/submit-http.mjs";
@@ -63,6 +63,16 @@ export async function handleRequest(request, env, options = {}) {
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
+  if (url.pathname === "/jobs.json") {
+    const inbox = options.jobsInbox || await boardInbox(env);
+    const payload = jobsJsonResponse(url, await collectJobs(inbox));
+    const response = new Response(payload.body, {
+      status: payload.status,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": payload.cache },
+    });
+    for (const [name, value] of Object.entries(SECURITY)) response.headers.set(name, value);
+    return response;
+  }
   if (url.pathname === "/jobs" || url.pathname.startsWith("/jobs/")) {
     const inbox = options.jobsInbox || await boardInbox(env);
     const submitted = await handleJobSubmission(request, env, inbox);
@@ -76,7 +86,7 @@ export async function handleRequest(request, env, options = {}) {
       }
       return new Response(submitted.body, { status: submitted.status, headers });
     }
-    const page = jobsResponse(url.pathname, await collectJobs(inbox), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
+    const page = jobsResponse(url, await collectJobs(inbox), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
     if (page) {
       const response = new Response(page.body, {
         status: page.status,

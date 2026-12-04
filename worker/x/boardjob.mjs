@@ -3,6 +3,7 @@
 
 import { readBrief } from "./brief.mjs";
 import { parseBountyList } from "./bountylist.mjs";
+import { ageLabel, jobKind, rankJobs, readRankQuery } from "./rank.mjs";
 import { ORIHIME_LIST_POST } from "./seed-posts.mjs";
 
 export const AKTIONARIAT_POST = "Aktionariat's contract bounty pays 3 ETH for high-impact bugs (takeover or drain of a token, market or payment hub) and 1 ETH for medium. Email bugs@aktionariat.com with a Hardhat PoC against master. github.com/aktionariat/contracts";
@@ -294,17 +295,23 @@ body{margin:0;background:#EEEEEC}
 .top nav a{display:flex;align-items:center;min-height:44px;padding:0 12px;text-decoration:none;font-weight:500}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none}
 .btn:hover{background:var(--hot);color:var(--ink)}
-.hero{padding:clamp(28px,5vw,64px) 0 clamp(20px,3vw,36px)}
-.hero h1{font-size:clamp(3.2rem,8vw,6.4rem);max-width:12em}
-.lede{margin-top:16px;max-width:38em;font-size:clamp(1.05rem,1.5vw,1.25rem)}
-.list{display:grid;gap:18px;padding-bottom:clamp(48px,8vw,96px)}
-.card{display:block;background:var(--sheet);border:2px solid var(--ink);text-decoration:none;padding:18px}
-.card:hover{outline:4px solid var(--hot);outline-offset:-2px}
-.card h2{font-size:clamp(2rem,4vw,3rem)}
-.pay{margin-top:12px;font:900 clamp(1.8rem,4vw,2.6rem)/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase}
-.card p{margin-top:8px}
+.hero{padding:clamp(14px,3vw,28px) 0 8px}
+.hero h1{font-size:clamp(2.2rem,7vw,3.6rem);max-width:16em}
+.lede{margin-top:8px;max-width:40em;font-size:1rem}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px}
+.filters{display:flex;flex-wrap:wrap;gap:6px}
+.filters a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;border:2px solid var(--ink);text-decoration:none;font:700 .95rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.03em;text-transform:uppercase}
+.pg .filters a[aria-current="page"]{background:var(--ink);color:var(--paper)}
+.pg .filters a:hover,.pg .filters a[aria-current="page"]:hover{background:var(--hot);color:var(--ink)}
+.list{padding-bottom:clamp(28px,6vw,72px)}
+.joblist{display:flex;flex-direction:column;border-top:2px solid var(--ink)}
+.job{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:baseline;padding:8px 2px;border-bottom:1px solid var(--ink);text-decoration:none}
+.job:hover{background:var(--sheet)}
+.job-title{font-weight:600;font-size:1rem;line-height:1.3;min-width:0}
+.job-pay{font:900 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;text-align:right;max-width:46vw}
+.job-meta{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;color:var(--steel);font-size:.82rem;line-height:1.35}
+.tag{display:inline-flex;align-items:center;padding:0 6px;border:1px solid var(--ink);color:var(--ink);font:700 .78rem/1.35 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase}
 .pg .stamp{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;margin:0;padding:10px 14px;min-height:40px;background:var(--hot);border:2px solid var(--ink);font:700 1.15rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase}
-.card .stamp{margin-top:16px}
 .ticket{background:var(--sheet);border:2px solid var(--ink);margin:8px 0 clamp(48px,8vw,96px)}
 .ticket-h{display:flex;flex-direction:column;align-items:flex-start;gap:18px;padding:18px;border-bottom:2px solid var(--ink)}
 .ticket-h h1{font-size:clamp(2.6rem,6vw,4.4rem);max-width:16em}
@@ -312,7 +319,7 @@ body{margin:0;background:#EEEEEC}
 .rows{margin:0}
 .row{display:grid;grid-template-columns:minmax(0,160px) minmax(0,1fr);gap:8px 20px;padding:14px 18px;border-bottom:1px solid var(--ink)}
 .row dt{font-weight:600}
-.row dd,.card p,.note p{overflow-wrap:anywhere}
+.row dd,.note p,.job-title,.job-pay{overflow-wrap:anywhere}
 .row dd{min-width:0;color:var(--steel)}
 .row dd a{overflow-wrap:anywhere}
 .row dd strong{color:var(--ink);font-weight:600}
@@ -364,31 +371,108 @@ function shell({ title, description, canonical, body }) {
 <a href="/jobs">Jobs</a>
 <a href="/board/">Board</a>
 <a href="/#request">Post a job</a>
+<a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
 </nav>
 <a class="btn" href="/#request">Post a job</a>
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/board/">Board</a></nav></div></footer>
 </div>
 </body>
 </html>`;
 }
 
-export function renderIndex(jobs) {
-  const cards = jobs.map((job) => `<a class="card" href="/jobs/${esc(job.id)}">
-<h2 class="d">${esc(job.title)}</h2>
-<p class="pay">${esc(job.payLine || job.amountLines.join(" / "))}</p>
-<p>Paid by <strong>${esc(job.payerName)}</strong>.</p>
-<p class="steel">${esc(job.paymentNote)}</p>
-<span class="stamp">Program pays</span>
-</a>`).join("");
-  const list = cards || `<p class="lede">No listings yet. Tag @clanksmith on a post that already names the task and the payout.</p>`;
+const SORTS = [
+  ["trending", "Trending"],
+  ["top", "Biggest payout"],
+  ["new", "Newest"],
+];
+
+const KINDS = [
+  ["", "All"],
+  ["bounty", "Bounty"],
+  ["contest", "Contest"],
+  ["job", "Job"],
+];
+
+function jobsHref(sort, kind) {
+  const params = new URLSearchParams();
+  params.set("sort", sort);
+  if (kind) params.set("kind", kind);
+  return "/jobs?" + params.toString();
+}
+
+function kindLabel(kind) {
+  if (kind === "contest") return "Contest";
+  if (kind === "job") return "Job";
+  return "Bounty";
+}
+
+function statedPay(job) {
+  if (job?.payLine) return job.payLine;
+  if (job?.amountLines?.length) return job.amountLines.join(" / ");
+  return "";
+}
+
+function postedStamp(job) {
+  return job?.createdAt || job?.posted_at || "";
+}
+
+export function jobsData(jobs, options = {}) {
+  const query = readRankQuery(options.search || "");
+  const sort = options.sort || query.sort;
+  const kind = options.kind === undefined ? query.kind : options.kind;
+  const limit = options.limit == null ? query.limit : options.limit;
+  const now = options.now ?? Date.now();
+  const ranked = rankJobs(jobs, { sort, kind, limit, now });
+  return {
+    sort,
+    kind: kind || "",
+    jobs: ranked.map((job) => {
+      const kindName = jobKind(job);
+      return {
+        id: job.id,
+        href: "/jobs/" + job.id,
+        title: job.title || "",
+        pay: statedPay(job),
+        program: job.payerName || "",
+        postedAt: postedStamp(job),
+        age: ageLabel(postedStamp(job), now),
+        kind: kindName,
+        tags: [kindLabel(kindName)],
+      };
+    }),
+  };
+}
+
+export function renderIndex(jobs, options = {}) {
+  const query = readRankQuery("");
+  const sort = options.sort || query.sort;
+  const kind = options.kind || "";
+  const now = options.now ?? Date.now();
+  const ranked = rankJobs(jobs, { sort, kind, now });
+  const sortLinks = SORTS.map(([value, label]) => {
+    const current = value === sort ? ` aria-current="page"` : "";
+    return `<a href="${esc(jobsHref(value, kind))}"${current}>${label}</a>`;
+  }).join("");
+  const kindLinks = KINDS.map(([value, label]) => {
+    const current = value === kind ? ` aria-current="page"` : "";
+    return `<a href="${esc(jobsHref(sort, value))}"${current}>${label}</a>`;
+  }).join("");
+  const rows = ranked.map((job) => {
+    const age = ageLabel(postedStamp(job), now);
+    const ageHtml = age ? `<span class="job-age">${esc(age)}</span>` : "";
+    return `<a class="job" href="/jobs/${esc(job.id)}"><span class="job-title">${esc(job.title)}</span><span class="job-pay">${esc(statedPay(job))}</span><span class="job-meta"><span class="job-program">${esc(job.payerName || "")}</span>${ageHtml}<span class="tag">${kindLabel(jobKind(job))}</span></span></a>`;
+  }).join("");
+  const list = rows
+    ? `<div class="joblist">${rows}</div>`
+    : `<p class="lede">No listings in this view. <a href="/jobs">Show every job.</a></p>`;
   return shell({
     title: "Jobs from a post on X",
     description: "Bounties Clanksmith listed from a post. The program pays. Clanksmith does not hold or send the money.",
     canonical: "https://clanksmith.com/jobs",
-    body: `<section class="hero"><div class="w"><h1 class="d">Jobs from a post.</h1><p class="lede">Each card is a bounty a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p></div></section><section class="w list">${list}</section>`,
+    body: `<section class="hero"><div class="w"><h1 class="d">Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><p class="lede"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></p><div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
   });
 }
 
@@ -475,12 +559,21 @@ export function renderMissing() {
   });
 }
 
-export function jobsResponse(pathname, jobs, options = {}) {
-  const match = String(pathname || "").match(/^\/jobs(?:\/([A-Za-z0-9_-]+))?\/?$/);
+export function jobsJsonResponse(url, jobs, options = {}) {
+  const data = jobsData(jobs, { search: url.search || "", now: options.now });
+  return { status: 200, body: JSON.stringify(data), cache: "public, max-age=60" };
+}
+
+export function jobsResponse(pathnameOrUrl, jobs, options = {}) {
+  const url = pathnameOrUrl instanceof URL ? pathnameOrUrl : null;
+  const pathname = url ? url.pathname : String(pathnameOrUrl || "");
+  const params = url ? url.searchParams : new URLSearchParams(options.search || "");
+  const match = pathname.match(/^\/jobs(?:\/([A-Za-z0-9_-]+))?\/?$/);
   if (!match) return null;
   const id = match[1];
   if (!id) {
-    return { status: 200, body: renderIndex(jobs), cache: "public, max-age=60" };
+    const query = readRankQuery(params);
+    return { status: 200, body: renderIndex(jobs, { ...query, now: options.now }), cache: "public, max-age=60" };
   }
   const job = jobs.find((row) => row.id === id);
   if (!job) return { status: 404, body: renderMissing(), cache: "no-store" };
