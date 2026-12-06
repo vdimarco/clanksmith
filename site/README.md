@@ -6,6 +6,7 @@ This folder is the static site for `https://clanksmith.com/`. It has no build st
 - `fonts/` holds Big Shoulders Display 2.002, IBM Plex Sans 3.201 and IBM Plex Mono 2.3. All use SIL Open Font License 1.1; the published font notices are [Big Shoulders Display](fonts/OFL-Big-Shoulders-Display.txt) and [IBM Plex](fonts/OFL-IBM-Plex.txt).
 - `board/` is a copy of `../board/public/`. Do not edit it here. Change `board/public/`, then run `node scripts/build-site.mjs` from the repository root.
 - `.assetsignore` lists files that are not published.
+- `guild/index.html` is the guild waitlist at `/guild`. `POST /guild` stores a signup. See the Guild waitlist section in the repository README for the KV binding.
 - The security headers, cache rules and redirects are in `../worker/site.mjs`.
 
 Preview it as production serves it with `npx wrangler dev` from the `worker/` folder.

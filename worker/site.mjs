@@ -2,11 +2,14 @@
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
-// /jobs.json is the same list, for the homepage. Every other path is a static asset from ../site.
+// /jobs.json is the same list, for the homepage.
+// POST /guild stores a waitlist signup. GET /guild/signups exports them for the review token.
+// Every other path is a static asset from ../site.
 import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
 import { handleJobSubmission } from "./x/submit-http.mjs";
+import { handleGuild } from "./guild.mjs";
 
 const SECURITY = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
@@ -14,7 +17,7 @@ const SECURITY = {
     "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
     "img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; " +
     "connect-src 'self' https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com; " +
-    "base-uri 'none'; form-action https://x.com; frame-ancestors 'none'",
+    "base-uri 'none'; form-action 'self' https://x.com; frame-ancestors 'none'",
   "permissions-policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-content-type-options": "nosniff",
@@ -95,6 +98,12 @@ export async function handleRequest(request, env, options = {}) {
       for (const [name, value] of Object.entries(SECURITY)) response.headers.set(name, value);
       return response;
     }
+  }
+  const guild = await handleGuild(request, env);
+  if (guild) {
+    const headers = new Headers(guild.headers);
+    for (const [name, value] of Object.entries(SECURITY)) headers.set(name, value);
+    return new Response(guild.body, { status: guild.status, headers });
   }
   const asset = await env.ASSETS.fetch(request);
   const response = new Response(asset.body, asset);

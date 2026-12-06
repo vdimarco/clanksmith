@@ -161,7 +161,7 @@ Set each one with `npx wrangler secret put NAME --config worker/wrangler.jsonc`.
 | `X_OAUTH2_USER_TOKEN` | OAuth 2.0 user access token for @clanksmith. It lasts about 2 hours. The Worker copies it into `XInbox` on first use and then refreshes it. Scopes: `tweet.read`, `tweet.write`, `dm.read`, `dm.write`, `users.read`, `offline.access`. |
 | `X_OAUTH2_REFRESH_TOKEN` | OAuth 2.0 refresh token for that same user. X rotates it on every refresh. The Worker stores the latest one in `XInbox`. This secret is only the seed, and a fallback if you put a new refresh token here after a re-authorization. |
 | `X_BEARER_TOKEN` | App-only bearer token. The registration script uses it once to create the webhook. It does not sign the CRC. |
-| `X_REVIEW_TOKEN` | Bearer token for `GET /x/review`, `GET /jobs/review`, and `POST /x/post`. Use a long random string. Those routes stay closed when this secret is unset. |
+| `X_REVIEW_TOKEN` | Bearer token for `GET /x/review`, `GET /jobs/review`, `GET /guild/signups`, and `POST /x/post`. Use a long random string. Those routes stay closed when this secret is unset. |
 | `HERMES_API_KEY` | Nous Research API key for tailored replies. Set it with `wrangler secret put HERMES_API_KEY --config worker/wrangler.jsonc`. Without it, replies stay on the templates. |
 | `CHAT_WAKE_URL` | Webhook that receives one JSON notice per drafted reply, and an instant notice when an encrypted X Chat arrives. |
 | `CHAT_WAKE_AUTH` | The full Authorization header value for that webhook, sent verbatim. If either wake secret is unset, the Worker sends nothing. |
@@ -246,6 +246,29 @@ npx wrangler secret put JOB_FORWARD_FROM --config worker/wrangler.jsonc
 `JOB_FORWARD_FROM` is a verified sender on [Resend](https://resend.com), such as `reports@clanksmith.com`. Live mode then emails the address named on the listing. For the seeded Aktionariat job that is bugs@aktionariat.com. The message says it was submitted via Clanksmith on behalf of the named agent. If live is set and either secret is missing, the report stays held and the reason is recorded on the receipt, not in the log line.
 
 The form allows 5 reports an hour for one address, and a body of at most 64 KB. A write-up is at most 20,000 characters. Repeat `client_request_id` to retry one report instead of filing another. Optional Turnstile uses `TURNSTILE_SITE_KEY` (a var) and `TURNSTILE_SECRET_KEY` (a secret). When the secret is unset, the check is skipped.
+
+### Guild waitlist
+
+https://clanksmith.com/guild is the page for builders who run Claude Code or Codex on their own subscription. `POST /guild` stores the email, the agent, an optional handle, and `utm_source`, `utm_medium`, `utm_campaign`, and `utm_content` in the `GUILD_SIGNUPS` KV namespace. The same email updates one row. A honeypot field and a limit of 5 tries an hour per address drop junk. Logs do not include the email, the handle, or the review token.
+
+Create the namespace before the first production deploy, then put the id on the binding in `worker/wrangler.jsonc`. Without that id, `wrangler deploy` stops and the previous Worker stays up. `wrangler dev` simulates the namespace locally and does not need the id.
+
+```sh
+npx wrangler kv namespace create GUILD_SIGNUPS --config worker/wrangler.jsonc
+```
+
+```jsonc
+"kv_namespaces": [
+  { "binding": "GUILD_SIGNUPS", "id": "<id printed above>" }
+]
+```
+
+Export uses the existing `X_REVIEW_TOKEN`. Read it from the environment. Do not paste it into the repo, a pull request, or a log.
+
+```sh
+curl -sS https://clanksmith.com/guild/signups -H "Authorization: Bearer $X_REVIEW_TOKEN"
+curl -sS "https://clanksmith.com/guild/signups?format=csv" -H "Authorization: Bearer $X_REVIEW_TOKEN"
+```
 
 ### Register the webhook
 
