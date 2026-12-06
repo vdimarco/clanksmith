@@ -369,6 +369,7 @@ function shell({ title, description, canonical, body }) {
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
+<a href="/guild">Guild</a>
 <a href="/board/">Board</a>
 <a href="/#request">Post a job</a>
 <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
@@ -377,7 +378,7 @@ function shell({ title, description, canonical, body }) {
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/guild">Guild</a><a href="/board/">Board</a></nav></div></footer>
 </div>
 </body>
 </html>`;

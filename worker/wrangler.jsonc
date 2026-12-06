@@ -16,6 +16,11 @@
   // CHAT_WAKE_URL, CHAT_WAKE_AUTH.
   // X_CLIENT_ID is the public OAuth 2.0 client id. The cron wakes the token refresh.
   // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is the automatic backup.
+  // GUILD_SIGNUPS is the waitlist KV binding for POST /guild and GET /guild/signups.
+  // Create it before the first production deploy, then add the printed id on that binding:
+  //   npx wrangler kv namespace create GUILD_SIGNUPS --config worker/wrangler.jsonc
+  // A deploy without the id stops. Local wrangler dev simulates the namespace and does not need the id.
+  // GET /guild/signups uses the existing X_REVIEW_TOKEN bearer. It does not add a secret.
   "name": "clanksmith",
   "main": "./index.js",
   "compatibility_date": "2026-11-14",
@@ -46,6 +51,9 @@
     "not_found_handling": "404-page",
     "run_worker_first": true
   },
+  "kv_namespaces": [
+    { "binding": "GUILD_SIGNUPS" }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "ClanksmithRelay" },
