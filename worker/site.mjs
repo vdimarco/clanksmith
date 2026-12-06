@@ -3,6 +3,8 @@
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
 // /jobs.json is the same list, for the homepage. Every other path is a static asset from ../site.
+// HTML from routeSite gets the ChatGPT Ads pixel in withMeasurement.
+import { withMeasurement } from "./ads.mjs";
 import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
@@ -11,9 +13,9 @@ import { handleJobSubmission } from "./x/submit-http.mjs";
 const SECURITY = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "content-security-policy":
-    "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-    "img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; " +
-    "connect-src 'self' https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com; " +
+    "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com 'sha256-b/4t8mzVJtbwR4lsOdF+wNMx9N5ePlUatFWdF5hGwMk=' https://bzrcdn.openai.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "img-src 'self' data: https://bzr.openai.com; font-src 'self' https://fonts.gstatic.com; " +
+    "connect-src 'self' https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com https://bzr.openai.com https://bzrcdn.openai.com; " +
     "base-uri 'none'; form-action https://x.com; frame-ancestors 'none'",
   "permissions-policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
   "referrer-policy": "strict-origin-when-cross-origin",
@@ -21,7 +23,7 @@ const SECURITY = {
   "x-frame-options": "DENY",
 };
 const BOARD_CSP = SECURITY["content-security-policy"].replace(
-  "https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com",
+  "https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com https://bzr.openai.com https://bzrcdn.openai.com",
   "https:",
 );
 
@@ -52,6 +54,10 @@ async function boardInbox(env) {
 }
 
 export async function handleRequest(request, env, options = {}) {
+  return withMeasurement(await routeSite(request, env, options));
+}
+
+async function routeSite(request, env, options = {}) {
   const url = new URL(request.url);
   if (!LOCAL.has(url.hostname)) {
     if (url.hostname === "www.clanksmith.com" || url.protocol === "http:") {

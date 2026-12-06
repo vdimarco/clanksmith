@@ -109,6 +109,6 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: request draft and Worker tests
-        run: node --test site/request.test.mjs worker/index.test.mjs
+        run: node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs
       - name: bundle the Worker and its assets, no upload
         run: npx wrangler deploy --dry-run --config worker/wrangler.jsonc
