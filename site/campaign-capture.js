@@ -13,8 +13,15 @@ export function campaignCapture(win) {
   const skip = () => {};
   if (!config || win.navigator.globalPrivacyControl || win.navigator.doNotTrack === "1") return skip;
   const url = new URL(win.location.href);
-  const incoming = Object.fromEntries(tags.filter(key => url.searchParams.has(key))
+  let incoming = Object.fromEntries(tags.filter(key => url.searchParams.has(key))
     .map(key => [key, url.searchParams.get(key).slice(0, 200)]));
+  // The email link can open in another tab or on another device.
+  const confirmed = win.document.querySelector("#guild-success[data-signup-attribution]")?.dataset.signupAttribution;
+  if (confirmed) {
+    const saved = JSON.parse(confirmed);
+    incoming = Object.fromEntries(tags.filter(key => saved[key.slice(4)])
+      .map(key => [key, saved[key.slice(4)]]));
+  }
   let visit;
   try {
     visit = JSON.parse(win.sessionStorage.getItem(storageKey));
@@ -26,7 +33,7 @@ export function campaignCapture(win) {
     visit.attribution = {};
   }
   visit.lastSeen = now;
-  if (Object.keys(incoming).length) visit.attribution = incoming;
+  if (confirmed || Object.keys(incoming).length) visit.attribution = incoming;
   try { win.sessionStorage.setItem(storageKey, JSON.stringify(visit)); } catch {}
 
   return (event) => {

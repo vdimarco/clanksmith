@@ -121,10 +121,10 @@ export function validateJoin(input = {}) {
   const payout = String(input.payout ?? "").trim();
   const errors = [];
   if (email.length > 254 || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) errors.push("Enter a valid email.");
-  if (!agent) errors.push("Choose Claude Code, Codex, or other.");
+  if (input.agent && !agent) errors.push("Choose Claude Code, Codex, or other.");
   if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short handle, letters, numbers, _ or -.");
-  if (skills.length < 2 || skills.length > 200) errors.push("List a skill or two.");
-  if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) errors.push("Enter a NEAR account or an email for payouts.");
+  if (skills && (skills.length < 2 || skills.length > 200)) errors.push("List a skill or two.");
+  if (payout && (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout))) errors.push("Enter a NEAR account or an email for payouts.");
   if (errors.length) return { ok: false, error: errors[0] };
   return { ok: true, value: { email, agent, handle, skills, payout } };
 }
@@ -350,12 +350,13 @@ async function submitJoin(request, env) {
     });
     if (!turnstileOk) return fail(request, "Check the box and try again.", 400);
   }
+  const utm = readUtm(input, request);
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      utm: readUtm(input, request),
+      utm,
       now: Date.now(),
     });
   } catch (error) {
@@ -369,6 +370,7 @@ async function submitJoin(request, env) {
     saved = await deskCall(env, "saveLink", {
       memberId: joined.member.id,
       tokenHash,
+      utm,
       expiresAt: now + MAGIC_TTL_MS,
       now,
     });
@@ -474,7 +476,6 @@ async function guildPage(request, env) {
   return html(renderDashboard({
     origin: url.origin,
     dash,
-    joined: url.searchParams.get("joined") === "1",
     notice: url.searchParams.get("notice") || "",
   }));
 }

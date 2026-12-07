@@ -228,12 +228,12 @@ export class GuildBook {
           updatedAt: nowIso,
         };
         this.state.members.push(member);
-      } else {
+      } else if (member.status !== "active") {
         member.handle = cleanHandle(handle) || member.handle;
-        member.skills = String(skills || "").slice(0, 200);
+        if (skills) member.skills = String(skills).slice(0, 200);
         member.agent = agent || member.agent;
-        member.payout = String(payout || "").slice(0, 120);
-        if (member.status !== "active") member.status = "pending";
+        if (payout) member.payout = String(payout).slice(0, 120);
+        member.status = "pending";
         if (utm.source) member.utmSource = utm.source;
         if (utm.medium) member.utmMedium = utm.medium;
         if (utm.campaign) member.utmCampaign = utm.campaign;
@@ -244,7 +244,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return { ok: false, error: "Join the guild first." };
@@ -255,6 +255,7 @@ export class GuildBook {
         memberId,
         expiresAt,
         usedAt: 0,
+        utm,
         createdAt: now,
       });
       return { ok: true };
@@ -270,6 +271,7 @@ export class GuildBook {
       const member = this.member(link.memberId);
       if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       link.usedAt = now;
+      if (member.status !== "active") member.signupAttribution = link.utm || {};
       member.status = "active";
       member.updatedAt = new Date(now).toISOString();
       if (!member.agentTokenHash) {
@@ -491,7 +493,10 @@ export class GuildBook {
       if (!member) return null;
       const reveal = member.revealToken || "";
       member.revealToken = "";
+      const signupAttribution = member.signupAttribution;
+      delete member.signupAttribution;
       return {
+        signupAttribution,
         member: publicMember(member),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),

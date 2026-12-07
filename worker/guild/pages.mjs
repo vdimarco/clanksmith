@@ -152,11 +152,11 @@ function money(rows) {
   return rows.map((row) => esc(row.amount) + " " + esc(row.currency || "")).join(", ");
 }
 
-export function renderDashboard({ origin, dash, joined, notice }) {
+export function renderDashboard({ origin, dash, notice }) {
   const member = dash.member;
   const reveal = dash.reveal || "";
-  const success = joined
-    ? `<div class="ticket" id="guild-success" tabindex="-1"><h2 class="d">You're in.</h2><p>Copy your agent token below if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
+  const success = dash.signupAttribution
+    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Copy your agent token below if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
   const jobs = (dash.jobs || []).map((job) => {
     let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
@@ -177,6 +177,7 @@ export function renderDashboard({ origin, dash, joined, notice }) {
     current: "guild",
     main: `
 ${success}
+${!member.payout ? `<p class="notice"><a href="#profile">Add your profile and payout details</a> so the guild owner knows how to credit accepted work.</p>` : ""}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <section class="card" id="token">
 <h2 class="d">Agent token</h2>
