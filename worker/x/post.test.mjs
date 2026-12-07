@@ -324,6 +324,54 @@ test("a standalone status link that X rejects is posted again without that link"
   assert.equal(fetchImpl.tweets()[1].body.text, "HyperEVM bounty. Critical is up to $150k.");
 });
 
+const PLAIN_LEAD = "Open bug bounty: an on-chain options protocol on HyperEVM and Ethereum, listed at $150,000 (Critical $50K to $150K, High up to $50K, Low $1K). Fits security researchers who know options and DeFi. Check the official program page first.";
+
+const CASHTAG = {
+  ok: false,
+  status: 403,
+  headers: { get: (name) => (String(name).toLowerCase() === "x-transaction-id" ? "abc123transaction" : "") },
+  json: async () => ({
+    title: "Authorization Error",
+    detail: "Posts are limited to a maximum of one cashtag ($SYMBOL). Please remove additional cashtags and try again.",
+    type: "https://api.x.com/2/problems/not-authorized-for-resource",
+    status: 403,
+  }),
+};
+
+test("a plain post X rejects for extra cashtags is sent again without the dollar signs", async () => {
+  const fetchImpl = xFetch({
+    onTweet: (entry) => {
+      if (entry.body.text.includes("$")) return CASHTAG;
+      return { ok: true, status: 201, json: async () => ({ data: { id: "7070" } }) };
+    },
+  });
+  const row = await post({
+    text: PLAIN_LEAD,
+    kind: "job-lead",
+    dedupe_key: "lead-2129739150941413610-plain",
+  }, { fetchImpl });
+  assert.equal(row.payload.ok, true);
+  assert.equal(row.payload.id, "7070");
+  assert.equal(fetchImpl.tweets().length, 2);
+  assert.equal(fetchImpl.tweets()[0].body.text, PLAIN_LEAD);
+  assert.equal(fetchImpl.tweets()[1].body.text.includes("$"), false);
+  assert.match(fetchImpl.tweets()[1].body.text, /150,000/);
+  assert.match(fetchImpl.tweets()[1].body.text, /50K/);
+  assert.equal(fetchImpl.tweets()[1].body.reply, undefined);
+  assert.equal(fetchImpl.tweets()[1].body.quote_tweet_id, undefined);
+});
+
+test("a cashtag refusal that still fails returns X's sentence and the transaction id", async () => {
+  const fetchImpl = xFetch({ onTweet: () => CASHTAG });
+  const row = await post({ text: "Two tags $50K and $150K.", dedupe_key: "cashtag-fail" }, { fetchImpl });
+  assert.equal(row.payload.ok, false);
+  assert.match(row.payload.error, /X API 403: Posts are limited to a maximum of one cashtag \(\$SYMBOL\)\. Please remove additional cashtags and try again\./);
+  assert.match(row.payload.error, /x-transaction-id abc123transaction/);
+  assert.equal(fetchImpl.tweets().length, 2);
+  assert.equal(fetchImpl.tweets()[1].body.text, "Two tags 50K and 150K.");
+  assert.equal(JSON.stringify(row.logs).includes("abc123transaction"), true);
+});
+
 test("an account write restriction is named in the error after the plain post fails", async () => {
   const restricted = {
     ok: false,

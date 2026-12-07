@@ -21,8 +21,8 @@ function detailBlob(payload) {
 }
 
 // Self-serve X refuses a reply or a quote unless the other author mentioned
-// @clanksmith or @clanksmith wrote the post. A status URL in the text is the
-// same kind of quote, so the plain fallback drops it.
+// @clanksmith or @clanksmith wrote the post. A later plain post can also be
+// refused for a second cashtag; that retry drops the dollar signs.
 function replyBlocked(status, payload) {
   if (status !== 403) return false;
   const text = detailBlob(payload).toLowerCase();
@@ -58,7 +58,15 @@ function redact(text) {
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "[redacted]");
 }
 
-function xApiError(status, payload) {
+function responseHeader(res, name) {
+  const headers = res?.headers;
+  if (!headers) return "";
+  if (typeof headers.get === "function") return String(headers.get(name) || "").trim();
+  const value = headers[name] || headers[String(name).toLowerCase()];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function xApiError(status, payload, transactionId = "") {
   const parts = [];
   const detail = typeof payload?.detail === "string" ? payload.detail.trim() : "";
   const messages = Array.isArray(payload?.errors)
@@ -71,9 +79,21 @@ function xApiError(status, payload) {
   if (reason && !parts.join(" ").toLowerCase().includes(reason.toLowerCase())) parts.push(reason);
   if (type && !parts.join(" ").includes(type)) parts.push(type);
   let text = redact(parts.join(" ").replace(/\s+/g, " ").trim());
-  if (text.length > 240) text = text.slice(0, 237) + "...";
+  if (transactionId && /^[A-Za-z0-9._:-]{6,80}$/.test(transactionId)) {
+    text = (text ? text + " " : "") + "x-transaction-id " + transactionId;
+  }
+  if (text.length > 300) text = text.slice(0, 297) + "...";
   const base = "X API " + (status || "error");
   return text ? base + ": " + text : base;
+}
+
+function cashtagLimited(payload) {
+  return detailBlob(payload).toLowerCase().includes("cashtag");
+}
+
+function withoutCashtags(text) {
+  if (typeof text !== "string") return "";
+  return text.replace(/\$(\d[\d,]*(?:\.\d+)?[KkMmBb]?|[A-Za-z]{1,6})\b/g, "$1");
 }
 
 function skipStripRetry(payload) {
@@ -222,6 +242,7 @@ async function createPost(session, body) {
     status: res?.status || 0,
     id: String(payload?.data?.id || ""),
     payload: payload || {},
+    transactionId: responseHeader(res, "x-transaction-id"),
   };
 }
 
@@ -286,13 +307,12 @@ async function publish(row, session) {
     return logged({ ok: false, error: reserved?.reason || "duplicate", kind: row.kind, arm: row.arm });
   }
   try {
-    const sent = await sendBody(session, tweetBody(row.text, row.replyTo, row.quoteId));
-    const posted = await finish(session, row, sent, "");
-    if (posted) return posted;
-    const recovered = await recover(session, row, sent);
+    const sent = await postOrFix(session, row, tweetBody(row.text, row.replyTo, row.quoteId), "");
+    if (sent.done) return sent.done;
+    const recovered = await recover(session, row, sent.sent);
     if (recovered) return recovered;
     await session.inbox.releaseOutbound({ key: row.key });
-    return logged({ ok: false, error: xApiError(sent.status, sent.payload), kind: row.kind, arm: row.arm });
+    return logged({ ok: false, error: xApiError(sent.sent.status, sent.sent.payload, sent.sent.transactionId), kind: row.kind, arm: row.arm });
   } catch {
     await session.inbox.releaseOutbound({ key: row.key });
     return logged({ ok: false, error: "send-failed", kind: row.kind, arm: row.arm });
@@ -306,32 +326,50 @@ async function finish(session, row, sent, via) {
   return logged({ ok: true, id: sent.id, url, kind: row.kind, arm: row.arm, via });
 }
 
+async function postOrFix(session, row, body, via) {
+  let sent = await sendBody(session, body);
+  let posted = await finish(session, row, sent, via);
+  if (posted) return { done: posted, sent };
+  if (cashtagLimited(sent.payload) && typeof body.text === "string") {
+    const plain = withoutCashtags(body.text);
+    if (plain && plain !== body.text && !textError(plain)) {
+      sent = await sendBody(session, { ...body, text: plain });
+      posted = await finish(session, row, sent, "cashtag");
+      if (posted) return { done: posted, sent };
+    }
+  }
+  return { done: null, sent };
+}
+
+function refusedForLink(payload) {
+  if (skipStripRetry(payload) || cashtagLimited(payload)) return false;
+  const text = detailBlob(payload).toLowerCase();
+  return text.includes("quote") || text.includes("mentioned") || text.includes("not visible");
+}
+
 async function recover(session, row, sent) {
   if (replyBlocked(sent.status, sent.payload) && (row.replyTo || row.quoteId)) {
     const plain = standaloneText(row.fallback);
     if (plain && !textError(plain)) {
       if (row.replyTo) {
-        const quoted = await sendBody(session, tweetBody(plain, "", row.replyTo));
-        const quotePosted = await finish(session, row, quoted, "quote");
-        if (quotePosted) return quotePosted;
+        const quoted = await postOrFix(session, row, tweetBody(plain, "", row.replyTo), "quote");
+        if (quoted.done) return quoted.done;
       }
-      const again = await sendBody(session, { text: plain });
-      const plainPosted = await finish(session, row, again, "standalone");
-      if (plainPosted) return plainPosted;
+      const again = await postOrFix(session, row, { text: plain }, "standalone");
+      if (again.done) return again.done;
       await session.inbox.releaseOutbound({ key: row.key });
-      return logged({ ok: false, error: xApiError(again.status, again.payload), kind: row.kind, arm: row.arm });
+      return logged({ ok: false, error: xApiError(again.sent.status, again.sent.payload, again.sent.transactionId), kind: row.kind, arm: row.arm });
     }
     await session.inbox.releaseOutbound({ key: row.key });
-    return logged({ ok: false, error: xApiError(sent.status, sent.payload), kind: row.kind, arm: row.arm });
+    return logged({ ok: false, error: xApiError(sent.status, sent.payload, sent.transactionId), kind: row.kind, arm: row.arm });
   }
-  if (!row.replyTo && !row.quoteId && sent.status === 403 && hasStatusUrl(row.text) && !skipStripRetry(sent.payload)) {
+  if (!row.replyTo && !row.quoteId && sent.status === 403 && hasStatusUrl(row.text) && refusedForLink(sent.payload)) {
     const plain = standaloneText(row.text);
     if (plain && plain !== row.text && !textError(plain)) {
-      const again = await sendBody(session, { text: plain });
-      const plainPosted = await finish(session, row, again, "standalone");
-      if (plainPosted) return plainPosted;
+      const again = await postOrFix(session, row, { text: plain }, "standalone");
+      if (again.done) return again.done;
       await session.inbox.releaseOutbound({ key: row.key });
-      return logged({ ok: false, error: xApiError(again.status, again.payload), kind: row.kind, arm: row.arm });
+      return logged({ ok: false, error: xApiError(again.sent.status, again.sent.payload, again.sent.transactionId), kind: row.kind, arm: row.arm });
     }
   }
   return null;

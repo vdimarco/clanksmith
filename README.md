@@ -205,9 +205,11 @@ The body is one JSON object, or an array of at most 8. Each item has `text` and 
 
 On self-serve X plans, `POST /2/tweets` will not reply unless the other author @mentioned @clanksmith or quoted one of its posts. That refusal is HTTP 403, detail `You can only reply to or quote posts where you are mentioned or are the author.` Quote posts (`quote_tweet_id`) need an Enterprise plan.
 
-When a reply comes back with that 403, or because the post is not visible, and the item includes `fallback_text`, the Worker quotes `reply_to_id` with that text after status links are removed. If the quote is also refused, it posts the same text on its own, still without those links. A request that was already a plain post, and that comes back 403 while the text contains a status link, is tried once more without the link. Duplicate content, an account write restriction (`Your account is not permitted to access this feature.`), a credits error, and `client-not-enrolled` are not retried.
+When a reply comes back with that 403, or because the post is not visible, and the item includes `fallback_text`, the Worker quotes `reply_to_id` with that text after status links are removed. If the quote is also refused, it posts the same text on its own, still without those links. A plain post that comes back 403 with that same reply or quote wording, and whose text contains a status link, is tried once more without the link.
 
-The item's `error` is `X API <status>: <detail>`, and the problem type URL when X sends one. It does not include the token. `GET /2/users/me` succeeding means the user token is valid, so this 403 is not fixed by signing in again. Replying or quoting a post that did not mention @clanksmith needs X Enterprise. The account-restriction sentence above is for X Support.
+A separate 403, `Posts are limited to a maximum of one cashtag ($SYMBOL). Please remove additional cashtags and try again.`, is tried once more with the dollar signs removed from `$50K`-style amounts and from `$TICKER` symbols. `$150,000` is included in that retry. Duplicate content, `Your account is not permitted to access this feature.`, a credits error, and `client-not-enrolled` are not retried.
+
+The item's `error` is `X API <status>: <detail>`, the problem type URL when X sends one, and `x-transaction-id` when X sends that header. It does not include the token. `GET /2/users/me` succeeding means the user token is valid, so this 403 is not fixed by signing in again. Replying or quoting a post that did not mention @clanksmith needs X Enterprise. The account-restriction sentence is for X Support: post once by hand on x.com, and if that fails too, stop retrying.
 
 ```sh
 curl -sS https://clanksmith.com/x/post \
