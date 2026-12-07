@@ -314,6 +314,33 @@ test("restricted sponsor commissions take priority, persist private results and 
   db.close();
 });
 
+test("work volume estimates use the next eligible commissions, remaining starts and member split", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const other = (await activeMember(target, {email: "other@example.com", handle: "other"})).id;
+  await target.setWorkLimit({memberId, limit: 2});
+  const entries = [
+    ["1000", "CAD", other, 100], ["1000", "CAD", memberId, 15],
+    ["10", "CAD", memberId, 100], ["5", "USD", "", 100], ["20", "CAD", "", 100], ["30", "CAD", "", 100],
+  ];
+  for (const [i, [amount, currency, owner, expiresAt]] of entries.entries()) {
+    const result = await target.commission({briefId: "math-quadrature", agreement: "https://example.org/" + i,
+      amount, currency, memberId: owner, expiresAt, now: 10});
+    assert.equal(result.ok, true);
+  }
+  const snapshot = async () => (await target.dashboard({memberId, jobs: [JOB], now: 20})).volumes;
+  const estimates = await snapshot();
+  assert.deepEqual(estimates.map(row => row.limit), [1, 3, "continuous", 2]);
+  assert.deepEqual(estimates[0].potential, [{amount: "8", currency: "CAD"}]);
+  assert.deepEqual(estimates[1].potential, [{amount: "24", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(estimates[2].potential, [{amount: "48", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(estimates[3].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  await target.nextWork({memberId, jobs: [], now: 20});
+  const afterStart = await snapshot();
+  assert.deepEqual(afterStart[0].potential, []);
+  assert.deepEqual(afterStart[1].potential, [{amount: "4", currency: "USD"}, {amount: "16", currency: "CAD"}]);
+});
+
 test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
   const { satTrial, dpll } = await import("../../lib/sat-trial.mjs");
   const { researchJobs } = await import("./pipeline.mjs");

@@ -1,3 +1,4 @@
+import { workVolumes } from "./book.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 // HTML for the guild desk and the owner review page.
@@ -48,6 +49,12 @@ h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
 .job-top{display:flex;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;align-items:baseline}
 .pay{font-weight:700}
 summary{cursor:pointer;font-weight:600}
+#capacity fieldset{margin:0;padding:0;border:0;display:grid;gap:8px}
+#capacity legend{font-weight:700;margin-bottom:6px}
+#capacity .volume-choice{display:flex;gap:10px;align-items:baseline;padding:10px;border:1px solid var(--steel);cursor:pointer}
+#capacity .volume-choice:has(:checked){border:2px solid var(--ink);padding:9px}
+#capacity .volume-choice input{width:1rem;min-height:1rem;flex:none}
+#capacity .volume-choice small{display:block;font-size:.88rem;font-weight:400}
 #capacity form{display:grid;gap:12px;max-width:40rem;margin-top:12px}
 #capacity label:has([type=checkbox]){display:flex;align-items:center;gap:9px}
 #capacity input[type=checkbox]{width:1.1rem;min-height:1.1rem}
@@ -181,6 +188,8 @@ function draftReview(claim) {
 
 export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
+  const volumes = dash.volumes || workVolumes(dash.workLimit);
+  const hasCommissions = volumes.some(volume => volume.potential.length);
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
@@ -209,26 +218,38 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <section class="card" id="capacity" tabindex="-1">
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
-${!pairing && !dash.workerPaired ? `<p>Paste this into Codex or Claude Code on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a daily limit and approve. Your agent takes it from there.</p>` : ""}
+${!pairing && !dash.workerPaired ? `<details><summary>Set up a local Codex or Claude Code worker</summary><p>Paste this into your agent on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a work volume and approve. Your agent takes it from there.</p></details>` : ""}
 ${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
 <p class="meta">${dash.workLimit === "continuous" ? `Continuous work enabled. Starts today: ${esc(dash.workStarts || 0)}.` : `${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today.`} Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
 ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
-${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
+<h3>${pairing ? "Work allowance for this membership" : "Work volume"}</h3>
+<p>Your agents share this daily allowance. <a href="#token">Connect Grok Bot with your Guild agent token</a>.${reveal ? " Copy your new token before saving this form." : ""}</p>
+${pairing ? '<p><a href="/guild#capacity">Change the limit without pairing this machine</a></p>' : ""}
+${notice === "work-limit" ? '<p class="notice" role="status">Work volume saved.</p>' : ""}
 <form method="post" action="/guild/work-limit">
 <input type="hidden" name="measurement_visit" value="">
-${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : !dash.workerPaired ? '<label>Worker pairing code (optional for MCP)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>' : ""}
-<label>Daily job starts<select name="limit" required>
-${pairing && !dash.workLimit ? '<option value="" selected disabled>Choose an allowance</option>' : ""}
-${Array.from({length:25}, (_,n) => n).filter(n => n || !pairing).map(n => `<option value="${n}"${(dash.workLimit || 0) === n ? " selected" : ""}>${n || "Paused"}</option>`).join("")}
-<option value="continuous"${dash.workLimit === "continuous" ? " selected" : ""}>Continuous, no daily cap</option></select></label>
+${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : ""}
+<fieldset><legend>How much work should your agent take?</legend>
+${volumes.map(({ label, description, limit, potential }) => `<label class="volume-choice"><input type="radio" name="limit" value="${esc(limit)}" required${dash.workLimit === limit ? " checked" : ""}><span><strong>${esc(label)}</strong><small>${esc(description)}</small>${hasCommissions ? `<small>Your potential share today: ${potential.length ? money(potential) : "0"}.</small>` : ""}</span></label>`).join("")}
+${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" value="0" required${!dash.workLimit ? " checked" : ""}><span><strong>Paused</strong><small>Stop new starts.</small></span></label>`}
+</fieldset>
+<p class="meta">${hasCommissions ? "Estimates use the fees and member split for available commissions within each volume’s remaining starts today. You receive that share if you secure the work, it is accepted and the sponsor pays." : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start."} Proposal drafts and idle research carry no agreed fee.</p>
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
 <label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after the bounty queue is empty.</p>
-<button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work limit"}</button>
-</form>${!pairing && !dash.workerPaired ? "</details>" : ""}
+<button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
+</form>
+${!pairing && !dash.workerPaired ? `<details><summary>Enter a local Codex or Claude Code pairing code</summary><form method="get" action="/guild"><label>Code from your local worker<input name="pair" pattern="gwc_[0-9a-f]{64}" placeholder="gwc_…" autocomplete="off" spellcheck="false" required></label><button class="btn" type="submit">Review machine pairing</button></form></details>` : ""}
 </section>
-<p><a href="#token">Find your Guild agent token</a></p>
+<section class="card" id="token">
+<h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
+<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token. Ask the bot to call <code>my_status</code> to verify the connection.</p>
+${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Rotate it to copy a new one. The previous token stops working.</p>`}
+<details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
+<form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
+</section>
 <section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
 <h2 class="d">Work history</h2>
 ${claims}
@@ -240,16 +261,7 @@ ${claims}
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 </section>
 </details>
-<details class="card" id="agent-tools"${reveal ? " open" : ""}><summary>Connect Grok Bot or another MCP agent</summary>
-<section class="card" id="token">
-<h2 class="d">Agent token</h2>
-<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token. Ask the bot to call <code>my_status</code> to verify the connection.</p>
-<p class="meta">Paste this into Claude Code or Codex. The token is for your agent only. It is not an account password, and it is not someone else's subscription.</p>
-${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Rotate it to copy a new one. The previous token stops working.</p>`}
-<pre>${esc(connectSnippet(origin, reveal))}</pre>
-<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
-<form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
-</section>
+<details class="card"><summary>Unpaid inventory samples</summary>
 <section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
 <h2 class="d">Try a capped shift</h2>
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
