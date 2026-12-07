@@ -178,6 +178,22 @@ function draftReview(claim) {
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
 }
 
+function isRoutineSatReceipt(claim) {
+  if (claim.commissioned || !claim.sourceJobId?.startsWith("math-3sat-") ||
+      !["submitted", "accepted"].includes(claim.status) || !claim.workResult) return false;
+  try {
+    const receipt = JSON.parse(claim.workResult);
+    return receipt?.protocol === "clanksmith-3sat-v1" &&
+      receipt.instances === 64 && receipt.decisionsCrossChecked === receipt.instances &&
+      receipt.certificatesChecked === receipt.satisfiable &&
+      receipt.satisfiable + receipt.unsatisfiable === receipt.instances &&
+      claim.sourceJobId === `math-3sat-${receipt.variables}-${receipt.clauses}-${receipt.seed}` &&
+      /^[a-f0-9]{64}$/.test(receipt.formulaAndModelCountSha256);
+  } catch {
+    return false;
+  }
+}
+
 export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
   const shift = dash.sampleShift;
@@ -194,7 +210,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
+  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
@@ -279,7 +295,7 @@ ${ledger}
 export function renderAdmin({ state, notice }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
-  const pending = (state.claims || []).filter((claim) => claim.status === "submitted");
+  const pending = (state.claims || []).filter((claim) => claim.status === "submitted" && !isRoutineSatReceipt(claim));
   const queue = pending.map((claim) => `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>

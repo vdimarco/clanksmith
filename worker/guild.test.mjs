@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { satTrial } from "../lib/sat-trial.mjs";
+import { renderAdmin, renderDashboard } from "./guild/pages.mjs";
 import { GuildBook } from "./guild/book.mjs";
 import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
@@ -711,4 +713,28 @@ test("an agent pairing link survives email verification and still requires the m
   assert.equal(approved.status, 200);
   const paired = await handleGuild(new Request("https://clanksmith.com/guild", { headers }), env);
   assert.match(await paired.text(), /Your connected worker/);
+});
+
+test("Guild screens hide completed idle SAT receipts and keep actionable work", () => {
+  const receipt = satTrial({ variables: 6, clauses: 18, seed: 1 });
+  const base = { sourceJobId: "math-3sat-6-18-1", status: "submitted", workResult: JSON.stringify(receipt) };
+  const claims = [
+    { ...base, title: "Routine benchmark" },
+    { ...base, title: "Accepted benchmark", status: "accepted" },
+    { ...base, title: "Commissioned benchmark", commissioned: true },
+    { ...base, title: "Bounty proposal", sourceJobId: "gh-expensify-91935" },
+    { ...base, title: "Incomplete benchmark", workResult: JSON.stringify({ ...receipt, decisionsCrossChecked: 12 }) },
+    { ...base, title: "Failed benchmark", status: "failed", workResult: "" },
+  ];
+  const history = renderDashboard({ origin: "https://clanksmith.com", dash: {
+    member: {}, sampleShift: { samples: [] }, claims,
+  } });
+  const queue = renderAdmin({ state: { members: [], claims } });
+  for (const page of [history, queue]) {
+    assert.doesNotMatch(page, /Routine benchmark|Accepted benchmark/);
+    for (const title of ["Commissioned benchmark", "Bounty proposal", "Incomplete benchmark"]) {
+      assert.ok(page.includes(title));
+    }
+  }
+  assert.match(history, /Failed benchmark/);
 });
