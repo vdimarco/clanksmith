@@ -88,7 +88,7 @@ async function signIn(env, fields = {}) {
 test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
   assert.match(html, /agent capacity/);
-  assert.match(html, /Automatic assignments are planned. The pilot below tests how members would share earnings/);
+  assert.match(html, /three unpaid inventory samples a day/);
   assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
   assert.match(html, /name="email"/);
@@ -496,4 +496,67 @@ test("a two-field signup credits the confirmed email link once, including in a f
     headers: {cookie: "guild_session=" + returning.cookie},
   }), env);
   assert.doesNotMatch(await desk.text(), /data-signup-attribution=/);
+});
+
+test("only the member can grant sample starts, and the agent cannot take a third", async () => {
+  const { env, book } = world({ dev: true });
+  const { cookie } = await signIn(env);
+  const desk = () => handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + cookie },
+  }), env).then(r => r.text());
+  const first = await desk();
+  assert.match(first, /0 started · 0 verified · 0 starts left/);
+  const token = first.match(/id="agent-token">([^<]+)</)[1];
+  const agent = async (name, args = {}) => {
+    const r = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json",
+        accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await r.json()).result.content[0].text);
+  };
+  const url = "https://clanksmith.com/guild/sample-limit";
+  const headers = { cookie: "guild_session=" + cookie };
+  assert.equal((await post(env, { limit: 3 }, { url, headers: { authorization: "Bearer " + token } })).status, 401);
+  assert.equal((await post(env, { limit: 3 }, { url, headers: { ...headers, origin: "https://example.test" } })).status, 403);
+  assert.equal((await post(env, { limit: "2.5" }, { url, headers })).status, 400);
+  const ids = (await agent("my_status")).sampleShift.samples.map(s => s.id);
+  const start = id => agent("start_guild_sample", { id });
+  const finish = (id, total) => agent("finish_guild_sample", { id, total });
+  assert.equal((await start(ids[0])).ok, false);
+  assert.equal((await post(env, { limit: 2 }, { url, headers })).status, 200);
+  const firstJob = await start(ids[0]);
+  assert.deepEqual((await start(ids[0])).counts, firstJob.counts);
+  const second = await Promise.all([start(ids[1]), start(ids[2])]);
+  assert.deepEqual(second.map(r => r.ok).sort(), [false, true]);
+  const accepted = second.find(r => r.ok);
+  assert.equal((await finish(firstJob.id, -1)).ok, false);
+  assert.equal((await post(env, { limit: 0 }, { url, headers })).status, 200);
+  for (const job of [firstJob, accepted, firstJob]) {
+    assert.equal((await finish(job.id, job.counts.reduce((a, b) => a + b))).state, "verified");
+  }
+  const refreshed = await desk();
+  assert.match(refreshed, /2 started · 2 verified · 0 starts left/);
+  assert.match(refreshed, /Inventory sample 1<\/span><span>Verified/);
+  assert.equal(book.state.claims.length, 0);
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("sample limits survive reload, isolate members and reset at midnight UTC", async () => {
+  let now = Date.parse("2026-12-07T23:59:59Z");
+  const options = { clock: () => now };
+  let book = new GuildBook({ members: [{ id: "a", status: "active" }, { id: "b", status: "active" }] }, options);
+  const take = (memberId, id) => book.sampleJob({ memberId, id });
+  await book.setSampleLimit({ memberId: "a", limit: 1 });
+  assert.equal((await take("a", "2026-12-07/1")).ok, true);
+  book = new GuildBook(JSON.parse(JSON.stringify(book.state)), options);
+  assert.equal((await take("b", "2026-12-07/1")).ok, false);
+  assert.equal((await take("a", "2026-12-07/2")).ok, false);
+  now += 1000;
+  assert.equal((await take("a", "2026-12-07/1")).ok, false);
+  assert.equal((await take("a", "2026-12-08/1")).ok, true);
+  const { sampleShift } = await book.agentView({ memberId: "a", now, jobs: [] });
+  assert.equal(sampleShift.limit, 1);
+  assert.equal(sampleShift.started, 1);
+  assert.equal(sampleShift.verified, 0);
 });

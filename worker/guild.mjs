@@ -250,6 +250,7 @@ export async function deskCall(env, method, args) {
 
 function bookApi(env) {
   return {
+    sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
     submit: (args) => deskCall(env, "submit", args),
     agentView: (args) => deskCall(env, "agentView", args),
@@ -526,6 +527,21 @@ async function postSubmit(request, env) {
   }
 }
 
+async function postSampleLimit(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const value = String(ready.input.limit ?? "");
+  if (!/^[0-3]$/.test(value)) return fail(request, "Choose 0 to 3 sample jobs per day.", 400);
+  try {
+    const result = await deskCall(env, "setSampleLimit", { memberId: ready.member.id, limit: Number(value) });
+    if (!result.ok) return fail(request, result.error, 400);
+    if (wantsJson(request)) return json(result);
+    return redirect(new URL("/guild?notice=sample-limit#samples", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function postProfile(request, env) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
@@ -743,6 +759,7 @@ export async function handleGuild(request, env) {
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/logout") return request.method === "POST" ? postLogout(request, env) : json({ error: "method" }, 405);

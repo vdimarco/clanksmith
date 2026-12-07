@@ -13,6 +13,8 @@ const METHODS = new Set([
   "takeReveal",
   "rotateToken",
   "updateProfile",
+  "setSampleLimit",
+  "sampleJob",
   "findMemberByTokenHash",
   "claim",
   "submit",
