@@ -155,6 +155,10 @@ export function loadBook(sql) {
     const results = new Map(sql.exec("SELECT claim_id, result FROM guild_results").toArray().map(row => [row.claim_id, row.result]));
     for (const claim of drafts) claim.workResult = results.get(claim.id);
   }
+  if (state.claims.some(c => c.hasDraftReview)) {
+    const notes = new Map(sql.exec("SELECT claim_id, note FROM guild_draft_reviews").toArray().map(row => [row.claim_id, row.note]));
+    for (const claim of state.claims) if (claim.hasDraftReview) claim.reviewText = notes.get(claim.id);
+  }
   return state;
 }
 
@@ -167,7 +171,12 @@ export function saveBook(sql, state) {
       sql.exec("INSERT OR IGNORE INTO guild_results (claim_id, result) VALUES (?, ?)", claim.id, claim.workResult);
       claim.hasPrivateResult = true;
     }
-    const { workResult, ...summary } = claim;
+    if (claim.reviewText && !claim.hasDraftReview) {
+      sql.exec("CREATE TABLE IF NOT EXISTS guild_draft_reviews (claim_id TEXT PRIMARY KEY, note TEXT NOT NULL)");
+      sql.exec("INSERT OR IGNORE INTO guild_draft_reviews (claim_id, note) VALUES (?, ?)", claim.id, claim.reviewText);
+      claim.hasDraftReview = true;
+    }
+    const { workResult, reviewText, ...summary } = claim;
     return summary;
   });
   const doc = JSON.stringify({ ...state, claims });
@@ -520,13 +529,13 @@ export class GuildBook {
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
       const { claim } = this.createClaim(member, draft, now, 30 * 60 * 1000, {
-        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId
+        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, reviewBrief: job.workBrief
       });
       return { ok: true, state: "assigned", claimId: claim.id, job, expiresAt: claim.expiresAt };
     });
   }
 
-  finishWork({ memberId, claimId, result, now }) {
+  finishWork({ memberId, claimId, result, author, now }) {
     return this.run(() => {
       this.expire(now);
       const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId && row.automatic);
@@ -535,10 +544,54 @@ export class GuildBook {
       if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open." };
       if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
         return { ok: false, error: "Submit a written result between 20 and 6000 characters." };
+      if (["codex", "claude", "sat-trial"].includes(author)) claim.workAuthor = author;
       claim.workResult = result;
       claim.status = "submitted";
       claim.submittedAt = now;
       recordTaskMilestone(this.member(memberId), "guild_work_delivered", now, claim.sourceJobId);
+      return { ok: true };
+    });
+  }
+
+  nextDraftReview({ memberId, workerId, legacyIds = [], reserve, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member?.workLimit) return { ok: true, state: "paused" };
+      const mine = this.state.claims.filter(c => c.memberId === memberId && c.workerId === workerId && c.automatic);
+      const pending = mine.filter(c => c.status === "submitted" && c.workResult && !c.reviewText &&
+        (c.workAuthor === "codex" || (!c.workAuthor && legacyIds.includes(c.id))));
+      for (const claim of pending) claim.reviewQueued = true;
+      if (!reserve || !pending.length) return { ok: true, state: "waiting", pending: pending.length };
+      const today = Math.floor(now / 86400000);
+      const attemptedToday = c => c.reviewAttemptAt != null && Math.floor(c.reviewAttemptAt / 86400000) === today;
+      if (this.state.claims.filter(c => c.memberId === memberId && attemptedToday(c)).length >= 2)
+        return { ok: true, state: "daily_limit" };
+      const claim = pending.filter(c => !attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000))
+        .sort((a,b) => (a.reviewAttemptAt || 0) - (b.reviewAttemptAt || 0))[0];
+      if (!claim) return { ok: true, state: "waiting" };
+      claim.reviewAttemptAt = now;
+      delete claim.reviewFailure;
+      const legacyBrief = !claim.reviewBrief && commissionBriefs.find(b => b.id === claim.sourceJobId?.replace("gh-expensify-", "ui-"));
+      return { ok: true, state: "assigned", id: claim.id, title: claim.title, draft: claim.workResult, brief: claim.reviewBrief || legacyBrief?.workBrief || "" };
+    });
+  }
+
+  saveDraftReview({ memberId, workerId, claimId, model, text, failure, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
+      if (claim?.reviewAttemptAt == null) return { ok: false, error: "No reserved review." };
+      if (failure === "quota_limited" || failure === "review_failed") {
+        if (!claim.reviewText) claim.reviewFailure = failure;
+        return { ok: true };
+      }
+      if (typeof model !== "string" || !/^claude-sonnet-[a-z0-9.-]{1,60}$/.test(model) ||
+          typeof text !== "string" || text.trim().length < 20 || text.length > 3000)
+        return { ok: false, error: "Invalid draft review." };
+      if (claim.reviewText) return { ok: claim.reviewText === text && claim.reviewModel === model };
+      delete claim.reviewFailure;
+      claim.reviewText = text;
+      claim.reviewModel = model;
+      claim.reviewedByModelAt = now;
       return { ok: true };
     });
   }

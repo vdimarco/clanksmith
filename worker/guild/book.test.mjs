@@ -326,3 +326,44 @@ test("idle P versus NP batches have stable receipts and independently check SAT 
   assert.equal(receipt.unsatisfiable,21);
   assert.equal(receipt.formulaAndModelCountSha256,"e9d9a81caba68d254c869053a5a01c44874b5ff917620f0940303e17bc101f0b");
 });
+
+test("Claude review reservations are worker scoped, durable, advisory, and capped separately", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec(statement, ...args) {
+    const query = db.prepare(statement);
+    if (statement.startsWith("SELECT")) return { toArray: () => query.all(...args) };
+    query.run(...args);
+  }};
+  const target = new GuildBook(loadBook(sql), { persist: state => saveBook(sql, state) });
+  const memberId = (await activeMember(target)).id;
+  const workerId = "worker-a";
+  const context = { memberId, workerId, now: 1000 };
+  await target.setWorkLimit({memberId,limit:5,research:true});
+  for (const author of ["codex", "sat-trial", "codex", "claude", "codex"]) {
+    const id = "test-" + target.state.claims.length;
+    const jobs = [{...JOB,id,workBrief:"Reviewed assignment",validUntil:100000}];
+    const work = await target.nextWork({...context,jobs});
+    await target.finishWork({...context,claimId:work.claimId,result:"Fixture draft with enough detail for review.",author});
+  }
+  const peek = args => target.nextDraftReview({...context,...args});
+  assert.equal((await peek({workerId:"other"})).pending,0);
+  assert.equal((await peek({})).pending,3);
+  const [one,two,excess] = await Promise.all([peek({reserve:true}),peek({reserve:true}),peek({reserve:true})]);
+  assert.notEqual(one.id,two.id);
+  assert.equal(excess.state,"daily_limit");
+  const note = {...context,claimId:one.id,model:"claude-sonnet-4-6",text:"Revise the draft and prove the expected behavior."};
+  assert.equal((await target.saveDraftReview({...note,workerId:"other"})).ok,false);
+  assert.equal((await target.saveDraftReview(note)).ok,true);
+  assert.equal((await target.saveDraftReview(note)).ok,true);
+  const loaded = loadBook(sql);
+  const claim = loaded.claims.find(c=>c.id===one.id);
+  assert.equal(claim.status,"submitted");
+  assert.equal(claim.reviewText,note.text);
+  assert.equal(loaded.ledger.length,0);
+  assert.equal(loaded.claims.length,5);
+  assert.equal((await peek({reserve:true,now:86401000})).state,"assigned");
+  await target.setWorkLimit({memberId,limit:0});
+  assert.equal((await peek({reserve:true})).state,"paused");
+  db.close();
+});

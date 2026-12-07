@@ -21,6 +21,8 @@ const METHODS = new Set([
   "setWorkLimit",
   "nextWork",
   "finishWork",
+  "nextDraftReview",
+  "saveDraftReview",
   "claim",
   "submit",
   "review",

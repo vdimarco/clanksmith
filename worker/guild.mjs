@@ -562,7 +562,7 @@ async function postWorkLimit(request, env) {
   return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
 }
 
-async function capacityRequest(request, env, finish) {
+async function capacityRequest(request, env, action) {
   const token = bearer(request);
   const member = /^gwr_[0-9a-f]{64}$/.test(token)
     ? await deskCall(env, "findWorker", { tokenHash: await sha256(token) })
@@ -570,8 +570,18 @@ async function capacityRequest(request, env, finish) {
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }
-  const result = finish
-    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now() })
+  if (action === "next-review" || action === "save-review") {
+    if (!/^gwr_/.test(token) || typeof input.worker_id !== "string" || !/^[a-f0-9-]{36}$/.test(input.worker_id))
+      return json({error: "Use the paired local worker."}, 403);
+    const args = { memberId: member.id, workerId: input.worker_id, now: Date.now() };
+    const review = action === "next-review"
+      ? await deskCall(env, "nextDraftReview", { ...args, reserve: input.reserve === true,
+          legacyIds: Array.isArray(input.legacy_ids) ? input.legacy_ids.slice(0, 2) : [] })
+      : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure });
+    return json(review, review.ok ? 200 : 400);
+  }
+  const result = action === "finish"
+    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now() })
     : await deskCall(env, "nextWork", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
   return json(result, result.ok ? 200 : 400);
 }
@@ -822,7 +832,7 @@ export async function handleGuild(request, env) {
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/work/next" || path === "/guild/work/finish") return request.method === "POST" ? capacityRequest(request, env, path.endsWith("/finish")) : json({ error: "method" }, 405);
+  if (["/guild/work/next", "/guild/work/finish", "/guild/work/next-review", "/guild/work/save-review"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);

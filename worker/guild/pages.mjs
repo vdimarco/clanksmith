@@ -160,6 +160,14 @@ function money(rows) {
   return rows.map((row) => esc(row.amount) + " " + esc(row.currency || "")).join(", ");
 }
 
+function draftReview(claim) {
+  if (claim.reviewText) return `<details><summary>Independent review · ${esc(claim.reviewModel)}</summary><pre>${esc(claim.reviewText)}</pre></details>`;
+  if (claim.status !== "submitted") return "";
+  if (claim.reviewFailure === "quota_limited") return '<p class="meta">Claude usage limit reached. Review queued for retry.</p>';
+  if (claim.reviewFailure === "review_failed") return '<p class="meta">Claude review failed. Queued for a later daily review slot.</p>';
+  return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
+}
+
 export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
   const shift = dash.sampleShift;
@@ -176,7 +184,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
+  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
@@ -262,6 +270,7 @@ export function renderAdmin({ state, notice }) {
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
 ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
+${draftReview(claim)}
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="decision" value="accept">

@@ -108,7 +108,7 @@ async function tick() {
     await writeFile(path + ".tmp", result, { mode: 0o600 });
     await rename(path + ".tmp", path + ".txt");
   }
-  await api("finish", { claim_id: next.claimId, result });
+  await api("finish", { claim_id: next.claimId, result, author: next.job.research && next.job.experiment ? "sat-trial" : agent });
   console.log("Private draft submitted", next.job.id);
   return 1000;
 }
