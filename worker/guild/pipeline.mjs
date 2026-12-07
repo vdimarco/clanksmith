@@ -4,8 +4,8 @@ import initialSnapshot from "./pipeline-seed.json" with { type: "json" };
 // Source issue text is displayed on the board, never passed as agent instructions.
 const proposals = {
   107818: "Draft an offline UI test plan for two unwanted lines at the top of the mobile web switch-accounts modal. Cover borders, focus styles, viewport widths and expected visual behavior.",
-  106265: "Draft a test matrix for a bill system message whose copied text differs from the visible message. Specify fixtures for whitespace, line breaks and displayed amounts.",
-  103875: "Draft an editor regression test plan for Delete duplicating selected text. Cover forward and backward selections, multibyte text and collapsed selections.",
+  106265: "Draft a test matrix for a bill system message whose copied text differs from the visible message. Cover the bill history cases where copying 'created this bill on behalf of' changes the displayed actor to 'you', and copying 'sent this bill' produces 'submitted'. Use synthetic actors and compare visible and pasted strings.",
+  103875: "Draft an editor regression test plan for Delete duplicating selected text in the expense report composer on desktop. Cover the exact selected range before and after Delete. Cover forward and backward selections, multibyte text and collapsed selections.",
   70080: "Draft an offline regression plan for restoring list scroll position after opening a report and going back. Cover virtualized rows, row height changes and list updates.",
   91935: "Draft a test matrix for default versus user-selected sort order in an expense list. Cover first visit, explicit sort and a return visit."
 };
