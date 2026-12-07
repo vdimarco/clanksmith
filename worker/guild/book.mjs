@@ -634,7 +634,7 @@ export class GuildBook {
   }
 
   annotate(jobs, memberId, now) {
-    return (jobs || []).map((job) => {
+    return (jobs || []).filter(job => !job.research).map((job) => {
       const claim = this.blocker(job.id, now);
       let state = "open";
       if (claim?.status === "accepted") state = "accepted";

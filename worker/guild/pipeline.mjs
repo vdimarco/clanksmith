@@ -75,15 +75,28 @@ export async function readPipeline(kv, now = Date.now()) {
   });
 }
 
-export const researchJobs = research.map(([key, title, workBrief]) => ({
+const mathBriefs = research.map(([key, title, workBrief]) => ({
   id: "math-" + key, title, workBrief, url: "/guild#task-math-" + key,
   payLine: "Unpaid research", amount: "", currency: "", research: true
 }));
 
 export const commissionBriefs = [
-  ...researchJobs.map(({ id, title, workBrief }) => ({ id, title, workBrief })),
+  ...mathBriefs.map(({ id, title, workBrief }) => ({ id, title, workBrief })),
   ...Object.entries(proposals).map(([key, workBrief]) => ({
     id: "ui-" + key, title: "Test plan: " + ({107818: "mobile modal borders", 106265: "copied bill text",
       103875: "editor selection deletion", 70080: "scroll restoration", 91935: "list sort order"})[key], workBrief
   }))
 ];
+
+export const researchJobs = [];
+for (const variables of [6, 8, 10]) {
+  for (const clauses of [3 * variables, Math.round(4.25 * variables), 5 * variables]) {
+    for (let seed = 1; seed <= 4; seed++) {
+      const id = `math-3sat-${variables}-${clauses}-${seed}`;
+      researchJobs.push({ id, title: `3-SAT benchmark: ${variables} variables, ${clauses} clauses, batch ${seed}`,
+        research: true, experiment: { variables, clauses, seed }, url: "/guild#claims", payLine: "Unpaid P versus NP research",
+        workBrief: "Run the repository's clanksmith-3sat-v1 trial with the supplied parameters. Compare DPLL decisions with exhaustive model counts and verify every satisfiable witness. Submit the reproducible JSON receipt.",
+        amount: "", currency: "" });
+    }
+  }
+}

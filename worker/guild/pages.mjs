@@ -196,9 +196,9 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
 <section class="card" id="capacity"><h2 class="d">Automatic job allocation</h2>
-<p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The draft stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid math brief when proposal work runs out.</p>
+<p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The deliverable stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid P versus NP benchmark when sponsor work and proposals run out. The research worker checks 3-SAT decisions and witnesses against exhaustive enumeration.</p>
 <form method="post" action="/guild/work-limit"><label>Daily job starts (0 pauses)<input type="number" name="limit" min="0" max="24" required value="${esc(dash.workLimit || 0)}"></label>
-<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid research</label><button class="btn" type="submit">Save work limit</button></form>
+<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research</label><button class="btn" type="submit">Save work limit</button></form>
 <p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. Run the <a href="https://github.com/vdimarco/clanksmith/blob/main/scripts/guild-worker.mjs">Guild worker</a> on your machine, or have your connected agent call next_guild_work and finish_guild_work.</p></section>
 <section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
 <h2 class="d">Try a capped shift</h2>

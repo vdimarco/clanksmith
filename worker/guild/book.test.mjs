@@ -313,3 +313,16 @@ test("restricted sponsor commissions take priority, persist private results and 
   assert.equal(review.ledger.status,"owed");
   db.close();
 });
+
+test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
+  const { satTrial, dpll } = await import("../../lib/sat-trial.mjs");
+  const { researchJobs } = await import("./pipeline.mjs");
+  assert.equal(new Set(researchJobs.map(job=>job.id)).size, 36);
+  assert.equal(dpll([[1], [-1]]), null);
+  assert.equal(dpll([[-1], [1, 2]])[2], true);
+  const receipt = satTrial({variables:6,clauses:26,seed:1});
+  assert.equal(receipt.decisionsCrossChecked,64);
+  assert.equal(receipt.certificatesChecked,43);
+  assert.equal(receipt.unsatisfiable,21);
+  assert.equal(receipt.formulaAndModelCountSha256,"e9d9a81caba68d254c869053a5a01c44874b5ff917620f0940303e17bc101f0b");
+});

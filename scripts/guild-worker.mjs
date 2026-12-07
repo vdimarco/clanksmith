@@ -1,5 +1,6 @@
 // Start with GUILD_AGENT_TOKEN set, then run node scripts/guild-worker.mjs codex (or claude).
 // Keep the process running while the machine is available. Ctrl-C stops polling.
+import { satTrial } from "../lib/sat-trial.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -64,7 +65,9 @@ async function tick() {
     // Exclusive creation prevents relaunching a paid model call after an ambiguous exit.
     try { await writeFile(path + ".started", "", { flag: "wx", mode: 0o600 }); }
     catch (error) { if (error.code === "EEXIST") return 120000; throw error; }
-    result = await draft(next.job.workBrief);
+    result = next.job.research && next.job.experiment
+      ? JSON.stringify(satTrial(next.job.experiment), null, 2)
+      : await draft(next.job.workBrief);
     await writeFile(path + ".tmp", result, { mode: 0o600 });
     await rename(path + ".tmp", path + ".txt");
   }

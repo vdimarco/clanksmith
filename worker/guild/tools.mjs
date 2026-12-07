@@ -24,7 +24,7 @@ export async function performGuildTool({ desk, member, jobs, name, args = {}, no
     return { ok: true, jobs: view.jobs };
   }
   if (name === "claim_job") {
-    const job = (jobs || []).find((row) => row.id === String(args.job_id || ""));
+    const job = (jobs || []).find((row) => !row.research && row.id === String(args.job_id || ""));
     if (!job) return { ok: false, error: "That job was not found." };
     return desk.claim({ memberId: member.id, job, now });
   }
