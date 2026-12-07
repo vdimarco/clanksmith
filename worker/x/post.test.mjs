@@ -161,15 +161,75 @@ test("the rolling day stops at 30 posts and allows another after the window", as
   assert.equal(fetchImpl.tweets().length, DAILY_POST_LIMIT + 1);
 });
 
-test("a reply 403 that is not visible posts fallback text, or returns the error", async () => {
+const SUMMON = {
+  ok: false,
+  status: 403,
+  json: async () => ({
+    title: "Forbidden",
+    detail: "You can only reply to or quote posts where you are mentioned or are the author.",
+    type: "https://api.x.com/2/problems/not-authorized-for-resource",
+    status: 403,
+  }),
+};
+
+const LEAD_URL = "https://x.com/i/status/2129739150941413610";
+const LEAD_FALLBACK = "HyperEVM bounty. Critical is up to $150k. " + LEAD_URL;
+
+test("a refused reply quotes the post, then posts the fallback without the status URL", async () => {
+  const quoteOk = xFetch({
+    onTweet: (entry) => {
+      if (entry.body.reply) return SUMMON;
+      if (entry.body.quote_tweet_id) {
+        return { ok: true, status: 201, json: async () => ({ data: { id: "5151" } }) };
+      }
+      return { ok: false, status: 500, json: async () => ({}) };
+    },
+  });
+  const quoted = await post({
+    text: "replying to the bounty",
+    reply_to_id: "2129739150941413610",
+    fallback_text: LEAD_FALLBACK,
+    kind: "job-lead",
+  }, { fetchImpl: quoteOk });
+  assert.equal(quoted.payload.ok, true);
+  assert.equal(quoted.payload.id, "5151");
+  assert.equal(quoteOk.tweets().length, 2);
+  const quote = quoteOk.tweets()[1].body;
+  assert.equal(quote.quote_tweet_id, "2129739150941413610");
+  assert.equal(quote.reply, undefined);
+  assert.equal(quote.text.includes("x.com"), false);
+  assert.match(quote.text, /HyperEVM bounty/);
+
+  const plainOk = xFetch({
+    onTweet: (entry) => {
+      if (entry.body.reply || entry.body.quote_tweet_id) return SUMMON;
+      return { ok: true, status: 201, json: async () => ({ data: { id: "4242" } }) };
+    },
+  });
+  const posted = await post({
+    text: "replying to the bounty",
+    reply_to_id: "2129739150941413610",
+    fallback_text: "Same lead. https://twitter.com/shelleymaeph/status/2129739150941413610",
+  }, { fetchImpl: plainOk });
+  assert.equal(posted.payload.ok, true);
+  assert.equal(posted.payload.id, "4242");
+  assert.equal(posted.payload.url, "https://x.com/i/status/4242");
+  assert.equal(plainOk.tweets().length, 3);
+  const last = plainOk.tweets()[2].body;
+  assert.equal(last.reply, undefined);
+  assert.equal(last.quote_tweet_id, undefined);
+  assert.equal(last.text, "Same lead.");
+});
+
+test("a not-visible reply still reaches plain fallback text", async () => {
   const blocked = {
     ok: false,
     status: 403,
     json: async () => ({ detail: "You are not allowed to reply to this Tweet because it is not visible", status: 403 }),
   };
-  const withFallback = xFetch({
+  const fetchImpl = xFetch({
     onTweet: (entry) => {
-      if (entry.body.reply) return blocked;
+      if (entry.body.reply || entry.body.quote_tweet_id) return blocked;
       return { ok: true, status: 201, json: async () => ({ data: { id: "4242" } }) };
     },
   });
@@ -177,32 +237,118 @@ test("a reply 403 that is not visible posts fallback text, or returns the error"
     text: "replying to the mention",
     reply_to_id: "2128196652913627486",
     fallback_text: "Posted on its own.",
-  }, { fetchImpl: withFallback });
+  }, { fetchImpl });
   assert.equal(posted.payload.ok, true);
   assert.equal(posted.payload.id, "4242");
-  assert.equal(posted.payload.url, "https://x.com/i/status/4242");
-  assert.equal(withFallback.tweets().length, 2);
-  assert.equal(withFallback.tweets()[1].body.text, "Posted on its own.");
-  assert.equal(withFallback.tweets()[1].body.reply, undefined);
-  assert.equal(withFallback.tweets()[1].body.quote_tweet_id, undefined);
+  assert.equal(fetchImpl.tweets()[2].body.text, "Posted on its own.");
+  assert.equal(fetchImpl.tweets()[2].body.quote_tweet_id, undefined);
+});
 
-  const bare = xFetch({ onTweet: () => blocked });
+test("a refused reply with no usable fallback returns the X error body", async () => {
+  const bare = xFetch({ onTweet: () => SUMMON });
   const missed = await post({ text: "replying anyway", reply_to_id: "2128196652913627486" }, { fetchImpl: bare });
   assert.equal(missed.payload.ok, false);
-  assert.equal(missed.payload.error, BLOCKED);
+  assert.match(missed.payload.error, /X API 403: You can only reply to or quote posts where you are mentioned or are the author/);
+  assert.match(missed.payload.error, /not-authorized-for-resource/);
   assert.equal(bare.tweets().length, 1);
 
+  const onlyUrl = xFetch({ onTweet: () => SUMMON });
+  const dropped = await post({
+    text: "replying",
+    reply_to_id: "2129739150941413610",
+    fallback_text: LEAD_URL,
+  }, { fetchImpl: onlyUrl });
+  assert.equal(dropped.payload.ok, false);
+  assert.match(dropped.payload.error, /mentioned or are the author/);
+  assert.equal(onlyUrl.tweets().length, 1);
+});
+
+test("other X 403s keep the detail, skip fallback, and do not echo secrets", async () => {
   const duplicate = xFetch({
-    onTweet: () => ({ ok: false, status: 403, json: async () => ({ detail: "duplicate content" }) }),
+    onTweet: () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        detail: "You are not allowed to create a Tweet with duplicate content.",
+        title: "Forbidden",
+        type: "about:blank",
+        status: 403,
+        access_token: "super-secret-access-token-value-should-never-leak",
+      }),
+    }),
   });
   const dup = await post({
-    text: "not a visibility error",
+    text: "not a visibility error " + LEAD_URL,
     reply_to_id: "2128196652913627486",
     fallback_text: "should not post",
   }, { fetchImpl: duplicate });
   assert.equal(dup.payload.ok, false);
-  assert.equal(dup.payload.error, "X API 403");
+  assert.match(dup.payload.error, /X API 403: You are not allowed to create a Tweet with duplicate content/);
+  assert.equal(dup.payload.error.includes("super-secret"), false);
+  assert.equal(dup.payload.error.includes("access_token"), false);
   assert.equal(duplicate.tweets().length, 1);
+  assert.equal(JSON.stringify(dup.logs).includes("super-secret"), false);
+
+  const standalone = xFetch({
+    onTweet: () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ detail: "You are not allowed to create a Tweet with duplicate content.", status: 403 }),
+    }),
+  });
+  const again = await post({
+    text: "already said " + LEAD_URL,
+    dedupe_key: "dup-standalone",
+  }, { fetchImpl: standalone });
+  assert.equal(again.payload.ok, false);
+  assert.match(again.payload.error, /duplicate content/);
+  assert.equal(standalone.tweets().length, 1);
+});
+
+test("a standalone status link that X rejects is posted again without that link", async () => {
+  const fetchImpl = xFetch({
+    onTweet: (entry) => {
+      if (entry.body.text.includes("x.com/i/status") || entry.body.text.includes("twitter.com/")) return SUMMON;
+      return { ok: true, status: 201, json: async () => ({ data: { id: "6060" } }) };
+    },
+  });
+  const row = await post({
+    text: LEAD_FALLBACK,
+    kind: "job-lead",
+    dedupe_key: "lead-2129739150941413610-standalone",
+  }, { fetchImpl });
+  assert.equal(row.payload.ok, true);
+  assert.equal(row.payload.id, "6060");
+  assert.equal(fetchImpl.tweets().length, 2);
+  assert.equal(fetchImpl.tweets()[1].body.quote_tweet_id, undefined);
+  assert.equal(fetchImpl.tweets()[1].body.text, "HyperEVM bounty. Critical is up to $150k.");
+});
+
+test("an account write restriction is named in the error after the plain post fails", async () => {
+  const restricted = {
+    ok: false,
+    status: 403,
+    json: async () => ({
+      title: "Forbidden",
+      detail: "Your account is not permitted to access this feature.",
+      type: "about:blank",
+      status: 403,
+    }),
+  };
+  const fetchImpl = xFetch({
+    onTweet: (entry) => (entry.body.reply ? SUMMON : restricted),
+  });
+  const row = await post({
+    text: "replying",
+    reply_to_id: "2129739150941413610",
+    fallback_text: LEAD_FALLBACK,
+  }, { fetchImpl });
+  assert.equal(row.payload.ok, false);
+  assert.match(row.payload.error, /X API 403: Your account is not permitted to access this feature/);
+  assert.equal(row.payload.error.includes(BLOCKED), false);
+  assert.equal(fetchImpl.tweets().length, 3);
+  assert.equal(fetchImpl.tweets()[1].body.quote_tweet_id, "2129739150941413610");
+  assert.equal(fetchImpl.tweets()[2].body.text.includes("x.com"), false);
 });
 
 test("more than 8 posts, a dash, and an overlong post never reach X", async () => {
