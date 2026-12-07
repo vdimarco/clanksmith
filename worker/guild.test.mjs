@@ -679,17 +679,65 @@ test("the browser saves a shared work limit independently of agent pairing", asy
 
   const token = initial.match(/id="agent-token">([^<]+)</)[1];
   const stale = await save({ limit: "1", connection: token });
-  assert.equal(stale.status, 400);
-  const recovery = await stale.text();
-  assert.match(recovery, /href="\/guild#capacity">Open work volume/);
-  assert.ok(!recovery.includes(token));
-  assert.equal(book.state.members[0].workLimit, 3);
+  assert.equal(stale.status, 303);
+  assert.equal(book.state.members[0].workLimit, 1);
+  assert.equal(book.state.members[0].workerKey, undefined);
+  assert.ok(!stale.headers.get("location").includes(token));
+  assert.equal((await save({ limit: "2", connection: "gld_invalid" })).status, 400);
+  assert.equal(book.state.members[0].workLimit, 1);
 
   const pair = "gwc_" + "a".repeat(64);
   await save({ limit: "2", connection: pair });
   await save({ limit: "continuous" });
   assert.equal(book.state.members[0].workerKey, pair.slice(4));
   assert.equal(book.state.members[0].workLimit, "continuous");
+});
+
+test("the desk recognizes existing workers and distinguishes token validity from MCP activity", async () => {
+  const { env, book } = world({ dev: true });
+  const { cookie } = await signIn(env);
+  const headers = { cookie: "guild_session=" + cookie, accept: "text/html" };
+  const url = "https://clanksmith.com/guild";
+  const get = (suffix = "") => handleGuild(new Request(url + suffix, { headers }), env);
+  const check = connection => post(env, {connection}, {url: url + "/review-connection", headers});
+  const info = () => get("/connections").then(r => r.json());
+  const token = (await (await get()).text()).match(/id="agent-token">([^<]+)</)[1];
+  assert.equal((await info()).lastMcpRequest, 0);
+  const verified = await (await check("Bearer " + token)).text();
+  assert.match(verified, /Your Guild token is valid/);
+  assert.ok(!verified.includes(token));
+  assert.equal((await info()).lastMcpRequest, 0);
+  const pair = "gwc_" + "a".repeat(64);
+  const link = url + "?pair=" + pair + "#capacity";
+  assert.equal((await get("?pair=" + encodeURIComponent(link))).headers.get("location"), link);
+  assert.equal((await get("?pair=" + token)).headers.get("location"), url + "#agent-tools");
+  assert.match((await get("?pair=12345678")).headers.get("location"), /notice=approval-link/);
+  for (const value of [pair, " " + link + " "]) assert.equal((await check(value)).headers.get("location"), link);
+  assert.equal((await check("https://other.example/guild?pair=" + pair)).status, 400);
+  assert.match(await (await check("aaaaaaaa")).text(), /full approval link/);
+  assert.equal(book.state.members[0].workerKey, undefined);
+  await post(env, {limit:"3", connection:pair}, {url:url + "/work-limit", headers});
+  assert.match((await check("aaaaaaaa")).headers.get("location"), /notice=paired/);
+  const revisit = await (await get("?pair=" + pair)).text();
+  assert.match(revisit, /This worker is already paired/);
+  assert.doesNotMatch(revisit, /Approve and start worker/);
+  const other = await signIn(env, {email:"other@example.com", handle:"second"});
+  const wrongOwner = await post(env,{connection:token},{url:url + "/review-connection",headers:{cookie:"guild_session="+other.cookie}});
+  assert.equal(wrongOwner.status,400);
+  const probe = key => handleGuild(new Request(url + "/mcp", {method: "POST",
+    headers: {authorization:"Bearer " + key, "content-type":"application/json", accept:"application/json, text/event-stream"},
+    body: JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"my_status",arguments:{}}}),
+  }), env);
+  assert.equal((await probe(pair)).status, 401);
+  assert.equal((await info()).lastMcpRequest, 0);
+  assert.match((await (await probe(token)).json()).result.content[0].text, /"ok": true/);
+  assert.ok((await info()).lastMcpRequest > 0);
+  assert.match(await (await get()).text(), /Last authenticated MCP request:/);
+  await post(env, {}, {url: url + "/token", headers});
+  assert.equal((await info()).lastMcpRequest, 0);
+  assert.equal((await probe(token)).status, 401);
+  assert.equal((await info()).workerPaired, true);
+  assert.equal((await handleGuild(new Request(url + "/connections"), env)).status, 401);
 });
 
 test("a member can pair a work-only token without changing their MCP token", async () => {
