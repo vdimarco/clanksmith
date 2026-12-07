@@ -43,7 +43,7 @@ if (!/^(gld_|gwr_)/.test(token)) {
 let awaitingPair = pairing;
 if (pairing) {
   const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
-  console.log("Open this link to approve this worker and set your daily cap:");
+  console.log("Open this link to approve this worker and choose your work volume:");
   console.log("https://clanksmith.com/guild?pair=" + connection + "#capacity");
   console.log("Check that the pairing ID shown on the page ends in " + connection.slice(-8) + ".");
   console.log("Leave this process running. It will start work after approval.");

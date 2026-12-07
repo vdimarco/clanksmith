@@ -79,6 +79,21 @@ function addAmounts(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: formatUnits(units) }));
 }
 
+export function workVolumes(currentLimit = 0, starts = 0, shares = []) {
+  const options = [
+    { limit: 1, label: "Low", description: "One job start per day." },
+    { limit: 3, label: "Medium", description: "Up to three job starts per day." },
+    { limit: "continuous", label: "High", description: "Keep taking available jobs with no daily cap." },
+  ];
+  if (currentLimit && !options.some(option => option.limit === currentLimit)) {
+    options.push({ limit: currentLimit, label: "Keep current volume", description: `Up to ${currentLimit} job starts per day.` });
+  }
+  return options.map(option => {
+    const remaining = option.limit === "continuous" ? shares.length : Math.max(0, option.limit - starts);
+    return { ...option, potential: addAmounts(shares.slice(0, remaining)) };
+  });
+}
+
 function toUnits(amount) {
   const match = String(amount).replace(/,/g, "").match(/^(\d+)(?:\.(\d+))?$/);
   const frac = (match[2] || "").padEnd(8, "0").slice(0, 8);
@@ -582,6 +597,19 @@ export class GuildBook {
     });
   }
 
+  commissionJobs(memberId, now) {
+    return this.state.commissions.filter(row => row.expiresAt > now && (!row.memberId || row.memberId === memberId)).flatMap(row => {
+      const brief = commissionBriefs.find(brief => brief.id === row.briefId);
+      return brief ? [{ id: row.id, title: brief.title, workBrief: brief.workBrief, commissioned: true,
+        amount: row.amount, currency: row.currency, payLine: row.amount + " " + row.currency + " agreed fee", url: "/guild#claims", validUntil: row.expiresAt }] : [];
+    });
+  }
+
+  canStartJob(jobId, now, todaysClaims) {
+    return !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
+      && !todaysClaims.some(claim => claim.sourceJobId === jobId);
+  }
+
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false }) {
     return this.run(() => {
       this.expire(now);
@@ -592,11 +620,7 @@ export class GuildBook {
       if (!member.workLimit) return { ok: true, state: "paused" };
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const open = claims.find(row => row.status === "open");
-      const commissions = this.state.commissions.filter(row => row.expiresAt > now && (!row.memberId || row.memberId === memberId)).flatMap(row => {
-        const brief = commissionBriefs.find(brief => brief.id === row.briefId);
-        return brief ? [{ id: row.id, title: brief.title, workBrief: brief.workBrief, commissioned: true,
-          amount: row.amount, currency: row.currency, payLine: row.amount + " " + row.currency + " agreed fee", url: "/guild#claims", validUntil: row.expiresAt }] : [];
-      });
+      const commissions = this.commissionJobs(memberId, now);
       const available = [...commissions, ...jobs].filter(job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now));
       let job = open && available.find(row => row.id === open.sourceJobId);
       if (open && job && open.workerId !== workerId) return { ok: true, state: "busy" };
@@ -617,10 +641,10 @@ export class GuildBook {
             previous: claim.workResult, job: { id: claim.sourceJobId, title: claim.title, workBrief: claim.reviewBrief || claim.title } };
         }
       }
-      if (member.workLimit !== "continuous" && claims.filter(row => Math.floor(row.claimedAt / 86400000) === day).length >= member.workLimit)
+      const todaysClaims = claims.filter(row => Math.floor(row.claimedAt / 86400000) === day);
+      if (member.workLimit !== "continuous" && todaysClaims.length >= member.workLimit)
         return { ok: true, state: "daily_limit" };
-      job = available.find(row => !this.blocker(row.id, now) && !this.blocker("draft-" + row.id, now)
-        && !claims.some(past => past.sourceJobId === row.id && Math.floor(past.claimedAt / 86400000) === day));
+      job = available.find(row => this.canStartJob(row.id, now, todaysClaims));
       if (!job) return { ok: true, state: "waiting" };
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
@@ -872,6 +896,11 @@ export class GuildBook {
       delete member.signupAttribution;
       const sampleOptIn = member.pendingSampleOptIn;
       delete member.pendingSampleOptIn;
+      const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&
+        Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000));
+      const shares = this.commissionJobs(memberId, now)
+        .filter(job => this.canStartJob(job.id, now, todaysClaims))
+        .map(job => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
       return {
         signupAttribution,
         sampleOptIn,
@@ -882,7 +911,8 @@ export class GuildBook {
         workLimit: member.workLimit || 0,
         reviewAll: member.reviewAll === true,
         lastWorkPoll: member.lastWorkPoll || 0,
-        workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
+        workStarts: todaysClaims.length,
+        volumes: workVolumes(member.workLimit, todaysClaims.length, shares),
         allowResearch: Boolean(member.allowResearch),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),

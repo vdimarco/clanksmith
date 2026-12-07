@@ -584,11 +584,17 @@ async function postWorkLimit(request, env) {
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
   if (value !== "continuous" && !/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
+  const connection = String(ready.input.connection || "").trim();
+  if (/^(?:Bearer\s+)?gld_/i.test(connection)) {
+    const message = "Use your Guild agent token in Grok Bot’s secure connector header. To choose Low, Medium or High, reopen the work volume form.";
+    return wantsJson(request) ? json({ ok: false, error: message }, 400)
+      : html(renderMessage({ title: "Choose your work volume", message, link: "/guild#capacity", linkLabel: "Open work volume" }), 400);
+  }
   const measurementVisit = request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1"
     ? "" : ready.input.measurement_visit || "";
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection });
   if (!result.ok) return fail(request, result.error, 400);
-  return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
+  return wantsJson(request) ? json(result) : redirect(new URL(connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity", request.url).toString());
 }
 
 async function capacityRequest(request, env, action) {

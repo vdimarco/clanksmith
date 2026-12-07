@@ -656,6 +656,42 @@ test("a member enables allocation, their worker delivers privately, and the desk
   assert.equal(book.state.ledger.length,0);
 });
 
+test("the browser saves a shared work limit independently of agent pairing", async () => {
+  const { env, book } = world({ dev: true });
+  const { cookie } = await signIn(env);
+  const headers = { cookie: "guild_session=" + cookie, accept: "text/html" };
+  const desk = url => handleGuild(new Request(url, { headers }), env).then(response => response.text());
+  const url = "https://clanksmith.com/guild";
+  const initial = await desk(url);
+  const form = initial.match(/<form method="post" action="\/guild\/work-limit">([\s\S]*?)<\/form>/)[1];
+  assert.doesNotMatch(form, /name="(?:connection|pair)"/);
+  assert.match(form, /Save work volume/);
+  assert.doesNotMatch(form, /<select name="limit"/);
+  for (const label of ["Low", "Medium", "High", "Paused"]) assert.ok(form.includes(`<strong>${label}</strong>`));
+  assert.match(initial, /href="#token">Connect Grok Bot/);
+
+  const save = fields => post(env, fields, { url: url + "/work-limit", headers });
+  const saved = await save({ limit: "3" });
+  assert.equal(saved.status, 303);
+  assert.match(await desk(saved.headers.get("location")), /role="status">Work volume saved/);
+  assert.equal(book.state.members[0].workLimit, 3);
+  assert.equal(book.state.members[0].workerKey, undefined);
+
+  const token = initial.match(/id="agent-token">([^<]+)</)[1];
+  const stale = await save({ limit: "1", connection: token });
+  assert.equal(stale.status, 400);
+  const recovery = await stale.text();
+  assert.match(recovery, /href="\/guild#capacity">Open work volume/);
+  assert.ok(!recovery.includes(token));
+  assert.equal(book.state.members[0].workLimit, 3);
+
+  const pair = "gwc_" + "a".repeat(64);
+  await save({ limit: "2", connection: pair });
+  await save({ limit: "continuous" });
+  assert.equal(book.state.members[0].workerKey, pair.slice(4));
+  assert.equal(book.state.members[0].workLimit, "continuous");
+});
+
 test("a member can pair a work-only token without changing their MCP token", async () => {
   const {env} = world({dev:true});
   const {cookie} = await signIn(env);
