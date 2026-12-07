@@ -570,6 +570,12 @@ async function capacityRequest(request, env, action) {
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }
+  if (["request-revision","finish-revision","failed"].includes(action)) {
+    if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
+    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
+      claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now() });
+    return json(updated, updated.ok ? 200 : 400);
+  }
   if (action === "next-review" || action === "save-review") {
     if (!/^gwr_/.test(token) || typeof input.worker_id !== "string" || !/^[a-f0-9-]{36}$/.test(input.worker_id))
       return json({error: "Use the paired local worker."}, 403);
@@ -577,12 +583,12 @@ async function capacityRequest(request, env, action) {
     const review = action === "next-review"
       ? await deskCall(env, "nextDraftReview", { ...args, reserve: input.reserve === true,
           legacyIds: Array.isArray(input.legacy_ids) ? input.legacy_ids.slice(0, 2) : [] })
-      : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure });
+      : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure, version: input.version });
     return json(review, review.ok ? 200 : 400);
   }
   const result = action === "finish"
     ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now() })
-    : await deskCall(env, "nextWork", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
+    : await deskCall(env, "nextWork", { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && /^gwr_/.test(token), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
   return json(result, result.ok ? 200 : 400);
 }
 
@@ -704,11 +710,12 @@ async function adminReview(request, env) {
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
-  const decision = input.decision === "reject" ? "reject" : input.decision === "accept" ? "accept" : "";
+  const decision = ["reject","accept","revise"].includes(input.decision) ? input.decision : "";
   try {
     const result = await deskCall(env, "review", {
       claimId: String(input.claim_id || ""),
       decision,
+      version: input.version == null ? undefined : Number(input.version),
       gross: input.gross,
       currency: input.currency,
       note: input.note,
@@ -716,7 +723,9 @@ async function adminReview(request, env) {
     });
     console.log(JSON.stringify({ event: "guild.review", result: result.ok ? decision : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
-    return redirect(new URL("/guild/admin?notice=" + (result.ok ? (decision === "accept" ? "accepted" : "rejected") : "missing"), request.url).toString());
+    if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
+    const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
+    return redirect(new URL("/guild/admin?notice=" + notices[decision] + "#queue", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -832,7 +841,7 @@ export async function handleGuild(request, env) {
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
-  if (["/guild/work/next", "/guild/work/finish", "/guild/work/next-review", "/guild/work/save-review"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
+  if (["/guild/work/next", "/guild/work/finish", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);
