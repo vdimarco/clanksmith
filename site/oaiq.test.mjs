@@ -112,3 +112,21 @@ test("a first confirmed signup retains the email link's campaign in an empty tab
   assert.equal(events[0].properties.utm_campaign, "guild_d");
   assert.equal(events[0].properties.utm_source, "chatgpt");
 });
+
+test("an allowance event uses the acquisition tags even when the desk is revisited from a different campaign", async () => {
+  const { campaignCapture } = await import("./campaign-capture.js");
+  const events = [];
+  const win = {
+    document: { querySelector: s => s.startsWith("script") ? {dataset: {phToken: "public", phHost: "https://example.test"}} : null },
+    navigator: {}, crypto, sessionStorage: { getItem: () => null, setItem() {} },
+    location: { href: "https://clanksmith.com/guild?utm_campaign=jobs_a" },
+    fetch: async (_url, options) => events.push(JSON.parse(options.body)),
+  };
+  const send = campaignCapture(win);
+  send("guild_sample_limit_enabled", { campaign: "guild_d", content: "capped_shift", email: "private" });
+  send("guild_sample_limit_enabled", {});
+  assert.equal(events[0].properties.utm_campaign, "guild_d");
+  assert.equal(events[0].properties.utm_content, "capped_shift");
+  assert.equal(events[1].properties.utm_campaign, undefined);
+  assert.equal(JSON.stringify(events).includes("private"), false);
+});

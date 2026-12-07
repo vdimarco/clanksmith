@@ -160,6 +160,8 @@ export function bind(win = globalThis) {
     else if (name === "lead_created") capture("lead_created");
   };
   capture("$pageview");
+  const optIn = doc.querySelector("#samples[data-first-sample-opt-in]");
+  if (optIn) capture("guild_sample_limit_enabled", JSON.parse(optIn.dataset.firstSampleOptIn));
   doc.addEventListener("guild-signin-link-sent", () => capture("guild_signin_link_sent"), { once: true });
   if (isJobsIndex(path)) {
     send("page_viewed", {
