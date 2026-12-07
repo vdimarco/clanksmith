@@ -93,6 +93,7 @@ export const commissionBriefs = [
   }))
 ];
 
+// Base batch. A settled batch is offered again under a new id suffix; the trial parameters stay inside clanksmith-3sat-v1.
 export const researchJobs = [];
 for (const variables of [6, 8, 10]) {
   for (const clauses of [3 * variables, Math.round(4.25 * variables), 5 * variables]) {

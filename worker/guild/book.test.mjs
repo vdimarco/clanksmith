@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GuildBook, loadBook, saveBook, splitAmount } from "./book.mjs";
+import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP } from "./book.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -563,4 +563,96 @@ test("benchmark receipts file on arrival and older submitted receipts reconcile"
   assert.equal(claim.workResult, result);
   assert.equal((await target.agentView({ ...ctx, jobs: [] })).claims.length, 0);
   assert.equal(target.state.ledger.length, 0);
+});
+
+test("a new pairing gets research by default, an opt-out sticks, and waiting says why", async () => {
+  const target = book();
+  const fresh = (await activeMember(target)).id;
+  const opted = (await activeMember(target, { email: "off@example.com", handle: "optout" })).id;
+  const { researchJobs } = await import("./pipeline.mjs");
+  const now = 10_000_000;
+  const member = id => target.state.members.find(row => row.id === id);
+  await target.setWorkLimit({ memberId: fresh, limit: "continuous", connection: "gwc_" + "a".repeat(64) });
+  assert.equal(member(fresh).allowResearch, true);
+  const started = await target.nextWork({ memberId: fresh, workerId: "paired", now, jobs: researchJobs });
+  assert.equal(started.state, "assigned");
+  assert.equal(started.job.research, true);
+  assert.equal(started.job.id, "math-3sat-6-18-1");
+  assert.equal(target.state.ledger.length, 0);
+  await target.setWorkLimit({ memberId: fresh, limit: 2 });
+  assert.equal(member(fresh).allowResearch, true);
+
+  await target.setWorkLimit({ memberId: opted, limit: "continuous", research: false, connection: "gwc_" + "b".repeat(64) });
+  await target.setWorkLimit({ memberId: opted, limit: "continuous", connection: "gwc_" + "c".repeat(64) });
+  assert.equal(member(opted).allowResearch, false);
+  const idle = await target.nextWork({ memberId: opted, workerId: "paired", now, jobs: researchJobs });
+  assert.equal(idle.state, "waiting");
+  assert.equal(idle.reason, "research_opt_out");
+  assert.match(idle.message, /turned off/);
+  assert.equal(idle.message.includes("\u2014"), false);
+  assert.equal(idle.message.includes("\u2013"), false);
+  assert.equal((await target.dashboard({ memberId: opted, jobs: researchJobs, now })).waitReason, "research_opt_out");
+  const board = await target.nextWork({ memberId: opted, workerId: "paired", now: now + 1, jobs: [{ id: "x1", title: "Posted bounty" }] });
+  assert.equal(board.state, "waiting");
+  assert.equal(board.reason, "no_work_brief");
+});
+
+test("a settled research batch renews without a ledger row", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const { researchJobs } = await import("./pipeline.mjs");
+  const { satTrial } = await import("../../lib/sat-trial.mjs");
+  const now = 10_000_000;
+  await target.setWorkLimit({ memberId, limit: "continuous", research: true });
+  for (const job of researchJobs) {
+    target.state.claims.push({
+      id: "block-" + job.id, jobId: "draft-" + job.id, sourceJobId: job.id, memberId: "other-member",
+      status: "submitted", automatic: true, claimedAt: now, expiresAt: now + 1000,
+    });
+  }
+  const renewed = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
+  assert.equal(renewed.state, "assigned");
+  assert.equal(renewed.job.id, "math-3sat-6-18-1-r1");
+  assert.deepEqual(renewed.job.experiment, { variables: 6, clauses: 18, seed: 1 });
+  const result = JSON.stringify(satTrial(renewed.job.experiment));
+  await target.finishWork({ memberId, claimId: renewed.claimId, result, author: "sat-trial", now });
+  const claim = target.state.claims.find(row => row.id === renewed.claimId);
+  assert.equal(claim.status, "accepted");
+  assert.equal(claim.sourceJobId, renewed.job.id);
+  assert.equal(target.state.ledger.length, 0);
+  const second = await target.nextWork({ memberId, workerId: "paired", now: now + 1, jobs: researchJobs });
+  assert.equal(second.job.id, "math-3sat-6-18-2-r1");
+});
+
+test("continuous research stops at the daily cap and resumes the next UTC day", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const { researchJobs } = await import("./pipeline.mjs");
+  const now = 10_000_000;
+  const note = "Private benchmark note with enough detail.";
+  await target.setWorkLimit({ memberId, limit: "continuous", research: true });
+  for (let i = 0; i < RESEARCH_DAILY_CAP; i++) {
+    const next = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
+    assert.equal(next.state, "assigned");
+    await target.finishWork({ memberId, claimId: next.claimId, result: note, now });
+  }
+  const capped = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
+  assert.equal(capped.state, "waiting");
+  assert.equal(capped.reason, "research_daily_cap");
+  assert.match(capped.message, /midnight UTC/);
+  const tomorrow = await target.nextWork({ memberId, workerId: "paired", now: now + 86400000, jobs: researchJobs });
+  assert.equal(tomorrow.state, "assigned");
+  assert.equal(target.state.ledger.length, 0);
+});
+
+test("the worker logs each waiting reason once until it changes", async () => {
+  const { waitingNotice } = await import("../../scripts/guild-status.mjs");
+  const first = waitingNotice("", { state: "waiting", reason: "research_opt_out", message: "Only unpaid research is left, and research is turned off for this membership." });
+  assert.match(first.line, /^Worker waiting: waiting \(research_opt_out\)\. Only unpaid research/);
+  assert.equal(first.line.includes("\u2014") || first.line.includes("\u2013"), false);
+  assert.equal(waitingNotice(first.key, { state: "waiting", reason: "research_opt_out", message: "Only unpaid research is left, and research is turned off for this membership." }).line, "");
+  const next = waitingNotice(first.key, { state: "daily_limit" });
+  assert.match(next.line, /^Worker waiting: daily_limit\.$/);
+  assert.equal(waitingNotice(next.key, { state: "assigned" }).key, "");
+  assert.equal(waitingNotice("", { state: "awaiting_pair" }).line, "");
 });

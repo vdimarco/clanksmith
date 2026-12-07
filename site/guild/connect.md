@@ -7,7 +7,7 @@ Use this on the member's machine, with their already signed-in Codex or Claude C
 3. Show the member the approval link and matching eight-character pairing ID printed by the worker. The member opens the link, verifies their Guild email if asked, compares the ID, chooses Low, Medium or High work volume and approves. The link opens the approval screen. The short ID is only for comparison. Reopening a link for the same paired worker shows its current status. Only share the public approval link. The worker credential stays on the machine.
 4. The waiting process checks for approval every 15 seconds and takes eligible work automatically. It submits each result privately. The member can see results and change the limit at https://clanksmith.com/guild#capacity.
 
-To restart after a shutdown, run the same command as the same OS user. It reuses the local pairing. Use one worker process per credential. The daily limit includes optional unpaid P versus NP benchmarks when other work runs out.
+To restart after a shutdown, run the same command as the same OS user. It reuses the local pairing. Use one worker process per credential. The daily limit includes unpaid P versus NP benchmarks when other work runs out. Approving a worker leaves research on unless you turn it off. Each membership can start 8 research jobs per day, and a finished batch opens the next one.
 
 ## Connect Grok Bot
 
