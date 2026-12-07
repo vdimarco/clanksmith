@@ -1,0 +1,102 @@
+import initialSnapshot from "./pipeline-seed.json" with { type: "json" };
+
+// Only these locally reviewed briefs can be offered to an unattended worker.
+// Source issue text is displayed on the board, never passed as agent instructions.
+const proposals = {
+  107818: "Draft an offline UI test plan for two unwanted lines at the top of the mobile web switch-accounts modal. Cover borders, focus styles, viewport widths and expected visual behavior.",
+  106265: "Draft a test matrix for a bill system message whose copied text differs from the visible message. Specify fixtures for whitespace, line breaks and displayed amounts.",
+  103875: "Draft an editor regression test plan for Delete duplicating selected text. Cover forward and backward selections, multibyte text and collapsed selections.",
+  70080: "Draft an offline regression plan for restoring list scroll position after opening a report and going back. Cover virtualized rows, row height changes and list updates.",
+  91935: "Draft a test matrix for default versus user-selected sort order in an expense list. Cover first visit, explicit sort and a return visit."
+};
+
+function reviewedBrief(issue, title) {
+  const reviewedTitles = { 107818: /modal contains 2 blue lines/i, 106265: /message does not match when copied/i,
+    103875: /selecting text inside a composer duplicates/i, 70080: /scroll position/i, 91935: /default sort is descending/i };
+  if (reviewedTitles[issue.number]?.test(title)) return proposals[issue.number];
+  // New listings matching a narrow display problem can reuse its reviewed task.
+  if (/tooltip.*overlaps.*toolbar/i.test(title))
+    return "Draft a visual regression matrix for a tooltip overlapping a fixed toolbar. Specify viewport, scroll offset, placement and expected visibility. Include keyboard and pointer cases.";
+  if (/back button.*scroll position/i.test(title)) return proposals[70080];
+  return "";
+}
+
+const research = [
+  ["nyquist", "Verify the Nyquist bin", "Using a direct Fourier sum, work out the nonnegative-frequency squared magnitudes for [1,-1,1,-1], [2,2,2,2] and a single sample [3]. Show intermediate coefficients and expected test vectors."],
+  ["interpolation", "Check interpolation invariants", "Derive exact reference values for quadratic Lagrange interpolation at x=-1, 1 and 3 through the points (0,2), (2,0), (4,6). Show that permuting the inputs preserves the polynomial. Provide regression fixtures."],
+  ["quadrature", "Verify numerical integration fixtures", "Derive exact rational fixtures for a composite Simpson rule on x cubed plus 2x over [0,2], with two and four panels. Compare with the trapezoidal rule and show endpoint weights."]
+];
+
+export const closedRounds = new Set(["x2127809834158604789-2", "x2127809834158604789-3", "x2124689035625124043"]);
+const key = "pipeline:expensify:v1";
+const ttl = 2 * 60 * 60 * 1000;
+const base = "https://api.github.com/repos/Expensify/App/issues";
+
+export function eligibleIssue(issue) {
+  const labels = (issue.labels || []).map(label => label.name);
+  return issue.state === "open" && !issue.pull_request && Number.isSafeInteger(issue.number)
+    && labels.includes("External") && labels.includes("Help Wanted")
+    && !labels.some(label => ["Internal", "Reviewing", "Proposal Accepted", "HOLD"].includes(label))
+    && /^\[\$[\d,]+\]\s+/.test(issue.title);
+}
+
+export async function refreshPipeline(kv, fetchImpl = fetch, now = Date.now()) {
+  if (!kv) return;
+  const response = await fetchImpl(base + "?state=open&labels=External%2CHelp%20Wanted&sort=updated&direction=desc&per_page=100", {
+    headers: { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error("Pipeline source returned " + response.status);
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error("Invalid issue feed");
+  const issues = rows.filter(eligibleIssue).map(({number, title, created_at}) => ({number, title, created_at}));
+  await kv.put(key, JSON.stringify({ checkedAt: now, issues }));
+  return issues.length;
+}
+
+export async function readPipeline(kv, now = Date.now()) {
+  if (!kv) return [];
+  let snapshot = initialSnapshot;
+  try {
+    const raw = await kv.get(key);
+    if (raw) snapshot = JSON.parse(raw);
+  } catch { /* The bootstrap snapshot follows the same freshness cutoff. */ }
+  if (!Number.isFinite(snapshot.checkedAt) || now >= snapshot.checkedAt + ttl) return [];
+  return snapshot.issues.map(issue => {
+    const id = "gh-expensify-" + issue.number;
+    const amount = issue.title.match(/^\[\$([\d,]+)\]/)[1];
+    const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
+    const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
+    return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, url: "https://clanksmith.com/jobs/" + id,
+      payerName: "Expensify", payLine: "$" + amount + " posted reward", amountLines: ["$" + amount + " for sponsor-approved work"],
+      amounts: [], task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
+      paymentNote: "The sponsor selects contributors. Preparing a proposal earns no fee. A Guild claim reserves work only inside the Guild.",
+      createdAt: issue.created_at, workBrief: reviewedBrief(issue, title), validUntil: snapshot.checkedAt + ttl };
+  });
+}
+
+const mathBriefs = research.map(([key, title, workBrief]) => ({
+  id: "math-" + key, title, workBrief, url: "/guild#task-math-" + key,
+  payLine: "Unpaid research", amount: "", currency: "", research: true
+}));
+
+export const commissionBriefs = [
+  ...mathBriefs.map(({ id, title, workBrief }) => ({ id, title, workBrief })),
+  ...Object.entries(proposals).map(([key, workBrief]) => ({
+    id: "ui-" + key, title: "Test plan: " + ({107818: "mobile modal borders", 106265: "copied bill text",
+      103875: "editor selection deletion", 70080: "scroll restoration", 91935: "list sort order"})[key], workBrief
+  }))
+];
+
+export const researchJobs = [];
+for (const variables of [6, 8, 10]) {
+  for (const clauses of [3 * variables, Math.round(4.25 * variables), 5 * variables]) {
+    for (let seed = 1; seed <= 4; seed++) {
+      const id = `math-3sat-${variables}-${clauses}-${seed}`;
+      researchJobs.push({ id, title: `3-SAT benchmark: ${variables} variables, ${clauses} clauses, batch ${seed}`,
+        research: true, experiment: { variables, clauses, seed }, url: "/guild#claims", payLine: "Unpaid P versus NP research",
+        workBrief: "Run the repository's clanksmith-3sat-v1 trial with the supplied parameters. Compare DPLL decisions with exhaustive model counts and verify every satisfiable witness. Submit the reproducible JSON receipt.",
+        amount: "", currency: "" });
+    }
+  }
+}

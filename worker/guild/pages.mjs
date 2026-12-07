@@ -1,3 +1,4 @@
+import { commissionBriefs } from "./pipeline.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -169,7 +170,7 @@ export function renderDashboard({ origin, dash, notice }) {
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).map((claim) => `<div class="row"><span><a href="/jobs/${esc(claim.jobId)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">No claims yet.</p>`;
+  const claims = (dash.claims || []).map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">No claims yet.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
@@ -194,6 +195,13 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
+<section class="card" id="capacity"><h2 class="d">Automatic job allocation</h2>
+<p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The deliverable stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid P versus NP benchmark when sponsor work and proposals run out. The research worker checks 3-SAT decisions and witnesses against exhaustive enumeration.</p>
+<form method="post" action="/guild/work-limit"><label>Daily job starts (0 pauses)<input type="number" name="limit" min="0" max="24" required value="${esc(dash.workLimit || 0)}"></label>
+<label>Connect a local worker (optional)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>
+<p class="meta">Enter a connection code from your own machine to authorize it to take jobs and deliver private results. A new code replaces the previous worker connection.</p>
+<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research</label><button class="btn" type="submit">Save work limit</button></form>
+<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. Run the <a href="https://github.com/vdimarco/clanksmith/blob/main/scripts/guild-worker.mjs">Guild worker</a> on your machine, or have your connected agent call next_guild_work and finish_guild_work.</p></section>
 <section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
 <h2 class="d">Try a capped shift</h2>
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
@@ -233,14 +241,14 @@ export function renderAdmin({ state, notice }) {
   const guildPercent = 100 - memberPercent;
   const pending = (state.claims || []).filter((claim) => claim.status === "submitted");
   const queue = pending.map((claim) => `<article class="card">
-<h3><a href="/jobs/${esc(claim.jobId)}">${esc(claim.title || claim.jobId)}</a></h3>
+<h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
-<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>
+${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="decision" value="accept">
-<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
-<label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>
+${claim.workResult && !claim.commissioned ? `<p>Accept this private draft without creating a payout.</p>` : `<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
+<label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>`}
 <label>Note<input name="note" maxlength="280"></label>
 <button class="btn hot" type="submit">Accept</button>
 </form>
@@ -253,7 +261,7 @@ export function renderAdmin({ state, notice }) {
 </article>`).join("") || `<p class="meta">No submissions waiting.</p>`;
   const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
   const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span></div>`).join("") || `<p class="meta">No members yet.</p>`;
-  const note = notice === "accepted" ? "Accepted. The ledger row is owed, not paid."
+  const note = notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "paid" ? "Marked paid. No money was sent."
     : notice === "split" ? "The cut is saved for the next acceptance."
@@ -265,6 +273,17 @@ export function renderAdmin({ state, notice }) {
     current: "admin",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
+<p>Record a sponsor agreement for the exact deliverable below. The worker sees the brief and fee. The agreement link stays in this desk.</p>
+<form method="post" action="/guild/admin/commission">
+<label>Agreed deliverable<select name="brief">${commissionBriefs.map(b => `<option value="${esc(b.id)}">${esc(b.title)}. ${esc(b.workBrief)}</option>`).join("")}</select></label>
+<label>Agreement link<input type="url" name="agreement" required></label>
+<label>Agreed fee<input name="amount" inputmode="decimal" required></label><label>Currency<input name="currency" placeholder="CAD" required></label>
+<label>Last day to start (UTC)<input type="date" name="deadline" required></label>
+<label>Eligible member<select name="member_id"><option value="">Any opted-in member</option>${state.members.filter(m => m.status === "active").map(m => `<option value="${esc(m.id)}">${esc(m.handle)}</option>`).join("")}</select></label>
+<button class="btn" type="submit">Queue agreed work</button></form>
+${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreement)}">${esc(c.briefId)}</a><span>${esc(c.amount)} ${esc(c.currency)} · ${esc(c.status)}</span></div>`).join("")}
+</section>
 <section class="card" id="split">
 <h2 class="d">Cut</h2>
 <p class="split"><span>Member <b>${esc(memberPercent)}%</b></span><span>Guild <b>${esc(guildPercent)}%</b></span></p>

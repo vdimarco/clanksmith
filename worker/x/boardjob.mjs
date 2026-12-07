@@ -1,3 +1,4 @@
+import { closedRounds } from "../guild/pipeline.mjs";
 // Public job pages on clanksmith.com for a bounty a program already pays.
 // Nothing here moves money. The chain board at /board/ stays a ledger of escrow receipts.
 
@@ -515,7 +516,7 @@ export function renderJob(job, options = {}) {
     canonical: job.url,
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
-<div class="ticket-h"><p class="stamp">Program pays</p><h1 class="d">${esc(job.title)}</h1></div>
+<div class="ticket-h"><p class="stamp">${closedRounds.has(job.id) ? "Round closed" : "Program pays"}</p><h1 class="d">${esc(job.title)}</h1></div>
 <div class="note"><p>${esc(job.paymentNote)}</p></div>
 <dl class="rows">
 <div class="row"><dt>Task</dt><dd>${esc(job.task)}</dd></div>
@@ -525,8 +526,8 @@ export function renderJob(job, options = {}) {
 ${scope}
 ${note}<div class="row"><dt>Source</dt><dd>${job.sourceUrl ? `<a href="${esc(job.sourceUrl)}">${esc(job.sourceUrl)}</a>` : "The source post."}</dd></div>
 </dl>
-<div class="actions"><a class="btn" href="/guild?task=${encodeURIComponent(job.id)}#task-${esc(job.id)}">Open task in Guild</a>${source}${program}${repo}</div>
-${reportForm(job, options.turnstileSiteKey || "")}
+<div class="actions">${closedRounds.has(job.id) ? "" : `<a class="btn" href="/guild?task=${encodeURIComponent(job.id)}#task-${esc(job.id)}">Open task in Guild</a>`}${source}${program}${repo}</div>
+${closedRounds.has(job.id) || job.id.startsWith("gh-") ? "" : reportForm(job, options.turnstileSiteKey || "")}
 </div></article>`,
   });
 }

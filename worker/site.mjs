@@ -1,3 +1,4 @@
+import { closedRounds, readPipeline } from "./guild/pipeline.mjs";
 // Response rules for the clanksmith.com Worker.
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
@@ -55,6 +56,11 @@ async function boardInbox(env) {
   return durableInbox(env.X_INBOX);
 }
 
+async function publicJobs(inbox, env, includeClosed = false) {
+  const [board, pipeline] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD)]);
+  return [...board.filter(job => includeClosed || !closedRounds.has(job.id)), ...pipeline];
+}
+
 export async function handleRequest(request, env, options = {}) {
   return withMeasurement(await routeSite(request, env, options), new URL(request.url).pathname, env);
 }
@@ -73,7 +79,7 @@ async function routeSite(request, env, options = {}) {
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
   if (url.pathname === "/jobs.json") {
     const inbox = options.jobsInbox || await boardInbox(env);
-    const payload = jobsJsonResponse(url, await collectJobs(inbox));
+    const payload = jobsJsonResponse(url, await publicJobs(inbox, env));
     const response = new Response(payload.body, {
       status: payload.status,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": payload.cache },
@@ -83,6 +89,8 @@ async function routeSite(request, env, options = {}) {
   }
   if (url.pathname === "/jobs" || url.pathname.startsWith("/jobs/")) {
     const inbox = options.jobsInbox || await boardInbox(env);
+    if (/^\/jobs\/[^/]+\/submissions\/?$/.test(url.pathname) && closedRounds.has(url.pathname.split("/")[2]))
+      return new Response("This round is closed.", { status: 410 });
     const submitted = await handleJobSubmission(request, env, inbox);
     if (submitted) {
       const headers = new Headers(submitted.headers);
@@ -94,7 +102,7 @@ async function routeSite(request, env, options = {}) {
       }
       return new Response(submitted.body, { status: submitted.status, headers });
     }
-    const page = jobsResponse(url, await collectJobs(inbox), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
+    const page = jobsResponse(url, await publicJobs(inbox, env, url.pathname.replace(/\/$/, "") !== "/jobs"), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
     if (page) {
       const response = new Response(page.body, {
         status: page.status,

@@ -248,3 +248,81 @@ function memorySql() {
     },
   };
 }
+
+test("automatic assignments consent, compete, resume, expire and settle privately", async () => {
+  const target = book();
+  const a = (await activeMember(target)).id;
+  const b = (await activeMember(target, { email: "b@example.com", handle: "bee" })).id;
+  const paid = { ...JOB, workBrief: "Prepare an offline UI test plan", validUntil: 4 * 86400000 };
+  const research = { ...JOB, id: "math-test", research: true, workBrief: "Derive exact values" };
+  const jobs = [paid, { ...JOB, id: "not-reviewed" }, research];
+  const pull = (memberId, now, workerId = "one") => target.nextWork({ memberId, now, workerId, jobs });
+  assert.equal((await pull(a, 3)).state, "paused");
+  for (const memberId of [a,b]) await target.setWorkLimit({ memberId, limit: 1, research: false });
+  const [first, other] = await Promise.all([pull(a, 4), pull(b, 4)]);
+  assert.equal(first.job.id, paid.id);
+  assert.equal(other.state, "waiting");
+  assert.equal((await pull(a, 5)).claimId, first.claimId);
+  assert.equal((await pull(a, 5, "two")).state, "busy");
+  const result = "A private proposal with explicit tests and expected results.";
+  assert.equal((await target.finishWork({ memberId: b, claimId: first.claimId, result, now: 6 })).ok, false);
+  for (let i=0; i<2; i++) assert.equal((await target.finishWork({ memberId: a, claimId: first.claimId, result, now: 7 })).ok, true);
+  assert.equal((await pull(a, 8)).state, "daily_limit");
+  assert.equal((await target.review({ claimId: first.claimId, decision: "accept", now: 8 })).ok, true);
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal((await target.claim({ memberId: a, job: paid, now: 9 })).ok, true);
+  assert.equal((await pull(b, 10)).state, "waiting");
+  await target.setWorkLimit({ memberId: b, limit: 1, research: true });
+  const fallback = await pull(b, 11);
+  assert.equal(fallback.job.id, research.id);
+  assert.equal((await target.finishWork({ memberId: b, claimId: fallback.claimId, now: fallback.expiresAt, result })).ok, false);
+  assert.equal((await pull(b, fallback.expiresAt + 1)).state, "daily_limit");
+  assert.equal((await pull(b, 86400000)).job.id, research.id);
+  await target.setWorkLimit({memberId: b, limit: 0});
+  assert.equal((await pull(b, 86400001)).state, "paused");
+});
+
+test("restricted sponsor commissions take priority, persist private results and use the existing split", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec(statement, ...args) {
+    const query = db.prepare(statement);
+    if (statement.startsWith("SELECT")) return { toArray: () => query.all(...args) };
+    query.run(...args); return { toArray: () => [] };
+  }};
+  const target = new GuildBook(loadBook(sql), { persist: state => saveBook(sql, state) });
+  const a = (await activeMember(target)).id;
+  const b = (await activeMember(target, { email:"b@example.com", handle:"bee" })).id;
+  const agreement = { briefId:"math-quadrature", amount:"50", currency:"CAD", agreement:"https://example.org/commission/3", expiresAt:9000000, now:10, memberId:a };
+  const made = await target.commission(agreement);
+  assert.equal(made.ok,true);
+  assert.equal((await target.commission(agreement)).ok,false);
+  for (const memberId of [a,b]) await target.setWorkLimit({memberId,limit:1,research:false});
+  const jobs = [{...JOB,workBrief:"Draft",validUntil:86400000}];
+  assert.equal((await target.nextWork({memberId:b,jobs,now:11})).job.id,JOB.id);
+  const assigned = await target.nextWork({memberId:a,jobs,now:11});
+  assert.equal(assigned.job.id,made.id);
+  assert.equal(assigned.job.agreement,undefined);
+  const result = "Exact rational quadrature reference fixtures for the sponsor.";
+  await target.finishWork({memberId:a,claimId:assigned.claimId,result,now:12});
+  assert.ok(!db.prepare("SELECT doc FROM book").get().doc.includes(result));
+  const restored = new GuildBook(loadBook(sql));
+  assert.equal(restored.state.claims.find(c=>c.id===assigned.claimId).workResult,result);
+  const review = await restored.review({claimId:assigned.claimId,decision:"accept",now:13});
+  assert.equal(review.ledger.memberAmount,"40");
+  assert.equal(review.ledger.status,"owed");
+  db.close();
+});
+
+test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
+  const { satTrial, dpll } = await import("../../lib/sat-trial.mjs");
+  const { researchJobs } = await import("./pipeline.mjs");
+  assert.equal(new Set(researchJobs.map(job=>job.id)).size, 36);
+  assert.equal(dpll([[1], [-1]]), null);
+  assert.equal(dpll([[-1], [1, 2]])[2], true);
+  const receipt = satTrial({variables:6,clauses:26,seed:1});
+  assert.equal(receipt.decisionsCrossChecked,64);
+  assert.equal(receipt.certificatesChecked,43);
+  assert.equal(receipt.unsatisfiable,21);
+  assert.equal(receipt.formulaAndModelCountSha256,"e9d9a81caba68d254c869053a5a01c44874b5ff917620f0940303e17bc101f0b");
+});

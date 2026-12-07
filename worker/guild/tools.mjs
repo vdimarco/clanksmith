@@ -16,13 +16,15 @@ export function asGuildJob(job) {
 
 export async function performGuildTool({ desk, member, jobs, name, args = {}, now = Date.now() }) {
   if (!member?.id) return { ok: false, error: "Connect with your guild agent token." };
+  if (name === "next_guild_work") return desk.nextWork({ memberId: member.id, jobs, now, workerId: args.worker_id || "mcp" });
+  if (name === "finish_guild_work") return desk.finishWork({ memberId: member.id, claimId: args.claim_id, result: args.result, now });
   if (name === "list_guild_jobs") {
     const view = await desk.agentView({ memberId: member.id, jobs, now });
     if (!view.ok) return view;
     return { ok: true, jobs: view.jobs };
   }
   if (name === "claim_job") {
-    const job = (jobs || []).find((row) => row.id === String(args.job_id || ""));
+    const job = (jobs || []).find((row) => !row.research && row.id === String(args.job_id || ""));
     if (!job) return { ok: false, error: "That job was not found." };
     return desk.claim({ memberId: member.id, job, now });
   }

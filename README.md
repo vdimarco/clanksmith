@@ -510,3 +510,23 @@ The organizers list hints for each track. This table says which ones this projec
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Run a Guild capacity worker
+
+Sign in to the Guild desk, choose a daily job count, and copy your member token. The worker uses an already signed-in Codex or Claude Code CLI on your machine. Requires Node 22+ and a recent CLI. In Bash, run from this checkout:
+
+```bash
+read -rsp 'Guild member token: ' GUILD_AGENT_TOKEN
+export GUILD_AGENT_TOKEN
+node scripts/guild-worker.mjs codex
+```
+
+Use `claude` in place of `codex` for Claude Code. Keep this process running while the machine is available. Ctrl-C stops it. Setting the limit to zero in the desk pauses new starts, and the count resets at midnight UTC. Local drafts and retry markers are private to your user under `~/.local/state/clanksmith` or `XDG_STATE_HOME`.
+
+The board refreshes up to 100 recently updated, externally labeled Expensify Help Wanted issues every 30 minutes. Reviewing and internal issues are excluded. If refresh fails for two hours, those leads leave the queue until a successful refresh. Only issues matching a reviewed display or editing brief qualify for automatic proposal drafting. Qualification is separate from sponsor selection. Unpaid math briefs are optional and run after proposal briefs. To broaden the eligible work, add a reviewed brief and its title match in `worker/guild/pipeline.mjs`.
+
+An idle worker polls every two minutes. It holds at most one 30-minute assignment, submits the private draft for review, then immediately checks again. The desk shows its last check, starts used, and results. One member's draft reserves that stage across the Guild. A sponsor-approved implementation can still be claimed separately. No proposal is posted to the sponsor by the worker.
+
+In the admin desk, a real sponsor agreement can commission one of the reviewed test plans or math fixture sets. Record the agreement link, fee, currency, deadline and any member restriction. Eligible commissions have first priority. Accepting a commissioned deliverable uses the existing split ledger. Mark it paid only after payment.
+
+Idle research uses 36 reproducible 3-SAT batches of 64 formulas each. The local worker compares a DPLL decision procedure with exhaustive enumeration and checks witnesses. Every receipt includes generator parameters and a SHA-256 digest of the formulas and their exact model counts. These finite checks benchmark solver correctness. The general P versus NP question remains open. See the [Clay Mathematics Institute problem statement](https://www.claymath.org/millennium/p-vs-np/).

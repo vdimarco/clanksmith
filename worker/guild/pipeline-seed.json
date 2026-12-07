@@ -1,0 +1,80 @@
+{
+  "checkedAt": 1796618210349,
+  "issues": [
+    {
+      "number": 102630,
+      "title": "[$250] Web - Profile - State URL parameter does not override the existing State value",
+      "created_at": "2026-09-30T08:31:57Z"
+    },
+    {
+      "number": 106106,
+      "title": "[$250] Navigating via link causes app to freeze",
+      "created_at": "2026-11-05T14:22:35Z"
+    },
+    {
+      "number": 103875,
+      "title": "[$250] Pressing Delete while selecting text inside a composer duplicates the content instead of clearing it.",
+      "created_at": "2026-10-13T13:02:56Z"
+    },
+    {
+      "number": 103802,
+      "title": "[$250] Expense - Edit split when confirming delete expense of a split per diem expense",
+      "created_at": "2026-10-12T17:19:07Z"
+    },
+    {
+      "number": 106630,
+      "title": "[$250] Members - Removed user with secondary login is shown as \"already a member\" in search list",
+      "created_at": "2026-11-11T13:55:58Z"
+    },
+    {
+      "number": 106782,
+      "title": "[$250] Web - App does not goes through the sign on page after press Invalidate",
+      "created_at": "2026-11-12T21:01:35Z"
+    },
+    {
+      "number": 106793,
+      "title": "[$250] Travel card -\"Let's make sure it's you\" page is displayed after tapping back arrow",
+      "created_at": "2026-11-12T22:14:39Z"
+    },
+    {
+      "number": 108867,
+      "title": "[$175] Company cards: Unlinked domain feed is shown as ready to assign",
+      "created_at": "2026-12-04T02:38:57Z"
+    },
+    {
+      "number": 106265,
+      "title": "[$175] - Bill - System message does not match when copied",
+      "created_at": "2026-11-06T21:33:58Z"
+    },
+    {
+      "number": 107452,
+      "title": "[$250] Changing an approval workflow can reassign a pending report to its submitter, even when self-approval is disabled.",
+      "created_at": "2026-11-19T19:37:54Z"
+    },
+    {
+      "number": 108622,
+      "title": "[$250] Account - App crashes when signing back into just closed account",
+      "created_at": "2026-12-02T06:49:57Z"
+    },
+    {
+      "number": 91935,
+      "title": "[$250] Spend - Default sort is descending",
+      "created_at": "2026-05-28T08:44:25Z"
+    },
+    {
+      "number": 106264,
+      "title": "[$250] Expense- Unable to generate PDF to download a report",
+      "created_at": "2026-11-06T21:27:57Z"
+    },
+    {
+      "number": 70080,
+      "title": "[$250] Reports - Back button on report view returns to different scroll position",
+      "created_at": "2025-09-08T11:26:53Z"
+    },
+    {
+      "number": 107818,
+      "title": "[$250] mWeb-Login- Switch accounts modal contains 2 blue lines on the top",
+      "created_at": "2026-11-24T09:13:59Z"
+    }
+  ]
+}

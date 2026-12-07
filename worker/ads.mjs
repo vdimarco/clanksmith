@@ -33,7 +33,7 @@ export function injectPixel(html) {
 }
 
 function postHogConfig(path, env) {
-  if (!/^\/(?:agent-tasks|guild|jobs(?:\/x[0-9]+(?:-[0-9]+)?)?)\/?$/.test(path)) return null;
+  if (!/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
   const region = env.POSTHOG_REGION;
   const token = env.POSTHOG_PROJECT_TOKEN;
   if (!["us", "eu"].includes(region) || !/^phc_[A-Za-z0-9]+$/.test(token || "")) return null;
