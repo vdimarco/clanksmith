@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { GuildBook, loadBook, saveBook, splitAmount } from "./book.mjs";
+
+const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
+
+function book(extra) {
+  return new GuildBook(undefined, extra);
+}
+
+async function activeMember(target, fields = {}) {
+  const joined = await target.upsertJoin({
+    email: fields.email || "member@example.com",
+    handle: fields.handle || "member",
+    skills: fields.skills || "solidity",
+    agent: fields.agent || "claude-code",
+    payout: fields.payout || "member.near",
+    now: 1,
+  });
+  const link = await target.saveLink({ memberId: joined.member.id, tokenHash: "hash-" + joined.member.id, expiresAt: 10_000, now: 1 });
+  assert.equal(link.ok, true);
+  const entered = await target.consumeLink({
+    tokenHash: "hash-" + joined.member.id,
+    sessionHash: "session-" + joined.member.id,
+    sessionExpires: 50_000,
+    agentTokenHash: "agent-hash-" + joined.member.id,
+    agentToken: "gld_secret_" + joined.member.id,
+    now: 2,
+  });
+  assert.equal(entered.ok, true);
+  return entered.member;
+}
+
+test("a magic link signs a member in once and a bad or spent link does not", async () => {
+  const target = book();
+  const joined = await target.upsertJoin({
+    email: "Builder@Example.com",
+    handle: "builder_1",
+    skills: "reviews, solidity",
+    agent: "codex",
+    payout: "builder.near",
+    now: 1_000,
+  });
+  assert.equal(joined.member.email, "builder@example.com");
+  assert.equal(joined.member.status, "pending");
+  assert.equal(JSON.stringify(target.state).includes("Builder@Example.com"), false);
+
+  const saved = await target.saveLink({ memberId: joined.member.id, tokenHash: "link-hash", expiresAt: 5_000, now: 1_000 });
+  assert.equal(saved.ok, true);
+  assert.equal(JSON.stringify(target.state).includes("raw-token"), false);
+
+  const wrong = await target.consumeLink({
+    tokenHash: "nope",
+    sessionHash: "session-hash",
+    sessionExpires: 90_000,
+    agentTokenHash: "agent-hash",
+    agentToken: "gld_plain",
+    now: 1_500,
+  });
+  assert.equal(wrong.ok, false);
+
+  const expired = await target.consumeLink({
+    tokenHash: "link-hash",
+    sessionHash: "session-hash",
+    sessionExpires: 90_000,
+    agentTokenHash: "agent-hash",
+    agentToken: "gld_plain",
+    now: 5_000,
+  });
+  assert.equal(expired.ok, false);
+
+  const entered = await target.consumeLink({
+    tokenHash: "link-hash",
+    sessionHash: "session-hash",
+    sessionExpires: 90_000,
+    agentTokenHash: "agent-hash",
+    agentToken: "gld_plain",
+    now: 2_000,
+  });
+  assert.equal(entered.ok, true);
+  assert.equal(entered.member.status, "active");
+  assert.equal(entered.reveal, "gld_plain");
+  const session = await target.readSession({ sessionHash: "session-hash", now: 2_100 });
+  assert.equal(session.email, "builder@example.com");
+  assert.equal(session.agentTokenHash, undefined);
+  assert.equal(await target.takeReveal({ memberId: session.id }), "gld_plain");
+  assert.equal(await target.takeReveal({ memberId: session.id }), "");
+
+  const again = await target.consumeLink({
+    tokenHash: "link-hash",
+    sessionHash: "other-session",
+    sessionExpires: 90_000,
+    agentTokenHash: "agent-hash",
+    agentToken: "gld_plain",
+    now: 2_200,
+  });
+  assert.equal(again.ok, false);
+  assert.equal(await target.readSession({ sessionHash: "missing", now: 2_200 }), null);
+  assert.equal(await target.readSession({ sessionHash: "session-hash", now: 90_000 }), null);
+});
+
+test("overlapping claims of one job leave a single open claim", async () => {
+  const target = book({ gap: () => new Promise((resolve) => setTimeout(resolve, 30)) });
+  const ada = await activeMember(target, { email: "ada@example.com", handle: "ada" });
+  const bea = await activeMember(target, { email: "bea@example.com", handle: "bea" });
+  const pendingA = target.claim({ memberId: ada.id, job: JOB, now: 10_000, windowMs: 1_000 });
+  const pendingB = target.claim({ memberId: bea.id, job: JOB, now: 10_000, windowMs: 1_000 });
+  const [first, second] = await Promise.all([pendingA, pendingB]);
+  const wins = [first, second].filter((row) => row.ok);
+  assert.equal(wins.length, 1);
+  assert.equal(target.state.claims.filter((row) => row.jobId === JOB.id && row.status === "open").length, 1);
+  assert.match([first, second].find((row) => !row.ok).error, /already claimed/i);
+
+  const same = await target.claim({ memberId: wins[0].claim.memberId, job: JOB, now: 10_100, windowMs: 1_000 });
+  assert.equal(same.ok, true);
+  assert.equal(same.claim.id, wins[0].claim.id);
+  assert.equal(target.state.claims.filter((row) => row.status === "open").length, 1);
+});
+
+test("an expired claim can be taken, and only the claimant can submit", async () => {
+  const target = book();
+  const ada = await activeMember(target, { email: "ada@example.com", handle: "ada" });
+  const bea = await activeMember(target, { email: "bea@example.com", handle: "bea" });
+  const claimed = await target.claim({ memberId: ada.id, job: JOB, now: 1_000, windowMs: 500 });
+  assert.equal(claimed.ok, true);
+  const blocked = await target.claim({ memberId: bea.id, job: JOB, now: 1_200, windowMs: 500 });
+  assert.equal(blocked.ok, false);
+  const late = await target.submit({ memberId: ada.id, jobId: JOB.id, url: "https://github.com/example/repo/pull/1", now: 1_600 });
+  assert.equal(late.ok, false);
+  const taken = await target.claim({ memberId: bea.id, job: JOB, now: 1_600, windowMs: 500 });
+  assert.equal(taken.ok, true);
+  assert.equal(taken.claim.memberId, bea.id);
+  const stranger = await target.submit({ memberId: ada.id, jobId: JOB.id, url: "https://github.com/example/repo/pull/2", now: 1_700 });
+  assert.equal(stranger.ok, false);
+  const badUrl = await target.submit({ memberId: bea.id, jobId: JOB.id, url: "http://example.com/pr", now: 1_700 });
+  assert.equal(badUrl.ok, false);
+  const sent = await target.submit({ memberId: bea.id, jobId: JOB.id, url: "https://github.com/example/repo/pull/3", now: 1_700 });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.claim.status, "submitted");
+});
+
+test("accepting work records an 80/20 ledger row and does not move money", async () => {
+  const target = book();
+  const ada = await activeMember(target, { email: "ada@example.com", handle: "ada" });
+  const claimed = await target.claim({ memberId: ada.id, job: JOB, now: 1_000, windowMs: 5_000 });
+  await target.submit({ memberId: ada.id, jobId: JOB.id, url: "https://github.com/example/repo/pull/9", now: 1_100 });
+  const accepted = await target.review({ claimId: claimed.claim.id, decision: "accept", now: 1_200 });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.ledger.status, "owed");
+  assert.equal(accepted.ledger.memberAmount, "80");
+  assert.equal(accepted.ledger.guildAmount, "20");
+  assert.equal(accepted.ledger.currency, "USDC");
+  assert.equal(accepted.ledger.memberBps, 8000);
+  assert.equal(accepted.ledger.guildBps, 2000);
+  const repeat = await target.review({ claimId: claimed.claim.id, decision: "accept", now: 1_300 });
+  assert.equal(repeat.ledger.id, accepted.ledger.id);
+  assert.equal(target.state.ledger.length, 1);
+
+  const other = await activeMember(target, { email: "bea@example.com", handle: "bea" });
+  const second = await target.claim({ memberId: other.id, job: { ...JOB, id: "job-2", amount: "3", currency: "ETH" }, now: 2_000, windowMs: 5_000 });
+  await target.submit({ memberId: other.id, jobId: "job-2", url: "https://github.com/example/repo/pull/10", now: 2_100 });
+  await target.setSplit({ memberPercent: 70 });
+  const custom = await target.review({ claimId: second.claim.id, decision: "accept", now: 2_200 });
+  assert.equal(custom.ledger.memberAmount, "2.1");
+  assert.equal(custom.ledger.guildAmount, "0.9");
+  assert.equal(custom.ledger.currency, "ETH");
+
+  const paid = await target.markPaid({ ledgerId: accepted.ledger.id, now: 3_000 });
+  assert.equal(paid.ledger.status, "paid");
+  assert.equal(target.state.ledger.find((row) => row.id === custom.ledger.id).status, "owed");
+  const dash = await target.dashboard({ memberId: ada.id, jobs: [JOB], now: 3_100 });
+  assert.equal(dash.earnings.paid[0].amount, "80");
+  assert.equal(dash.earnings.owed.length, 0);
+});
+
+test("a rejected submission writes no ledger row and the job can be claimed again", async () => {
+  const target = book();
+  const ada = await activeMember(target, { email: "ada@example.com", handle: "ada" });
+  const bea = await activeMember(target, { email: "bea@example.com", handle: "bea" });
+  const claimed = await target.claim({ memberId: ada.id, job: JOB, now: 1_000, windowMs: 5_000 });
+  await target.submit({ memberId: ada.id, jobId: JOB.id, url: "https://github.com/example/repo/pull/4", now: 1_100 });
+  const rejected = await target.review({ claimId: claimed.claim.id, decision: "reject", note: "Needs a real proof", now: 1_200 });
+  assert.equal(rejected.ok, true);
+  assert.equal(target.state.ledger.length, 0);
+  const next = await target.claim({ memberId: bea.id, job: JOB, now: 1_300, windowMs: 5_000 });
+  assert.equal(next.ok, true);
+  assert.notEqual(next.claim.id, claimed.claim.id);
+});
+
+test("waitlist rows become invited members and a join keeps one row per email", async () => {
+  const target = book();
+  const imported = await target.importWaitlist({
+    signups: [{
+      id: "signup-1",
+      email: "wait@example.com",
+      agent: "claude-code",
+      handle: "waiter",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    }],
+  });
+  assert.equal(imported.added, 1);
+  assert.equal(target.state.members[0].status, "invited");
+  const again = await target.importWaitlist({ signups: [{ id: "signup-1", email: "wait@example.com", agent: "codex", handle: "waiter" }] });
+  assert.equal(again.added, 0);
+  assert.equal(target.state.members.length, 1);
+  const joined = await target.upsertJoin({
+    email: "wait@example.com",
+    handle: "waiter",
+    skills: "rust",
+    agent: "codex",
+    payout: "wait@example.com",
+    now: 5,
+  });
+  assert.equal(joined.member.id, target.state.members[0].id);
+  assert.equal(joined.member.status, "pending");
+  assert.equal(joined.member.agent, "codex");
+  assert.equal(target.state.members.length, 1);
+});
+
+test("splitAmount uses integer math and the desk document round trips", () => {
+  assert.deepEqual(splitAmount("100", 8000), { memberAmount: "80", guildAmount: "20" });
+  assert.deepEqual(splitAmount("3", 8000), { memberAmount: "2.4", guildAmount: "0.6" });
+  assert.equal(splitAmount("soon", 8000), null);
+
+  const sql = memorySql();
+  const target = book();
+  target.state.members.push({ id: "m1", email: "a@example.com" });
+  saveBook(sql, target.state);
+  const loaded = loadBook(sql);
+  assert.equal(loaded.members[0].email, "a@example.com");
+  loaded.members[0].email = "b@example.com";
+  saveBook(sql, loaded);
+  assert.equal(loadBook(sql).members[0].email, "b@example.com");
+});
+
+function memorySql() {
+  let doc = null;
+  return {
+    exec(query, arg) {
+      const sql = String(query);
+      if (sql.startsWith("CREATE")) return { toArray() { return []; } };
+      if (sql.startsWith("SELECT")) return { toArray() { return doc == null ? [] : [{ doc }]; } };
+      if (sql.startsWith("INSERT") || sql.startsWith("UPDATE")) {
+        doc = arg;
+        return { toArray() { return []; } };
+      }
+      throw new Error("unexpected sql");
+    },
+  };
+}

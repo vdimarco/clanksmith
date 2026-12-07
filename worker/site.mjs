@@ -2,7 +2,7 @@
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
-// /jobs.json is the same list, for the homepage. /guild is the guild waitlist.
+// /jobs.json is the same list, for the homepage. /guild is the guild: join, desk, and review.
 // Every other path is a static asset from ../site.
 // HTML from routeSite gets the ChatGPT Ads pixel in withMeasurement.
 import { withMeasurement } from "./ads.mjs";
@@ -108,6 +108,11 @@ async function routeSite(request, env, options = {}) {
     const guild = await handleGuild(request, env);
     if (guild) {
       for (const [name, value] of Object.entries(SECURITY)) guild.headers.set(name, value);
+      if (env?.TURNSTILE_SITE_KEY) {
+        guild.headers.set("content-security-policy", SECURITY["content-security-policy"]
+          .replace("script-src 'self'", "script-src 'self' https://challenges.cloudflare.com")
+          .replace("frame-ancestors 'none'", "frame-src https://challenges.cloudflare.com; frame-ancestors 'none'"));
+      }
       return guild;
     }
   }

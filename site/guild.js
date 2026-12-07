@@ -7,7 +7,7 @@ if (form) {
     if (field && value) field.value = value;
   }
   const status = document.querySelector("#guild-status");
-  const success = document.querySelector("#guild-success");
+  const check = document.querySelector("#guild-check");
   const card = document.querySelector("#guild-form-card");
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -34,8 +34,13 @@ if (form) {
         return;
       }
       card.hidden = true;
-      success.hidden = false;
-      success.focus();
+      check.hidden = false;
+      const link = document.querySelector("#guild-dev-link");
+      if (link && payload.devLink) {
+        link.href = payload.devLink;
+        link.hidden = false;
+      }
+      check.focus();
     } catch {
       status.textContent = "Something went wrong. Try again.";
       status.classList.add("is-error");

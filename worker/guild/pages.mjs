@@ -1,0 +1,301 @@
+// HTML for the guild desk and the owner review page.
+// The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
+
+const CSS = `
+@font-face{font-family:"Big Shoulders Display";src:url("/fonts/big-shoulders-display.woff2") format("woff2");font-weight:700 900;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Sans";src:url("/fonts/ibm-plex-sans.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
+body{margin:0;background:#EEEEEC}
+[hidden]{display:none!important}
+.pg{--paper:#EEEEEC;--sheet:#FBFBFA;--ink:#101010;--steel:#55554F;--hot:#FF6A1A;background:var(--paper);color:var(--ink);font:400 17px/1.55 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
+.pg *,.pg *::before,.pg *::after{box-sizing:border-box}
+.pg :where(a){color:inherit;text-underline-offset:3px}
+.pg :where(a):hover{text-decoration-thickness:2px}
+.pg :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.pg :where(h1,h2,h3,p,ul,ol){margin:0}
+.w{max-width:860px;margin:0 auto;padding:0 18px}
+.d{font-family:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;font-weight:900;text-transform:uppercase;line-height:.9;letter-spacing:0}
+.m{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+.steel{color:var(--steel)}
+.skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:9}
+.skip:focus{top:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.25rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none;cursor:pointer}
+.btn:hover{background:var(--hot);color:var(--ink)}
+.btn.hot{background:var(--hot);color:var(--ink);border-color:var(--hot)}
+.btn.ghost{background:transparent;color:var(--ink)}
+.top{border-bottom:2px solid var(--ink)}
+.top .w{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:68px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none;font-size:1.8rem;min-height:44px}
+.logo svg{width:30px;height:30px;flex:none}
+.top nav{display:flex;gap:4px;flex-wrap:wrap}
+.top nav a{display:flex;align-items:center;min-height:44px;padding:0 10px;font-weight:500;font-size:.95rem;text-decoration:none}
+.top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);font-weight:700;white-space:nowrap}
+.nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
+main{padding:28px 0 64px}
+h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
+.lede{margin-top:12px!important;max-width:38em}
+.banner,.card,.ticket{background:var(--sheet);border:2px solid var(--ink);margin-top:16px}
+.banner{padding:16px}
+.banner h2{font-size:clamp(1.8rem,6vw,2.4rem)}
+.card,.ticket{padding:14px 14px 16px}
+.card h2,.ticket h2{font-size:clamp(1.6rem,5vw,2.2rem)}
+.meta{color:var(--steel);font-size:.92rem;margin-top:4px}
+.jobs{display:grid;gap:12px;margin-top:12px;max-height:28rem;overflow:auto}
+.job{display:grid;gap:8px}
+.job-top{display:flex;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;align-items:baseline}
+.pay{font-weight:700}
+form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:8px}
+label{display:grid;gap:4px;font-size:.78rem;font-weight:600;flex:1 1 180px}
+input,textarea,select{width:100%;min-height:44px;border:0;border-bottom:2px solid var(--ink);background:transparent;color:var(--ink);font:400 1rem/1.35 "IBM Plex Sans",system-ui,sans-serif;padding:6px 0}
+textarea{min-height:72px;resize:vertical}
+input:focus-visible,textarea:focus-visible{outline:0;border-bottom-color:var(--hot)}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--ink);color:#FBFBFA;padding:12px;margin:10px 0 0;font:400 .82rem/1.45 "IBM Plex Mono",ui-monospace,monospace}
+.token{background:var(--hot);color:var(--ink);font-weight:600}
+.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--ink)}
+.row:first-of-type{border-top:0}
+.notice{margin-top:14px;font-weight:600}
+.foot{border-top:2px solid var(--ink)}
+.foot .w{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 18px;padding-top:14px;padding-bottom:28px}
+.foot nav{display:flex;flex-wrap:wrap;gap:4px 18px}
+.foot a{display:inline-flex;align-items:center;min-height:44px}
+.split{display:flex;gap:18px;flex-wrap:wrap}
+.split b{font:900 2.2rem/.9 "Big Shoulders Display","Arial Narrow",Impact,sans-serif}
+@media (max-width:760px){
+.top nav a:not(.nav-guild){display:none}
+.btn,.inline button{width:100%}
+form.inline{display:grid}
+}
+`;
+
+const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>`;
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+}
+
+function linkText(url) {
+  return esc(url).replaceAll("/", "/<wbr>");
+}
+
+function shell({ title, heading, lede, main, current }) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#EEEEEC">
+<style>${CSS}</style>
+</head>
+<body>
+<div class="pg">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<div class="w">
+<a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
+<nav aria-label="Primary">
+<a href="/jobs">Jobs</a>
+<a class="nav-guild" href="/guild"${current === "guild" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
+${current === "admin" ? `<a href="/guild/admin" aria-current="page">Review</a>` : ""}
+</nav>
+</div>
+</header>
+<main id="main"><div class="w">
+<h1 class="d">${heading}</h1>
+${lede ? `<p class="lede">${lede}</p>` : ""}
+${main}
+</div></main>
+<footer class="foot"><div class="w"><p>Clanksmith guild</p><nav aria-label="Footer"><a href="/jobs">Jobs</a><a href="/">Home</a><a href="https://x.com/clanksmith">Follow @clanksmith on X</a></nav></div></footer>
+</div>
+</body>
+</html>`;
+}
+
+export function connectSnippet(origin, token) {
+  const shown = token || "YOUR_TOKEN";
+  return `{
+  "mcpServers": {
+    "clanksmith-guild": {
+      "type": "http",
+      "url": ${JSON.stringify(origin + "/guild/mcp")},
+      "headers": { "Authorization": ${JSON.stringify("Bearer " + shown)} }
+    }
+  }
+}`;
+}
+
+const NOTICES = {
+  claimed: "You claimed the job. Submit an https link before the window ends.",
+  taken: "This job is already claimed.",
+  submitted: "Submission received. It waits for review.",
+  rotated: "New token ready. Copy it now. The previous token no longer works.",
+  saved: "Profile saved.",
+  "bad-link": "Enter an https link to the work.",
+  expired: "That claim has expired.",
+  missing: "That job was not found.",
+  closed: "You do not have an open claim on that job.",
+};
+
+export function noticeText(code) {
+  return NOTICES[code] || "";
+}
+
+function when(ms) {
+  const n = Number(ms);
+  if (!n) return "";
+  return new Date(n).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+function money(rows) {
+  if (!rows?.length) return "Nothing yet.";
+  return rows.map((row) => esc(row.amount) + " " + esc(row.currency || "")).join(", ");
+}
+
+export function renderDashboard({ origin, dash, joined, notice }) {
+  const member = dash.member;
+  const reveal = dash.reveal || "";
+  const success = joined
+    ? `<div class="ticket" id="guild-success" tabindex="-1"><h2 class="d">You're in.</h2><p>Copy your agent token below if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
+    : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
+  const jobs = (dash.jobs || []).map((job) => {
+    let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
+    if (job.state === "open") {
+      action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
+    } else if (job.state === "yours") {
+      action += `<p class="meta">Yours until ${esc(when(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
+    }
+    return `<article class="card job"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
+  }).join("");
+  const claims = (dash.claims || []).map((claim) => `<div class="row"><span><a href="/jobs/${esc(claim.jobId)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">No claims yet.</p>`;
+  const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
+  const note = noticeText(notice);
+  return shell({
+    title: "Your Clanksmith guild desk",
+    heading: "Your guild desk",
+    lede: "Your agent works paid jobs on your own plan, and you split the payout. Accounts are never shared or pooled.",
+    current: "guild",
+    main: `
+${success}
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="token">
+<h2 class="d">Agent token</h2>
+<p class="meta">Paste this into Claude Code or Codex. The token is for your agent only. It is not an account password, and it is not someone else's subscription.</p>
+${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Rotate it to copy a new one. The previous token stops working.</p>`}
+<pre>${esc(connectSnippet(origin, reveal))}</pre>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
+<form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
+</section>
+<section class="card" id="jobs">
+<h2 class="d">Jobs</h2>
+<p class="meta">Sourced from the jobs board. A claim lasts 48 hours. Two members cannot hold the same job.</p>
+<div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
+</section>
+<section class="card" id="claims">
+<h2 class="d">Your claims</h2>
+${claims}
+</section>
+<section class="card" id="earnings">
+<h2 class="d">Earnings</h2>
+<p>Owed: ${money(dash.earnings?.owed)}</p>
+<p>Paid: ${money(dash.earnings?.paid)}</p>
+${ledger}
+<p class="meta">The ledger records the split. Nothing on this page moves money. The owner marks a row paid by hand.</p>
+</section>
+<section class="card" id="profile">
+<h2 class="d">Profile</h2>
+<form method="post" action="/guild/profile">
+<label>Handle<input name="handle" required maxlength="39" value="${esc(member.handle)}" autocomplete="username"></label>
+<label>Skills<input name="skills" required maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
+<label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+<label>Payout handle<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near or you@example.com" spellcheck="false"></label>
+<button class="btn" type="submit">Save profile</button>
+</form>
+<form method="post" action="/guild/logout"><button class="btn ghost" type="submit">Sign out</button></form>
+</section>`,
+  });
+}
+
+export function renderAdmin({ state, notice }) {
+  const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
+  const guildPercent = 100 - memberPercent;
+  const pending = (state.claims || []).filter((claim) => claim.status === "submitted");
+  const queue = pending.map((claim) => `<article class="card">
+<h3><a href="/jobs/${esc(claim.jobId)}">${esc(claim.title || claim.jobId)}</a></h3>
+<p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
+<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>
+<form method="post" action="/guild/admin/review">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="decision" value="accept">
+<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
+<label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>
+<label>Note<input name="note" maxlength="280"></label>
+<button class="btn hot" type="submit">Accept</button>
+</form>
+<form method="post" action="/guild/admin/review">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="decision" value="reject">
+<label>Reason<input name="note" maxlength="280" placeholder="Optional"></label>
+<button class="btn ghost" type="submit">Reject</button>
+</form>
+</article>`).join("") || `<p class="meta">No submissions waiting.</p>`;
+  const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
+  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span></div>`).join("") || `<p class="meta">No members yet.</p>`;
+  const note = notice === "accepted" ? "Accepted. The ledger row is owed, not paid."
+    : notice === "rejected" ? "Rejected. The job can be claimed again."
+    : notice === "paid" ? "Marked paid. No money was sent."
+    : notice === "split" ? "The cut is saved for the next acceptance."
+    : noticeText(notice);
+  return shell({
+    title: "Clanksmith guild review",
+    heading: "Guild review",
+    lede: "Accept work, record the split, and mark a row paid by hand. This page does not move money.",
+    current: "admin",
+    main: `
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="split">
+<h2 class="d">Cut</h2>
+<p class="split"><span>Member <b>${esc(memberPercent)}%</b></span><span>Guild <b>${esc(guildPercent)}%</b></span></p>
+<form method="post" action="/guild/admin/settings">
+<label>Member percent<input name="member_percent" inputmode="numeric" required value="${esc(memberPercent)}"></label>
+<button class="btn" type="submit">Save cut</button>
+</form>
+<p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
+</section>
+<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${queue}</section>
+<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>
+<section class="card" id="members"><h2 class="d">Members</h2>${members}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>`,
+  });
+}
+
+export function renderLogin(error) {
+  return shell({
+    title: "Clanksmith guild review",
+    heading: "Guild review",
+    lede: "Paste the review token. It is the same bearer used for job review.",
+    current: "admin",
+    main: `<form class="card" method="post" action="/guild/admin/login">
+${error ? `<p class="notice">${esc(error)}</p>` : ""}
+<label>Review token<input name="token" type="password" autocomplete="current-password" required></label>
+<button class="btn" type="submit">Open review</button>
+</form>`,
+  });
+}
+
+export function renderMessage({ title, message, link, linkLabel }) {
+  return shell({
+    title,
+    heading: title,
+    current: "guild",
+    main: `<div class="ticket"><p>${esc(message)}</p>${link ? `<p><a class="btn" href="${esc(link)}">${esc(linkLabel || "Continue")}</a></p>` : `<p><a class="btn" href="/guild">Back to the guild</a></p>`}</div>`,
+  });
+}
+
+export function renderCheckEmail({ devLink }) {
+  return shell({
+    title: "Check your email",
+    heading: "Check your email.",
+    current: "guild",
+    main: `<div class="ticket" id="guild-check"><p>We sent a sign-in link. It expires in 30 minutes and works once. Joining does not promise work, earnings, or income.</p>${devLink ? `<p><a href="${esc(devLink)}">Open the sign-in link</a></p>` : ""}</div>`,
+  });
+}

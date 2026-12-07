@@ -1,12 +1,27 @@
-// Waitlist for the Clanksmith guild. Signups live in the GUILD KV namespace.
-// GET /guild/signups reuses the X_REVIEW_TOKEN bearer. The token is never logged.
+// Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
+// The owner accepts work into a ledger. Nothing here moves money.
+// GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
 
-import { sameSecret } from "./x/sign.mjs";
+import { collectJobs } from "./x/boardjob.mjs";
+import { hmacSha256, sameSecret } from "./x/sign.mjs";
+import { verifyTurnstile } from "./x/submit.mjs";
+import { MAGIC_TTL_MS, SESSION_TTL_MS } from "./guild/book.mjs";
+import { sendMagicLink } from "./guild/mail.mjs";
+import {
+  renderAdmin,
+  renderCheckEmail,
+  renderDashboard,
+  renderLogin,
+  renderMessage,
+} from "./guild/pages.mjs";
+import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 
 const MAX_BODY = 8192;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
+const ADMIN_TTL_S = 12 * 60 * 60;
 const UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content"];
+const encoder = new TextEncoder();
 
 const AGENTS = new Map([
   ["claude-code", "claude-code"],
@@ -16,30 +31,50 @@ const AGENTS = new Map([
   ["other", "other"],
 ]);
 
-const encoder = new TextEncoder();
-
-function json(payload, status = 200) {
-  return Response.json(payload, {
-    status,
-    headers: { "cache-control": "no-store", "x-robots-tag": "noindex" },
-  });
+function json(payload, status = 200, extra) {
+  const headers = { "cache-control": "no-store", "x-robots-tag": "noindex", ...extra };
+  return Response.json(payload, { status, headers });
 }
 
-function html(body, status) {
+function html(body, status = 200, extra) {
   return new Response(body, {
     status,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "x-robots-tag": "noindex",
+      ...extra,
     },
   });
+}
+
+function redirect(location, cookies = []) {
+  const headers = new Headers({ location, "cache-control": "no-store" });
+  for (const cookie of cookies) headers.append("set-cookie", cookie);
+  return new Response(null, { status: 303, headers });
 }
 
 function wantsJson(request) {
   const type = request.headers.get("content-type") || "";
   const accept = request.headers.get("accept") || "";
   return type.includes("application/json") || accept.includes("application/json");
+}
+
+function fail(request, error, status) {
+  if (wantsJson(request)) return json({ ok: false, error }, status);
+  return html(renderMessage({ title: "Try again.", message: error }), status);
+}
+
+function deskDown(request, error) {
+  console.log(JSON.stringify({ event: "guild.desk", result: error?.code || "error" }));
+  const message = error?.code === "no-desk"
+    ? "The guild desk is not configured. Deploy the GuildDesk Durable Object, then try again."
+    : "The guild is not ready yet. Try again soon.";
+  return fail(request, message, 503);
+}
+
+function escAttr(value) {
+  return String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 }
 
 function cleanUtm(value) {
@@ -71,24 +106,40 @@ export function readUtm(input, request) {
   const referer = refererParams(request);
   const utm = {};
   for (const key of UTM_KEYS) {
-    const name = key.slice(4);
-    utm[name] = firstUtm([input?.[key], url.searchParams.get(key), referer.get(key)]);
+    utm[key.slice(4)] = firstUtm([input?.[key], url.searchParams.get(key), referer.get(key)]);
   }
   return utm;
 }
 
-export function validateGuild(input = {}) {
+export function validateJoin(input = {}) {
   if (String(input.guild_hp ?? "").trim()) return { ok: false, honeypot: true };
   const email = String(input.email ?? "").trim().toLowerCase();
   const agent = AGENTS.get(String(input.agent ?? "").trim().toLowerCase()) || "";
   let handle = String(input.handle ?? "").trim();
   if (handle.startsWith("@")) handle = handle.slice(1);
+  const skills = String(input.skills ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const payout = String(input.payout ?? "").trim();
   const errors = [];
   if (email.length > 254 || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) errors.push("Enter a valid email.");
   if (!agent) errors.push("Choose Claude Code, Codex, or other.");
-  if (handle && !/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short X or GitHub handle, or leave it blank.");
+  if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short handle, letters, numbers, _ or -.");
+  if (skills.length < 2 || skills.length > 200) errors.push("List a skill or two.");
+  if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) errors.push("Enter a NEAR account or an email for payouts.");
   if (errors.length) return { ok: false, error: errors[0] };
-  return { ok: true, value: { email, agent, handle } };
+  return { ok: true, value: { email, agent, handle, skills, payout } };
+}
+
+function validateProfile(input = {}) {
+  const agent = AGENTS.get(String(input.agent ?? "").trim().toLowerCase()) || "";
+  let handle = String(input.handle ?? "").trim();
+  if (handle.startsWith("@")) handle = handle.slice(1);
+  const skills = String(input.skills ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const payout = String(input.payout ?? "").trim();
+  if (!agent) return { ok: false, error: "Choose Claude Code, Codex, or other." };
+  if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) return { ok: false, error: "Use a short handle, letters, numbers, _ or -." };
+  if (skills.length < 2 || skills.length > 200) return { ok: false, error: "List a skill or two." };
+  if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) return { ok: false, error: "Enter a NEAR account or an email for payouts." };
+  return { ok: true, value: { handle, skills, agent, payout } };
 }
 
 function originOk(request) {
@@ -121,8 +172,36 @@ async function readBody(request) {
 }
 
 async function sha256(value) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(String(value)));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function randomToken(prefix = "") {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const body = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return prefix + body;
+}
+
+function readCookie(request, name) {
+  const raw = request.headers.get("cookie") || "";
+  for (const part of raw.split(";")) {
+    const text = part.trim();
+    const eq = text.indexOf("=");
+    if (eq === -1) continue;
+    if (text.slice(0, eq) === name) {
+      try { return decodeURIComponent(text.slice(eq + 1)); } catch { return ""; }
+    }
+  }
+  return "";
+}
+
+function setCookie(name, value, request, maxAge) {
+  const host = new URL(request.url).hostname;
+  const parts = [`${name}=${encodeURIComponent(value)}`, "HttpOnly", "SameSite=Lax", "Path=/", `Max-Age=${maxAge}`];
+  if (host !== "localhost" && host !== "127.0.0.1") parts.push("Secure");
+  return parts.join("; ");
 }
 
 async function rateKey(request) {
@@ -137,39 +216,6 @@ async function allow(kv, key, now) {
   if (count >= GUILD_RATE_LIMIT) return false;
   await kv.put(bucket, String(count + 1), { expirationTtl: 60 * 60 * 2 });
   return true;
-}
-
-function recordFrom(id, value, utm, nowIso, prev) {
-  return {
-    id,
-    email: value.email,
-    agent: value.agent,
-    handle: value.handle || prev?.handle || "",
-    utmSource: utm.source || prev?.utmSource || "",
-    utmMedium: utm.medium || prev?.utmMedium || "",
-    utmCampaign: utm.campaign || prev?.utmCampaign || "",
-    utmContent: utm.content || prev?.utmContent || "",
-    createdAt: prev?.createdAt || nowIso,
-    updatedAt: nowIso,
-  };
-}
-
-async function storeSignup(kv, value, utm, now) {
-  const nowIso = new Date(now).toISOString();
-  const indexKey = "email:" + await sha256(value.email);
-  const existingId = await kv.get(indexKey);
-  if (existingId) {
-    let prev = null;
-    try { prev = JSON.parse(await kv.get("signup:" + existingId) || "null"); } catch { prev = null; }
-    const record = recordFrom(existingId, value, utm, nowIso, prev);
-    await kv.put("signup:" + existingId, JSON.stringify(record));
-    return record;
-  }
-  const id = crypto.randomUUID();
-  const record = recordFrom(id, value, utm, nowIso, null);
-  await kv.put(indexKey, id);
-  await kv.put("signup:" + id, JSON.stringify(record));
-  return record;
 }
 
 export async function listSignups(kv) {
@@ -192,147 +238,512 @@ function byCreated(a, b) {
   return String(a.createdAt).localeCompare(String(b.createdAt));
 }
 
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"]/g, (ch) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-  }[ch]));
-}
-
-const RESULT_CSS = `
-@font-face{font-family:"Big Shoulders Display";src:url("/fonts/big-shoulders-display.woff2") format("woff2");font-weight:700 900;font-style:normal;font-display:swap}
-@font-face{font-family:"IBM Plex Sans";src:url("/fonts/ibm-plex-sans.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
-body{margin:0;background:#EEEEEC;color:#101010;font:400 17px/1.55 "IBM Plex Sans",system-ui,sans-serif}
-.pg{max-width:720px;margin:0 auto;padding:28px 18px 64px}
-a{color:inherit}
-h1{font:900 clamp(3rem,12vw,5.5rem)/.88 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;margin:18px 0}
-h1 span{background:#FF6A1A;padding:0 .08em}
-p{margin:0 0 14px}
-.links{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:22px;font-weight:600}
-.links a{display:inline-flex;align-items:center;min-height:44px}
-`;
-
-function resultPage({ title, message }) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title>
-<meta name="robots" content="noindex">
-<style>${RESULT_CSS}</style>
-</head>
-<body>
-<main class="pg">
-<p><a href="/guild">Clanksmith guild</a></p>
-<h1>${esc(title)}</h1>
-<p>${esc(message)}</p>
-<p class="links"><a href="/jobs">See the live jobs</a><a href="https://x.com/clanksmith">Follow @clanksmith on X</a></p>
-</main>
-</body>
-</html>`;
-}
-
-function respond(request, payload, status) {
-  if (wantsJson(request)) return json(payload, status);
-  if (payload.ok) {
-    return html(resultPage({
-      title: "You're on the list.",
-      message: "We'll email you when there is a spot. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.",
-    }), status);
+export async function deskCall(env, method, args) {
+  if (env?.GUILD_BOOK) return env.GUILD_BOOK[method](args);
+  if (!env?.GUILD_DESK?.getByName) {
+    const error = new Error("no desk");
+    error.code = "no-desk";
+    throw error;
   }
-  return html(resultPage({
-    title: "Try again.",
-    message: payload.error || "Something went wrong. Try again.",
-  }), status);
+  return env.GUILD_DESK.getByName("guild").run(method, args);
 }
 
-async function bearerOk(request, env) {
-  if (!env?.X_REVIEW_TOKEN) return json({ error: "not found" }, 404);
+function bookApi(env) {
+  return {
+    claim: (args) => deskCall(env, "claim", args),
+    submit: (args) => deskCall(env, "submit", args),
+    agentView: (args) => deskCall(env, "agentView", args),
+  };
+}
+
+async function guildJobs(env) {
+  let inbox = env.jobsInbox || null;
+  if (!inbox && env?.X_INBOX) {
+    const { durableInbox } = await import("./x/object.mjs");
+    inbox = durableInbox(env.X_INBOX);
+  }
+  const jobs = await collectJobs(inbox);
+  return jobs.map(asGuildJob).filter((job) => job.id);
+}
+
+async function ensureImported(env) {
+  if (!env?.GUILD?.get) return;
+  let flag = null;
+  try { flag = await env.GUILD.get("guild:imported"); } catch { return; }
+  if (flag === "1") return;
+  const signups = await listSignups(env.GUILD);
+  await deskCall(env, "importWaitlist", { signups });
+  try { await env.GUILD.put("guild:imported", "1"); } catch { /* the next request imports again */ }
+}
+
+function bearer(request) {
   const header = request.headers.get("authorization") || "";
-  const provided = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
-  if (!(await sameSecret(provided, env.X_REVIEW_TOKEN))) return json({ error: "unauthorized" }, 401);
-  return null;
+  if (header.startsWith("Bearer ")) return header.slice("Bearer ".length).trim();
+  return "";
 }
 
-async function exportSignups(request, env) {
-  if (request.method !== "GET") return json({ error: "method" }, 405);
-  const denied = await bearerOk(request, env);
-  if (denied) return denied;
-  if (!env.GUILD) return json({ error: "guild store is not configured" }, 503);
-  try {
-    const signups = await listSignups(env.GUILD);
-    return json({ signups });
-  } catch {
-    console.log(JSON.stringify({ event: "guild.export", result: "error" }));
-    return json({ error: "guild store is not configured" }, 503);
+async function memberFromCookie(request, env) {
+  const raw = readCookie(request, "guild_session");
+  if (!raw) return null;
+  return deskCall(env, "readSession", { sessionHash: await sha256(raw), now: Date.now() });
+}
+
+async function memberFromAgent(request, env) {
+  const token = bearer(request) || (request.headers.get("x-guild-token") || "").trim();
+  if (!token.startsWith("gld_")) return null;
+  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token) });
+}
+
+function noticeCode(error) {
+  const text = String(error || "");
+  if (/already claimed/i.test(text)) return "taken";
+  if (/https/i.test(text)) return "bad-link";
+  if (/expired/i.test(text)) return "expired";
+  if (/open claim/i.test(text)) return "closed";
+  if (/not found/i.test(text)) return "missing";
+  return "missing";
+}
+
+function actionResult(request, result, okNotice) {
+  if (wantsJson(request)) {
+    if (!result.ok) return json({ ok: false, error: result.error }, 400);
+    return json({ ok: true, claim: result.claim || null, replayed: result.replayed === true });
   }
+  const notice = result.ok ? okNotice : noticeCode(result.error);
+  return redirect(new URL("/guild?notice=" + notice, request.url).toString());
 }
 
-async function submitGuild(request, env) {
-  if (!originOk(request)) return respond(request, { ok: false, error: "That request came from the wrong site." }, 403);
-  if (!env.GUILD) return respond(request, { ok: false, error: "The waitlist is not ready yet. Try again soon." }, 503);
+async function submitJoin(request, env) {
+  if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
   try {
     input = await readBody(request);
   } catch (error) {
-    return respond(request, { ok: false, error: "That form is too large." }, error.status || 413);
+    return fail(request, "That form is too large.", error.status || 413);
   }
-  let allowed = false;
-  try {
-    allowed = await allow(env.GUILD, await rateKey(request), Date.now());
-  } catch {
-    console.log(JSON.stringify({ event: "guild.signup", result: "error" }));
-    return respond(request, { ok: false, error: "The waitlist is not ready yet. Try again soon." }, 503);
+  if (env.GUILD) {
+    let allowed = false;
+    try {
+      allowed = await allow(env.GUILD, await rateKey(request), Date.now());
+    } catch {
+      console.log(JSON.stringify({ event: "guild.join", result: "error" }));
+      return fail(request, "The guild is not ready yet. Try again soon.", 503);
+    }
+    if (!allowed) {
+      console.log(JSON.stringify({ event: "guild.join", result: "rate" }));
+      return fail(request, "Too many tries from this network. Wait an hour and try again.", 429);
+    }
   }
-  if (!allowed) {
-    console.log(JSON.stringify({ event: "guild.signup", result: "rate" }));
-    return respond(request, { ok: false, error: "Too many tries from this network. Wait an hour and try again." }, 429);
-  }
-  const parsed = validateGuild(input);
+  const parsed = validateJoin(input);
   if (parsed.honeypot) {
-    console.log(JSON.stringify({ event: "guild.signup", result: "dropped" }));
-    return respond(request, { ok: true }, 200);
+    console.log(JSON.stringify({ event: "guild.join", result: "dropped" }));
+    return okJoin(request, { sent: true, devLink: "" });
   }
   if (!parsed.ok) {
-    console.log(JSON.stringify({ event: "guild.signup", result: "invalid" }));
-    return respond(request, { ok: false, error: parsed.error }, 400);
+    console.log(JSON.stringify({ event: "guild.join", result: "invalid" }));
+    return fail(request, parsed.error, 400);
   }
+  if (env.TURNSTILE_SECRET_KEY) {
+    const turnstileOk = await verifyTurnstile({
+      token: input["cf-turnstile-response"] || input.turnstileToken || "",
+      secret: env.TURNSTILE_SECRET_KEY,
+    });
+    if (!turnstileOk) return fail(request, "Check the box and try again.", 400);
+  }
+  let joined;
   try {
-    await storeSignup(env.GUILD, parsed.value, readUtm(input, request), Date.now());
-  } catch {
-    console.log(JSON.stringify({ event: "guild.signup", result: "error" }));
-    return respond(request, { ok: false, error: "The waitlist is not ready yet. Try again soon." }, 503);
+    await ensureImported(env);
+    joined = await deskCall(env, "upsertJoin", {
+      ...parsed.value,
+      utm: readUtm(input, request),
+      now: Date.now(),
+    });
+  } catch (error) {
+    return deskDown(request, error);
   }
-  console.log(JSON.stringify({ event: "guild.signup", result: "stored" }));
-  return respond(request, { ok: true }, 200);
+  const raw = randomToken();
+  const tokenHash = await sha256(raw);
+  const now = Date.now();
+  let saved;
+  try {
+    saved = await deskCall(env, "saveLink", {
+      memberId: joined.member.id,
+      tokenHash,
+      expiresAt: now + MAGIC_TTL_MS,
+      now,
+    });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  if (!saved.ok) return fail(request, saved.error, 429);
+  const link = new URL("/guild/enter", request.url);
+  link.search = "";
+  link.searchParams.set("token", raw);
+  const dev = env.GUILD_DEV_LINKS === "true";
+  let sent = false;
+  try {
+    const mail = await sendMagicLink({
+      email: parsed.value.email,
+      link: link.toString(),
+      memberId: joined.member.id,
+      tokenHash,
+      env,
+      fetchImpl: env.GUILD_FETCH,
+    });
+    sent = mail.sent === true;
+  } catch {
+    sent = false;
+  }
+  if (!sent && !dev) {
+    console.log(JSON.stringify({ event: "guild.join", result: "mail" }));
+    return fail(request, "Sign-in email is not configured yet. Set RESEND_API_KEY and GUILD_MAIL_FROM (or JOB_FORWARD_FROM) on the Worker, then try again.", 503);
+  }
+  console.log(JSON.stringify({ event: "guild.join", result: sent ? "sent" : "dev" }));
+  return okJoin(request, { sent, devLink: dev ? link.toString() : "" });
 }
 
-async function guildPage(request, env) {
-  if (!env?.ASSETS) return html(resultPage({ title: "Guild", message: "The page is missing." }), 404);
+function okJoin(request, { sent, devLink }) {
+  const payload = { ok: true, sent: Boolean(sent) };
+  if (devLink) payload.devLink = devLink;
+  if (wantsJson(request)) return json(payload);
+  return html(renderCheckEmail({ devLink }));
+}
+
+async function enterGuild(request, env) {
+  const token = new URL(request.url).searchParams.get("token") || "";
+  if (!token || token.length > 200) {
+    return html(renderMessage({ title: "Try again.", message: "That sign-in link is not valid. Ask for a new one." }), 400);
+  }
+  const now = Date.now();
+  const session = randomToken("ses_");
+  const agentToken = randomToken("gld_");
+  try {
+    const result = await deskCall(env, "consumeLink", {
+      tokenHash: await sha256(token),
+      sessionHash: await sha256(session),
+      sessionExpires: now + SESSION_TTL_MS,
+      agentTokenHash: await sha256(agentToken),
+      agentToken,
+      now,
+    });
+    if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
+    console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
+    return redirect(new URL("/guild?joined=1", request.url).toString(), [
+      setCookie("guild_session", session, request, Math.floor(SESSION_TTL_MS / 1000)),
+    ]);
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function staticJoin(request, env) {
+  if (!env?.ASSETS) return html(renderMessage({ title: "Guild", message: "The page is missing." }), 404);
   const url = new URL(request.url);
   url.pathname = "/guild/index.html";
   const asset = await env.ASSETS.fetch(new Request(url, request));
-  const response = new Response(asset.body, asset);
-  if (asset.status === 200) response.headers.set("cache-control", "public, max-age=300");
-  else response.headers.set("cache-control", "no-store");
-  return response;
+  let body = await asset.text();
+  const siteKey = env.TURNSTILE_SITE_KEY || "";
+  if (siteKey && body.includes('id="guild-turnstile"')) {
+    body = body.replace(
+      '<div id="guild-turnstile"></div>',
+      `<div class="cf-turnstile" data-sitekey="${escAttr(siteKey)}"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
+    );
+  }
+  const headers = { "content-type": "text/html; charset=utf-8" };
+  headers["cache-control"] = asset.status === 200 ? "public, max-age=300" : "no-store";
+  return new Response(body, { status: asset.status, headers });
+}
+
+async function guildPage(request, env) {
+  let member = null;
+  try { member = await memberFromCookie(request, env); } catch { member = null; }
+  if (!member) return staticJoin(request, env);
+  try { await ensureImported(env); } catch { /* the desk is already serving this member */ }
+  const url = new URL(request.url);
+  const dash = await deskCall(env, "dashboard", {
+    memberId: member.id,
+    jobs: await guildJobs(env),
+    now: Date.now(),
+  });
+  return html(renderDashboard({
+    origin: url.origin,
+    dash,
+    joined: url.searchParams.get("joined") === "1",
+    notice: url.searchParams.get("notice") || "",
+  }));
+}
+
+async function memberPost(request, env) {
+  if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
+  let member = null;
+  try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+  if (!member) return fail(request, "Sign in first. Use the link we emailed you.", 401);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  return { member, input };
+}
+
+async function postClaim(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  try {
+    const result = await performGuildTool({
+      desk: bookApi(env),
+      member: ready.member,
+      jobs: await guildJobs(env),
+      name: "claim_job",
+      args: { job_id: ready.input.job_id },
+    });
+    console.log(JSON.stringify({ event: "guild.claim", result: result.ok ? "ok" : "no" }));
+    return actionResult(request, result, "claimed");
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postSubmit(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  try {
+    const result = await performGuildTool({
+      desk: bookApi(env),
+      member: ready.member,
+      jobs: await guildJobs(env),
+      name: "submit_work",
+      args: { job_id: ready.input.job_id, deliverable_url: ready.input.url },
+    });
+    console.log(JSON.stringify({ event: "guild.submit", result: result.ok ? "ok" : "no" }));
+    return actionResult(request, result, "submitted");
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postProfile(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const parsed = validateProfile(ready.input);
+  if (!parsed.ok) return fail(request, parsed.error, 400);
+  try {
+    const result = await deskCall(env, "updateProfile", { memberId: ready.member.id, ...parsed.value });
+    if (!result.ok) return fail(request, result.error, 400);
+    if (wantsJson(request)) return json({ ok: true });
+    return redirect(new URL("/guild?notice=saved", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postToken(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const agentToken = randomToken("gld_");
+  try {
+    const result = await deskCall(env, "rotateToken", {
+      memberId: ready.member.id,
+      agentTokenHash: await sha256(agentToken),
+      agentToken,
+    });
+    if (!result.ok) return fail(request, result.error, 400);
+    console.log(JSON.stringify({ event: "guild.token", result: "rotated" }));
+    if (wantsJson(request)) return json({ ok: true });
+    return redirect(new URL("/guild?notice=rotated", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postLogout(request, env) {
+  if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
+  return redirect(new URL("/guild", request.url).toString(), [setCookie("guild_session", "", request, 0)]);
+}
+
+async function signAdmin(secret) {
+  const exp = Date.now() + ADMIN_TTL_S * 1000;
+  const mac = await hmacSha256(String(exp), secret);
+  return exp + "." + mac;
+}
+
+async function adminCookieOk(value, secret) {
+  const dot = String(value).indexOf(".");
+  if (dot <= 0) return false;
+  const exp = value.slice(0, dot);
+  const mac = value.slice(dot + 1);
+  if (!/^\d+$/.test(exp) || Number(exp) < Date.now()) return false;
+  return sameSecret(mac, await hmacSha256(exp, secret));
+}
+
+async function adminAuth(request, env) {
+  if (!env?.X_REVIEW_TOKEN) return { ok: false, status: 404 };
+  const provided = bearer(request);
+  if (provided) {
+    if (!(await sameSecret(provided, env.X_REVIEW_TOKEN))) return { ok: false, status: 401 };
+    return { ok: true };
+  }
+  if (new URL(request.url).searchParams.has("access_token")) return { ok: false, status: 401 };
+  const cookie = readCookie(request, "guild_admin");
+  if (cookie && await adminCookieOk(cookie, env.X_REVIEW_TOKEN)) {
+    if (request.method !== "GET" && request.method !== "HEAD" && !originOk(request)) return { ok: false, status: 403 };
+    return { ok: true };
+  }
+  return { ok: false, status: 401, login: true };
+}
+
+async function adminPage(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login) return html(renderLogin());
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  try {
+    await ensureImported(env);
+    const state = await deskCall(env, "adminState", { now: Date.now() });
+    if (wantsJson(request)) return json({ members: state.members, claims: state.claims, ledger: state.ledger, settings: state.settings });
+    return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "" }));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminLogin(request, env) {
+  if (!env?.X_REVIEW_TOKEN) return json({ error: "not found" }, 404);
+  if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  if (!(await sameSecret(String(input.token || ""), env.X_REVIEW_TOKEN))) {
+    if (wantsJson(request)) return json({ error: "unauthorized" }, 401);
+    return html(renderLogin("That token did not match."), 401);
+  }
+  const cookie = setCookie("guild_admin", await signAdmin(env.X_REVIEW_TOKEN), request, ADMIN_TTL_S);
+  if (wantsJson(request)) return json({ ok: true }, 200, { "set-cookie": cookie });
+  return redirect(new URL("/guild/admin", request.url).toString(), [cookie]);
+}
+
+async function adminReview(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const decision = input.decision === "reject" ? "reject" : input.decision === "accept" ? "accept" : "";
+  try {
+    const result = await deskCall(env, "review", {
+      claimId: String(input.claim_id || ""),
+      decision,
+      gross: input.gross,
+      currency: input.currency,
+      note: input.note,
+      now: Date.now(),
+    });
+    console.log(JSON.stringify({ event: "guild.review", result: result.ok ? decision : "no" }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    return redirect(new URL("/guild/admin?notice=" + (result.ok ? (decision === "accept" ? "accepted" : "rejected") : "missing"), request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminPaid(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "markPaid", { ledgerId: String(input.ledger_id || ""), now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.paid", result: result.ok ? "paid" : "no" }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "paid" : "missing"), request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminSettings(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "setSplit", { memberPercent: Number(input.member_percent) });
+    if (wantsJson(request)) return json(result, result.ok ? 200 : 400);
+    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "split" : "missing"), request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function exportSignups(request, env) {
+  if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let signups = [];
+  if (env.GUILD) {
+    try { signups = await listSignups(env.GUILD); } catch {
+      console.log(JSON.stringify({ event: "guild.export", result: "error" }));
+      return json({ error: "guild store is not configured" }, 503);
+    }
+  }
+  let members = [];
+  try {
+    await ensureImported(env);
+    members = (await deskCall(env, "adminState", { now: Date.now() })).members;
+  } catch {
+    members = [];
+  }
+  return json({ signups, members });
+}
+
+async function guildMcp(request, env) {
+  const { handleMcp } = await import("../mcp/http.mjs");
+  const { createGuildServer } = await import("../mcp/guild.mjs");
+  if (request.method === "OPTIONS") {
+    return handleMcp(request, { dispatch() { return { ok: false }; }, createServer: createGuildServer });
+  }
+  let member = null;
+  try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
+  if (!member) return json({ error: "Connect with your guild agent token." }, 401);
+  let jobs = [];
+  try {
+    await ensureImported(env);
+    jobs = await guildJobs(env);
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  return handleMcp(request, {
+    createServer: createGuildServer,
+    dispatch(name, args) {
+      return performGuildTool({ desk: bookApi(env), member, jobs, name, args });
+    },
+  });
 }
 
 function guildPath(pathname) {
-  const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/guild/signups") return "export";
-  if (path === "/guild") return "page";
-  return "";
+  return pathname.replace(/\/+$/, "") || "/";
 }
 
 export async function handleGuild(request, env) {
-  const kind = guildPath(new URL(request.url).pathname);
-  if (!kind) return null;
-  if (kind === "export") return exportSignups(request, env);
-  if (request.method === "POST") return submitGuild(request, env);
-  if (request.method === "GET" || request.method === "HEAD") return guildPage(request, env);
-  return json({ error: "method" }, 405);
+  const path = guildPath(new URL(request.url).pathname);
+  if (path === "/guild/mcp") return guildMcp(request, env);
+  if (path === "/guild/signups") return exportSignups(request, env);
+  if (path === "/guild/enter") {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    return enterGuild(request, env);
+  }
+  if (path === "/guild/admin") {
+    if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env);
+    return json({ error: "method" }, 405);
+  }
+  if (path === "/guild/admin/login") return request.method === "POST" ? adminLogin(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/logout") return request.method === "POST" ? postLogout(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/join") return request.method === "POST" ? submitJoin(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild") {
+    if (request.method === "POST") return submitJoin(request, env);
+    if (request.method === "GET" || request.method === "HEAD") return guildPage(request, env);
+    return json({ error: "method" }, 405);
+  }
+  return null;
 }
