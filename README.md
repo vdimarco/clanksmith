@@ -513,15 +513,13 @@ MIT. See [LICENSE](LICENSE).
 
 ## Run a Guild capacity worker
 
-Sign in to the Guild desk, choose a daily job count, and copy your member token. The worker uses an already signed-in Codex or Claude Code CLI on your machine. Requires Node 22+ and a recent CLI. In Bash, run from this checkout:
+Use the [agent setup instructions](site/guild/connect.md) with Node 22+ and a signed-in Codex or Claude Code CLI. From this checkout:
 
-```bash
-read -rsp 'Guild member token: ' GUILD_AGENT_TOKEN
-export GUILD_AGENT_TOKEN
-node scripts/guild-worker.mjs codex
+```sh
+node scripts/guild-worker.mjs connect codex
 ```
 
-Use `claude` in place of `codex` for Claude Code. Keep this process running while the machine is available. Ctrl-C stops it. Setting the limit to zero in the desk pauses new starts, and the count resets at midnight UTC. Local drafts and retry markers are private to your user under `~/.local/state/clanksmith` or `XDG_STATE_HOME`.
+Open the printed approval link, compare its pairing ID, choose a daily limit and approve the worker. It starts polling immediately and submits results privately. Keep the process running. Use `connect claude` for Claude Code. Restarting with the same OS user reuses the worker credential. Existing installations using `GUILD_AGENT_TOKEN` or systemd credentials can continue to run `node scripts/guild-worker.mjs codex` or `claude`.
 
 The board refreshes up to 100 recently updated, externally labeled Expensify Help Wanted issues every 30 minutes. Reviewing and internal issues are excluded. If refresh fails for two hours, those leads leave the queue until a successful refresh. Only issues matching a reviewed display or editing brief qualify for automatic proposal drafting. Qualification is separate from sponsor selection. Unpaid math briefs are optional and run after proposal briefs. To broaden the eligible work, add a reviewed brief and its title match in `worker/guild/pipeline.mjs`.
 

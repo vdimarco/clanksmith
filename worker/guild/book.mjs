@@ -288,7 +288,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return { ok: false, error: "Join the guild first." };
@@ -300,6 +300,7 @@ export class GuildBook {
         expiresAt,
         usedAt: 0,
         taskId,
+        pairing,
         utm,
         createdAt: now,
       });
@@ -327,7 +328,7 @@ export class GuildBook {
         member.revealToken = agentToken;
       }
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "" };
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "" };
     });
   }
 
@@ -680,6 +681,7 @@ export class GuildBook {
       return {
         signupAttribution,
         sampleOptIn,
+        workerPaired: Boolean(member.workerKey),
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),

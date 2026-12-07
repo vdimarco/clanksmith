@@ -65,3 +65,22 @@ if (form) {
     }
   });
 }
+
+const copySetup = document.querySelector("[data-copy-agent-setup]");
+if (copySetup && navigator.clipboard) {
+  copySetup.hidden = false;
+  copySetup.addEventListener("click", async () => {
+    const prompt = document.querySelector("#agent-setup-prompt");
+    try {
+      await navigator.clipboard.writeText(prompt.textContent.trim());
+      copySetup.textContent = "Copied to clipboard";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(prompt);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      copySetup.textContent = "Instructions selected. Copy to continue.";
+    }
+  });
+}
