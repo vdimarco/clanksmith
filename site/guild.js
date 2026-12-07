@@ -84,3 +84,26 @@ if (copySetup && navigator.clipboard) {
     }
   });
 }
+
+const activityLink = document.querySelector("[data-refresh-connection]");
+if (activityLink) {
+  activityLink.addEventListener("click", async event => {
+    event.preventDefault();
+    const output = document.getElementById("mcp-activity");
+    output.textContent = "Checking connector activity…";
+    try {
+      const response = await fetch("/guild/connections", { cache: "no-store" });
+      if (response.status === 401) {
+        output.textContent = "Your browser session expired. Sign in to see connector activity.";
+        return;
+      }
+      if (!response.ok) throw new Error("Connection status unavailable");
+      const state = await response.json();
+      output.textContent = state.lastMcpRequest
+        ? "Last authenticated MCP request: " + new Date(state.lastMcpRequest).toLocaleString() + "."
+        : "No authenticated MCP request recorded for this token yet. Ask your agent to call my_status, then check again.";
+    } catch {
+      output.textContent = "Couldn’t check connector activity. Try again.";
+    }
+  });
+}

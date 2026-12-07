@@ -122,6 +122,15 @@ function handleFromEmail(email) {
   return local || "member";
 }
 
+function connectionState(member) {
+  return {
+    workerPaired: Boolean(member.workerKey),
+    workerPairingId: member.workerKey?.slice(-8) || "",
+    tokenReady: Boolean(member.agentTokenHash),
+    lastMcpRequest: member.lastMcpRequest || 0,
+  };
+}
+
 function publicMember(member) {
   return {
     id: member.id,
@@ -419,7 +428,7 @@ export class GuildBook {
       if (!session || now >= session.expiresAt) return null;
       const member = this.member(session.memberId);
       if (!member || member.status !== "active") return null;
-      return publicMember(member);
+      return { ...publicMember(member), connections: connectionState(member) };
     });
   }
 
@@ -438,6 +447,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       member.agentTokenHash = agentTokenHash;
+      delete member.lastMcpRequest;
       member.revealToken = agentToken;
       member.updatedAt = new Date().toISOString();
       return { ok: true };
@@ -485,11 +495,12 @@ export class GuildBook {
     });
   }
 
-  findMemberByTokenHash({ tokenHash }) {
+  findMemberByTokenHash({ tokenHash, mcpRequest = false }) {
     return this.run(() => {
       if (!tokenHash) return null;
       const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
       if (!member || member.status !== "active") return null;
+      if (mcpRequest) member.lastMcpRequest = Date.now();
       return { ...publicMember(member), measureCheckin: Boolean(member.checkinMeasurement) };
     });
   }
@@ -577,8 +588,10 @@ export class GuildBook {
       if (reviewLimit !== undefined && !["all", "2"].includes(reviewLimit))
         return { ok: false, error: "Choose a review allowance." };
       if (connection) {
-        if (!/^gwc_[0-9a-f]{64}$/.test(connection) || this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
-          return { ok: false, error: "Enter the connection code generated on your machine." };
+        if (!/^gwc_[0-9a-f]{64}$/.test(connection))
+          return { ok: false, error: "Open the approval link from your local worker." };
+        if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
+          return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
         member.workerKey = connection.slice(4);
       }
       if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
@@ -885,7 +898,7 @@ export class GuildBook {
     });
   }
 
-  dashboard({ memberId, jobs, now }) {
+  dashboard({ memberId, jobs, now, pairing = "" }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
@@ -904,7 +917,8 @@ export class GuildBook {
       return {
         signupAttribution,
         sampleOptIn,
-        workerPaired: Boolean(member.workerKey),
+        ...connectionState(member),
+        alreadyPaired: Boolean(member.workerKey && pairing === "gwc_" + member.workerKey),
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),

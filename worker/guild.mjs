@@ -320,10 +320,10 @@ async function memberFromCookie(request, env) {
   return deskCall(env, "readSession", { sessionHash: await sha256(raw), now: Date.now() });
 }
 
-async function memberFromAgent(request, env) {
+async function memberFromAgent(request, env, mcpRequest = false) {
   const token = bearer(request) || (request.headers.get("x-guild-token") || "").trim();
   if (!token.startsWith("gld_")) return null;
-  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token) });
+  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token), mcpRequest });
 }
 
 function noticeCode(error) {
@@ -517,17 +517,28 @@ async function staticJoin(request, env) {
 async function guildPage(request, env) {
   let member = null;
   try { member = await memberFromCookie(request, env); } catch { member = null; }
+  const url = new URL(request.url);
+  const supplied = url.searchParams.get("pair") || "";
+  const pairing = pairingCode(supplied);
+  if (supplied && !pairing) {
+    const value = supplied.trim();
+    const code = localApprovalCode(value, url.origin);
+    if (code) return redirect(new URL("/guild?pair=" + code + "#capacity", url).href);
+    if (/^(?:Bearer\s+)?gld_/i.test(value)) return redirect(new URL("/guild#agent-tools", url).href);
+    const known = value.toLowerCase() === member?.connections.workerPairingId && member?.connections.workerPaired;
+    return redirect(new URL(known ? "/guild?notice=paired#capacity" : "/guild?notice=approval-link#capacity", url).href);
+  }
   if (!member) return staticJoin(request, env);
   try { await ensureImported(env); } catch { /* the desk is already serving this member */ }
-  const url = new URL(request.url);
   const dash = await deskCall(env, "dashboard", {
+    pairing,
     memberId: member.id,
     jobs: await guildJobs(env),
     now: Date.now(),
   });
   return html(renderDashboard({
     origin: url.origin,
-    pairing: pairingCode(url.searchParams.get("pair")),
+    pairing: dash.alreadyPaired ? "" : pairing,
     dash,
     notice: url.searchParams.get("notice") || "",
   }));
@@ -579,16 +590,61 @@ async function postSubmit(request, env) {
   }
 }
 
+function localApprovalCode(value, origin) {
+  if (pairingCode(value)) return value;
+  try {
+    const link = new URL(value);
+    if (link.origin === origin && guildPath(link.pathname) === "/guild") return pairingCode(link.searchParams.get("pair"));
+  } catch { /* A short verification ID is also displayed by the worker. */ }
+  return "";
+}
+
+async function ownsAgentToken(value, member, env) {
+  const token = value.replace(/^Bearer\s+/i, "");
+  const owner = await deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token) });
+  return owner?.id === member.id;
+}
+
+function connectionHelp(request, message, target = "/guild#capacity") {
+  return wantsJson(request) ? json({ ok: false, error: message }, 400)
+    : html(renderMessage({ title: "Open your connection", message, link: target, linkLabel: "Return to Guild setup" }), 400);
+}
+
+async function reviewConnection(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const value = String(ready.input.connection || "").trim();
+  const url = new URL(request.url);
+  const code = localApprovalCode(value, url.origin);
+  if (code) return redirect(new URL("/guild?pair=" + code + "#capacity", url).href);
+  if (/^(?:Bearer\s+)?gld_/i.test(value)) {
+    if (await ownsAgentToken(value, ready.member, env)) {
+      return html(renderMessage({ title: "Your Guild token is valid", message: "This token belongs to your signed-in membership. Check connector activity to see when your agent last used it.", link: "/guild#agent-tools", linkLabel: "View connector activity" }));
+    }
+    return connectionHelp(request, "This token does not match the current token on your signed-in Guild account. Check which membership you opened.", "/guild#agent-tools");
+  }
+  if (/^[0-9a-f]{8}$/i.test(value)) {
+    if (value.toLowerCase() === ready.member.connections.workerPairingId)
+      return redirect(new URL("/guild?notice=paired#capacity", url).href);
+    return connectionHelp(request, "That short ID lets you check the machine you are approving. Open the full approval link printed just above the ID by your local worker.");
+  }
+  return connectionHelp(request, "Copy the full Clanksmith approval link from your local worker. If you use Grok Bot, open the connector section of your Guild desk.", "/guild#agent-tools");
+}
+
 async function postWorkLimit(request, env) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
   if (value !== "continuous" && !/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
-  const connection = String(ready.input.connection || "").trim();
-  if (/^(?:Bearer\s+)?gld_/i.test(connection)) {
-    const message = "Use your Guild agent token in Grok Bot’s secure connector header. To choose Low, Medium or High, reopen the work volume form.";
-    return wantsJson(request) ? json({ ok: false, error: message }, 400)
-      : html(renderMessage({ title: "Choose your work volume", message, link: "/guild#capacity", linkLabel: "Open work volume" }), 400);
+  const input = String(ready.input.connection || "").trim();
+  let connection = input;
+  if (/^(?:Bearer\s+)?gld_/i.test(input)) {
+    if (!await ownsAgentToken(input, ready.member, env))
+      return connectionHelp(request, "This token does not match your signed-in membership. Open your Guild desk to choose your work volume.", "/guild#capacity");
+    connection = "";
+  } else if (input) {
+    connection = localApprovalCode(input, new URL(request.url).origin);
+    if (!connection) return connectionHelp(request, "Open the full approval link printed by your worker. The eight-character ID is for checking that link.");
   }
   const measurementVisit = request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1"
     ? "" : ready.input.measurement_visit || "";
@@ -835,7 +891,7 @@ async function guildMcp(request, env) {
     return handleMcp(request, { dispatch() { return { ok: false }; }, createServer: createGuildServer });
   }
   let member = null;
-  try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
+  try { member = await memberFromAgent(request, env, request.method === "POST"); } catch (error) { return deskDown(request, error); }
   if (!member) return json({ error: "Connect with your guild agent token." }, 401);
   let jobs = [];
   try {
@@ -859,6 +915,12 @@ function guildPath(pathname) {
 export async function handleGuild(request, env) {
   const path = guildPath(new URL(request.url).pathname);
   if (path === "/guild/mcp") return guildMcp(request, env);
+  if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/connections") {
+    if (request.method !== "GET") return json({ error: "method" }, 405);
+    const member = await memberFromCookie(request, env);
+    return member ? json(member.connections) : json({ error: "Sign in to see your connections." }, 401);
+  }
   if (path === "/guild/signups") return exportSignups(request, env);
   if (path === "/guild/enter") {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);

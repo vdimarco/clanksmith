@@ -217,6 +217,8 @@ ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <section class="card" id="capacity" tabindex="-1">
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
+${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
+${dash.alreadyPaired || (dash.workerPaired && notice === "paired") ? '<p class="notice" role="status">This worker is already paired. You can use your existing work volume.</p>' : ""}
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
 ${!pairing && !dash.workerPaired ? `<details><summary>Set up a local Codex or Claude Code worker</summary><p>Paste this into your agent on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a work volume and approve. Your agent takes it from there.</p></details>` : ""}
 ${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
@@ -240,15 +242,20 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after the bounty queue is empty.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
 </form>
-${!pairing && !dash.workerPaired ? `<details><summary>Enter a local Codex or Claude Code pairing code</summary><form method="get" action="/guild"><label>Code from your local worker<input name="pair" pattern="gwc_[0-9a-f]{64}" placeholder="gwc_…" autocomplete="off" spellcheck="false" required></label><button class="btn" type="submit">Review machine pairing</button></form></details>` : ""}
+${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
 </section>
 <section class="card" id="token">
 <h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
-<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token. Ask the bot to call <code>my_status</code> to verify the connection.</p>
-${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Rotate it to copy a new one. The previous token stops working.</p>`}
+<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} If you already added the Guild in Grok Bot, ask it to call <code>my_status</code>, then check its activity here.</p>
+<p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last authenticated MCP request: " + esc(when(dash.lastMcpRequest)) + "." : "No authenticated MCP request recorded for this token yet."}</p>
+<p><a class="btn" href="grokbot://app/v1/prompt?text=Use%20my%20Clanksmith%20Guild%20connector%20to%20call%20my_status%20and%20confirm%20access.">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
+<details${reveal ? " open" : ""}><summary>Set up a new MCP connector</summary>
+<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
+${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
+</details>
 </section>
 <section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
 <h2 class="d">Work history</h2>
