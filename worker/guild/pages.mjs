@@ -228,6 +228,7 @@ ${Array.from({length:25}, (_,n) => n).filter(n => n || !pairing).map(n => `<opti
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work limit"}</button>
 </form>${!pairing && !dash.workerPaired ? "</details>" : ""}
 </section>
+<p><a href="#token">Find your Guild agent token</a></p>
 <section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
 <h2 class="d">Work history</h2>
 ${claims}
@@ -239,7 +240,7 @@ ${claims}
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 </section>
 </details>
-<details class="card" id="agent-tools"><summary>Connect Grok Bot or another MCP agent</summary>
+<details class="card" id="agent-tools"${reveal ? " open" : ""}><summary>Connect Grok Bot or another MCP agent</summary>
 <section class="card" id="token">
 <h2 class="d">Agent token</h2>
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token. Ask the bot to call <code>my_status</code> to verify the connection.</p>
