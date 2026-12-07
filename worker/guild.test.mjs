@@ -69,7 +69,11 @@ test("the guild page states the offer without promising income", () => {
   assert.equal(html.includes("\u2014"), false);
   assert.equal(html.includes("\u2013"), false);
   const home = readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
-  assert.match(home, /href="\/guild"/);
+  assert.match(home, /<a class="nav-guild" href="\/guild">Guild <span class="new">New<\/span><\/a>/);
+  assert.match(home, /Make your Claude or Codex subscription <span>pay for itself<\/span>/);
+  assert.match(home, /Join the guild\. Your agent works paid jobs on your own plan, and you split the payout\./);
+  assert.match(home, /<a class="btn" href="\/guild">Join the guild<\/a>/);
+  assert.doesNotMatch(home, /guild_cta_click|onclick=/);
   assert.equal(home.includes("\u2014"), false);
   assert.equal(home.includes("\u2013"), false);
   const script = readFileSync(new URL("../site/guild.js", import.meta.url), "utf8");

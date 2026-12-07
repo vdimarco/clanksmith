@@ -25,6 +25,10 @@ h2{margin:0 0 10px;font:900 2rem/.9 var(--display);letter-spacing:0;text-transfo
 .logo{display:inline-flex;align-items:center;gap:10px;min-height:44px;color:inherit;font:900 2rem/.9 var(--display);letter-spacing:0;text-decoration:none;text-transform:uppercase}
 .logo svg{width:30px;height:30px;flex:none}
 .tagline{flex:1 1 220px;margin:0;color:var(--steel);font-size:.95rem}
+.nav-guild{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;background:var(--hot);color:var(--ink);font:700 .95rem/1 var(--sans);text-decoration:none;white-space:nowrap}
+.nav-guild:hover{background:var(--ink);color:var(--paper)}
+.nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;background:var(--ink);color:var(--paper);font:700 .68rem/1 var(--sans);letter-spacing:.06em;text-transform:uppercase}
+.nav-guild:hover .new{background:var(--hot);color:var(--ink)}
 .reload{min-height:44px;padding:0 16px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.15rem/1 var(--display);letter-spacing:.02em;text-transform:uppercase;cursor:pointer}
 .reload:hover{background:var(--hot);color:var(--ink);border-color:var(--ink)}
 

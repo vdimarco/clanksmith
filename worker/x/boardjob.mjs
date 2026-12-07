@@ -293,6 +293,9 @@ body{margin:0;background:#EEEEEC}
 .logo svg{width:30px;height:30px;flex:none}
 .top nav{display:flex;gap:6px;flex-wrap:wrap}
 .top nav a{display:flex;align-items:center;min-height:44px;padding:0 12px;text-decoration:none;font-weight:500}
+.top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap}
+.top nav a.nav-guild:hover{background:var(--ink);color:var(--paper)}
+.nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none}
 .btn:hover{background:var(--hot);color:var(--ink)}
 .hero{padding:clamp(14px,3vw,28px) 0 8px}
@@ -339,7 +342,8 @@ body{margin:0;background:#EEEEEC}
 .foot nav{display:flex;flex-wrap:wrap;gap:0 22px}
 .foot nav a{display:inline-flex;align-items:center;min-height:44px}
 @media (max-width:640px){
-.top nav{display:none}
+.top nav a:not(.nav-guild){display:none}
+.logo{font-size:1.65rem}
 .row{grid-template-columns:minmax(0,1fr);gap:2px}
 }
 `;
@@ -369,7 +373,7 @@ function shell({ title, description, canonical, body }) {
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
-<a href="/guild">Guild</a>
+<a class="nav-guild" href="/guild">Guild <span class="new">New</span></a>
 <a href="/board/">Board</a>
 <a href="/#request">Post a job</a>
 <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
