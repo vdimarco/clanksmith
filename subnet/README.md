@@ -11,6 +11,12 @@ The [first Shape Up bet](first-bet.md) turns the daily cap into an unpaid, membe
 3. **Run eligible jobs.** In the proposed dispatcher, the member opts in to a defined job class. The dispatcher leases one eligible task to a matching agent. The runner atomically reserves one daily start, rechecks the allowance and records the outcome. Members can pause future assignments. The first end-to-end trial should use bounded, offline, deterministic jobs such as transforming a supplied data fixture.
 4. **Close and settle.** Freeze the eligible contributors and work window for a job before it runs. Verify results against the job’s acceptance criteria. Record a distributable receipt only when payment clears. Each member can inspect their accepted units, the settlement receipt and the exact rounding calculation. Today’s Guild ledger credits the member who completed accepted work. Moving to pooled settlement is a separate product change.
 
+## When the paid queue is empty
+
+Eligible sponsor-paid jobs get the next available slot. A member who enables backup work can lend otherwise idle capacity to a research task, such as checking a mathematical lemma against a proof checker or reproducing a published physics result from supplied inputs. At each new assignment, check the paid queue again. Paid and backup work share the same daily cap. Pausing applies to both.
+
+Keep verified research contributions visible separately from cash earnings. An unfunded result adds no revenue to the pool. A sponsor can fund a research job under the usual paid-job terms. This is a proposed dispatch rule. The current trial uses unpaid inventory samples. The ChatGPT Ads campaign measures interest in the paid-job pool through confirmed signups and first positive allowances.
+
 ## What the experiment tested
 
 | Question | Experiment | Observed result |
