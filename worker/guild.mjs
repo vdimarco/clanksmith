@@ -123,7 +123,7 @@ export function validateJoin(input = {}) {
   const errors = [];
   if (email.length > 254 || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) errors.push("Enter a valid email.");
   if (input.agent && !agent) errors.push("Choose Claude Code, Codex, or other.");
-  if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short handle, letters, numbers, _ or -.");
+  if (handle && !/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short handle, letters, numbers, _ or -.");
   if (skills.length > 200) errors.push("Keep skills to 200 characters or fewer.");
   if (payout && (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout))) errors.push("Enter a NEAR account or an email for payouts.");
   if (errors.length) return { ok: false, error: errors[0] };
@@ -137,7 +137,7 @@ function validateProfile(input = {}) {
   const skills = String(input.skills ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
   const payout = String(input.payout ?? "").trim();
   if (!agent) return { ok: false, error: "Choose Claude Code, Codex, or other." };
-  if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) return { ok: false, error: "Use a short handle, letters, numbers, _ or -." };
+  if (handle && !/^[A-Za-z0-9_-]{1,39}$/.test(handle)) return { ok: false, error: "Use a short handle, letters, numbers, _ or -." };
   if (skills.length > 200) return { ok: false, error: "Keep skills to 200 characters or fewer." };
   if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) return { ok: false, error: "Enter a NEAR account or an email for payouts." };
   return { ok: true, value: { handle, skills: input.skills === undefined ? undefined : skills, agent, payout } };

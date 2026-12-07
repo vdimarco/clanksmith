@@ -93,8 +93,7 @@ test("the join page offers the guild and does not ask for a waitlist", () => {
   assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
   assert.match(html, /name="email"/);
-  assert.match(html, /name="handle"/);
-  assert.doesNotMatch(html, /name="(?:skills|payout|agent)"/);
+  assert.doesNotMatch(html, /name="(?:handle|skills|payout|agent)"/);
   assert.match(html, /name="guild_hp"/);
   assert.match(html, /id="guild-success"/);
   assert.match(html, /id="guild-check"/);
@@ -486,9 +485,9 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.equal(book.state.claims.filter((row) => row.jobId === JOB && row.status === "open").length, 1);
 });
 
-test("a two-field signup credits the confirmed email link once, including in a fresh browser", async () => {
+test("an email-only signup credits the confirmed email link once, including in a fresh browser", async () => {
   const { env } = world({ dev: true });
-  const fields = { email: "fresh@example.com", handle: "fresh", utm_campaign: "guild_d", utm_source: "chatgpt" };
+  const fields = { email: "fresh@example.com", utm_campaign: "guild_d", utm_source: "chatgpt" };
   const started = await post(env, fields);
   assert.equal(started.status, 200);
   const entered = await handleGuild(new Request((await started.json()).devLink), env);
@@ -498,7 +497,10 @@ test("a two-field signup credits the confirmed email link once, including in a f
   const first = await (await handleGuild(deskRequest(), env)).text();
   assert.match(first, /data-signup-attribution="[^"]*guild_d/);
   assert.doesNotMatch(await (await handleGuild(deskRequest(), env)).text(), /data-signup-attribution=/);
-  const returning = await signIn(env, fields);
+  const secondLink = await post(env, {email: fields.email});
+  const verified = await handleGuild(new Request((await secondLink.json()).devLink), env);
+  assert.equal(verified.status, 303);
+  const returning = { cookie: cookieFrom(verified, "guild_session") };
   const desk = await handleGuild(new Request("https://clanksmith.com/guild?joined=1", {
     headers: {cookie: "guild_session=" + returning.cookie},
   }), env);
@@ -664,9 +666,10 @@ test("members reach worker setup and can save, omit or clear optional skills", a
   const { cookie } = await signIn(env);
   const headers = { cookie: "guild_session=" + cookie };
   const desk = () => handleGuild(new Request("https://clanksmith.com/guild", { headers }), env).then(r => r.text());
-  const save = fields => post(env, {handle: PERSON.handle, agent: PERSON.agent, payout: PERSON.payout, ...fields},
+  const save = fields => post(env, {agent: PERSON.agent, payout: PERSON.payout, ...fields},
     { url: "https://clanksmith.com/guild/profile", headers });
   const initial = await desk();
+  assert.doesNotMatch(initial, /name="handle"/);
   assert.match(initial, /href="#capacity">Set up worker</);
   assert.match(initial, /Skills \(optional\)<input name="skills" maxlength/);
   assert.equal((await save({skills:"C"})).status, 200);
