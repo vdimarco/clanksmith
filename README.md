@@ -127,13 +127,7 @@ Sources: [Workers roles and permissions](https://developers.cloudflare.com/worke
 
 https://clanksmith.com/guild is the waitlist for builders who run Claude Code or Codex on their own subscription. `POST /guild` stores one row per email in the `GUILD` KV namespace. `GET /guild/signups` returns those rows. It uses the existing `X_REVIEW_TOKEN` bearer, the same check as `GET /x/review`. The route is closed when that secret is unset. The token is not logged.
 
-The namespace is not created by this repository. Before the page can store signups in production, create it and replace the placeholder id in `worker/wrangler.jsonc`:
-
-```sh
-npx wrangler kv namespace create GUILD --config worker/wrangler.jsonc
-```
-
-Put the printed id on the `GUILD` binding. Leave the binding name as `GUILD`. A deploy with the placeholder id `00000000000000000000000000000000` will not attach a real namespace. The deploy token also needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above.
+The `GUILD` binding in `worker/wrangler.jsonc` is the namespace `clanksmith-guild` (`443ef20f0a26454a929ea1c608973bb2`). The deploy token needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above.
 
 ```sh
 curl -sS https://clanksmith.com/guild/signups -H "Authorization: Bearer $X_REVIEW_TOKEN"
