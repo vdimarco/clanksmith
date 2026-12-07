@@ -545,13 +545,16 @@ async function postWorkLimit(request, env) {
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
   if (!/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: Number(value), research: ready.input.research === "on" });
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: Number(value), research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
   if (!result.ok) return fail(request, result.error, 400);
   return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
 }
 
 async function capacityRequest(request, env, finish) {
-  const member = await memberFromAgent(request, env);
+  const token = bearer(request);
+  const member = /^gwr_[0-9a-f]{64}$/.test(token)
+    ? await deskCall(env, "findWorker", { tokenHash: await sha256(token) })
+    : await memberFromAgent(request, env);
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }

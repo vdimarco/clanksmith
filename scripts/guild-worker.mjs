@@ -9,8 +9,9 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const agent = process.argv[2];
-const token = process.env.GUILD_AGENT_TOKEN || "";
-if (!["codex", "claude"].includes(agent) || !token.startsWith("gld_")) {
+const token = process.env.GUILD_AGENT_TOKEN || (process.env.CREDENTIALS_DIRECTORY
+  ? (await readFile(join(process.env.CREDENTIALS_DIRECTORY, "guild-token"), "utf8")).trim() : "");
+if (!["codex", "claude"].includes(agent) || !/^(gld_|gwr_)/.test(token)) {
   console.error("Set GUILD_AGENT_TOKEN and choose codex or claude.");
   process.exit(1);
 }

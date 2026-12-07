@@ -468,11 +468,21 @@ export class GuildBook {
     });
   }
 
-  setWorkLimit({ memberId, limit, research, now = Date.now() }) {
+  findWorker({ tokenHash }) {
+    const member = this.state.members.find(row => row.status === "active" && row.workerKey === tokenHash);
+    return member ? { id: member.id } : null;
+  }
+
+  setWorkLimit({ memberId, limit, research, connection = "", now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || !Number.isInteger(limit) || limit < 0 || limit > 24)
         return { ok: false, error: "Choose a daily job limit from 0 to 24." };
+      if (connection) {
+        if (!/^gwc_[0-9a-f]{64}$/.test(connection) || this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
+          return { ok: false, error: "Enter the connection code generated on your machine." };
+        member.workerKey = connection.slice(4);
+      }
       if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
       member.workLimit = limit;
       member.allowResearch = research === true;

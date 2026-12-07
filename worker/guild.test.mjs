@@ -643,3 +643,17 @@ test("a member enables allocation, their worker delivers privately, and the desk
   assert.ok(html.includes("guild_work_delivered"));
   assert.equal(book.state.ledger.length,0);
 });
+
+test("a member can pair a work-only token without changing their MCP token", async () => {
+  const {env} = world({dev:true});
+  const {cookie} = await signIn(env);
+  const token = "gwr_" + "4".repeat(64);
+  const { createHash } = await import("node:crypto");
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const r = await post(env,{limit:"2",research:"on",connection},{url:"https://clanksmith.com/guild/work-limit",headers:{cookie:"guild_session="+cookie}});
+  assert.equal(r.status,200);
+  const invoke = (path, key) => handleGuild(new Request("https://clanksmith.com/guild/"+path, {method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:"{}"}), env);
+  assert.equal((await invoke("work/next",connection)).status,401);
+  assert.equal((await invoke("work/next",token)).status,200);
+  assert.equal((await invoke("mcp",token)).status,401);
+});
