@@ -394,7 +394,7 @@ export class GuildBook {
       const nextHandle = cleanHandle(handle);
       if (!nextHandle) return { ok: false, error: "Use a short handle." };
       member.handle = nextHandle;
-      member.skills = String(skills || "").slice(0, 200);
+      if (skills !== undefined) member.skills = String(skills || "").slice(0, 200);
       member.agent = agent || member.agent;
       member.payout = String(payout || "").slice(0, 120);
       member.updatedAt = new Date().toISOString();
