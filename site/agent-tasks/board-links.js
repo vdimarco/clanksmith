@@ -8,7 +8,7 @@ document.querySelectorAll('[data-jobs]').forEach(link => { link.href = board.hre
 
 function listedReward(pay) {
   // Only single fixed amounts, pools and caps can contribute to a board total.
-  const match = /^(?:up to\s+)?(?:\$([\d,]+(?:\.\d{1,2})?)(?:\s+USD)?|([\d,]+(?:\.\d{1,2})?)\s+(?:USD|USDC))(?:\s+(?:reward pool|pool|pot|bounty))?$/i.exec((pay || '').trim());
+  const match = /^(?:up to\s+)?(?:\$([\d,]+(?:\.\d{1,2})?)(?:\s+USD)?|([\d,]+(?:\.\d{1,2})?)\s+(?:USD|USDC))(?:\s+(?:reward pool|posted reward|pool|pot|bounty))?$/i.exec((pay || '').trim());
   if (!match) return null;
   const value = Number((match[1] || match[2]).replaceAll(',', ''));
   return Number.isFinite(value) && value > 0 ? value : null;

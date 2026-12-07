@@ -88,7 +88,8 @@ async function signIn(env, fields = {}) {
 test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
   assert.match(html, /agent capacity/);
-  assert.match(html, /three unpaid inventory samples a day/);
+  assert.match(html, /daily job limit to draft proposals/);
+  assert.match(html, /unpaid math research/);
   assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
   assert.match(html, /name="email"/);
@@ -595,4 +596,50 @@ test("choosing a board task before sign-in returns to its desk card without clai
   }), env);
   assert.ok((await desk.text()).includes('id="task-' + JOB + '"'));
   assert.equal(book.state.claims.length, 0);
+});
+
+test("pipeline refresh retires issues, ages out stale offers, and excludes source instructions from dispatch", async () => {
+  const { refreshPipeline, readPipeline } = await import("./guild/pipeline.mjs");
+  let raw;
+  const kv = { put: async (_, value) => { raw = value; }, get: async () => raw };
+  const issue = { number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", state: "open", labels: [{name:"External"}, {name:"Help Wanted"}] };
+  const unknown = { ...issue, number: 999, title: "[$250] External issue title" };
+  const fetchRows = rows => async () => Response.json(rows);
+  await refreshPipeline(kv, fetchRows([issue, unknown, { ...issue, state: "closed" }, { ...issue, pull_request: {} }]), 100);
+  const jobs = await readPipeline(kv, 110);
+  assert.equal(jobs.length, 2);
+  assert.match(jobs[0].workBrief, /editor regression/);
+  assert.equal(jobs[1].workBrief, "");
+  await assert.rejects(refreshPipeline(kv, async () => new Response(null, { status: 429 }), 120));
+  assert.equal((await readPipeline(kv, 121)).length, 2);
+  assert.equal((await readPipeline(kv, 100 + 7200000)).length, 0);
+  await refreshPipeline(kv, fetchRows([]), 140);
+  assert.deepEqual(await readPipeline(kv, 141), []);
+});
+
+test("a member enables allocation, their worker delivers privately, and the desk records the result", async () => {
+  const { env, book } = world({ dev: true });
+  const { refreshPipeline } = await import("./guild/pipeline.mjs");
+  await refreshPipeline(env.GUILD, async () => Response.json([{ number: 70080, title: "[$250] Back button returns to a different scroll position",
+    created_at: "2026-11-01T00:00:00Z", state:"open", labels:[{name:"External"},{name:"Help Wanted"}] }]));
+  const { cookie } = await signIn(env);
+  const desk = () => handleGuild(new Request("https://clanksmith.com/guild", { headers: {cookie:"guild_session="+cookie} }),env).then(r=>r.text());
+  const token = (await desk()).match(/id="agent-token">([^<]+)</)[1];
+  const api = (action, body, auth = token) => handleGuild(new Request("https://clanksmith.com/guild/work/"+action,{
+    method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+auth},body:JSON.stringify(body)
+  }), env);
+  assert.equal((await api("next", {}, "no")).status,401);
+  assert.equal((await (await api("next", {})).json()).state,"paused");
+  const enable = await post(env, {limit:"1"}, {url:"https://clanksmith.com/guild/work-limit",headers:{cookie:"guild_session="+cookie}});
+  assert.equal(enable.status,200);
+  const claim = await (await api("next",{worker_id:"fixture"})).json();
+  assert.equal(claim.job.id,"gh-expensify-70080");
+  const result = "Mock proposal: record the first visible item and compare after back navigation.";
+  assert.equal((await api("finish",{claim_id:claim.claimId,result})).status,200);
+  assert.equal((await (await api("next",{})).json()).state,"daily_limit");
+  const html=await desk();
+  assert.ok(html.includes(result));
+  assert.match(html,/1 of 1 starts used today/);
+  assert.ok(html.includes("guild_work_delivered"));
+  assert.equal(book.state.ledger.length,0);
 });

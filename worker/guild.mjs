@@ -2,6 +2,7 @@
 // The owner accepts work into a ledger. Nothing here moves money.
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
 
+import { closedRounds, readPipeline, researchJobs } from "./guild/pipeline.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
@@ -250,6 +251,8 @@ export async function deskCall(env, method, args) {
 
 function bookApi(env) {
   return {
+    nextWork: args => deskCall(env, "nextWork", args),
+    finishWork: args => deskCall(env, "finishWork", args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
     submit: (args) => deskCall(env, "submit", args),
@@ -263,8 +266,9 @@ async function guildJobs(env) {
     const { durableInbox } = await import("./x/object.mjs");
     inbox = durableInbox(env.X_INBOX);
   }
-  const jobs = await collectJobs(inbox);
-  return jobs.map(asGuildJob).filter((job) => job.id);
+  const [board, pipeline] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD)]);
+  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil }));
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(asGuildJob), ...researchJobs];
 }
 
 async function ensureImported(env) {
@@ -315,7 +319,7 @@ function actionResult(request, result, okNotice) {
 }
 
 function boardTaskId(value) {
-  return typeof value === "string" && /^x[0-9]+(?:-[0-9]+)?$/.test(value) && value.length <= 80 ? value : "";
+  return typeof value === "string" && /^(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+)$/.test(value) && value.length <= 80 ? value : "";
 }
 
 async function submitJoin(request, env) {
@@ -534,6 +538,27 @@ async function postSubmit(request, env) {
   } catch (error) {
     return deskDown(request, error);
   }
+}
+
+async function postWorkLimit(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const value = String(ready.input.limit ?? "");
+  if (!/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: Number(value), research: ready.input.research === "on" });
+  if (!result.ok) return fail(request, result.error, 400);
+  return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
+}
+
+async function capacityRequest(request, env, finish) {
+  const member = await memberFromAgent(request, env);
+  if (!member) return json({ error: "Connect your Guild token." }, 401);
+  let input;
+  try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }
+  const result = finish
+    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now() })
+    : await deskCall(env, "nextWork", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
+  return json(result, result.ok ? 200 : 400);
 }
 
 async function postSampleLimit(request, env) {
@@ -768,6 +793,8 @@ export async function handleGuild(request, env) {
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/work/next" || path === "/guild/work/finish") return request.method === "POST" ? capacityRequest(request, env, path.endsWith("/finish")) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);

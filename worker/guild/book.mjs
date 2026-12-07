@@ -145,12 +145,28 @@ export function loadBook(sql) {
   sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
   const rows = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
   if (!rows.length || !rows[0].doc) return emptyBook();
-  try { return normalize(JSON.parse(rows[0].doc)); } catch { return emptyBook(); }
+  const state = normalize(JSON.parse(rows[0].doc));
+  const drafts = state.claims.filter(claim => claim.hasPrivateResult);
+  if (drafts.length) {
+    const results = new Map(sql.exec("SELECT claim_id, result FROM guild_results").toArray().map(row => [row.claim_id, row.result]));
+    for (const claim of drafts) claim.workResult = results.get(claim.id);
+  }
+  return state;
 }
 
 export function saveBook(sql, state) {
   sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
-  const doc = JSON.stringify(state);
+  const claims = state.claims.map(claim => {
+    if (!claim.workResult) return claim;
+    if (!claim.hasPrivateResult) {
+      sql.exec("CREATE TABLE IF NOT EXISTS guild_results (claim_id TEXT PRIMARY KEY, result TEXT NOT NULL)");
+      sql.exec("INSERT OR IGNORE INTO guild_results (claim_id, result) VALUES (?, ?)", claim.id, claim.workResult);
+      claim.hasPrivateResult = true;
+    }
+    const { workResult, ...summary } = claim;
+    return summary;
+  });
+  const doc = JSON.stringify({ ...state, claims });
   const existing = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
   if (!existing.length) sql.exec("INSERT INTO book (id, doc) VALUES (1, ?)", doc);
   else sql.exec("UPDATE book SET doc = ? WHERE id = 1", doc);
@@ -402,27 +418,91 @@ export class GuildBook {
       ));
       if (mine) return { ok: true, claim: publicClaim(mine), replayed: true };
       if (this.blocker(job.id, now)) return { ok: false, error: "This job is already claimed." };
-      const claim = {
-        id: crypto.randomUUID(),
-        jobId: job.id,
-        memberId,
-        handle: member.handle,
-        status: "open",
-        claimedAt: now,
-        expiresAt: now + windowMs,
-        title: String(job.title || job.id).slice(0, 160),
-        url: String(job.url || "").slice(0, 300),
-        payLine: String(job.payLine || "").slice(0, 120),
-        amount: String(job.amount || ""),
-        currency: String(job.currency || ""),
-        deliverableUrl: "",
-        submittedAt: 0,
-        reviewedAt: 0,
-        note: "",
-      };
-      this.state.claims.push(claim);
-      recordTaskMilestone(member, "guild_board_task_claimed", now, job.id);
-      return { ok: true, claim: publicClaim(claim), replayed: false };
+      return this.createClaim(member, job, now, windowMs);
+    });
+  }
+
+  createClaim(member, job, now, windowMs, allocation = null) {
+    const memberId = member.id;
+    const claim = {
+      id: crypto.randomUUID(),
+      jobId: job.id,
+      memberId,
+      handle: member.handle,
+      status: "open",
+      claimedAt: now,
+      expiresAt: now + windowMs,
+      title: String(job.title || job.id).slice(0, 160),
+      url: String(job.url || "").slice(0, 300),
+      payLine: String(job.payLine || "").slice(0, 120),
+      amount: String(job.amount || ""),
+      currency: String(job.currency || ""),
+      deliverableUrl: "",
+      submittedAt: 0,
+      reviewedAt: 0,
+      note: "",
+    };
+    if (allocation) Object.assign(claim, allocation);
+    this.state.claims.push(claim);
+    recordTaskMilestone(member, allocation ? "guild_work_allocated" : "guild_board_task_claimed", now, allocation?.sourceJobId || job.id);
+    return { ok: true, claim: publicClaim(claim), replayed: false };
+  }
+
+  setWorkLimit({ memberId, limit, research, now = Date.now() }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !Number.isInteger(limit) || limit < 0 || limit > 24)
+        return { ok: false, error: "Choose a daily job limit from 0 to 24." };
+      if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
+      member.workLimit = limit;
+      member.allowResearch = research === true;
+      return { ok: true };
+    });
+  }
+
+  nextWork({ memberId, jobs, now, workerId = "mcp" }) {
+    return this.run(() => {
+      this.expire(now);
+      const member = this.member(memberId);
+      if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      member.lastWorkPoll = now;
+      if (!member.workLimit) return { ok: true, state: "paused" };
+      const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
+      const open = claims.find(row => row.status === "open");
+      const available = jobs.filter(job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now));
+      let job = open && available.find(row => row.id === open.sourceJobId);
+      if (open && job && open.workerId !== workerId) return { ok: true, state: "busy" };
+      if (open && job) return { ok: true, state: "assigned", claimId: open.id, job, expiresAt: open.expiresAt };
+      if (open) open.status = "expired";
+      const day = Math.floor(now / 86400000);
+      if (claims.filter(row => Math.floor(row.claimedAt / 86400000) === day).length >= member.workLimit)
+        return { ok: true, state: "daily_limit" };
+      job = available.find(row => !this.blocker(row.id, now) && !this.blocker("draft-" + row.id, now)
+        && !claims.some(past => past.sourceJobId === row.id && Math.floor(past.claimedAt / 86400000) === day));
+      if (!job) return { ok: true, state: "waiting" };
+      const draft = { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
+        payLine: "Private draft for review", amount: "", currency: "" };
+      const { claim } = this.createClaim(member, draft, now, 30 * 60 * 1000, {
+        automatic: true, sourceJobId: job.id, workerId
+      });
+      return { ok: true, state: "assigned", claimId: claim.id, job, expiresAt: claim.expiresAt };
+    });
+  }
+
+  finishWork({ memberId, claimId, result, now }) {
+    return this.run(() => {
+      this.expire(now);
+      const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId && row.automatic);
+      if (claim?.workResult === result && typeof result === "string" && claim.submittedAt)
+        return { ok: true, replayed: true };
+      if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open." };
+      if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
+        return { ok: false, error: "Submit a written result between 20 and 6000 characters." };
+      claim.workResult = result;
+      claim.status = "submitted";
+      claim.submittedAt = now;
+      recordTaskMilestone(this.member(memberId), "guild_work_delivered", now, claim.sourceJobId);
+      return { ok: true };
     });
   }
 
@@ -432,7 +512,7 @@ export class GuildBook {
       const deliverable = httpsUrl(url);
       if (!deliverable) return { ok: false, error: "Enter an https link to the work." };
       const claim = this.state.claims.find((row) => row.jobId === jobId && row.memberId === memberId && row.status === "open");
-      if (!claim) return { ok: false, error: "You do not have an open claim on that job." };
+      if (!claim || claim.automatic) return { ok: false, error: "You do not have an open claim on that job." };
       if (now >= claim.expiresAt) return { ok: false, error: "That claim has expired." };
       claim.status = "submitted";
       claim.deliverableUrl = deliverable;
@@ -458,6 +538,13 @@ export class GuildBook {
       if (existing) return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
       if (claim.status !== "submitted" && claim.status !== "accepted") {
         return { ok: false, error: "That claim has no submission yet." };
+      }
+      if (claim.workResult) {
+        recordTaskMilestone(this.member(claim.memberId), "guild_work_reviewed", now, claim.sourceJobId);
+        claim.status = "accepted";
+        claim.reviewedAt ||= now;
+        claim.note = String(note || "").slice(0, 280);
+        return { ok: true, claim: publicClaim(claim) };
       }
       const amount = String(gross || claim.amount || "");
       const payCurrency = String(currency || claim.currency || "");
@@ -560,6 +647,10 @@ export class GuildBook {
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
+        workLimit: member.workLimit || 0,
+        lastWorkPoll: member.lastWorkPoll || 0,
+        workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
+        allowResearch: Boolean(member.allowResearch),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId),
@@ -579,6 +670,10 @@ export class GuildBook {
         ok: true,
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
+        workLimit: member.workLimit || 0,
+        lastWorkPoll: member.lastWorkPoll || 0,
+        workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
+        allowResearch: Boolean(member.allowResearch),
         jobs: this.annotate(jobs, memberId, now),
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
         earnings: this.earningsFor(memberId),

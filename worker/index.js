@@ -1,3 +1,4 @@
+import { refreshPipeline } from "./guild/pipeline.mjs";
 // The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
 import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
 import { handleRequest } from "./site.mjs";
@@ -16,5 +17,6 @@ export default {
   },
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(warmScheduled(env));
+    ctx.waitUntil(refreshPipeline(env.GUILD));
   },
 };

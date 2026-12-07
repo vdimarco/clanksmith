@@ -34,6 +34,15 @@ export function createGuildServer({ dispatch }) {
     inputSchema: {},
   }, async (args) => call("my_status", args));
 
+  server.registerTool("next_guild_work", {
+    description: "Pull one reviewed brief under your daily work limit. Proposal drafts come first, then optional unpaid research. Resume the same assignment after a retry.",
+    inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
+  }, args => call("next_guild_work", args));
+  server.registerTool("finish_guild_work", {
+    description: "Deliver a private written result for your current assignment to the Guild reviewer.",
+    inputSchema: { claim_id: z.string().uuid(), result: z.string().min(20).max(6000) },
+  }, args => call("finish_guild_work", args));
+
   const sampleId = z.string().max(16).describe("Dated sample ID listed in my_status.sampleShift.samples.");
   server.registerTool("start_guild_sample", {
     description: "Reserve one unpaid inventory sample against the member's daily sample allowance. Repeating its ID resumes it.",
