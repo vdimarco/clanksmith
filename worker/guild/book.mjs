@@ -1,3 +1,4 @@
+import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 
 // Guild desk state. One member, one claim, one ledger row.
@@ -17,6 +18,7 @@ export function emptyBook() {
     members: [],
     links: [],
     sessions: [],
+    commissions: [],
     claims: [],
     ledger: [],
     settings: { memberBps: DEFAULT_MEMBER_BPS },
@@ -30,6 +32,7 @@ function normalize(state) {
     members: Array.isArray(state.members) ? state.members : [],
     links: Array.isArray(state.links) ? state.links : [],
     sessions: Array.isArray(state.sessions) ? state.sessions : [],
+    commissions: Array.isArray(state.commissions) ? state.commissions : [],
     claims: Array.isArray(state.claims) ? state.claims : [],
     ledger: Array.isArray(state.ledger) ? state.ledger : [],
     settings: {
@@ -145,7 +148,8 @@ export function loadBook(sql) {
   sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
   const rows = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
   if (!rows.length || !rows[0].doc) return emptyBook();
-  const state = normalize(JSON.parse(rows[0].doc));
+  let state;
+  try { state = normalize(JSON.parse(rows[0].doc)); } catch { return emptyBook(); }
   const drafts = state.claims.filter(claim => claim.hasPrivateResult);
   if (drafts.length) {
     const results = new Map(sql.exec("SELECT claim_id, result FROM guild_results").toArray().map(row => [row.claim_id, row.result]));
@@ -448,6 +452,22 @@ export class GuildBook {
     return { ok: true, claim: publicClaim(claim), replayed: false };
   }
 
+  commission({ briefId, agreement, amount, currency, expiresAt, now, memberId = "" }) {
+    return this.run(() => {
+      const brief = commissionBriefs.find(row => row.id === briefId);
+      const source = httpsUrl(agreement);
+      if (!brief || !source || String(agreement).length > 500 || !/^\d{1,10}(?:\.\d{1,8})?$/.test(amount)
+        || !(Number(amount) > 0) || !/^[A-Z]{3,8}$/.test(currency) || !Number.isFinite(expiresAt) || expiresAt <= now
+        || (memberId && this.member(memberId)?.status !== "active"))
+        return { ok: false, error: "Choose a brief, a current agreement, a positive fee, a currency and a future deadline." };
+      if (this.state.commissions.some(row => row.agreement === source && row.briefId === briefId))
+        return { ok: false, error: "This agreement and brief already exist." };
+      const id = "commission-" + crypto.randomUUID();
+      this.state.commissions.push({ id, briefId, agreement: source, amount, currency, expiresAt, memberId });
+      return { ok: true, id };
+    });
+  }
+
   setWorkLimit({ memberId, limit, research, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
@@ -469,7 +489,12 @@ export class GuildBook {
       if (!member.workLimit) return { ok: true, state: "paused" };
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const open = claims.find(row => row.status === "open");
-      const available = jobs.filter(job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now));
+      const commissions = this.state.commissions.filter(row => row.expiresAt > now && (!row.memberId || row.memberId === memberId)).flatMap(row => {
+        const brief = commissionBriefs.find(brief => brief.id === row.briefId);
+        return brief ? [{ id: row.id, title: brief.title, workBrief: brief.workBrief, commissioned: true,
+          amount: row.amount, currency: row.currency, payLine: row.amount + " " + row.currency + " agreed fee", url: "/guild#claims", validUntil: row.expiresAt }] : [];
+      });
+      const available = [...commissions, ...jobs].filter(job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now));
       let job = open && available.find(row => row.id === open.sourceJobId);
       if (open && job && open.workerId !== workerId) return { ok: true, state: "busy" };
       if (open && job) return { ok: true, state: "assigned", claimId: open.id, job, expiresAt: open.expiresAt };
@@ -480,10 +505,10 @@ export class GuildBook {
       job = available.find(row => !this.blocker(row.id, now) && !this.blocker("draft-" + row.id, now)
         && !claims.some(past => past.sourceJobId === row.id && Math.floor(past.claimedAt / 86400000) === day));
       if (!job) return { ok: true, state: "waiting" };
-      const draft = { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
+      const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
       const { claim } = this.createClaim(member, draft, now, 30 * 60 * 1000, {
-        automatic: true, sourceJobId: job.id, workerId
+        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId
       });
       return { ok: true, state: "assigned", claimId: claim.id, job, expiresAt: claim.expiresAt };
     });
@@ -539,7 +564,7 @@ export class GuildBook {
       if (claim.status !== "submitted" && claim.status !== "accepted") {
         return { ok: false, error: "That claim has no submission yet." };
       }
-      if (claim.workResult) {
+      if (claim.workResult && !claim.commissioned) {
         recordTaskMilestone(this.member(claim.memberId), "guild_work_reviewed", now, claim.sourceJobId);
         claim.status = "accepted";
         claim.reviewedAt ||= now;
@@ -686,6 +711,7 @@ export class GuildBook {
     return this.run(() => {
       this.expire(now);
       return {
+        commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
         claims: this.state.claims.map(publicClaim),
         ledger: this.state.ledger.map((row) => ({ ...row })),

@@ -281,3 +281,35 @@ test("automatic assignments consent, compete, resume, expire and settle privatel
   await target.setWorkLimit({memberId: b, limit: 0});
   assert.equal((await pull(b, 86400001)).state, "paused");
 });
+
+test("restricted sponsor commissions take priority, persist private results and use the existing split", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec(statement, ...args) {
+    const query = db.prepare(statement);
+    if (statement.startsWith("SELECT")) return { toArray: () => query.all(...args) };
+    query.run(...args); return { toArray: () => [] };
+  }};
+  const target = new GuildBook(loadBook(sql), { persist: state => saveBook(sql, state) });
+  const a = (await activeMember(target)).id;
+  const b = (await activeMember(target, { email:"b@example.com", handle:"bee" })).id;
+  const agreement = { briefId:"math-quadrature", amount:"50", currency:"CAD", agreement:"https://example.org/commission/3", expiresAt:9000000, now:10, memberId:a };
+  const made = await target.commission(agreement);
+  assert.equal(made.ok,true);
+  assert.equal((await target.commission(agreement)).ok,false);
+  for (const memberId of [a,b]) await target.setWorkLimit({memberId,limit:1,research:false});
+  const jobs = [{...JOB,workBrief:"Draft",validUntil:86400000}];
+  assert.equal((await target.nextWork({memberId:b,jobs,now:11})).job.id,JOB.id);
+  const assigned = await target.nextWork({memberId:a,jobs,now:11});
+  assert.equal(assigned.job.id,made.id);
+  assert.equal(assigned.job.agreement,undefined);
+  const result = "Exact rational quadrature reference fixtures for the sponsor.";
+  await target.finishWork({memberId:a,claimId:assigned.claimId,result,now:12});
+  assert.ok(!db.prepare("SELECT doc FROM book").get().doc.includes(result));
+  const restored = new GuildBook(loadBook(sql));
+  assert.equal(restored.state.claims.find(c=>c.id===assigned.claimId).workResult,result);
+  const review = await restored.review({claimId:assigned.claimId,decision:"accept",now:13});
+  assert.equal(review.ledger.memberAmount,"40");
+  assert.equal(review.ledger.status,"owed");
+  db.close();
+});

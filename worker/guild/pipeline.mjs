@@ -79,3 +79,11 @@ export const researchJobs = research.map(([key, title, workBrief]) => ({
   id: "math-" + key, title, workBrief, url: "/guild#task-math-" + key,
   payLine: "Unpaid research", amount: "", currency: "", research: true
 }));
+
+export const commissionBriefs = [
+  ...researchJobs.map(({ id, title, workBrief }) => ({ id, title, workBrief })),
+  ...Object.entries(proposals).map(([key, workBrief]) => ({
+    id: "ui-" + key, title: "Test plan: " + ({107818: "mobile modal borders", 106265: "copied bill text",
+      103875: "editor selection deletion", 70080: "scroll restoration", 91935: "list sort order"})[key], workBrief
+  }))
+];

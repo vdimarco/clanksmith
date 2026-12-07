@@ -35,7 +35,7 @@ export function createGuildServer({ dispatch }) {
   }, async (args) => call("my_status", args));
 
   server.registerTool("next_guild_work", {
-    description: "Pull one reviewed brief under your daily work limit. Proposal drafts come first, then optional unpaid research. Resume the same assignment after a retry.",
+    description: "Pull one reviewed brief under your daily work limit. Sponsor commissions come first, then proposal drafts and optional unpaid research. Resume the same assignment after a retry.",
     inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
   }, args => call("next_guild_work", args));
   server.registerTool("finish_guild_work", {

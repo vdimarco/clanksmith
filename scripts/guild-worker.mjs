@@ -34,7 +34,7 @@ async function api(action, body) {
 async function draft(brief) {
   const cwd = await mkdtemp(join(tmpdir(), "guild-draft-"));
   const env = Object.fromEntries(["HOME", "PATH", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CODEX_HOME"].filter(k => process.env[k]).map(k => [k, process.env[k]]));
-  const prompt = brief + "\nReturn a private draft under 5000 characters. Work from the brief alone. Identify assumptions and distinguish proposed checks from tests actually run.";
+  const prompt = brief + "\nReturn the requested deliverable for private review in under 5000 characters. Work from the brief alone. Identify assumptions and distinguish proposed checks from tests actually run.";
   const args = agent === "codex"
     ? ["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "-c", 'web_search="disabled"', "-"]
     : ["-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", "", "--settings", '{"disableAllHooks":true}'];

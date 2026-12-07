@@ -653,7 +653,7 @@ async function adminPage(request, env) {
   try {
     await ensureImported(env);
     const state = await deskCall(env, "adminState", { now: Date.now() });
-    if (wantsJson(request)) return json({ members: state.members, claims: state.claims, ledger: state.ledger, settings: state.settings });
+    if (wantsJson(request)) return json(state);
     return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "" }));
   } catch (error) {
     return deskDown(request, error);
@@ -710,6 +710,18 @@ async function adminPaid(request, env) {
   } catch (error) {
     return deskDown(request, error);
   }
+}
+
+async function adminCommission(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: "Unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch { return fail(request, "Invalid commission.", 400); }
+  const result = await deskCall(env, "commission", { briefId: input.brief, agreement: input.agreement,
+    amount: String(input.amount || "").trim(), currency: String(input.currency || "").trim().toUpperCase(),
+    memberId: String(input.member_id || ""), expiresAt: Date.parse(input.deadline + "T23:59:59.999Z"), now: Date.now() });
+  if (!result.ok) return fail(request, result.error, 400);
+  return wantsJson(request) ? json(result) : redirect(new URL("/guild/admin#commissions", request.url).toString());
 }
 
 async function adminSettings(request, env) {
@@ -790,6 +802,7 @@ export async function handleGuild(request, env) {
   if (path === "/guild/admin/login") return request.method === "POST" ? adminLogin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);

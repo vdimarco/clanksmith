@@ -1,3 +1,4 @@
+import { commissionBriefs } from "./pipeline.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -195,7 +196,7 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
 <section class="card" id="capacity"><h2 class="d">Automatic job allocation</h2>
-<p>Your connected worker takes one proposal brief at a time. The draft stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid math brief when proposal work runs out.</p>
+<p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The draft stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid math brief when proposal work runs out.</p>
 <form method="post" action="/guild/work-limit"><label>Daily job starts (0 pauses)<input type="number" name="limit" min="0" max="24" required value="${esc(dash.workLimit || 0)}"></label>
 <label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid research</label><button class="btn" type="submit">Save work limit</button></form>
 <p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. Run the <a href="https://github.com/vdimarco/clanksmith/blob/main/scripts/guild-worker.mjs">Guild worker</a> on your machine, or have your connected agent call next_guild_work and finish_guild_work.</p></section>
@@ -244,7 +245,7 @@ ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="decision" value="accept">
-${claim.workResult ? `<p>Accept this private draft without creating a payout.</p>` : `<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
+${claim.workResult && !claim.commissioned ? `<p>Accept this private draft without creating a payout.</p>` : `<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
 <label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>`}
 <label>Note<input name="note" maxlength="280"></label>
 <button class="btn hot" type="submit">Accept</button>
@@ -270,6 +271,17 @@ ${claim.workResult ? `<p>Accept this private draft without creating a payout.</p
     current: "admin",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
+<p>Record a sponsor agreement for the exact deliverable below. The worker sees the brief and fee. The agreement link stays in this desk.</p>
+<form method="post" action="/guild/admin/commission">
+<label>Agreed deliverable<select name="brief">${commissionBriefs.map(b => `<option value="${esc(b.id)}">${esc(b.title)}. ${esc(b.workBrief)}</option>`).join("")}</select></label>
+<label>Agreement link<input type="url" name="agreement" required></label>
+<label>Agreed fee<input name="amount" inputmode="decimal" required></label><label>Currency<input name="currency" placeholder="CAD" required></label>
+<label>Last day to start (UTC)<input type="date" name="deadline" required></label>
+<label>Eligible member<select name="member_id"><option value="">Any opted-in member</option>${state.members.filter(m => m.status === "active").map(m => `<option value="${esc(m.id)}">${esc(m.handle)}</option>`).join("")}</select></label>
+<button class="btn" type="submit">Queue agreed work</button></form>
+${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreement)}">${esc(c.briefId)}</a><span>${esc(c.amount)} ${esc(c.currency)} · ${esc(c.status)}</span></div>`).join("")}
+</section>
 <section class="card" id="split">
 <h2 class="d">Cut</h2>
 <p class="split"><span>Member <b>${esc(memberPercent)}%</b></span><span>Guild <b>${esc(guildPercent)}%</b></span></p>
