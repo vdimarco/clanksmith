@@ -189,7 +189,7 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
-<section class="card" id="samples">
+<section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
 <h2 class="d">Try a capped shift</h2>
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
 <form method="post" action="/guild/sample-limit"><label>Daily sample limit<select name="limit">${[0, 1, 2, 3].map(n => `<option value="${n}"${shift.limit === n ? " selected" : ""}>${n === 0 ? "0 · Paused" : n}</option>`).join("")}</select></label><button class="btn" type="submit">Save sample limit</button></form>

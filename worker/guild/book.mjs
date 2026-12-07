@@ -274,7 +274,10 @@ export class GuildBook {
       const member = this.member(link.memberId);
       if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       link.usedAt = now;
-      if (member.status !== "active") member.signupAttribution = link.utm || {};
+      if (member.status !== "active") {
+        member.acquisition = link.utm || {};
+        member.signupAttribution = member.acquisition;
+      }
       member.status = "active";
       member.updatedAt = new Date(now).toISOString();
       if (!member.agentTokenHash) {
@@ -322,6 +325,11 @@ export class GuildBook {
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Sign in to change your allowance." };
       if (!Number.isInteger(limit) || limit < 0 || limit > 3) return { ok: false, error: "Choose 0 to 3 sample jobs per day." };
+      if (!member.sampleOptInSeen && (member.sampleLimit > 0 || member.sampleShift)) member.sampleOptInSeen = true;
+      if (limit > 0 && !member.sampleOptInSeen) {
+        member.sampleOptInSeen = true;
+        member.pendingSampleOptIn = member.acquisition || {};
+      }
       member.sampleLimit = limit;
       return { ok: true };
     });
@@ -516,8 +524,11 @@ export class GuildBook {
       member.revealToken = "";
       const signupAttribution = member.signupAttribution;
       delete member.signupAttribution;
+      const sampleOptIn = member.pendingSampleOptIn;
+      delete member.pendingSampleOptIn;
       return {
         signupAttribution,
+        sampleOptIn,
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
         reveal,

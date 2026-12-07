@@ -560,3 +560,18 @@ test("sample limits survive reload, isolate members and reset at midnight UTC", 
   assert.equal(sampleShift.started, 1);
   assert.equal(sampleShift.verified, 0);
 });
+
+test("a first positive sample allowance carries original campaign tags exactly once", async () => {
+  const { env } = world({ dev: true });
+  const { cookie } = await signIn(env, { utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d", utm_content: "capped_shift" });
+  const headers = { cookie: "guild_session=" + cookie };
+  const desk = () => handleGuild(new Request("https://clanksmith.com/guild", { headers }), env).then(r => r.text());
+  const limit = n => post(env, { limit: n }, { url: "https://clanksmith.com/guild/sample-limit", headers });
+  await limit(0);
+  assert.doesNotMatch(await desk(), /data-first-sample-opt-in/);
+  await Promise.all([limit(2), limit(1)]);
+  assert.match(await desk(), /data-first-sample-opt-in="[^"]*capped_shift/);
+  await limit(0);
+  await limit(3);
+  assert.doesNotMatch(await desk(), /data-first-sample-opt-in/);
+});

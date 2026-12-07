@@ -8,6 +8,11 @@ function newSession(win, now) {
   return time.slice(0, 8) + "-" + time.slice(8) + "-7" + random.slice(15);
 }
 
+function sourceTags(saved) {
+  return Object.fromEntries(tags.filter(key => saved[key.slice(4)])
+    .map(key => [key, saved[key.slice(4)]]));
+}
+
 export function campaignCapture(win) {
   const config = win.document.querySelector("script[data-ph-token]")?.dataset;
   const skip = () => {};
@@ -19,8 +24,7 @@ export function campaignCapture(win) {
   const confirmed = win.document.querySelector("#guild-success[data-signup-attribution]")?.dataset.signupAttribution;
   if (confirmed) {
     const saved = JSON.parse(confirmed);
-    incoming = Object.fromEntries(tags.filter(key => saved[key.slice(4)])
-      .map(key => [key, saved[key.slice(4)]]));
+    incoming = sourceTags(saved);
   }
   let visit;
   try {
@@ -36,9 +40,9 @@ export function campaignCapture(win) {
   if (confirmed || Object.keys(incoming).length) visit.attribution = incoming;
   try { win.sessionStorage.setItem(storageKey, JSON.stringify(visit)); } catch {}
 
-  return (event) => {
+  return (event, acquisition) => {
     const properties = {
-      ...visit.attribution,
+      ...(acquisition ? sourceTags(acquisition) : visit.attribution),
       $current_url: url.origin + url.pathname,
       $host: url.host,
       $session_id: visit.session,
