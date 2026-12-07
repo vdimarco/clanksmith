@@ -525,7 +525,7 @@ export function renderJob(job, options = {}) {
 ${scope}
 ${note}<div class="row"><dt>Source</dt><dd>${job.sourceUrl ? `<a href="${esc(job.sourceUrl)}">${esc(job.sourceUrl)}</a>` : "The source post."}</dd></div>
 </dl>
-<div class="actions">${source}${program}${repo}</div>
+<div class="actions"><a class="btn" href="/guild?task=${encodeURIComponent(job.id)}#task-${esc(job.id)}">Open task in Guild</a>${source}${program}${repo}</div>
 ${reportForm(job, options.turnstileSiteKey || "")}
 </div></article>`,
   });

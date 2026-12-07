@@ -13,6 +13,15 @@ function sourceTags(saved) {
     .map(key => [key, saved[key.slice(4)]]));
 }
 
+export function recentCampaignTags(win) {
+  if (win.navigator.globalPrivacyControl || win.navigator.doNotTrack === "1") return {};
+  try {
+    const visit = JSON.parse(win.sessionStorage.getItem(storageKey));
+    if (visit?.lastSeen >= Date.now() - 30 * 60 * 1000) return visit.attribution || {};
+  } catch {}
+  return {};
+}
+
 export function campaignCapture(win) {
   const config = win.document.querySelector("script[data-ph-token]")?.dataset;
   const skip = () => {};
@@ -40,7 +49,7 @@ export function campaignCapture(win) {
   if (confirmed || Object.keys(incoming).length) visit.attribution = incoming;
   try { win.sessionStorage.setItem(storageKey, JSON.stringify(visit)); } catch {}
 
-  return (event, acquisition) => {
+  return (event, acquisition, milestone) => {
     const properties = {
       ...(acquisition ? sourceTags(acquisition) : visit.attribution),
       $current_url: url.origin + url.pathname,
@@ -48,10 +57,11 @@ export function campaignCapture(win) {
       $session_id: visit.session,
       $pathname: url.pathname,
       $process_person_profile: false,
+      ...(milestone?.jobId ? { guild_job_id: milestone.jobId } : {}),
     };
     win.fetch(config.phHost + "/i/v0/e/", {
       method: "POST",
-      body: JSON.stringify({ api_key: config.phToken, distinct_id: visit.id, event, properties }),
+      body: JSON.stringify({ api_key: config.phToken, distinct_id: visit.id, event, properties, timestamp: milestone?.timestamp }),
       headers: { "Content-Type": "application/json" },
       credentials: "omit",
       referrerPolicy: "no-referrer",

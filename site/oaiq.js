@@ -162,6 +162,11 @@ export function bind(win = globalThis) {
   capture("$pageview");
   const optIn = doc.querySelector("#samples[data-first-sample-opt-in]");
   if (optIn) capture("guild_sample_limit_enabled", JSON.parse(optIn.dataset.firstSampleOptIn));
+  const taskMarker = doc.querySelector("#claims[data-task-milestones]");
+  if (taskMarker) {
+    const { acquisition, events } = JSON.parse(taskMarker.dataset.taskMilestones);
+    for (const milestone of events) capture(milestone.event, acquisition, milestone);
+  }
   doc.addEventListener("guild-signin-link-sent", () => capture("guild_signin_link_sent"), { once: true });
   if (isJobsIndex(path)) {
     send("page_viewed", {

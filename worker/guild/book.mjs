@@ -117,6 +117,26 @@ function publicMember(member) {
   };
 }
 
+// These milestones count members once per stage. Individual jobs remain in claims and ledger.
+function recordTaskMilestone(member, event, now, jobId) {
+  if (!member) return;
+  member.taskMilestones ??= {};
+  if (!member.taskMilestones[event]) {
+    member.taskMilestones[event] = { timestamp: new Date(now).toISOString(), jobId, pending: true };
+  }
+}
+
+function takeTaskMilestones(member) {
+  const events = [];
+  for (const [event, row] of Object.entries(member.taskMilestones || {})) {
+    if (row.pending) {
+      events.push({ event, timestamp: row.timestamp, jobId: row.jobId });
+      row.pending = false;
+    }
+  }
+  return events.length ? { events, acquisition: member.acquisition || {} } : null;
+}
+
 function publicClaim(claim) {
   return { ...claim };
 }
@@ -247,7 +267,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return { ok: false, error: "Join the guild first." };
@@ -258,6 +278,7 @@ export class GuildBook {
         memberId,
         expiresAt,
         usedAt: 0,
+        taskId,
         utm,
         createdAt: now,
       });
@@ -285,7 +306,7 @@ export class GuildBook {
         member.revealToken = agentToken;
       }
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "" };
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "" };
     });
   }
 
@@ -339,7 +360,10 @@ export class GuildBook {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Connect with your Guild agent token." };
-      return updateSample(member, { id, now: this.clock(), total }, finish);
+      const now = this.clock();
+      const result = updateSample(member, { id, now, total }, finish);
+      if (finish && result.ok) recordTaskMilestone(member, "guild_sample_verified", now);
+      return result;
     });
   }
 
@@ -397,6 +421,7 @@ export class GuildBook {
         note: "",
       };
       this.state.claims.push(claim);
+      recordTaskMilestone(member, "guild_board_task_claimed", now, job.id);
       return { ok: true, claim: publicClaim(claim), replayed: false };
     });
   }
@@ -412,6 +437,7 @@ export class GuildBook {
       claim.status = "submitted";
       claim.deliverableUrl = deliverable;
       claim.submittedAt = now;
+      recordTaskMilestone(this.member(memberId), "guild_board_task_submitted", now, jobId);
       return { ok: true, claim: publicClaim(claim) };
     });
   }
@@ -458,6 +484,7 @@ export class GuildBook {
       claim.reviewedAt = now;
       claim.note = String(note || "").slice(0, 280);
       this.state.ledger.push(ledger);
+      recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
       return { ok: true, claim: publicClaim(claim), ledger };
     });
   }
@@ -469,6 +496,7 @@ export class GuildBook {
       if (ledger.status !== "paid") {
         ledger.status = "paid";
         ledger.paidAt = new Date(now).toISOString();
+        recordTaskMilestone(this.member(ledger.memberId), "guild_board_payment_recorded", now, ledger.jobId);
       }
       return { ok: true, ledger };
     });
@@ -529,6 +557,7 @@ export class GuildBook {
       return {
         signupAttribution,
         sampleOptIn,
+        taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
         reveal,

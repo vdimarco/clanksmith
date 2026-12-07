@@ -1,9 +1,13 @@
+import { recentCampaignTags } from "./campaign-capture.js";
+
 const form = document.querySelector("#guild-form");
 if (form) {
   const params = new URLSearchParams(location.search);
-  for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_content"]) {
+  const fields = ["utm_source", "utm_medium", "utm_campaign", "utm_content"];
+  const previous = fields.some(key => params.has(key)) ? {} : recentCampaignTags(window);
+  for (const key of fields) {
     const field = form.querySelector('[name="' + key + '"]');
-    const value = params.get(key);
+    const value = params.get(key) || previous[key];
     if (field && value) field.value = value;
   }
   const status = document.querySelector("#guild-status");
