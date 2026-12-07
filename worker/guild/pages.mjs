@@ -160,9 +160,19 @@ function money(rows) {
   return rows.map((row) => esc(row.amount) + " " + esc(row.currency || "")).join(", ");
 }
 
+function revisionHistory(claim) {
+  const versions = claim.versions || [];
+  const history = versions.length ? `<details><summary>Revision history · current v${versions.length + 1}</summary>${versions.map((v,i) =>
+    `<h4>Version ${i + 1}</h4><pre>${esc(v.result)}</pre><p>Feedback from ${esc(v.source)}</p><pre>${esc(v.feedback)}</pre>`).join("")}</details>` : "";
+  const request = claim.status === "submitted" && claim.revisionRequest;
+  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : "Revision queued for Codex") : "";
+  if (claim.status === "failed") return claim.note === "interrupted" ? "<p>The worker was interrupted before it saved a draft.</p>" : "<p>The worker could not produce a draft after two attempts.</p>";
+  return history + (status ? `<p>${esc(status)}</p>` : "");
+}
+
 function draftReview(claim) {
   if (claim.reviewText) return `<details><summary>Independent review · ${esc(claim.reviewModel)}</summary><pre>${esc(claim.reviewText)}</pre></details>`;
-  if (claim.status !== "submitted") return "";
+  if (claim.revisionRequest || claim.status !== "submitted") return "";
   if (claim.reviewFailure === "quota_limited") return '<p class="meta">Claude usage limit reached. Review queued for retry.</p>';
   if (claim.reviewFailure === "review_failed") return '<p class="meta">Claude review failed. Queued for a later daily review slot.</p>';
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
@@ -184,7 +194,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
+  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
@@ -270,9 +280,10 @@ export function renderAdmin({ state, notice }) {
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
 ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
-${draftReview(claim)}
+${revisionHistory(claim)}${draftReview(claim)}
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="accept">
 ${claim.workResult && !claim.commissioned ? `<p>Accept this private draft without creating a payout.</p>` : `<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
 <label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>`}
@@ -281,14 +292,18 @@ ${claim.workResult && !claim.commissioned ? `<p>Accept this private draft withou
 </form>
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="reject">
 <label>Reason<input name="note" maxlength="280" placeholder="Optional"></label>
 <button class="btn ghost" type="submit">Reject</button>
 </form>
+${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
+<label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting.</p>`;
   const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
   const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span></div>`).join("") || `<p class="meta">No members yet.</p>`;
-  const note = notice === "accepted" ? "Submission accepted."
+  const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "paid" ? "Marked paid. No money was sent."
     : notice === "split" ? "The cut is saved for the next acceptance."
