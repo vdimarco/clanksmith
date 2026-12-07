@@ -216,6 +216,7 @@ ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >=
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 ${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
 <form method="post" action="/guild/work-limit">
+<input type="hidden" name="measurement_visit" value="">
 ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : !dash.workerPaired ? '<label>Worker pairing code (optional for MCP)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>' : ""}
 <label>Daily job starts<select name="limit" required>
 ${pairing && !dash.workLimit ? '<option value="" selected disabled>Choose an allowance</option>' : ""}

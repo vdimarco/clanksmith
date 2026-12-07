@@ -32,12 +32,16 @@ export function injectPixel(html) {
   return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag());
 }
 
-function postHogConfig(path, env) {
-  if (!/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
+export function postHogConfig(env) {
   const region = env.POSTHOG_REGION;
   const token = env.POSTHOG_PROJECT_TOKEN;
   if (!["us", "eu"].includes(region) || !/^phc_[A-Za-z0-9]+$/.test(token || "")) return null;
   return { token, host: "https://" + region + ".i.posthog.com" };
+}
+
+function campaignPageConfig(path, env) {
+  if (!/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
+  return postHogConfig(env);
 }
 
 export async function withMeasurement(response, path = "", env = {}) {
@@ -47,7 +51,7 @@ export async function withMeasurement(response, path = "", env = {}) {
   const html = await response.text();
   let next = injectPixel(html);
   const headers = new Headers(response.headers);
-  const config = response.status === 200 && postHogConfig(path, env);
+  const config = response.status === 200 && campaignPageConfig(path, env);
   if (config && next.includes('<script type="module" src="/oaiq.js">')) {
     next = next.replace('<script type="module" src="/oaiq.js">',
       '<script type="module" src="/oaiq.js" data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');

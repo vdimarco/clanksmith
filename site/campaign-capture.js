@@ -49,6 +49,9 @@ export function campaignCapture(win) {
   if (confirmed || Object.keys(incoming).length) visit.attribution = incoming;
   try { win.sessionStorage.setItem(storageKey, JSON.stringify(visit)); } catch {}
 
+  const visitField = win.document.querySelector('input[name="measurement_visit"]');
+  if (visitField) visitField.value = visit.id;
+
   return (event, acquisition, milestone) => {
     const properties = {
       ...(acquisition ? sourceTags(acquisition) : visit.attribution),

@@ -2,6 +2,7 @@
 // The owner accepts work into a ledger. Nothing here moves money.
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
 
+import { postHogConfig } from "./ads.mjs";
 import { closedRounds, readPipeline, researchJobs } from "./guild/pipeline.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
@@ -249,9 +250,35 @@ export async function deskCall(env, method, args) {
   return env.GUILD_DESK.getByName("guild").run(method, args);
 }
 
-function bookApi(env) {
+async function nextAuthenticatedWork(env, member, args) {
+  const result = await deskCall(env, "nextWork", args);
+  const config = member?.measureCheckin && postHogConfig(env);
+  if (!result.ok || !config) return result;
+  try {
+    const event = await deskCall(env, "checkinMeasurement", { memberId: member.id });
+    if (!event) return result;
+    const tags = {};
+    for (const key of UTM_KEYS) {
+      const value = event.acquisition[key.slice(4)];
+      if (value) tags[key] = value;
+    }
+    const response = await fetch(config.host + "/i/v0/e/", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(2500),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ api_key: config.token, event: "guild_worker_first_checkin", uuid: event.uuid,
+        timestamp: event.timestamp, distinct_id: event.visit,
+        properties: { ...tags, $host: "clanksmith.com", $process_person_profile: false } }),
+    });
+    if (response.ok) await deskCall(env, "checkinMeasurement", { memberId: member.id, acknowledged: event.uuid });
+  } catch {
+    // The paired worker retries pending telemetry on its next successful poll.
+  }
+  return result;
+}
+
+function bookApi(env, member) {
   return {
-    nextWork: args => deskCall(env, "nextWork", args),
+    nextWork: args => nextAuthenticatedWork(env, member, args),
     finishWork: args => deskCall(env, "finishWork", args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
@@ -557,7 +584,9 @@ async function postWorkLimit(request, env) {
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
   if (value !== "continuous" && !/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
+  const measurementVisit = request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1"
+    ? "" : ready.input.measurement_visit || "";
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
   if (!result.ok) return fail(request, result.error, 400);
   return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
 }
@@ -588,7 +617,7 @@ async function capacityRequest(request, env, action) {
   }
   const result = action === "finish"
     ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now() })
-    : await deskCall(env, "nextWork", { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && /^gwr_/.test(token), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
+    : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && /^gwr_/.test(token), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
   return json(result, result.ok ? 200 : 400);
 }
 
@@ -812,7 +841,7 @@ async function guildMcp(request, env) {
   return handleMcp(request, {
     createServer: createGuildServer,
     dispatch(name, args) {
-      return performGuildTool({ desk: bookApi(env), member, jobs, name, args });
+      return performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
     },
   });
 }
