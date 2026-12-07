@@ -1,3 +1,4 @@
+import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
@@ -178,22 +179,6 @@ function draftReview(claim) {
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
 }
 
-function isRoutineSatReceipt(claim) {
-  if (claim.commissioned || !claim.sourceJobId?.startsWith("math-3sat-") ||
-      !["submitted", "accepted"].includes(claim.status) || !claim.workResult) return false;
-  try {
-    const receipt = JSON.parse(claim.workResult);
-    return receipt?.protocol === "clanksmith-3sat-v1" &&
-      receipt.instances === 64 && receipt.decisionsCrossChecked === receipt.instances &&
-      receipt.certificatesChecked === receipt.satisfiable &&
-      receipt.satisfiable + receipt.unsatisfiable === receipt.instances &&
-      claim.sourceJobId === `math-3sat-${receipt.variables}-${receipt.clauses}-${receipt.seed}` &&
-      /^[a-f0-9]{64}$/.test(receipt.formulaAndModelCountSha256);
-  } catch {
-    return false;
-  }
-}
-
 export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
   const shift = dash.sampleShift;
@@ -236,7 +221,7 @@ ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : 
 ${pairing && !dash.workLimit ? '<option value="" selected disabled>Choose an allowance</option>' : ""}
 ${Array.from({length:25}, (_,n) => n).filter(n => n || !pairing).map(n => `<option value="${n}"${(dash.workLimit || 0) === n ? " selected" : ""}>${n || "Paused"}</option>`).join("")}
 <option value="continuous"${dash.workLimit === "continuous" ? " selected" : ""}>Continuous, no daily cap</option></select></label>
-<label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft</option></select></label>
+<label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
 <label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after the bounty queue is empty.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work limit"}</button>
@@ -295,7 +280,9 @@ ${ledger}
 export function renderAdmin({ state, notice }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
-  const pending = (state.claims || []).filter((claim) => claim.status === "submitted" && !isRoutineSatReceipt(claim));
+  const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
+  const pending = submitted.filter(claim => !claim.inAutomaticReview);
+  const automaticCount = submitted.length - pending.length;
   const queue = pending.map((claim) => `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
@@ -320,7 +307,7 @@ ${claim.workResult && !claim.commissioned ? `<p>Accept this private draft withou
 ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
-</article>`).join("") || `<p class="meta">No submissions waiting.</p>`;
+</article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
   const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
   const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span></div>`).join("") || `<p class="meta">No members yet.</p>`;
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
@@ -355,7 +342,7 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>
-<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${queue}</section>
+<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${automaticCount ? `<p class="meta">${automaticCount} private ${automaticCount === 1 ? "draft is" : "drafts are"} in automatic review.</p>` : ""}${queue}</section>
 <section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>
 <section class="card" id="members"><h2 class="d">Members</h2>${members}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>`,
   });

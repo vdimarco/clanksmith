@@ -1,3 +1,4 @@
+import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 
@@ -154,6 +155,29 @@ function queueRevision(claim, feedback, source, baseVersion) {
   if (version >= 2) return { ok: false, error: "Two revision rounds are complete. Owner review is required." };
   claim.revisionRequest = { id: crypto.randomUUID(), feedback: feedback.trim(), source, round: version + 1 };
   return { ok: true };
+}
+
+// Only privately drafted jobs from a worker enrolled in automatic review can close here.
+function usesAutomaticReview(claim, member) {
+  return member?.workLimit && member.reviewAll && claim.automatic && claim.autoRevise &&
+    claim.workAuthor === "codex" && !claim.commissioned && !claim.amount && !claim.currency &&
+    claim.sourceJobId?.startsWith("gh-expensify-") && claim.status === "submitted";
+}
+
+function fileReviewedWork(claim, member, now) {
+  if (claim.status !== "submitted" || !claim.automatic) return;
+  if (isRoutineSatReceipt(claim)) {
+    claim.status = "accepted";
+    claim.note = "Benchmark receipt filed automatically.";
+  } else if (usesAutomaticReview(claim, member) && !claim.revisionRequest &&
+      claim.reviewAttemptVersion === (claim.versions?.length || 0) && /^READY\r?\n/.test(claim.reviewText || "")) {
+    claim.status = "accepted";
+    claim.note = "Private draft accepted after independent review.";
+    recordTaskMilestone(member, "guild_work_reviewed", now, claim.sourceJobId);
+  } else {
+    return;
+  }
+  claim.reviewedAt = now;
 }
 
 function publicClaim(claim) {
@@ -598,7 +622,10 @@ export class GuildBook {
       claim.workResult = result;
       claim.status = "submitted";
       claim.submittedAt = now;
-      recordTaskMilestone(this.member(memberId), "guild_work_delivered", now, claim.sourceJobId);
+      const member = this.member(memberId);
+      if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
+      recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
+      fileReviewedWork(claim, member, now);
       return { ok: true };
     });
   }
@@ -640,6 +667,8 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member?.workLimit) return { ok: true, state: "paused" };
       const mine = this.state.claims.filter(c => c.memberId === memberId && c.workerId === workerId && c.automatic);
+      // Reconcile submissions saved before automatic filing was enabled.
+      for (const claim of mine) fileReviewedWork(claim, member, now);
       const pending = mine.filter(c => c.status === "submitted" && c.workResult && !c.revisionRequest && !c.reviewText &&
         (c.workAuthor === "codex" || (!c.workAuthor && legacyIds.includes(c.id))));
       for (const claim of pending) claim.reviewQueued = true;
@@ -679,6 +708,7 @@ export class GuildBook {
       claim.reviewModel = model;
       claim.reviewedByModelAt = now;
       if (claim.autoRevise && /^REVISE\r?\n/.test(text)) queueRevision(claim, text, model, version);
+      fileReviewedWork(claim, this.member(memberId), now);
       return { ok: true };
     });
   }
@@ -857,7 +887,7 @@ export class GuildBook {
         workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
         allowResearch: Boolean(member.allowResearch),
         jobs: this.annotate(jobs, memberId, now),
-        claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
+        claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map(publicClaim),
         earnings: this.earningsFor(memberId),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
       };
@@ -870,7 +900,11 @@ export class GuildBook {
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
-        claims: this.state.claims.map(publicClaim),
+        claims: this.state.claims.map(claim => ({
+          ...publicClaim(claim),
+          inAutomaticReview: Boolean(usesAutomaticReview(claim, this.member(claim.memberId)) &&
+            (claim.revisionRequest ? !claim.revisionRequest.failure : claim.reviewQueued && !claim.reviewText && claim.reviewFailure !== "review_failed")),
+        })),
         ledger: this.state.ledger.map((row) => ({ ...row })),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
       };
