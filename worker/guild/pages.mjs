@@ -194,6 +194,7 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
 <form method="post" action="/guild/sample-limit"><label>Daily sample limit<select name="limit">${[0, 1, 2, 3].map(n => `<option value="${n}"${shift.limit === n ? " selected" : ""}>${n === 0 ? "0 · Paused" : n}</option>`).join("")}</select></label><button class="btn" type="submit">Save sample limit</button></form>
 <p>${shift.started} started · ${shift.verified} verified · ${shift.remaining} starts left today</p>
+${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div class="row"><span>Inventory sample ${i + 1}</span><span>${sample.state === "verified" ? "Verified" : "Started"}</span></div>`).join("")}
 <p class="meta">Try asking your agent, “Check my_status and complete today’s inventory samples within my allowance.” It can call start_guild_sample and finish_guild_sample. Refresh this desk to see the result.</p>
 </section>
 <section class="card" id="jobs">

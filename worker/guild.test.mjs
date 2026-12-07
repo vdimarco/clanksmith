@@ -535,7 +535,9 @@ test("only the member can grant sample starts, and the agent cannot take a third
   for (const job of [firstJob, accepted, firstJob]) {
     assert.equal((await finish(job.id, job.counts.reduce((a, b) => a + b))).state, "verified");
   }
-  assert.match(await desk(), /2 started · 2 verified · 0 starts left/);
+  const refreshed = await desk();
+  assert.match(refreshed, /2 started · 2 verified · 0 starts left/);
+  assert.match(refreshed, /Inventory sample 1<\/span><span>Verified/);
   assert.equal(book.state.claims.length, 0);
   assert.equal(book.state.ledger.length, 0);
 });
