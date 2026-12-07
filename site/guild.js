@@ -13,11 +13,20 @@ if (form) {
   const status = document.querySelector("#guild-status");
   const check = document.querySelector("#guild-check");
   const card = document.querySelector("#guild-form-card");
+  const button = form.querySelector('button[type="submit"]');
+  const buttonLabel = button.textContent;
+  form.addEventListener("invalid", () => {
+    const field = form.querySelector("input:invalid");
+    if (!field) return;
+    status.textContent = field.name === "email" ? "Enter a valid email address." : "Enter your Guild handle.";
+    status.classList.add("is-error");
+  }, true);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    status.textContent = "";
+    if (button.disabled) return;
+    status.textContent = "Requesting your sign-in email…";
     status.classList.remove("is-error");
-    const button = form.querySelector("button");
+    button.textContent = "Sending…";
     button.disabled = true;
     const body = new URLSearchParams();
     for (const [key, value] of new FormData(form).entries()) {
@@ -27,6 +36,7 @@ if (form) {
       const response = await fetch("/guild", {
         method: "POST",
         body,
+        signal: AbortSignal.timeout(30000),
         headers: { accept: "application/json" },
       });
       let payload = {};
@@ -34,7 +44,6 @@ if (form) {
       if (!response.ok || !payload.ok) {
         status.textContent = payload.error || "Something went wrong. Try again.";
         status.classList.add("is-error");
-        button.disabled = false;
         return;
       }
       card.hidden = true;
@@ -45,10 +54,15 @@ if (form) {
         link.href = payload.devLink;
         link.hidden = false;
       }
+      for (const entry of document.querySelectorAll('a[href="#guild-email"]')) entry.hash = "guild-check";
       check.focus();
-    } catch {
-      status.textContent = "Something went wrong. Try again.";
+    } catch (error) {
+      status.textContent = error.name === "TimeoutError"
+        ? "The request timed out. Check your inbox before trying again."
+        : "Couldn’t reach the Guild. Check your connection and try again.";
       status.classList.add("is-error");
+    } finally {
+      button.textContent = buttonLabel;
       button.disabled = false;
     }
   });

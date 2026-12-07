@@ -97,7 +97,7 @@ function shell({ title, heading, lede, main, current }) {
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
-<a class="nav-guild" href="/guild"${current === "guild" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
+<a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
 ${current === "admin" ? `<a href="/guild/admin" aria-current="page">Review</a>` : ""}
 </nav>
 </div>
@@ -177,8 +177,9 @@ export function renderDashboard({ origin, dash, notice }) {
     title: "Your Clanksmith guild desk",
     heading: "Your guild desk",
     lede: "Pick an existing bounty from the board, claim it and track its review here. Accounts are never shared or pooled.",
-    current: "guild",
+    current: "desk",
     main: `
+<p><a class="btn hot" href="#capacity">Set up worker</a></p>
 ${success}
 ${!member.payout ? `<p class="notice"><a href="#profile">Add your profile and payout details</a> so the guild owner knows how to credit accepted work.</p>` : ""}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
@@ -195,7 +196,7 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
-<section class="card" id="capacity"><h2 class="d">Automatic job allocation</h2>
+<section class="card" id="capacity" tabindex="-1"><h2 class="d">Automatic job allocation</h2>
 <p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The deliverable stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid P versus NP benchmark when sponsor work and proposals run out. The research worker checks 3-SAT decisions and witnesses against exhaustive enumeration.</p>
 <form method="post" action="/guild/work-limit"><label>Daily job starts (0 pauses)<input type="number" name="limit" min="0" max="24" required value="${esc(dash.workLimit || 0)}"></label>
 <label>Connect a local worker (optional)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>
@@ -226,7 +227,7 @@ ${ledger}
 <h2 class="d">Profile</h2>
 <form method="post" action="/guild/profile">
 <label>Handle<input name="handle" required maxlength="39" value="${esc(member.handle)}" autocomplete="username"></label>
-<label>Skills<input name="skills" required maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
+<label>Skills (optional)<input name="skills" maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
 <label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
 <label>Payout handle<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near or you@example.com" spellcheck="false"></label>
 <button class="btn" type="submit">Save profile</button>

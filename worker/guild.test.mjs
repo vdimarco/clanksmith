@@ -417,7 +417,8 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.match(join, /challenges\.cloudflare\.com/);
   assert.match(page.headers.get("content-security-policy"), /frame-src https:\/\/challenges\.cloudflare\.com/);
   assert.match(page.headers.get("content-security-policy"), /form-action 'self' https:\/\/x\.com/);
-  assert.equal(page.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(page.headers.get("cache-control"), "private, no-store");
+  assert.equal(page.headers.get("vary"), "Cookie");
   const home = await handleRequest(new Request("https://clanksmith.com/"), env);
   assert.match(home.headers.get("content-security-policy"), /form-action 'self' https:\/\/x\.com/);
   const jobs = await handleRequest(new Request("https://clanksmith.com/jobs"), env);
@@ -656,4 +657,21 @@ test("a member can pair a work-only token without changing their MCP token", asy
   assert.equal((await invoke("work/next",connection)).status,401);
   assert.equal((await invoke("work/next",token)).status,200);
   assert.equal((await invoke("mcp",token)).status,401);
+});
+
+test("members reach worker setup and can save, omit or clear optional skills", async () => {
+  const { env } = world({ dev: true });
+  const { cookie } = await signIn(env);
+  const headers = { cookie: "guild_session=" + cookie };
+  const desk = () => handleGuild(new Request("https://clanksmith.com/guild", { headers }), env).then(r => r.text());
+  const save = fields => post(env, {handle: PERSON.handle, agent: PERSON.agent, payout: PERSON.payout, ...fields},
+    { url: "https://clanksmith.com/guild/profile", headers });
+  const initial = await desk();
+  assert.match(initial, /href="#capacity">Set up worker</);
+  assert.match(initial, /Skills \(optional\)<input name="skills" maxlength/);
+  assert.equal((await save({skills:"C"})).status, 200);
+  assert.equal((await save({})).status, 200);
+  assert.match(await desk(), /name="skills"[^>]*value="C"/);
+  assert.equal((await save({skills:""})).status, 200);
+  assert.match(await desk(), /name="skills"[^>]*value=""/);
 });
