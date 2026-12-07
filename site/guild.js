@@ -15,12 +15,10 @@ if (form) {
   const card = document.querySelector("#guild-form-card");
   const button = form.querySelector('button[type="submit"]');
   const buttonLabel = button.textContent;
-  form.addEventListener("invalid", () => {
-    const field = form.querySelector("input:invalid");
-    if (!field) return;
-    status.textContent = field.name === "email" ? "Enter a valid email address." : "Enter your Guild handle.";
+  form.elements.email.addEventListener("invalid", () => {
+    status.textContent = "Enter a valid email address.";
     status.classList.add("is-error");
-  }, true);
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (button.disabled) return;

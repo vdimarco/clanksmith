@@ -252,10 +252,11 @@ export class GuildBook {
       const nowIso = new Date(now).toISOString();
       let member = this.memberByEmail(cleanEmail);
       if (!member) {
+        const id = crypto.randomUUID();
         member = {
-          id: crypto.randomUUID(),
+          id,
           email: cleanEmail,
-          handle: cleanHandle(handle) || handleFromEmail(cleanEmail),
+          handle: cleanHandle(handle) || "member-" + id.slice(0, 8),
           skills: String(skills || "").slice(0, 200),
           agent: agent || "other",
           payout: String(payout || "").slice(0, 120),
@@ -392,8 +393,8 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       const nextHandle = cleanHandle(handle);
-      if (!nextHandle) return { ok: false, error: "Use a short handle." };
-      member.handle = nextHandle;
+      if (handle && !nextHandle) return { ok: false, error: "Use a short handle." };
+      if (nextHandle) member.handle = nextHandle;
       if (skills !== undefined) member.skills = String(skills || "").slice(0, 200);
       member.agent = agent || member.agent;
       member.payout = String(payout || "").slice(0, 120);

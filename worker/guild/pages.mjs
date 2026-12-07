@@ -226,10 +226,9 @@ ${ledger}
 <section class="card" id="profile">
 <h2 class="d">Profile</h2>
 <form method="post" action="/guild/profile">
-<label>Handle<input name="handle" required maxlength="39" value="${esc(member.handle)}" autocomplete="username"></label>
 <label>Skills (optional)<input name="skills" maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
 <label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
-<label>Payout handle<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near or you@example.com" spellcheck="false"></label>
+<label>Payout address<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near or you@example.com" spellcheck="false"></label>
 <button class="btn" type="submit">Save profile</button>
 </form>
 <form method="post" action="/guild/logout"><button class="btn ghost" type="submit">Sign out</button></form>
