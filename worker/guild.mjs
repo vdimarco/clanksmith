@@ -439,8 +439,14 @@ async function enterGuild(request, env) {
 async function staticJoin(request, env) {
   if (!env?.ASSETS) return html(renderMessage({ title: "Guild", message: "The page is missing." }), 404);
   const url = new URL(request.url);
-  url.pathname = "/guild/index.html";
-  const asset = await env.ASSETS.fetch(new Request(url, request));
+  // Assets answer /guild/index.html with a redirect to /guild/, so ask for the folder path, which serves the file with 200.
+  url.pathname = "/guild/";
+  url.search = "";
+  let asset = await env.ASSETS.fetch(new Request(url, { method: "GET", headers: request.headers }));
+  if (asset.status >= 300 && asset.status < 400 && asset.headers.get("location")) {
+    const next = new URL(asset.headers.get("location"), url);
+    if (next.origin === url.origin) asset = await env.ASSETS.fetch(new Request(next, { method: "GET", headers: request.headers }));
+  }
   let body = await asset.text();
   const siteKey = env.TURNSTILE_SITE_KEY || "";
   if (siteKey && body.includes('id="guild-turnstile"')) {
