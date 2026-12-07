@@ -1,0 +1,43 @@
+// One Durable Object for the guild queue.
+// A claim has to win or lose against every other member, so the queue is one coordination point.
+// SQLite holds a single document. GuildBook serializes mutations before each save.
+import { DurableObject } from "cloudflare:workers";
+import { GuildBook, loadBook, saveBook } from "./book.mjs";
+
+const METHODS = new Set([
+  "importWaitlist",
+  "upsertJoin",
+  "saveLink",
+  "consumeLink",
+  "readSession",
+  "takeReveal",
+  "rotateToken",
+  "updateProfile",
+  "findMemberByTokenHash",
+  "claim",
+  "submit",
+  "review",
+  "markPaid",
+  "setSplit",
+  "dashboard",
+  "agentView",
+  "adminState",
+]);
+
+export class GuildDesk extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      const sql = this.ctx.storage.sql;
+      this.book = new GuildBook(loadBook(sql), {
+        persist: (state) => saveBook(sql, state),
+      });
+    });
+  }
+
+  async run(method, args) {
+    await this.ready;
+    if (!METHODS.has(method)) throw new Error("unknown guild method");
+    return this.book[method](args || {});
+  }
+}

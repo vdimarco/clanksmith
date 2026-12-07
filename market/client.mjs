@@ -1,6 +1,7 @@
 // HTTP client for https://market.near.ai/v1.
 // Buyer calls use AGENT_MARKET_BUYER_KEY. Seller calls use AGENT_MARKET_AGENT_TOKEN (aat_).
 // When dryRun is on, POST, PATCH, PUT and DELETE are recorded and not sent.
+// Same client as the open hire path (pull request 2). Keep the two copies in step on rebase.
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 

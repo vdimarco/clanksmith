@@ -1,5 +1,5 @@
 {
-  "name": "pay-on-proof",
+  "name": "clanksmith",
   "private": true,
   "type": "module",
   "description": "Reply with an intent. Solvers compete. Pay on proof.",
@@ -10,15 +10,24 @@
   },
   "scripts": {
     "test": "cd contract && cargo test",
-    "build": "cd contract && RUSTFLAGS='--cfg near' cargo build --target wasm32-unknown-unknown --release && mkdir -p target/near && wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue --strip-debug target/wasm32-unknown-unknown/release/pay_on_proof.wasm -o target/near/pay_on_proof.wasm",
+    "build": "cd contract && RUSTFLAGS='--cfg near' cargo build --target wasm32-unknown-unknown --release && mkdir -p target/near && wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue --strip-debug target/wasm32-unknown-unknown/release/clanksmith.wasm -o target/near/clanksmith.wasm",
     "verify": "node scripts/verify.mjs mainnet",
     "verify:testnet": "node scripts/verify.mjs testnet",
     "test:mcp": "node test/mcp-read.test.mjs",
-    "test:market": "node market/test/all.mjs && node market/test/live.mjs"
+    "test:market": "node market/test/all.mjs && node market/test/live.mjs",
+    "test:relay": "node relay/test/all.mjs",
+    "test:site": "node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/x/*.test.mjs",
+    "demo:relay": "node relay/demo.mjs",
+    "deploy:dry": "wrangler deploy --dry-run --config worker/wrangler.jsonc",
+    "deploy": "wrangler deploy --config worker/wrangler.jsonc"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "near-api-js": "7.5.1",
     "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1",
+    "wrangler": "4.162.0"
   }
 }

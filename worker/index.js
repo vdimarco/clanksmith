@@ -1,0 +1,20 @@
+// The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
+import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
+import { handleRequest } from "./site.mjs";
+import { warmScheduled } from "./x/schedule.mjs";
+
+export { ClanksmithRelay };
+export { XInbox } from "./x/object.mjs";
+export { GuildDesk } from "./guild/object.mjs";
+
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request, env, {
+      relay: (next) => relay.fetch(next, env, ctx),
+      ctx,
+    });
+  },
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(warmScheduled(env));
+  },
+};
