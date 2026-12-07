@@ -648,7 +648,8 @@ async function postWorkLimit(request, env) {
   }
   const measurementVisit = request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1"
     ? "" : ready.input.measurement_visit || "";
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection });
+  const research = Object.hasOwn(ready.input, "research") ? ready.input.research === "on" : undefined;
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, connection });
   if (!result.ok) return fail(request, result.error, 400);
   return wantsJson(request) ? json(result) : redirect(new URL(connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity", request.url).toString());
 }

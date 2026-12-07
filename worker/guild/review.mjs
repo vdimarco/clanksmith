@@ -1,3 +1,8 @@
+function sameResearchTrial(sourceJobId, receipt) {
+  const match = /^math-3sat-(\d+)-(\d+)-(\d+)(?:-r([1-9]\d*))?$/.exec(sourceJobId || "");
+  return Boolean(match) && Number(match[1]) === receipt.variables && Number(match[2]) === receipt.clauses && Number(match[3]) === receipt.seed;
+}
+
 export function isRoutineSatReceipt(claim) {
   if (claim.commissioned || !claim.sourceJobId?.startsWith("math-3sat-") ||
       !["submitted", "accepted"].includes(claim.status) || !claim.workResult) return false;
@@ -8,7 +13,7 @@ export function isRoutineSatReceipt(claim) {
       Number.isInteger(receipt.satisfiable) && receipt.satisfiable >= 0 && receipt.satisfiable <= receipt.instances &&
       receipt.certificatesChecked === receipt.satisfiable &&
       receipt.satisfiable + receipt.unsatisfiable === receipt.instances &&
-      claim.sourceJobId === `math-3sat-${receipt.variables}-${receipt.clauses}-${receipt.seed}` &&
+      sameResearchTrial(claim.sourceJobId, receipt) &&
       /^[a-f0-9]{64}$/.test(receipt.formulaAndModelCountSha256);
   } catch {
     return false;

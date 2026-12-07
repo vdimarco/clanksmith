@@ -1,4 +1,4 @@
-import { workVolumes } from "./book.mjs";
+import { workVolumes, RESEARCH_DAILY_CAP } from "./book.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 // HTML for the guild desk and the owner review page.
@@ -189,6 +189,7 @@ function draftReview(claim) {
 export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
   const volumes = dash.volumes || workVolumes(dash.workLimit);
+  const researchChecked = pairing ? !dash.researchOptOut : Boolean(dash.allowResearch);
   const hasCommissions = volumes.some(volume => volume.potential.length);
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
@@ -223,6 +224,7 @@ ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> 
 ${!pairing && !dash.workerPaired ? `<details><summary>Set up a local Codex or Claude Code worker</summary><p>Paste this into your agent on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a work volume and approve. Your agent takes it from there.</p></details>` : ""}
 ${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
 <p class="meta">${dash.workLimit === "continuous" ? `Continuous work enabled. Starts today: ${esc(dash.workStarts || 0)}.` : `${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today.`} Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
+${dash.waitReason ? `<p class="meta">Worker is waiting (${esc(dash.waitReason)}). ${esc(dash.waitMessage)}</p>` : ""}
 ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 <h3>${pairing ? "Work allowance for this membership" : "Work volume"}</h3>
@@ -238,8 +240,9 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 </fieldset>
 <p class="meta">${hasCommissions ? "Estimates use the fees and member split for available commissions within each volume’s remaining starts today. You receive that share if you secure the work, it is accepted and the sponsor pays." : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start."} Proposal drafts and idle research carry no agreed fee.</p>
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
-<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
-<p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after the bounty queue is empty.</p>
+<input type="hidden" name="research" value="off">
+<label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
+<p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after that queue is empty. Each membership can start ${RESEARCH_DAILY_CAP} research jobs per day. A finished batch opens the next batch. New worker approvals leave this on unless you turn it off.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
 </form>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}

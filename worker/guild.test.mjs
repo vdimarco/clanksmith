@@ -859,3 +859,61 @@ test("paired check-in sends the first authenticated poll once and retries a fail
   assert.equal(captured[0].properties.utm_content, "qa_first_poll");
   assert.ok(!JSON.stringify(captured).includes(token));
 });
+
+test("approving a worker starts research by default and an opt-out stays idle with a reason", async () => {
+  const { createHash } = await import("node:crypto");
+  const { env, book } = world({ dev: true });
+  await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({ checkedAt: 1, issues: [] }));
+  const { cookie } = await signIn(env);
+  const headers = { cookie: "guild_session=" + cookie };
+  const token = "gwr_" + "6".repeat(64);
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const page = await handleGuild(new Request("https://clanksmith.com/guild?pair=" + connection, { headers }), env).then(r => r.text());
+  assert.match(page, /<input type="hidden" name="research" value="off">/);
+  assert.match(page, /name="research" value="on" checked>/);
+  const save = fields => post(env, fields, { url: "https://clanksmith.com/guild/work-limit", headers });
+  assert.equal((await save({ limit: "continuous", connection })).status, 200);
+  const approved = book.state.members.find(row => row.email === PERSON.email);
+  assert.equal(approved.allowResearch, true);
+  const assigned = await handleGuild(new Request("https://clanksmith.com/guild/work/next", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ worker_id: "11111111-1111-4111-8111-111111111111" }),
+  }), env).then(r => r.json());
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.research, true);
+  assert.match(assigned.job.id, /^math-3sat-/);
+  assert.equal(book.state.ledger.length, 0);
+  const checked = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", cookie: "guild_session=" + cookie, accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    body: "limit=continuous&research=off&research=on",
+  }), env);
+  assert.equal(checked.status, 200);
+  assert.equal(approved.allowResearch, true);
+  assert.equal((await save({ limit: "3" })).status, 200);
+  assert.equal(approved.allowResearch, true);
+
+  const other = await signIn(env, { email: "idle@example.com", handle: "idle_member" });
+  const otherHeaders = { cookie: "guild_session=" + other.cookie };
+  const offToken = "gwr_" + "7".repeat(64);
+  const offConnection = "gwc_" + createHash("sha256").update(offToken).digest("hex");
+  const offSave = fields => post(env, fields, { url: "https://clanksmith.com/guild/work-limit", headers: otherHeaders });
+  assert.equal((await offSave({ limit: "continuous", connection: offConnection, research: "off" })).status, 200);
+  const opted = book.state.members.find(row => row.email === "idle@example.com");
+  assert.equal(opted.allowResearch, false);
+  const optedPage = await handleGuild(new Request("https://clanksmith.com/guild?pair=" + "gwc_" + "d".repeat(64), { headers: otherHeaders }), env).then(r => r.text());
+  assert.match(optedPage, /name="research" value="on">/);
+  assert.doesNotMatch(optedPage, /name="research" value="on" checked>/);
+  const idle = await handleGuild(new Request("https://clanksmith.com/guild/work/next", {
+    method: "POST",
+    headers: { authorization: "Bearer " + offToken, "content-type": "application/json" },
+    body: "{}",
+  }), env).then(r => r.json());
+  assert.equal(idle.state, "waiting");
+  assert.equal(idle.reason, "research_opt_out");
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", { headers: otherHeaders }), env).then(r => r.text());
+  assert.match(desk, /Worker is waiting \(research_opt_out\)/);
+  assert.equal((await offSave({ limit: "3" })).status, 200);
+  assert.equal(opted.allowResearch, false);
+});

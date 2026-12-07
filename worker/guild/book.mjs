@@ -83,7 +83,7 @@ export function workVolumes(currentLimit = 0, starts = 0, shares = []) {
   const options = [
     { limit: 1, label: "Low", description: "One job start per day." },
     { limit: 3, label: "Medium", description: "Up to three job starts per day." },
-    { limit: "continuous", label: "High", description: "Keep taking available jobs with no daily cap." },
+    { limit: "continuous", label: "High", description: "Keep taking commissions and proposals. Unpaid research has a separate daily cap." },
   ];
   if (currentLimit && !options.some(option => option.limit === currentLimit)) {
     options.push({ limit: currentLimit, label: "Keep current volume", description: `Up to ${currentLimit} job starts per day.` });
@@ -261,6 +261,72 @@ export function saveBook(sql, state) {
   const existing = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
   if (!existing.length) sql.exec("INSERT INTO book (id, doc) VALUES (1, ?)", doc);
   else sql.exec("UPDATE book SET doc = ? WHERE id = 1", doc);
+}
+
+export const RESEARCH_DAILY_CAP = 8;
+
+const WAITING_COPY = {
+  no_jobs: "No jobs are open.",
+  no_work_brief: "Open jobs have no reviewed work brief, so they cannot be assigned.",
+  research_opt_out: "Only unpaid research is left, and research is turned off for this membership.",
+  research_daily_cap: "The daily research cap of " + RESEARCH_DAILY_CAP + " is reached. New research starts at midnight UTC.",
+  all_claimed: "Every eligible job is already taken or already submitted.",
+  no_eligible_work: "Nothing is eligible right now.",
+};
+
+function researchKey(id) {
+  const match = /^(?:draft-)?(math-3sat-\d+-\d+-\d+)(?:-r([1-9]\d*))?$/.exec(String(id || ""));
+  if (!match) return null;
+  return { base: match[1], generation: match[2] ? Number(match[2]) : 0 };
+}
+
+function clearWait(member) {
+  delete member.lastWait;
+}
+
+function waiting(member, reason) {
+  const message = WAITING_COPY[reason] || WAITING_COPY.no_eligible_work;
+  member.lastWait = { reason, message };
+  return { ok: true, state: "waiting", reason, message };
+}
+
+// A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
+function withResearchGeneration(jobs, claims) {
+  const list = jobs || [];
+  const canonical = list.filter(job => job?.research && researchKey(job.id)?.generation === 0);
+  if (!canonical.length) return list;
+  let max = 0;
+  for (const claim of claims || []) {
+    const key = researchKey(claim.sourceJobId) || researchKey(claim.jobId);
+    if (key && key.generation > max) max = key.generation;
+  }
+  const offered = (id, generation) => generation ? id + "-r" + generation : id;
+  const settled = id => (claims || []).some(claim =>
+    (claim.sourceJobId === id || claim.jobId === id || claim.jobId === "draft-" + id) &&
+    (claim.status === "submitted" || claim.status === "accepted"));
+  const generation = canonical.every(job => settled(offered(job.id, max))) ? max + 1 : max;
+  if (!generation) return list;
+  return list.map(job => {
+    const key = researchKey(job?.id);
+    if (!job?.research || !key || key.generation) return job;
+    return { ...job, id: offered(job.id, generation) };
+  });
+}
+
+function explainWait({ commissions, jobs, allowResearch, researchCapped, now, canStart }) {
+  const freshPaid = [
+    ...commissions,
+    ...(jobs || []).filter(job => !job.research && job.workBrief && job.validUntil > now),
+  ];
+  const openPaid = freshPaid.filter(canStart);
+  const research = (jobs || []).filter(job => job.research && job.workBrief);
+  if (!openPaid.length && researchCapped && allowResearch && research.length) return "research_daily_cap";
+  if (!openPaid.length && !allowResearch && research.length) return "research_opt_out";
+  if (!openPaid.length && freshPaid.length) return "all_claimed";
+  if (!openPaid.length && research.length && allowResearch) return "all_claimed";
+  if (!(jobs || []).length && !commissions.length) return "no_jobs";
+  if ((jobs || []).length && (jobs || []).every(job => !job.workBrief) && !commissions.length) return "no_work_brief";
+  return "no_eligible_work";
 }
 
 export class GuildBook {
@@ -605,7 +671,8 @@ export class GuildBook {
       }
       member.workLimit = limit;
       if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
-      member.allowResearch = research === true;
+      if (research === true || research === false) member.allowResearch = research;
+      else if (connection && member.allowResearch === undefined) member.allowResearch = true;
       return { ok: true };
     });
   }
@@ -630,14 +697,25 @@ export class GuildBook {
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
-      if (!member.workLimit) return { ok: true, state: "paused" };
+      if (!member.workLimit) {
+        clearWait(member);
+        return { ok: true, state: "paused" };
+      }
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const open = claims.find(row => row.status === "open");
       const commissions = this.commissionJobs(memberId, now);
-      const available = [...commissions, ...jobs].filter(job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now));
-      let job = open && available.find(row => row.id === open.sourceJobId);
-      if (open && job && open.workerId !== workerId) return { ok: true, state: "busy" };
-      if (open && job) return { ok: true, state: "assigned", claimId: open.id, job, expiresAt: open.expiresAt };
+      const list = jobs || [];
+      const pool = withResearchGeneration(list, this.state.claims);
+      const eligible = job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now);
+      let job = open && [...commissions, ...pool, ...list].find(row => row.id === open.sourceJobId && eligible(row));
+      if (open && job && open.workerId !== workerId) {
+        clearWait(member);
+        return { ok: true, state: "busy", reason: "other_worker", message: "Another worker on this membership holds the open assignment." };
+      }
+      if (open && job) {
+        clearWait(member);
+        return { ok: true, state: "assigned", claimId: open.id, job, expiresAt: open.expiresAt };
+      }
       if (open) open.status = "expired";
       const day = Math.floor(now / 86400000);
       if (revisions) {
@@ -650,15 +728,27 @@ export class GuildBook {
             request.startedAt = now;
             member.revisionBudget = { day, used: used + 1 };
           }
+          clearWait(member);
           return { ok: true, state: "revision", claimId: claim.id, requestId: request.id, round: request.round, feedback: request.feedback,
             previous: claim.workResult, job: { id: claim.sourceJobId, title: claim.title, workBrief: claim.reviewBrief || claim.title } };
         }
       }
       const todaysClaims = claims.filter(row => Math.floor(row.claimedAt / 86400000) === day);
-      if (member.workLimit !== "continuous" && todaysClaims.length >= member.workLimit)
+      if (member.workLimit !== "continuous" && todaysClaims.length >= member.workLimit) {
+        clearWait(member);
         return { ok: true, state: "daily_limit" };
+      }
+      const researchCapped = todaysClaims.filter(row => researchKey(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
+      const available = [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped));
       job = available.find(row => this.canStartJob(row.id, now, todaysClaims));
-      if (!job) return { ok: true, state: "waiting" };
+      if (!job) {
+        const reason = explainWait({
+          commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,
+          canStart: row => this.canStartJob(row.id, now, todaysClaims),
+        });
+        return waiting(member, reason);
+      }
+      clearWait(member);
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
       const { claim } = this.createClaim(member, draft, now, 30 * 60 * 1000, {
@@ -927,7 +1017,10 @@ export class GuildBook {
         lastWorkPoll: member.lastWorkPoll || 0,
         workStarts: todaysClaims.length,
         volumes: workVolumes(member.workLimit, todaysClaims.length, shares),
-        allowResearch: Boolean(member.allowResearch),
+        allowResearch: member.allowResearch === true,
+        researchOptOut: member.allowResearch === false,
+        waitReason: member.lastWait?.reason || "",
+        waitMessage: member.lastWait?.message || "",
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId),

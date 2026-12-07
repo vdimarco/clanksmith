@@ -1,6 +1,7 @@
 // Start with GUILD_AGENT_TOKEN set, then run node scripts/guild-worker.mjs codex (or claude).
 // Keep the process running while the machine is available. Ctrl-C stops polling.
 import { runAttempt } from "./guild-attempt.mjs";
+import { waitingNotice } from "./guild-status.mjs";
 import { satTrial } from "../lib/sat-trial.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -97,6 +98,9 @@ async function draft(brief) {
 async function tick() {
   const next = await api("next", { worker_id: workerId, revisions: agent === "codex" && process.env.GUILD_AUTO_REVISE === "1" });
   if (next.state === "awaiting_pair") return 15000;
+  const notice = waitingNotice(waitKey, next);
+  waitKey = notice.key;
+  if (notice.line) console.log(notice.line);
   const revision = next.state === "revision";
   if (!revision && next.state !== "assigned") return 120000;
   if (!/^[a-f0-9-]{36}$/.test(next.claimId) || (revision && (![1, 2].includes(next.round) || !/^[a-f0-9-]{36}$/.test(next.requestId)))) throw new Error("Invalid assignment");
@@ -123,6 +127,7 @@ async function tick() {
 }
 
 let backoff = 15000;
+let waitKey = "";
 while (true) {
   try { const delay = await tick(); backoff = 15000; await sleep(delay); }
   catch (error) { console.error(error.message); await sleep(backoff); backoff = Math.min(backoff * 2, 300000); }
