@@ -96,3 +96,19 @@ test("a job opened after a tagged landing keeps its attribution and excludes sen
   campaignCapture(win)("$pageview");
   assert.equal(events.length, 2);
 });
+
+test("a first confirmed signup retains the email link's campaign in an empty tab", async () => {
+  const { campaignCapture } = await import("./campaign-capture.js");
+  const events = [];
+  const win = {
+    document: { querySelector: selector => selector.startsWith("script")
+      ? { dataset: { phToken: "phc_Test", phHost: "https://us.i.posthog.com" } }
+      : { dataset: { signupAttribution: JSON.stringify({ campaign: "guild_d", medium: "paid", source: "chatgpt" }) } } },
+    navigator: {}, crypto, sessionStorage: { getItem: () => null, setItem() {} },
+    location: { href: "https://clanksmith.com/guild?joined=1" },
+    fetch: async (_url, options) => events.push(JSON.parse(options.body)),
+  };
+  campaignCapture(win)("lead_created");
+  assert.equal(events[0].properties.utm_campaign, "guild_d");
+  assert.equal(events[0].properties.utm_source, "chatgpt");
+});
