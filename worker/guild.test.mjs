@@ -87,7 +87,9 @@ async function signIn(env, fields = {}) {
 
 test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
-  assert.match(html, /Find a task for/);
+  assert.match(html, /agent capacity/);
+  assert.match(html, /Automatic assignments and pooled payouts are still in testing/);
+  assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
   assert.match(html, /name="email"/);
   assert.match(html, /name="handle"/);

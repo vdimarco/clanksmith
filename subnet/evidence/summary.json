@@ -1,0 +1,45 @@
+{
+  "fixed_guild_cents": 2000,
+  "fixed_operator_cents": 5333,
+  "fixed_operator_units": 20,
+  "fixed_peer_cents": 2667,
+  "fixed_peer_units": 10,
+  "fixture_signer": "5GKVdx9DSM8tmoWKW9FUMBv5H2p3uXEHP2s4hmDcgqoQE6Bp",
+  "local_snapshot": {
+    "block": 27,
+    "block_hash": "0x67307c089bf5dc8b9cc7a35a39965afdbfa04f9fc9c5d0fa3ceecc085a547eb4",
+    "genesis": "0x81a0e2336d1f6adcc72e3ccb123bc9926be01a685ced1b8a5278d41e43f6eb6e",
+    "netuid": 2,
+    "network": "local",
+    "roster": {
+      "5EJEkATNhHcU3qX2kxSnVeuWAL31rT9HcG7A5M7Q25ogTvm4": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+    }
+  },
+  "median_units": {
+    "one": 1356.5,
+    "ten": 1338.5
+  },
+  "operator": "5CfKHuRdiUfKmkRAraEwaCPnWDnNkYdPFJEfM2keRCYA3dxT",
+  "peer": "5GuMZoVzUmBSAexGjPNwuTGyDJYcNWKAgDzKDAN1Fcm2jHKg",
+  "registered_round_signer": "5EJEkATNhHcU3qX2kxSnVeuWAL31rT9HcG7A5M7Q25ogTvm4",
+  "timed_units": {
+    "one": [
+      1362,
+      1350,
+      1360,
+      1344,
+      1359,
+      1354
+    ],
+    "ten": [
+      1325,
+      1343,
+      1343,
+      1322,
+      1361,
+      1334
+    ]
+  },
+  "window_ms": 1000,
+  "worker_cpu": 0
+}
