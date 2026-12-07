@@ -72,3 +72,27 @@ test("opening a job sends contents_viewed and the Ads Manager contents event", (
   assert.equal(calls[1].options.event_id, "id-2");
   assert.notEqual(calls[0].options.event_id, calls[1].options.event_id);
 });
+
+test("a job opened after a tagged landing keeps its attribution and excludes sensitive URL fields", async () => {
+  const { campaignCapture } = await import("./campaign-capture.js");
+  const saved = new Map();
+  const events = [];
+  const win = {
+    document: { querySelector: () => ({ dataset: { phToken: "phc_Test", phHost: "https://us.i.posthog.com" } }) },
+    navigator: {}, crypto: { randomUUID: () => "3c020bea-7720-43b6-bebd-e19318405305" },
+    sessionStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+    location: { href: "https://clanksmith.com/agent-tasks/?utm_source=chatgpt&utm_medium=paid&utm_campaign=jobs_a&token=private" },
+    fetch: async (url, options) => events.push(JSON.parse(options.body)),
+  };
+  campaignCapture(win)("$pageview");
+  win.location.href = "https://clanksmith.com/jobs/x123";
+  campaignCapture(win)("contents");
+  assert.equal(events[1].properties.utm_campaign, "jobs_a");
+  assert.equal(events[1].distinct_id, events[0].distinct_id);
+  assert.match(events[1].properties.$session_id, /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(events[1].properties.$session_id, events[0].properties.$session_id);
+  assert.equal(JSON.stringify(events).includes("private"), false);
+  win.navigator.globalPrivacyControl = true;
+  campaignCapture(win)("$pageview");
+  assert.equal(events.length, 2);
+});

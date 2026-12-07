@@ -58,3 +58,14 @@ test("injectPixel does not add a second copy", () => {
   const once = injectPixel("<head><title>A</title></head>");
   assert.equal(injectPixel(once), once);
 });
+
+test("only successful campaign pages enable the configured PostHog destination", async () => {
+  const configured = { ...env, POSTHOG_REGION: "eu", POSTHOG_PROJECT_TOKEN: "phc_PublicTest" };
+  const jobs = await handleRequest(new Request("https://clanksmith.com/jobs"), configured);
+  assert.match(await jobs.text(), /data-ph-host="https:\/\/eu\.i\.posthog\.com"/);
+  assert.match(jobs.headers.get("content-security-policy"), /connect-src [^;]*eu\.i\.posthog\.com/);
+  for (const [path, settings] of [["/page", configured], ["/jobs", env]]) {
+    const page = await handleRequest(new Request("https://clanksmith.com" + path), settings);
+    assert.doesNotMatch(await page.text(), /data-ph-token/);
+  }
+});

@@ -1,3 +1,5 @@
+import { campaignCapture } from "./campaign-capture.js";
+
 // Events for the ChatGPT Ads pixel. The boot snippet in the head defines oaiq.
 // Each measure call gets its own event_id so Ads Manager can dedupe.
 
@@ -149,8 +151,16 @@ function onClick(win, send, event) {
 export function bind(win = globalThis) {
   const doc = win.document;
   if (!doc || !win.location) return;
-  const send = createSender(() => win.oaiq, () => win.crypto.randomUUID());
+  const sendPixel = createSender(() => win.oaiq, () => win.crypto.randomUUID());
+  const capture = campaignCapture(win);
   const path = win.location.pathname;
+  const send = (name, data, options) => {
+    sendPixel(name, data, options);
+    if (name === "custom") capture(options.custom_event_name);
+    else if (name === "lead_created") capture("lead_created");
+  };
+  capture("$pageview");
+  doc.addEventListener("guild-signin-link-sent", () => capture("guild_signin_link_sent"), { once: true });
   if (isJobsIndex(path)) {
     send("page_viewed", {
       type: "contents",
