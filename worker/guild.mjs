@@ -664,7 +664,7 @@ async function postToken(request, env) {
     if (!result.ok) return fail(request, result.error, 400);
     console.log(JSON.stringify({ event: "guild.token", result: "rotated" }));
     if (wantsJson(request)) return json({ ok: true });
-    return redirect(new URL("/guild?notice=rotated", request.url).toString());
+    return redirect(new URL("/guild?notice=rotated#token", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
