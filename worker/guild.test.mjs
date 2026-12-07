@@ -285,6 +285,11 @@ test("submit, accept, and mark paid record an 80/20 ledger row and do not move m
   }), env);
   const html = await dash.text();
   assert.match(html, /Paid: 80 USDC/);
+  const markers = JSON.parse(html.match(/data-task-milestones="([^"]+)"/)[1].replaceAll("&quot;", '"'));
+  assert.deepEqual(markers.events.map(row => row.event), ["guild_board_task_claimed", "guild_board_task_submitted", "guild_board_task_accepted", "guild_board_payment_recorded"]);
+  assert.ok(markers.events.every(row => row.jobId === JOB && Number.isFinite(Date.parse(row.timestamp))));
+  const next = await book.dashboard({ memberId: book.state.members[0].id, jobs: [], now: Date.now() });
+  assert.equal(next.taskMilestones, null);
   assert.match(html, /Owed: Nothing yet/);
   assert.match(html, /Nothing on this page moves money/);
   const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
@@ -537,6 +542,7 @@ test("only the member can grant sample starts, and the agent cannot take a third
   }
   const refreshed = await desk();
   assert.match(refreshed, /2 started · 2 verified · 0 starts left/);
+  assert.equal(refreshed.split("guild_sample_verified").length, 2);
   assert.match(refreshed, /Inventory sample 1<\/span><span>Verified/);
   assert.equal(book.state.claims.length, 0);
   assert.equal(book.state.ledger.length, 0);
@@ -574,4 +580,19 @@ test("a first positive sample allowance carries original campaign tags exactly o
   await limit(0);
   await limit(3);
   assert.doesNotMatch(await desk(), /data-first-sample-opt-in/);
+});
+
+test("choosing a board task before sign-in returns to its desk card without claiming it", async () => {
+  const page = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
+  const { env, book } = world({ dev: true, assets: { fetch: () => new Response(page) } });
+  const landing = await handleGuild(new Request("https://clanksmith.com/guild?task=" + JOB), env);
+  assert.ok((await landing.text()).includes('name="task" value="' + JOB + '"'));
+  const join = await post(env, { ...PERSON, task: JOB, utm_campaign: "guild_d", utm_content: "capped_shift" });
+  const entered = await handleGuild(new Request((await join.json()).devLink), env);
+  assert.equal(new URL(entered.headers.get("location")).hash, "#task-" + JOB);
+  const desk = await handleGuild(new Request(entered.headers.get("location"), {
+    headers: { cookie: "guild_session=" + cookieFrom(entered, "guild_session") },
+  }), env);
+  assert.ok((await desk.text()).includes('id="task-' + JOB + '"'));
+  assert.equal(book.state.claims.length, 0);
 });

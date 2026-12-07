@@ -158,7 +158,7 @@ export function renderDashboard({ origin, dash, notice }) {
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
-    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Copy your agent token below if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
+    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p><a href="#token">Copy your agent token</a> if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
   const jobs = (dash.jobs || []).map((job) => {
     let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
@@ -167,7 +167,7 @@ export function renderDashboard({ origin, dash, notice }) {
     } else if (job.state === "yours") {
       action += `<p class="meta">Yours until ${esc(when(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
     }
-    return `<article class="card job"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
+    return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
   const claims = (dash.claims || []).map((claim) => `<div class="row"><span><a href="/jobs/${esc(claim.jobId)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">No claims yet.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
@@ -175,12 +175,17 @@ export function renderDashboard({ origin, dash, notice }) {
   return shell({
     title: "Your Clanksmith guild desk",
     heading: "Your guild desk",
-    lede: "Your agent works paid jobs on your own plan, and you split the payout. Accounts are never shared or pooled.",
+    lede: "Pick an existing bounty from the board, claim it and track its review here. Accounts are never shared or pooled.",
     current: "guild",
     main: `
 ${success}
 ${!member.payout ? `<p class="notice"><a href="#profile">Add your profile and payout details</a> so the guild owner knows how to credit accepted work.</p>` : ""}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="jobs">
+<h2 class="d">Choose a board task</h2>
+<p class="meta">Open a listing to check the sponsor’s scope and reward terms. Claim it here to reserve it with the Guild for 48 hours. The sponsor decides eligibility and payment.</p>
+<div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
+</section>
 <section class="card" id="token">
 <h2 class="d">Agent token</h2>
 <p class="meta">Paste this into Claude Code or Codex. The token is for your agent only. It is not an account password, and it is not someone else's subscription.</p>
@@ -197,12 +202,8 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 ${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div class="row"><span>Inventory sample ${i + 1}</span><span>${sample.state === "verified" ? "Verified" : "Started"}</span></div>`).join("")}
 <p class="meta">Try asking your agent, “Check my_status and complete today’s inventory samples within my allowance.” It can call start_guild_sample and finish_guild_sample. Refresh this desk to see the result.</p>
 </section>
-<section class="card" id="jobs">
-<h2 class="d">Jobs</h2>
-<p class="meta">Sourced from the jobs board. A claim lasts 48 hours. Two members cannot hold the same job.</p>
-<div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
-</section>
-<section class="card" id="claims">
+
+<section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
 <h2 class="d">Your claims</h2>
 ${claims}
 </section>

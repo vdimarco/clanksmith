@@ -314,6 +314,10 @@ function actionResult(request, result, okNotice) {
   return redirect(new URL("/guild?notice=" + notice, request.url).toString());
 }
 
+function boardTaskId(value) {
+  return typeof value === "string" && /^x[0-9]+(?:-[0-9]+)?$/.test(value) && value.length <= 80 ? value : "";
+}
+
 async function submitJoin(request, env) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
@@ -371,6 +375,7 @@ async function submitJoin(request, env) {
     saved = await deskCall(env, "saveLink", {
       memberId: joined.member.id,
       tokenHash,
+      taskId: boardTaskId(input.task),
       utm,
       expiresAt: now + MAGIC_TTL_MS,
       now,
@@ -431,7 +436,9 @@ async function enterGuild(request, env) {
     });
     if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
-    return redirect(new URL("/guild?joined=1", request.url).toString(), [
+    const desk = new URL("/guild?joined=1", request.url);
+    if (result.taskId) desk.hash = "task-" + result.taskId;
+    return redirect(desk.toString(), [
       setCookie("guild_session", session, request, Math.floor(SESSION_TTL_MS / 1000)),
     ]);
   } catch (error) {
@@ -442,6 +449,7 @@ async function enterGuild(request, env) {
 async function staticJoin(request, env) {
   if (!env?.ASSETS) return html(renderMessage({ title: "Guild", message: "The page is missing." }), 404);
   const url = new URL(request.url);
+  const taskId = boardTaskId(url.searchParams.get("task"));
   // Assets answer /guild/index.html with a redirect to /guild/, so ask for the folder path, which serves the file with 200.
   url.pathname = "/guild/";
   url.search = "";
@@ -451,6 +459,7 @@ async function staticJoin(request, env) {
     if (next.origin === url.origin) asset = await env.ASSETS.fetch(new Request(next, { method: "GET", headers: request.headers }));
   }
   let body = await asset.text();
+  if (taskId) body = body.replace('name="task" value=""', `name="task" value="${taskId}"`);
   const siteKey = env.TURNSTILE_SITE_KEY || "";
   if (siteKey && body.includes('id="guild-turnstile"')) {
     body = body.replace(
