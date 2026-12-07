@@ -12,7 +12,97 @@ const MAX_TEXT = 280;
 const DASHES = [String.fromCharCode(0x2014), String.fromCharCode(0x2013)];
 const USERS_ME = "https://api.x.com/2/users/me?user.fields=username";
 const TWEETS = "https://api.x.com/2/tweets";
-const BLOCKED = "only reply where mentioned / not visible";
+
+function detailBlob(payload) {
+  const messages = Array.isArray(payload?.errors)
+    ? payload.errors.map((item) => String(item?.message || ""))
+    : [];
+  return [payload?.detail, payload?.title, payload?.type, payload?.reason, ...messages].join(" ");
+}
+
+// Self-serve X refuses a reply or a quote unless the other author mentioned
+// @clanksmith or @clanksmith wrote the post. A later plain post can also be
+// refused for a second cashtag; that retry drops the dollar signs.
+function replyBlocked(status, payload) {
+  if (status !== 403) return false;
+  const text = detailBlob(payload).toLowerCase();
+  return text.includes("not visible")
+    || text.includes("mentioned")
+    || text.includes("not allowed to reply")
+    || text.includes("only reply")
+    || text.includes("are the author")
+    || text.includes("not-authorized-for-resource");
+}
+
+function statusUrlPattern() {
+  return /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/(?:i\/status\/\d{1,20}|[A-Za-z0-9_]{1,15}\/status\/\d{1,20})\/?/gi;
+}
+
+function standaloneText(text) {
+  if (typeof text !== "string") return "";
+  return text
+    .replace(statusUrlPattern(), " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([.!?])/g, "$1")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+}
+
+function hasStatusUrl(text) {
+  return statusUrlPattern().test(String(text || ""));
+}
+
+function redact(text) {
+  return text
+    .replace(/bearer\s+\S+/gi, "bearer [redacted]")
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "[redacted]");
+}
+
+function responseHeader(res, name) {
+  const headers = res?.headers;
+  if (!headers) return "";
+  if (typeof headers.get === "function") return String(headers.get(name) || "").trim();
+  const value = headers[name] || headers[String(name).toLowerCase()];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function xApiError(status, payload, transactionId = "") {
+  const parts = [];
+  const detail = typeof payload?.detail === "string" ? payload.detail.trim() : "";
+  const messages = Array.isArray(payload?.errors)
+    ? payload.errors.map((item) => String(item?.message || "").trim()).filter(Boolean)
+    : [];
+  const reason = typeof payload?.reason === "string" ? payload.reason.trim() : "";
+  const type = typeof payload?.type === "string" && payload.type.startsWith("https://") ? payload.type.trim() : "";
+  if (detail) parts.push(detail);
+  else if (messages.length) parts.push(messages.join("; "));
+  if (reason && !parts.join(" ").toLowerCase().includes(reason.toLowerCase())) parts.push(reason);
+  if (type && !parts.join(" ").includes(type)) parts.push(type);
+  let text = redact(parts.join(" ").replace(/\s+/g, " ").trim());
+  if (transactionId && /^[A-Za-z0-9._:-]{6,80}$/.test(transactionId)) {
+    text = (text ? text + " " : "") + "x-transaction-id " + transactionId;
+  }
+  if (text.length > 300) text = text.slice(0, 297) + "...";
+  const base = "X API " + (status || "error");
+  return text ? base + ": " + text : base;
+}
+
+function cashtagLimited(payload) {
+  return detailBlob(payload).toLowerCase().includes("cashtag");
+}
+
+function withoutCashtags(text) {
+  if (typeof text !== "string") return "";
+  return text.replace(/\$(\d[\d,]*(?:\.\d+)?[KkMmBb]?|[A-Za-z]{1,6})\b/g, "$1");
+}
+
+function skipStripRetry(payload) {
+  const text = detailBlob(payload).toLowerCase();
+  return text.includes("duplicate")
+    || text.includes("not permitted to access this feature")
+    || text.includes("credit")
+    || text.includes("client-not-enrolled");
+}
 
 function json(payload, status = 200) {
   return Response.json(payload, { status, headers: { "cache-control": "no-store" } });
@@ -54,16 +144,6 @@ async function textHash(text) {
 
 function statusUrl(id) {
   return "https://x.com/i/status/" + id;
-}
-
-function replyBlocked(status, payload) {
-  if (status !== 403) return false;
-  const messages = Array.isArray(payload?.errors) ? payload.errors.map((item) => String(item?.message || "")) : [];
-  const text = [payload?.detail, payload?.title, ...messages].join(" ").toLowerCase();
-  return text.includes("not visible")
-    || text.includes("mentioned")
-    || text.includes("not allowed to reply")
-    || text.includes("only reply");
 }
 
 async function readLimited(request) {
@@ -162,6 +242,7 @@ async function createPost(session, body) {
     status: res?.status || 0,
     id: String(payload?.data?.id || ""),
     payload: payload || {},
+    transactionId: responseHeader(res, "x-transaction-id"),
   };
 }
 
@@ -201,6 +282,7 @@ function logged(row) {
   if (row.replayed) line.replayed = true;
   if (row.kind) line.kind = row.kind;
   if (row.arm === true || row.arm === false) line.arm = row.arm;
+  if (row.via) line.via = row.via;
   console.log(JSON.stringify(line));
   const out = { ok: row.ok === true };
   if (row.id) out.id = row.id;
@@ -225,30 +307,72 @@ async function publish(row, session) {
     return logged({ ok: false, error: reserved?.reason || "duplicate", kind: row.kind, arm: row.arm });
   }
   try {
-    const sent = await sendBody(session, tweetBody(row.text, row.replyTo, row.quoteId));
-    if (sent.ok && sent.id) {
-      const url = statusUrl(sent.id);
-      await session.inbox.completeOutbound({ key: row.key, id: sent.id, url });
-      return logged({ ok: true, id: sent.id, url, kind: row.kind, arm: row.arm });
-    }
-    if (replyBlocked(sent.status, sent.payload) && (row.replyTo || row.quoteId)) {
-      if (row.fallback && !textError(row.fallback)) {
-        const again = await sendBody(session, { text: row.fallback });
-        if (again.ok && again.id) {
-          const url = statusUrl(again.id);
-          await session.inbox.completeOutbound({ key: row.key, id: again.id, url });
-          return logged({ ok: true, id: again.id, url, kind: row.kind, arm: row.arm });
-        }
-      }
-      await session.inbox.releaseOutbound({ key: row.key });
-      return logged({ ok: false, error: BLOCKED, kind: row.kind, arm: row.arm });
-    }
+    const sent = await postOrFix(session, row, tweetBody(row.text, row.replyTo, row.quoteId), "");
+    if (sent.done) return sent.done;
+    const recovered = await recover(session, row, sent.sent);
+    if (recovered) return recovered;
     await session.inbox.releaseOutbound({ key: row.key });
-    return logged({ ok: false, error: "X API " + (sent.status || "error"), kind: row.kind, arm: row.arm });
+    return logged({ ok: false, error: xApiError(sent.sent.status, sent.sent.payload, sent.sent.transactionId), kind: row.kind, arm: row.arm });
   } catch {
     await session.inbox.releaseOutbound({ key: row.key });
     return logged({ ok: false, error: "send-failed", kind: row.kind, arm: row.arm });
   }
+}
+
+async function finish(session, row, sent, via) {
+  if (!(sent?.ok && sent.id)) return null;
+  const url = statusUrl(sent.id);
+  await session.inbox.completeOutbound({ key: row.key, id: sent.id, url });
+  return logged({ ok: true, id: sent.id, url, kind: row.kind, arm: row.arm, via });
+}
+
+async function postOrFix(session, row, body, via) {
+  let sent = await sendBody(session, body);
+  let posted = await finish(session, row, sent, via);
+  if (posted) return { done: posted, sent };
+  if (cashtagLimited(sent.payload) && typeof body.text === "string") {
+    const plain = withoutCashtags(body.text);
+    if (plain && plain !== body.text && !textError(plain)) {
+      sent = await sendBody(session, { ...body, text: plain });
+      posted = await finish(session, row, sent, "cashtag");
+      if (posted) return { done: posted, sent };
+    }
+  }
+  return { done: null, sent };
+}
+
+function refusedForLink(payload) {
+  if (skipStripRetry(payload) || cashtagLimited(payload)) return false;
+  const text = detailBlob(payload).toLowerCase();
+  return text.includes("quote") || text.includes("mentioned") || text.includes("not visible");
+}
+
+async function recover(session, row, sent) {
+  if (replyBlocked(sent.status, sent.payload) && (row.replyTo || row.quoteId)) {
+    const plain = standaloneText(row.fallback);
+    if (plain && !textError(plain)) {
+      if (row.replyTo) {
+        const quoted = await postOrFix(session, row, tweetBody(plain, "", row.replyTo), "quote");
+        if (quoted.done) return quoted.done;
+      }
+      const again = await postOrFix(session, row, { text: plain }, "standalone");
+      if (again.done) return again.done;
+      await session.inbox.releaseOutbound({ key: row.key });
+      return logged({ ok: false, error: xApiError(again.sent.status, again.sent.payload, again.sent.transactionId), kind: row.kind, arm: row.arm });
+    }
+    await session.inbox.releaseOutbound({ key: row.key });
+    return logged({ ok: false, error: xApiError(sent.status, sent.payload, sent.transactionId), kind: row.kind, arm: row.arm });
+  }
+  if (!row.replyTo && !row.quoteId && sent.status === 403 && hasStatusUrl(row.text) && refusedForLink(sent.payload)) {
+    const plain = standaloneText(row.text);
+    if (plain && plain !== row.text && !textError(plain)) {
+      const again = await postOrFix(session, row, { text: plain }, "standalone");
+      if (again.done) return again.done;
+      await session.inbox.releaseOutbound({ key: row.key });
+      return logged({ ok: false, error: xApiError(again.sent.status, again.sent.payload, again.sent.transactionId), kind: row.kind, arm: row.arm });
+    }
+  }
+  return null;
 }
 
 function tweetBody(text, replyTo, quoteId) {

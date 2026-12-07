@@ -1,0 +1,533 @@
+// Guild desk state. One member, one claim, one ledger row.
+// Mutations run on a tail so two claims of the same job cannot both land.
+// The Durable Object persists this document. Nothing here moves money.
+
+export const CLAIM_WINDOW_MS = 48 * 60 * 60 * 1000;
+export const MAGIC_TTL_MS = 30 * 60 * 1000;
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const DEFAULT_MEMBER_BPS = 8000;
+const SCALE = 100000000n;
+const HOUR_MS = 60 * 60 * 1000;
+const LINK_LIMIT = 5;
+
+export function emptyBook() {
+  return {
+    members: [],
+    links: [],
+    sessions: [],
+    claims: [],
+    ledger: [],
+    settings: { memberBps: DEFAULT_MEMBER_BPS },
+  };
+}
+
+function normalize(state) {
+  const base = emptyBook();
+  if (!state || typeof state !== "object") return base;
+  return {
+    members: Array.isArray(state.members) ? state.members : [],
+    links: Array.isArray(state.links) ? state.links : [],
+    sessions: Array.isArray(state.sessions) ? state.sessions : [],
+    claims: Array.isArray(state.claims) ? state.claims : [],
+    ledger: Array.isArray(state.ledger) ? state.ledger : [],
+    settings: {
+      memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
+    },
+  };
+}
+
+function clampBps(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 10000) return DEFAULT_MEMBER_BPS;
+  return n;
+}
+
+export function splitAmount(amount, memberBps) {
+  const cleaned = String(amount ?? "").replace(/,/g, "").trim();
+  const match = cleaned.match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const frac = (match[2] || "").padEnd(8, "0").slice(0, 8);
+  const units = BigInt(match[1]) * SCALE + BigInt(frac);
+  const bps = BigInt(clampBps(memberBps));
+  const memberUnits = units * bps / 10000n;
+  const guildUnits = units - memberUnits;
+  return { memberAmount: formatUnits(memberUnits), guildAmount: formatUnits(guildUnits) };
+}
+
+function formatUnits(units) {
+  const whole = units / SCALE;
+  const frac = (units % SCALE).toString().padStart(8, "0").replace(/0+$/, "");
+  return frac ? whole.toString() + "." + frac : whole.toString();
+}
+
+function addAmounts(rows) {
+  const totals = new Map();
+  for (const row of rows) {
+    const parsed = splitAmount(row.amount, 10000);
+    if (!parsed) continue;
+    const key = row.currency || "";
+    const prev = totals.get(key) || 0n;
+    const units = toUnits(row.amount);
+    totals.set(key, prev + units);
+  }
+  return [...totals.entries()].map(([currency, units]) => ({ currency, amount: formatUnits(units) }));
+}
+
+function toUnits(amount) {
+  const match = String(amount).replace(/,/g, "").match(/^(\d+)(?:\.(\d+))?$/);
+  const frac = (match[2] || "").padEnd(8, "0").slice(0, 8);
+  return BigInt(match[1]) * SCALE + BigInt(frac);
+}
+
+export function httpsUrl(value) {
+  try {
+    const url = new URL(String(value || "").trim());
+    if (url.protocol !== "https:" || url.username || url.password) return "";
+    return url.toString().slice(0, 500);
+  } catch {
+    return "";
+  }
+}
+
+function cleanHandle(value) {
+  let handle = String(value || "").trim();
+  if (handle.startsWith("@")) handle = handle.slice(1);
+  if (!/^[A-Za-z0-9_-]{1,39}$/.test(handle)) return "";
+  return handle;
+}
+
+function handleFromEmail(email) {
+  const local = email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  return local || "member";
+}
+
+function publicMember(member) {
+  return {
+    id: member.id,
+    email: member.email,
+    handle: member.handle,
+    skills: member.skills,
+    agent: member.agent,
+    payout: member.payout,
+    status: member.status,
+    createdAt: member.createdAt,
+    updatedAt: member.updatedAt,
+  };
+}
+
+function publicClaim(claim) {
+  return { ...claim };
+}
+
+export function loadBook(sql) {
+  sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
+  const rows = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
+  if (!rows.length || !rows[0].doc) return emptyBook();
+  try { return normalize(JSON.parse(rows[0].doc)); } catch { return emptyBook(); }
+}
+
+export function saveBook(sql, state) {
+  sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
+  const doc = JSON.stringify(state);
+  const existing = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
+  if (!existing.length) sql.exec("INSERT INTO book (id, doc) VALUES (1, ?)", doc);
+  else sql.exec("UPDATE book SET doc = ? WHERE id = 1", doc);
+}
+
+export class GuildBook {
+  constructor(state, options = {}) {
+    this.state = normalize(state);
+    this.gap = options.gap;
+    this.persist = options.persist;
+    this.tail = Promise.resolve();
+  }
+
+  run(fn) {
+    const exec = async () => {
+      if (this.gap) await this.gap();
+      const result = fn();
+      if (this.persist) this.persist(this.state);
+      return result;
+    };
+    const next = this.tail.then(exec, exec);
+    this.tail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  member(id) {
+    return this.state.members.find((row) => row.id === id) || null;
+  }
+
+  memberByEmail(email) {
+    return this.state.members.find((row) => row.email === email) || null;
+  }
+
+  expire(now) {
+    for (const claim of this.state.claims) {
+      if (claim.status === "open" && now >= claim.expiresAt) claim.status = "expired";
+    }
+  }
+
+  blocker(jobId, now) {
+    return this.state.claims.find((claim) => {
+      if (claim.jobId !== jobId) return false;
+      if (claim.status === "submitted" || claim.status === "accepted") return true;
+      return claim.status === "open" && claim.expiresAt > now;
+    }) || null;
+  }
+
+  importWaitlist({ signups } = {}) {
+    return this.run(() => {
+      let added = 0;
+      for (const row of signups || []) {
+        const email = String(row?.email || "").trim().toLowerCase();
+        if (!email || this.memberByEmail(email)) continue;
+        const nowIso = row.createdAt || new Date().toISOString();
+        this.state.members.push({
+          id: crypto.randomUUID(),
+          email,
+          handle: cleanHandle(row.handle) || handleFromEmail(email),
+          skills: "",
+          agent: row.agent || "other",
+          payout: "",
+          status: "invited",
+          agentTokenHash: "",
+          revealToken: "",
+          waitlistId: row.id || "",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        added += 1;
+      }
+      return { added };
+    });
+  }
+
+  upsertJoin({ email, handle, skills, agent, payout, utm = {}, now }) {
+    return this.run(() => {
+      const cleanEmail = String(email || "").trim().toLowerCase();
+      const nowIso = new Date(now).toISOString();
+      let member = this.memberByEmail(cleanEmail);
+      if (!member) {
+        member = {
+          id: crypto.randomUUID(),
+          email: cleanEmail,
+          handle: cleanHandle(handle) || handleFromEmail(cleanEmail),
+          skills: String(skills || "").slice(0, 200),
+          agent: agent || "other",
+          payout: String(payout || "").slice(0, 120),
+          status: "pending",
+          agentTokenHash: "",
+          revealToken: "",
+          waitlistId: "",
+          utmSource: utm.source || "",
+          utmMedium: utm.medium || "",
+          utmCampaign: utm.campaign || "",
+          utmContent: utm.content || "",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        this.state.members.push(member);
+      } else {
+        member.handle = cleanHandle(handle) || member.handle;
+        member.skills = String(skills || "").slice(0, 200);
+        member.agent = agent || member.agent;
+        member.payout = String(payout || "").slice(0, 120);
+        if (member.status !== "active") member.status = "pending";
+        if (utm.source) member.utmSource = utm.source;
+        if (utm.medium) member.utmMedium = utm.medium;
+        if (utm.campaign) member.utmCampaign = utm.campaign;
+        if (utm.content) member.utmContent = utm.content;
+        member.updatedAt = nowIso;
+      }
+      return { member: publicMember(member) };
+    });
+  }
+
+  saveLink({ memberId, tokenHash, expiresAt, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member) return { ok: false, error: "Join the guild first." };
+      const recent = this.state.links.filter((link) => link.memberId === memberId && now - link.createdAt < HOUR_MS);
+      if (recent.length >= LINK_LIMIT) return { ok: false, error: "Too many sign-in emails. Wait an hour." };
+      this.state.links.push({
+        tokenHash,
+        memberId,
+        expiresAt,
+        usedAt: 0,
+        createdAt: now,
+      });
+      return { ok: true };
+    });
+  }
+
+  consumeLink({ tokenHash, sessionHash, sessionExpires, agentTokenHash, agentToken, now }) {
+    return this.run(() => {
+      const link = this.state.links.find((row) => row.tokenHash === tokenHash);
+      if (!link || link.usedAt || now >= link.expiresAt) {
+        return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
+      }
+      const member = this.member(link.memberId);
+      if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
+      link.usedAt = now;
+      member.status = "active";
+      member.updatedAt = new Date(now).toISOString();
+      if (!member.agentTokenHash) {
+        member.agentTokenHash = agentTokenHash;
+        member.revealToken = agentToken;
+      }
+      this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires });
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "" };
+    });
+  }
+
+  readSession({ sessionHash, now }) {
+    return this.run(() => {
+      const session = this.state.sessions.find((row) => row.tokenHash === sessionHash);
+      if (!session || now >= session.expiresAt) return null;
+      const member = this.member(session.memberId);
+      if (!member || member.status !== "active") return null;
+      return publicMember(member);
+    });
+  }
+
+  takeReveal({ memberId }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member) return "";
+      const token = member.revealToken || "";
+      member.revealToken = "";
+      return token;
+    });
+  }
+
+  rotateToken({ memberId, agentTokenHash, agentToken }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      member.agentTokenHash = agentTokenHash;
+      member.revealToken = agentToken;
+      member.updatedAt = new Date().toISOString();
+      return { ok: true };
+    });
+  }
+
+  updateProfile({ memberId, handle, skills, agent, payout }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      const nextHandle = cleanHandle(handle);
+      if (!nextHandle) return { ok: false, error: "Use a short handle." };
+      member.handle = nextHandle;
+      member.skills = String(skills || "").slice(0, 200);
+      member.agent = agent || member.agent;
+      member.payout = String(payout || "").slice(0, 120);
+      member.updatedAt = new Date().toISOString();
+      return { ok: true, member: publicMember(member) };
+    });
+  }
+
+  findMemberByTokenHash({ tokenHash }) {
+    return this.run(() => {
+      if (!tokenHash) return null;
+      const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
+      if (!member || member.status !== "active") return null;
+      return publicMember(member);
+    });
+  }
+
+  claim({ memberId, job, now, windowMs = CLAIM_WINDOW_MS }) {
+    return this.run(() => {
+      this.expire(now);
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild before claiming a job." };
+      if (!job?.id) return { ok: false, error: "That job was not found." };
+      const mine = this.state.claims.find((claim) => (
+        claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
+      ));
+      if (mine) return { ok: true, claim: publicClaim(mine), replayed: true };
+      if (this.blocker(job.id, now)) return { ok: false, error: "This job is already claimed." };
+      const claim = {
+        id: crypto.randomUUID(),
+        jobId: job.id,
+        memberId,
+        handle: member.handle,
+        status: "open",
+        claimedAt: now,
+        expiresAt: now + windowMs,
+        title: String(job.title || job.id).slice(0, 160),
+        url: String(job.url || "").slice(0, 300),
+        payLine: String(job.payLine || "").slice(0, 120),
+        amount: String(job.amount || ""),
+        currency: String(job.currency || ""),
+        deliverableUrl: "",
+        submittedAt: 0,
+        reviewedAt: 0,
+        note: "",
+      };
+      this.state.claims.push(claim);
+      return { ok: true, claim: publicClaim(claim), replayed: false };
+    });
+  }
+
+  submit({ memberId, jobId, url, now }) {
+    return this.run(() => {
+      this.expire(now);
+      const deliverable = httpsUrl(url);
+      if (!deliverable) return { ok: false, error: "Enter an https link to the work." };
+      const claim = this.state.claims.find((row) => row.jobId === jobId && row.memberId === memberId && row.status === "open");
+      if (!claim) return { ok: false, error: "You do not have an open claim on that job." };
+      if (now >= claim.expiresAt) return { ok: false, error: "That claim has expired." };
+      claim.status = "submitted";
+      claim.deliverableUrl = deliverable;
+      claim.submittedAt = now;
+      return { ok: true, claim: publicClaim(claim) };
+    });
+  }
+
+  review({ claimId, decision, gross, currency, note, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim) return { ok: false, error: "That submission was not found." };
+      if (decision === "reject") {
+        if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
+        claim.status = "rejected";
+        claim.reviewedAt = now;
+        claim.note = String(note || "").slice(0, 280);
+        return { ok: true, claim: publicClaim(claim) };
+      }
+      if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
+      const existing = this.state.ledger.find((row) => row.claimId === claim.id);
+      if (existing) return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
+      if (claim.status !== "submitted" && claim.status !== "accepted") {
+        return { ok: false, error: "That claim has no submission yet." };
+      }
+      const amount = String(gross || claim.amount || "");
+      const payCurrency = String(currency || claim.currency || "");
+      const parts = splitAmount(amount, this.state.settings.memberBps);
+      if (!parts) return { ok: false, error: "Enter a numeric amount before accepting." };
+      const memberBps = this.state.settings.memberBps;
+      const ledger = {
+        id: crypto.randomUUID(),
+        claimId: claim.id,
+        jobId: claim.jobId,
+        memberId: claim.memberId,
+        handle: claim.handle,
+        gross: amount,
+        currency: payCurrency,
+        memberBps,
+        guildBps: 10000 - memberBps,
+        memberAmount: parts.memberAmount,
+        guildAmount: parts.guildAmount,
+        status: "owed",
+        createdAt: new Date(now).toISOString(),
+        paidAt: "",
+      };
+      claim.status = "accepted";
+      claim.reviewedAt = now;
+      claim.note = String(note || "").slice(0, 280);
+      this.state.ledger.push(ledger);
+      return { ok: true, claim: publicClaim(claim), ledger };
+    });
+  }
+
+  markPaid({ ledgerId, now }) {
+    return this.run(() => {
+      const ledger = this.state.ledger.find((row) => row.id === ledgerId);
+      if (!ledger) return { ok: false, error: "That payout was not found." };
+      if (ledger.status !== "paid") {
+        ledger.status = "paid";
+        ledger.paidAt = new Date(now).toISOString();
+      }
+      return { ok: true, ledger };
+    });
+  }
+
+  setSplit({ memberPercent }) {
+    return this.run(() => {
+      const percent = Number(memberPercent);
+      if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+        return { ok: false, error: "Enter a whole percent from 0 to 100." };
+      }
+      this.state.settings.memberBps = percent * 100;
+      return { ok: true, memberBps: percent * 100, guildBps: 10000 - percent * 100 };
+    });
+  }
+
+  earningsFor(memberId) {
+    const rows = this.state.ledger.filter((row) => row.memberId === memberId);
+    return {
+      owed: addAmounts(rows.filter((row) => row.status === "owed").map((row) => ({ amount: row.memberAmount, currency: row.currency }))),
+      paid: addAmounts(rows.filter((row) => row.status === "paid").map((row) => ({ amount: row.memberAmount, currency: row.currency }))),
+    };
+  }
+
+  annotate(jobs, memberId, now) {
+    return (jobs || []).map((job) => {
+      const claim = this.blocker(job.id, now);
+      let state = "open";
+      if (claim?.status === "accepted") state = "accepted";
+      else if (claim?.status === "submitted") state = claim.memberId === memberId ? "submitted" : "in-review";
+      else if (claim?.status === "open") state = claim.memberId === memberId ? "yours" : "claimed";
+      return {
+        id: job.id,
+        title: job.title,
+        url: job.url,
+        payLine: job.payLine,
+        amount: job.amount,
+        currency: job.currency,
+        state,
+        claimId: claim?.id || "",
+        handle: claim?.handle || "",
+        expiresAt: claim?.status === "open" ? claim.expiresAt : 0,
+      };
+    });
+  }
+
+  dashboard({ memberId, jobs, now }) {
+    return this.run(() => {
+      this.expire(now);
+      const member = this.member(memberId);
+      if (!member) return null;
+      const reveal = member.revealToken || "";
+      member.revealToken = "";
+      return {
+        member: publicMember(member),
+        reveal,
+        claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
+        ledger: this.state.ledger.filter((row) => row.memberId === memberId),
+        earnings: this.earningsFor(memberId),
+        jobs: this.annotate(jobs, memberId, now),
+        settings: { ...this.state.settings },
+      };
+    });
+  }
+
+  agentView({ memberId, jobs, now }) {
+    return this.run(() => {
+      this.expire(now);
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      return {
+        ok: true,
+        member: publicMember(member),
+        jobs: this.annotate(jobs, memberId, now),
+        claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
+        earnings: this.earningsFor(memberId),
+        settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
+      };
+    });
+  }
+
+  adminState({ now }) {
+    return this.run(() => {
+      this.expire(now);
+      return {
+        members: this.state.members.map(publicMember),
+        claims: this.state.claims.map(publicClaim),
+        ledger: this.state.ledger.map((row) => ({ ...row })),
+        settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
+      };
+    });
+  }
+}

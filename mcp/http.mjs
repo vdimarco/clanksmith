@@ -13,12 +13,12 @@ export function isMcpPath(pathname) {
 function cors(headers) {
   const next = new Headers(headers);
   next.set("access-control-allow-origin", "*");
-  next.set("access-control-allow-headers", "content-type, accept, mcp-protocol-version, mcp-session-id, x-payout-address");
+  next.set("access-control-allow-headers", "content-type, accept, authorization, mcp-protocol-version, mcp-session-id, x-payout-address, x-guild-token");
   next.set("access-control-allow-methods", "POST, GET, DELETE, OPTIONS");
   return next;
 }
 
-export async function handleMcp(request, { dispatch }) {
+export async function handleMcp(request, { dispatch, createServer }) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors() });
   if (request.method === "GET" && url.pathname === "/") {
@@ -27,7 +27,7 @@ export async function handleMcp(request, { dispatch }) {
       headers: cors({ "content-type": "text/plain; charset=utf-8" }),
     });
   }
-  if (!isMcpPath(url.pathname)) return new Response("Not found\n", { status: 404, headers: cors({ "content-type": "text/plain; charset=utf-8" }) });
+  if (!createServer && !isMcpPath(url.pathname)) return new Response("Not found\n", { status: 404, headers: cors({ "content-type": "text/plain; charset=utf-8" }) });
 
   if (request.method === "POST") {
     const chunks = [];
@@ -52,7 +52,7 @@ export async function handleMcp(request, { dispatch }) {
   }
 
   const payoutAddress = request.headers.get("x-payout-address") || "";
-  const server = createClanksmithServer({
+  const server = (createServer || createClanksmithServer)({
     dispatch,
     payoutAddress,
   });

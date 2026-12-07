@@ -2,8 +2,12 @@
 // www and plain HTTP go to https://clanksmith.com.
 // /mcp is the relay. /x/webhook and /x/review are the X reply inbox.
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
+// /jobs.json is the same list, for the homepage. /guild is the guild: join, desk, and review.
 // Every other path is a static asset from ../site.
-import { collectJobs, jobsResponse } from "./x/boardjob.mjs";
+// HTML from routeSite gets the ChatGPT Ads pixel in withMeasurement.
+import { withMeasurement } from "./ads.mjs";
+import { handleGuild } from "./guild.mjs";
+import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
 import { handleJobSubmission } from "./x/submit-http.mjs";
@@ -11,17 +15,17 @@ import { handleJobSubmission } from "./x/submit-http.mjs";
 const SECURITY = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "content-security-policy":
-    "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-    "img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; " +
-    "connect-src 'self' https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com; " +
-    "base-uri 'none'; form-action https://x.com; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com 'sha256-b/4t8mzVJtbwR4lsOdF+wNMx9N5ePlUatFWdF5hGwMk=' https://bzrcdn.openai.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "img-src 'self' data: https://bzr.openai.com; font-src 'self' https://fonts.gstatic.com; " +
+    "connect-src 'self' https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com https://bzr.openai.com https://bzrcdn.openai.com; " +
+    "base-uri 'none'; form-action 'self' https://x.com; frame-ancestors 'none'",
   "permissions-policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
 };
 const BOARD_CSP = SECURITY["content-security-policy"].replace(
-  "https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com",
+  "https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com https://bzr.openai.com https://bzrcdn.openai.com",
   "https:",
 );
 
@@ -52,6 +56,10 @@ async function boardInbox(env) {
 }
 
 export async function handleRequest(request, env, options = {}) {
+  return withMeasurement(await routeSite(request, env, options));
+}
+
+async function routeSite(request, env, options = {}) {
   const url = new URL(request.url);
   if (!LOCAL.has(url.hostname)) {
     if (url.hostname === "www.clanksmith.com" || url.protocol === "http:") {
@@ -63,6 +71,16 @@ export async function handleRequest(request, env, options = {}) {
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
+  if (url.pathname === "/jobs.json") {
+    const inbox = options.jobsInbox || await boardInbox(env);
+    const payload = jobsJsonResponse(url, await collectJobs(inbox));
+    const response = new Response(payload.body, {
+      status: payload.status,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": payload.cache },
+    });
+    for (const [name, value] of Object.entries(SECURITY)) response.headers.set(name, value);
+    return response;
+  }
   if (url.pathname === "/jobs" || url.pathname.startsWith("/jobs/")) {
     const inbox = options.jobsInbox || await boardInbox(env);
     const submitted = await handleJobSubmission(request, env, inbox);
@@ -76,7 +94,7 @@ export async function handleRequest(request, env, options = {}) {
       }
       return new Response(submitted.body, { status: submitted.status, headers });
     }
-    const page = jobsResponse(url.pathname, await collectJobs(inbox), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
+    const page = jobsResponse(url, await collectJobs(inbox), { turnstileSiteKey: env.TURNSTILE_SITE_KEY || "" });
     if (page) {
       const response = new Response(page.body, {
         status: page.status,
@@ -84,6 +102,18 @@ export async function handleRequest(request, env, options = {}) {
       });
       for (const [name, value] of Object.entries(SECURITY)) response.headers.set(name, value);
       return response;
+    }
+  }
+  if (url.pathname === "/guild" || url.pathname.startsWith("/guild/")) {
+    const guild = await handleGuild(request, env);
+    if (guild) {
+      for (const [name, value] of Object.entries(SECURITY)) guild.headers.set(name, value);
+      if (env?.TURNSTILE_SITE_KEY) {
+        guild.headers.set("content-security-policy", SECURITY["content-security-policy"]
+          .replace("script-src 'self'", "script-src 'self' https://challenges.cloudflare.com")
+          .replace("frame-ancestors 'none'", "frame-src https://challenges.cloudflare.com; frame-ancestors 'none'"));
+      }
+      return guild;
     }
   }
   const asset = await env.ASSETS.fetch(request);

@@ -15,6 +15,10 @@
   // X_OAUTH2_USER_TOKEN, X_OAUTH2_REFRESH_TOKEN, X_BEARER_TOKEN, X_REVIEW_TOKEN, HERMES_API_KEY,
   // CHAT_WAKE_URL, CHAT_WAKE_AUTH.
   // X_CLIENT_ID is the public OAuth 2.0 client id. The cron wakes the token refresh.
+  // GUILD is the clanksmith-guild KV namespace. It keeps the old waitlist rows, the import flag, and join rate limits.
+  // GUILD_DESK is one SQLite Durable Object for claims, sessions, and the payout ledger. Migration v3 creates the class on deploy.
+  // Do not set GUILD_DEV_LINKS in production. It puts magic links in the join response.
+  // Magic links need RESEND_API_KEY and GUILD_MAIL_FROM, or JOB_FORWARD_FROM if GUILD_MAIL_FROM is unset. Admin reuses X_REVIEW_TOKEN.
   // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is the automatic backup.
   "name": "clanksmith",
   "main": "./index.js",
@@ -46,14 +50,23 @@
     "not_found_handling": "404-page",
     "run_worker_first": true
   },
+  "kv_namespaces": [
+    {
+      "binding": "GUILD",
+      "id": "443ef20f0a26454a929ea1c608973bb2",
+      "preview_id": "443ef20f0a26454a929ea1c608973bb2"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "ClanksmithRelay" },
-      { "name": "X_INBOX", "class_name": "XInbox" }
+      { "name": "X_INBOX", "class_name": "XInbox" },
+      { "name": "GUILD_DESK", "class_name": "GuildDesk" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["ClanksmithRelay"] },
-    { "tag": "v2", "new_sqlite_classes": ["XInbox"] }
+    { "tag": "v2", "new_sqlite_classes": ["XInbox"] },
+    { "tag": "v3", "new_sqlite_classes": ["GuildDesk"] }
   ]
 }
