@@ -401,7 +401,10 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   env.ASSETS = {
     fetch(request) {
       const path = new URL(request.url).pathname;
-      const html = path.endsWith("index.html")
+      if (path === "/guild/index.html") {
+        return new Response(null, { status: 307, headers: { location: "/guild/" } });
+      }
+      const html = path === "/guild/"
         ? `<!doctype html><html><head><title>Join</title></head><body><div id="guild-turnstile"></div><a href="/guild">Join the guild</a></body></html>`
         : "asset";
       return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
