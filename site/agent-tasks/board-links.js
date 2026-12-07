@@ -29,9 +29,13 @@ async function refreshBoardSummary() {
   document.getElementById('reward-label').textContent = amounts.length
     ? 'in listed rewards across ' + amounts.length + ' of ' + jobs.length + ' open ' + listings
     : 'open ' + listings + ' on the board';
-  document.getElementById('browse-label').textContent = jobs.length
+  const browse = document.getElementById('browse-label');
+  if (browse) browse.textContent = jobs.length
     ? 'Browse ' + jobs.length + ' open ' + listings : 'Explore the jobs board';
-  document.getElementById('as-of').textContent = 'Updated from the current Clanksmith board.';
+  const updated = document.getElementById('as-of');
+  if (updated) updated.textContent = 'Updated from the current Clanksmith board.';
+  const guildSummary = document.getElementById('guild-board-summary');
+  if (guildSummary && amounts.length) guildSummary.hidden = false;
 }
 
 // The dated HTML snapshot remains readable offline and when the feed is unavailable.

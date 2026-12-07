@@ -20,6 +20,10 @@
 
 The test used a fixed CPU benchmark, PBKDF2-SHA256 with 8,192 iterations, and signed sample receipts. No job revenue, network emissions or member transfers occurred. A single validator observed receipt times. This experiment cannot establish resistance to validator collusion, ten genuinely different machines, or contributors repeatedly doing easy but commercially useless work.
 
+## Where Bittensor fits
+
+The chain identifies registered operators. Each miner hotkey signs work, and its coldkey identifies the beneficiary in the frozen subnet roster. The Guild desk would continue to handle member consent, job eligibility, review and receipts. A future validator would publish weights based on accepted contributions after an independent check. Bounty revenue comes from the job sponsor. Any future token emissions need their own ledger and accounting.
+
 ## Scoring and settlement
 
 For the spike, one verified, distinct completion in the signed window earns one unit. A fresh round salt binds the work to the challenge. Each hotkey signs the round ID, hotkey, nonce and proof. The validator signs both the opening parameters and the closing digest of the ordered, timestamped records. A verifier pins the signer separately, checks each signature, recomputes every proof and rejects duplicates. Chain mode also checks the full hotkey to coldkey mapping, genesis and block hash against the finalized snapshot.
