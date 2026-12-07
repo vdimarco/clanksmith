@@ -517,11 +517,13 @@ export class GuildBook {
     return member ? { id: member.id } : null;
   }
 
-  setWorkLimit({ memberId, limit, research, connection = "", now = Date.now() }) {
+  setWorkLimit({ memberId, limit, research, reviewLimit, connection = "", now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
-      if (member?.status !== "active" || !Number.isInteger(limit) || limit < 0 || limit > 24)
-        return { ok: false, error: "Choose a daily job limit from 0 to 24." };
+      if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
+        return { ok: false, error: "Choose continuous work or a daily job limit from 0 to 24." };
+      if (reviewLimit !== undefined && !["all", "2"].includes(reviewLimit))
+        return { ok: false, error: "Choose a review allowance." };
       if (connection) {
         if (!/^gwc_[0-9a-f]{64}$/.test(connection) || this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "Enter the connection code generated on your machine." };
@@ -529,6 +531,7 @@ export class GuildBook {
       }
       if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
       member.workLimit = limit;
+      if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
       member.allowResearch = research === true;
       return { ok: true };
     });
@@ -557,7 +560,7 @@ export class GuildBook {
       if (revisions) {
         const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" && c.revisionRequest && !c.revisionRequest.failure);
         const used = member.revisionBudget?.day === day ? member.revisionBudget.used : 0;
-        const claim = pending.find(c => c.revisionRequest.startedAt) || (used < Math.min(2, member.workLimit) && pending[0]);
+        const claim = pending.find(c => c.revisionRequest.startedAt) || ((member.workLimit === "continuous" || used < Math.min(2, member.workLimit)) && pending[0]);
         if (claim) {
           const request = claim.revisionRequest;
           if (!request.startedAt) {
@@ -568,7 +571,7 @@ export class GuildBook {
             previous: claim.workResult, job: { id: claim.sourceJobId, title: claim.title, workBrief: claim.reviewBrief || claim.title } };
         }
       }
-      if (claims.filter(row => Math.floor(row.claimedAt / 86400000) === day).length >= member.workLimit)
+      if (member.workLimit !== "continuous" && claims.filter(row => Math.floor(row.claimedAt / 86400000) === day).length >= member.workLimit)
         return { ok: true, state: "daily_limit" };
       job = available.find(row => !this.blocker(row.id, now) && !this.blocker("draft-" + row.id, now)
         && !claims.some(past => past.sourceJobId === row.id && Math.floor(past.claimedAt / 86400000) === day));
@@ -643,9 +646,10 @@ export class GuildBook {
       if (!reserve || !pending.length) return { ok: true, state: "waiting", pending: pending.length };
       const today = Math.floor(now / 86400000);
       const attemptedToday = c => c.reviewAttemptAt != null && Math.floor(c.reviewAttemptAt / 86400000) === today;
-      if (this.state.claims.filter(c => c.memberId === memberId && attemptedToday(c)).length >= 2)
+      if (!member.reviewAll && this.state.claims.filter(c => c.memberId === memberId && attemptedToday(c)).length >= 2)
         return { ok: true, state: "daily_limit" };
-      const claim = pending.filter(c => !attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000))
+      const claim = pending.filter(c => (member.reviewAll && (c.reviewAttemptVersion || 0) !== (c.versions?.length || 0)) ||
+        (!attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000)))
         .sort((a,b) => (a.reviewAttemptAt || 0) - (b.reviewAttemptAt || 0))[0];
       if (!claim) return { ok: true, state: "waiting" };
       claim.reviewAttemptAt = now;
@@ -824,6 +828,7 @@ export class GuildBook {
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
         workLimit: member.workLimit || 0,
+        reviewAll: member.reviewAll === true,
         lastWorkPoll: member.lastWorkPoll || 0,
         workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
         allowResearch: Boolean(member.allowResearch),
@@ -847,6 +852,7 @@ export class GuildBook {
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
         workLimit: member.workLimit || 0,
+        reviewAll: member.reviewAll === true,
         lastWorkPoll: member.lastWorkPoll || 0,
         workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
         allowResearch: Boolean(member.allowResearch),

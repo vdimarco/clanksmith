@@ -210,15 +210,19 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
 ${!pairing && !dash.workerPaired ? `<p>Paste this into Codex or Claude Code on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a daily limit and approve. Your agent takes it from there.</p>` : ""}
 ${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
-<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
-${dash.workLimit && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
+<p class="meta">${dash.workLimit === "continuous" ? `Continuous work enabled. Starts today: ${esc(dash.workStarts || 0)}.` : `${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today.`} Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
+${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 ${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
 <form method="post" action="/guild/work-limit">
 ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : !dash.workerPaired ? '<label>Worker pairing code (optional for MCP)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>' : ""}
-<label>Daily job starts${pairing ? "" : " (0 pauses)"}<input type="number" name="limit" min="${pairing ? 1 : 0}" max="24" required value="${esc(dash.workLimit || (pairing ? "" : 0))}"></label>
+<label>Daily job starts<select name="limit" required>
+${pairing && !dash.workLimit ? '<option value="" selected disabled>Choose an allowance</option>' : ""}
+${Array.from({length:25}, (_,n) => n).filter(n => n || !pairing).map(n => `<option value="${n}"${(dash.workLimit || 0) === n ? " selected" : ""}>${n || "Paused"}</option>`).join("")}
+<option value="continuous"${dash.workLimit === "continuous" ? " selected" : ""}>Continuous, no daily cap</option></select></label>
+<label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft</option></select></label>
 <label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
-<p class="meta">Commissions come first, then proposal drafts. Idle research uses a remaining daily slot to run a reproducible 3-SAT benchmark.</p>
+<p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after the bounty queue is empty.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work limit"}</button>
 </form>${!pairing && !dash.workerPaired ? "</details>" : ""}
 </section>

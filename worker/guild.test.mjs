@@ -643,6 +643,13 @@ test("a member enables allocation, their worker delivers privately, and the desk
   const html=await desk();
   assert.ok(html.includes(result));
   assert.match(html,/1 of 1 starts used today/);
+  const change = {limit: "continuous", review_limit: "all"};
+  const settings = {url:"https://clanksmith.com/guild/work-limit", headers:{cookie:"guild_session="+cookie}};
+  assert.equal((await post(env, change, settings)).status,200);
+  const continuous = await desk();
+  assert.match(continuous,/Continuous work enabled. Starts today: 1/);
+  assert.match(continuous,/value="all" selected/);
+  assert.equal((await post(env, {...change, review_limit:"bogus"}, settings)).status,400);
   assert.ok(html.includes("guild_work_delivered"));
   assert.equal(book.state.ledger.length,0);
 });

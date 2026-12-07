@@ -455,3 +455,34 @@ test("an interrupted or failed worker releases work while cached results survive
   assert.deepEqual(await runAttempt(ambiguous, fail), { failure: "interrupted" });
   assert.equal(calls, 3);
 });
+
+test("continuous allowance drains distinct jobs and opt-in reviews beyond numeric caps", async () => {
+  const target = book();
+  const {id: memberId} = await activeMember(target);
+  const context = {memberId, workerId: "paired", now: 1000, revisions: true};
+  const jobs = Array.from({length: 26}, (_, n) => ({...JOB, id: "sample-" + n, workBrief: "Local UI fixture", validUntil: 90000}));
+  await target.setWorkLimit({memberId, limit: "continuous", reviewLimit: "all"});
+  const ids = new Set();
+  for (const job of jobs) {
+    const next = await target.nextWork({...context, jobs});
+    assert.equal(next.job.id, job.id);
+    ids.add(next.claimId);
+    await target.finishWork({...context, claimId: next.claimId, result: "Private test of the proposed user interface.", author: "codex"});
+  }
+  assert.equal(ids.size, 26);
+  assert.equal((await target.nextWork({...context, jobs})).state, "waiting");
+  for (let i = 0; i < 3; i++) {
+    const review = await target.nextDraftReview({...context, reserve: true});
+    assert.ok(ids.delete(review.id));
+    await target.saveDraftReview({...context, claimId: review.id, version: 0, model: "claude-sonnet-4-6", text: "REVISE\nInclude the exact expected values."});
+    const revision = await target.nextWork({...context, jobs});
+    assert.equal(revision.state, "revision");
+    await target.updateWorkerDraft({...context, claimId: review.id, action: "finish-revision", version: 1, requestId: revision.requestId, result: "Revised private plan with precise expected values."});
+  }
+  await target.setWorkLimit({memberId, limit: 0});
+  assert.equal((await target.nextWork({...context, jobs})).state, "paused");
+  assert.equal((await target.nextDraftReview({...context, reserve: true})).state, "paused");
+  await target.setWorkLimit({memberId, limit: 2, reviewLimit: "2"});
+  assert.equal((await target.nextWork({...context, jobs})).state, "daily_limit");
+  assert.equal((await target.nextDraftReview({...context, reserve: true})).state, "daily_limit");
+});

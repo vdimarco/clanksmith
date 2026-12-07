@@ -556,8 +556,8 @@ async function postWorkLimit(request, env) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
-  if (!/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: Number(value), research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
+  if (value !== "continuous" && !/^\d{1,2}$/.test(value)) return fail(request, "Choose a whole number from 0 to 24.", 400);
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research: ready.input.research === "on", connection: String(ready.input.connection || "").trim() });
   if (!result.ok) return fail(request, result.error, 400);
   return wantsJson(request) ? json(result) : redirect(new URL("/guild#capacity", request.url).toString());
 }
