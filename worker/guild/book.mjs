@@ -1,3 +1,5 @@
+import { sampleStatus, updateSample } from "./samples.mjs";
+
 // Guild desk state. One member, one claim, one ledger row.
 // Mutations run on a tail so two claims of the same job cannot both land.
 // The Durable Object persists this document. Nothing here moves money.
@@ -137,6 +139,7 @@ export function saveBook(sql, state) {
 export class GuildBook {
   constructor(state, options = {}) {
     this.state = normalize(state);
+    this.clock = options.clock || Date.now;
     this.gap = options.gap;
     this.persist = options.persist;
     this.tail = Promise.resolve();
@@ -311,6 +314,24 @@ export class GuildBook {
       member.revealToken = agentToken;
       member.updatedAt = new Date().toISOString();
       return { ok: true };
+    });
+  }
+
+  setSampleLimit({ memberId, limit }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return { ok: false, error: "Sign in to change your allowance." };
+      if (!Number.isInteger(limit) || limit < 0 || limit > 3) return { ok: false, error: "Choose 0 to 3 sample jobs per day." };
+      member.sampleLimit = limit;
+      return { ok: true };
+    });
+  }
+
+  sampleJob({ memberId, id, total, finish }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return { ok: false, error: "Connect with your Guild agent token." };
+      return updateSample(member, { id, now: this.clock(), total }, finish);
     });
   }
 
@@ -498,6 +519,7 @@ export class GuildBook {
       return {
         signupAttribution,
         member: publicMember(member),
+        sampleShift: sampleStatus(member, now),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId),
@@ -516,6 +538,7 @@ export class GuildBook {
       return {
         ok: true,
         member: publicMember(member),
+        sampleShift: sampleStatus(member, now),
         jobs: this.annotate(jobs, memberId, now),
         claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
         earnings: this.earningsFor(memberId),

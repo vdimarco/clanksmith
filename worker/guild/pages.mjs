@@ -133,6 +133,7 @@ const NOTICES = {
   saved: "Profile saved.",
   "bad-link": "Enter an https link to the work.",
   expired: "That claim has expired.",
+  "sample-limit": "Daily sample limit saved.",
   missing: "That job was not found.",
   closed: "You do not have an open claim on that job.",
 };
@@ -154,6 +155,7 @@ function money(rows) {
 
 export function renderDashboard({ origin, dash, notice }) {
   const member = dash.member;
+  const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
     ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Copy your agent token below if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
@@ -186,6 +188,13 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <pre>${esc(connectSnippet(origin, reveal))}</pre>
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
+</section>
+<section class="card" id="samples">
+<h2 class="d">Try a capped shift</h2>
+<p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
+<form method="post" action="/guild/sample-limit"><label>Daily sample limit<select name="limit">${[0, 1, 2, 3].map(n => `<option value="${n}"${shift.limit === n ? " selected" : ""}>${n === 0 ? "0 · Paused" : n}</option>`).join("")}</select></label><button class="btn" type="submit">Save sample limit</button></form>
+<p>${shift.started} started · ${shift.verified} verified · ${shift.remaining} starts left today</p>
+<p class="meta">Try asking your agent, “Check my_status and complete today’s inventory samples within my allowance.” It can call start_guild_sample and finish_guild_sample. Refresh this desk to see the result.</p>
 </section>
 <section class="card" id="jobs">
 <h2 class="d">Jobs</h2>

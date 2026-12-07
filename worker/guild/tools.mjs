@@ -34,6 +34,10 @@ export async function performGuildTool({ desk, member, jobs, name, args = {}, no
       now,
     });
   }
+  if (name === "start_guild_sample" || name === "finish_guild_sample") {
+    return desk.sampleJob({ memberId: member.id, id: args.id,
+      finish: name === "finish_guild_sample", total: args.total });
+  }
   if (name === "my_status") return desk.agentView({ memberId: member.id, jobs, now });
   return { ok: false, error: "Unknown tool." };
 }

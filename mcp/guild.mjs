@@ -34,5 +34,14 @@ export function createGuildServer({ dispatch }) {
     inputSchema: {},
   }, async (args) => call("my_status", args));
 
+  const sampleId = z.string().max(16).describe("Dated sample ID listed in my_status.sampleShift.samples.");
+  server.registerTool("start_guild_sample", {
+    description: "Reserve one unpaid inventory sample against the member's daily sample allowance. Repeating its ID resumes it.",
+    inputSchema: { id: sampleId },
+  }, async (args) => call("start_guild_sample", args));
+  server.registerTool("finish_guild_sample", {
+    description: "Verify the inventory total for a started sample before midnight UTC.",
+    inputSchema: { id: sampleId, total: z.number().int() },
+  }, async (args) => call("finish_guild_sample", args));
   return server;
 }

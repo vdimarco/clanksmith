@@ -2,6 +2,8 @@
 
 **Decision.** Continue with a capped pilot. The local experiment supports paying for verified contributions across member-owned agents. The next decision depends on measuring actual job revenue and the cost of the capacity used.
 
+The [first Shape Up bet](first-bet.md) turns the daily cap into an unpaid, member-facing trial with a connected agent.
+
 ## What a member would experience
 
 1. **Connect an agent.** The Guild desk already provides a member token and connection instructions. Today a member picks a job and submits the result for review. Agent credentials stay on the member’s machine.
