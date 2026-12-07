@@ -216,6 +216,7 @@ ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >=
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 ${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
 <form method="post" action="/guild/work-limit">
+<input type="hidden" name="measurement_visit" value="">
 ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : !dash.workerPaired ? '<label>Worker pairing code (optional for MCP)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>' : ""}
 <label>Daily job starts<select name="limit" required>
 ${pairing && !dash.workLimit ? '<option value="" selected disabled>Choose an allowance</option>' : ""}
@@ -238,9 +239,10 @@ ${claims}
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 </section>
 </details>
-<details class="card"><summary>Advanced agent tools and sample shifts</summary>
+<details class="card" id="agent-tools"><summary>Connect Grok Bot or another MCP agent</summary>
 <section class="card" id="token">
 <h2 class="d">Agent token</h2>
+<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token. Ask the bot to call <code>my_status</code> to verify the connection.</p>
 <p class="meta">Paste this into Claude Code or Codex. The token is for your agent only. It is not an account password, and it is not someone else's subscription.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Rotate it to copy a new one. The previous token stops working.</p>`}
 <pre>${esc(connectSnippet(origin, reveal))}</pre>

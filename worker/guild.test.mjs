@@ -738,3 +738,40 @@ test("Guild screens hide completed idle SAT receipts and keep actionable work", 
   }
   assert.match(history, /Failed benchmark/);
 });
+
+test("paired check-in sends the first authenticated poll once and retries a failed capture", async t => {
+  const { env, book } = world({ dev: true });
+  env.POSTHOG_REGION = "us";
+  env.POSTHOG_PROJECT_TOKEN = "phc_Test";
+  const { cookie } = await signIn(env);
+  book.state.members[0].acquisition = { campaign: "guild_d", content: "qa_first_poll" };
+  const token = "gwr_" + "5".repeat(64);
+  const { createHash } = await import("node:crypto");
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const visit = crypto.randomUUID();
+  const captured = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://us.i.posthog.com/i/v0/e/");
+    captured.push(JSON.parse(options.body));
+    return new Response(null, { status: captured.length === 1 ? 503 : 200 });
+  });
+  const fields = { limit: "2", connection, measurement_visit: visit };
+  const save = (headers = {}) => post(env, fields, { url: "https://clanksmith.com/guild/work-limit",
+    headers: { cookie: "guild_session=" + cookie, ...headers } });
+  await save({ "sec-gpc": "1" });
+  assert.equal(book.state.members[0].checkinMeasurement, undefined);
+  await save();
+  const poll = key => handleGuild(new Request("https://clanksmith.com/guild/work/next", {
+    method: "POST", headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: "{}",
+  }), env);
+  assert.equal((await poll(connection)).status, 401);
+  assert.equal(captured.length, 0);
+  for (let i = 0; i < 3; i++) assert.equal((await poll(token)).status, 200);
+  assert.equal(captured.length, 2);
+  assert.deepEqual(captured[0], captured[1]);
+  assert.equal(captured[0].event, "guild_worker_first_checkin");
+  assert.equal(captured[0].distinct_id, visit);
+  assert.equal(captured[0].properties.utm_campaign, "guild_d");
+  assert.equal(captured[0].properties.utm_content, "qa_first_poll");
+  assert.ok(!JSON.stringify(captured).includes(token));
+});

@@ -475,7 +475,7 @@ export class GuildBook {
       if (!tokenHash) return null;
       const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
       if (!member || member.status !== "active") return null;
-      return publicMember(member);
+      return { ...publicMember(member), measureCheckin: Boolean(member.checkinMeasurement) };
     });
   }
 
@@ -536,12 +536,25 @@ export class GuildBook {
     });
   }
 
-  findWorker({ tokenHash }) {
-    const member = this.state.members.find(row => row.status === "active" && row.workerKey === tokenHash);
-    return member ? { id: member.id } : null;
+  checkinMeasurement({ memberId, acknowledged }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      const event = member?.checkinMeasurement;
+      if (!event?.timestamp) return null;
+      if (acknowledged === event.uuid) {
+        delete member.checkinMeasurement;
+        return null;
+      }
+      return { ...event, acquisition: member.acquisition || {} };
+    });
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, connection = "", now = Date.now() }) {
+  findWorker({ tokenHash }) {
+    const member = this.state.members.find(row => row.status === "active" && row.workerKey === tokenHash);
+    return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
+  }
+
+  setWorkLimit({ memberId, limit, research, reviewLimit, measurementVisit = "", connection = "", now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
@@ -554,6 +567,14 @@ export class GuildBook {
         member.workerKey = connection.slice(4);
       }
       if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
+      if (!member.lastWorkPoll) {
+        delete member.checkinMeasurement;
+        if (limit && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(measurementVisit)) {
+          member.checkinMeasurement = { visit: measurementVisit, uuid: crypto.randomUUID() };
+        }
+      } else if (!measurementVisit) {
+        delete member.checkinMeasurement;
+      }
       member.workLimit = limit;
       if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
       member.allowResearch = research === true;
@@ -566,6 +587,7 @@ export class GuildBook {
       this.expire(now);
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
       if (!member.workLimit) return { ok: true, state: "paused" };
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
