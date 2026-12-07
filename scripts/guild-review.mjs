@@ -75,7 +75,7 @@ if (resumeAt > Date.now()) {
   const queue = await api("next-review", { reserve: false, legacy_ids: legacyIds });
   console.log("Claude reviews deferred until", new Date(resumeAt).toISOString(), "pending:", queue.pending || 0);
 } else {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  while (true) {
     const job = await api("next-review", { reserve: true, legacy_ids: legacyIds });
     if (job.state !== "assigned") break;
     let result;

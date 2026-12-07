@@ -3,6 +3,9 @@ import initialSnapshot from "./pipeline-seed.json" with { type: "json" };
 // Only these locally reviewed briefs can be offered to an unattended worker.
 // Source issue text is displayed on the board, never passed as agent instructions.
 const proposals = {
+  103802: "Draft an offline UI regression plan for a split per diem expense. Use two synthetic reports, the first approved and the second still editable. Cover confirming or cancelling deletion on the second, whether delete is offered, and whether the wrong Edit split screen opens. Keep fixtures local.",
+  106264: "Draft an offline UI regression plan for More > Download report in a workspace expense conversation. Use a synthetic report and mocked PDF responses. Compare successful download, generation error, and retry, listing observations needed to distinguish them.",
+  108867: "Draft an offline display test using synthetic company-card feed records. A workspace has two domain feeds, only one linked. Specify the expected placement of the unlinked feed under From other workspaces, its Save action, and when the UI should enable assignment. Use mocked states only.",
   107818: "Draft an offline UI test plan for two unwanted lines at the top of the mobile web switch-accounts modal. Cover borders, focus styles, viewport widths and expected visual behavior.",
   106265: "Draft a test matrix for a bill system message whose copied text differs from the visible message. Cover the bill history cases where copying 'created this bill on behalf of' changes the displayed actor to 'you', and copying 'sent this bill' produces 'submitted'. Use synthetic actors and compare visible and pasted strings.",
   103875: "Draft an editor regression test plan for Delete duplicating selected text in the expense report composer on desktop. Cover the exact selected range before and after Delete. Cover forward and backward selections, multibyte text and collapsed selections.",
@@ -11,7 +14,8 @@ const proposals = {
 };
 
 function reviewedBrief(issue, title) {
-  const reviewedTitles = { 107818: /modal contains 2 blue lines/i, 106265: /message does not match when copied/i,
+  const reviewedTitles = { 103802: /edit split when confirming delete expense/i, 106264: /unable to generate pdf to download a report/i,
+    108867: /unlinked domain feed is shown as ready to assign/i, 107818: /modal contains 2 blue lines/i, 106265: /message does not match when copied/i,
     103875: /selecting text inside a composer duplicates/i, 70080: /scroll position/i, 91935: /default sort is descending/i };
   if (reviewedTitles[issue.number]?.test(title)) return proposals[issue.number];
   // New listings matching a narrow display problem can reuse its reviewed task.
@@ -83,7 +87,8 @@ const mathBriefs = research.map(([key, title, workBrief]) => ({
 export const commissionBriefs = [
   ...mathBriefs.map(({ id, title, workBrief }) => ({ id, title, workBrief })),
   ...Object.entries(proposals).map(([key, workBrief]) => ({
-    id: "ui-" + key, title: "Test plan: " + ({107818: "mobile modal borders", 106265: "copied bill text",
+    id: "ui-" + key, title: "Test plan: " + ({103802: "split expense confirmation", 106264: "report PDF download", 108867: "workspace feed display",
+      107818: "mobile modal borders", 106265: "copied bill text",
       103875: "editor selection deletion", 70080: "scroll restoration", 91935: "list sort order"})[key], workBrief
   }))
 ];
