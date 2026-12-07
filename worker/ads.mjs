@@ -32,13 +32,28 @@ export function injectPixel(html) {
   return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag());
 }
 
-export async function withMeasurement(response) {
+function postHogConfig(path, env) {
+  if (!/^\/(?:agent-tasks|guild|jobs(?:\/x[0-9]+(?:-[0-9]+)?)?)\/?$/.test(path)) return null;
+  const region = env.POSTHOG_REGION;
+  const token = env.POSTHOG_PROJECT_TOKEN;
+  if (!["us", "eu"].includes(region) || !/^phc_[A-Za-z0-9]+$/.test(token || "")) return null;
+  return { token, host: "https://" + region + ".i.posthog.com" };
+}
+
+export async function withMeasurement(response, path = "", env = {}) {
   if (!response || (response.status >= 300 && response.status < 400)) return response;
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;
   const html = await response.text();
-  const next = injectPixel(html);
+  let next = injectPixel(html);
   const headers = new Headers(response.headers);
+  const config = response.status === 200 && postHogConfig(path, env);
+  if (config && next.includes('<script type="module" src="/oaiq.js">')) {
+    next = next.replace('<script type="module" src="/oaiq.js">',
+      '<script type="module" src="/oaiq.js" data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
+    const policy = headers.get("content-security-policy");
+    if (policy) headers.set("content-security-policy", policy.replace(/(connect-src [^;]+)/, "$1 " + config.host));
+  }
   if (next !== html) headers.delete("content-length");
   return new Response(next, { status: response.status, statusText: response.statusText, headers });
 }

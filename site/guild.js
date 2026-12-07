@@ -35,6 +35,7 @@ if (form) {
       }
       card.hidden = true;
       check.hidden = false;
+      if (payload.sent) document.dispatchEvent(new Event("guild-signin-link-sent"));
       const link = document.querySelector("#guild-dev-link");
       if (link && payload.devLink) {
         link.href = payload.devLink;

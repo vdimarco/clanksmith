@@ -56,7 +56,7 @@ async function boardInbox(env) {
 }
 
 export async function handleRequest(request, env, options = {}) {
-  return withMeasurement(await routeSite(request, env, options));
+  return withMeasurement(await routeSite(request, env, options), new URL(request.url).pathname, env);
 }
 
 async function routeSite(request, env, options = {}) {
