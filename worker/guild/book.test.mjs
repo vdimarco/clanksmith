@@ -486,3 +486,54 @@ test("continuous allowance drains distinct jobs and opt-in reviews beyond numeri
   assert.equal((await target.nextWork({...context, jobs})).state, "daily_limit");
   assert.equal((await target.nextDraftReview({...context, reserve: true})).state, "daily_limit");
 });
+
+test("a private draft goes through automatic review and closes privately on READY", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const ctx = { memberId, workerId: "test-worker", now: 1000, revisions: true };
+  const job = { ...JOB, id: "gh-expensify-91935", validUntil: 50000, workBrief: "Check expense sorting." };
+  await target.setWorkLimit({ memberId, limit: "continuous", reviewLimit: "all" });
+  const { claimId } = await target.nextWork({ ...ctx, jobs: [job] });
+  await target.finishWork({ ...ctx, claimId, author: "codex", result: "Proposed checks for the sort order in the expense list." });
+  const reserve = () => target.nextDraftReview({ ...ctx, reserve: true });
+  const inspect = async () => (await target.adminState(ctx)).claims.find(c => c.id === claimId);
+  await reserve();
+  assert.equal((await inspect()).inAutomaticReview, true);
+  const review = { ...ctx, claimId, model: "claude-sonnet-test", version: 0 };
+  await target.saveDraftReview({ ...review, text: "REVISE\nAdd an explicit expected sort order." });
+  assert.equal((await inspect()).inAutomaticReview, true);
+  const revision = await target.nextWork({ ...ctx, jobs: [job] });
+  await target.updateWorkerDraft({ ...ctx, action: "finish-revision", claimId, requestId: revision.requestId, version: 1,
+    result: "Verify descending date order for default sort." });
+  const ready = { ...review, text: "READY\nThe test plan covers both expected sort orders." };
+  assert.equal((await target.saveDraftReview(ready)).obsolete, true);
+  assert.equal((await reserve()).version, 1);
+  await target.saveDraftReview({ ...ready, version: 1, failure: "quota_limited" });
+  assert.equal((await inspect()).inAutomaticReview, true);
+  await target.saveDraftReview({ ...ready, version: 1, failure: "review_failed" });
+  assert.equal((await inspect()).inAutomaticReview, false);
+  await target.saveDraftReview({ ...ready, version: 1 });
+  await target.saveDraftReview({ ...ready, version: 1 });
+  assert.equal((await inspect()).status, "accepted");
+  assert.equal(target.state.ledger.length, 0);
+});
+
+test("benchmark receipts file on arrival and older submitted receipts reconcile", async () => {
+  const { satTrial } = await import("../../lib/sat-trial.mjs");
+  const { researchJobs } = await import("./pipeline.mjs");
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const ctx = { memberId, workerId: "test-worker", now: 1000 };
+  await target.setWorkLimit({ memberId, limit: 2, research: true });
+  const { claimId, job } = await target.nextWork({ ...ctx, jobs: researchJobs });
+  const result = JSON.stringify(satTrial(job.experiment));
+  await target.finishWork({ ...ctx, claimId, result, author: "sat-trial" });
+  const claim = target.state.claims.find(c => c.id === claimId);
+  assert.equal(claim.status, "accepted");
+  claim.status = "submitted";
+  await target.nextDraftReview({ ...ctx, reserve: false });
+  assert.equal(claim.status, "accepted");
+  assert.equal(claim.workResult, result);
+  assert.equal((await target.agentView({ ...ctx, jobs: [] })).claims.length, 0);
+  assert.equal(target.state.ledger.length, 0);
+});
