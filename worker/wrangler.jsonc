@@ -15,6 +15,7 @@
   // X_OAUTH2_USER_TOKEN, X_OAUTH2_REFRESH_TOKEN, X_BEARER_TOKEN, X_REVIEW_TOKEN, HERMES_API_KEY,
   // CHAT_WAKE_URL, CHAT_WAKE_AUTH.
   // X_CLIENT_ID is the public OAuth 2.0 client id. The cron wakes the token refresh.
+  // GUILD is the waitlist KV namespace clanksmith-guild. Export reuses X_REVIEW_TOKEN.
   // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is the automatic backup.
   "name": "clanksmith",
   "main": "./index.js",
@@ -46,6 +47,13 @@
     "not_found_handling": "404-page",
     "run_worker_first": true
   },
+  "kv_namespaces": [
+    {
+      "binding": "GUILD",
+      "id": "443ef20f0a26454a929ea1c608973bb2",
+      "preview_id": "443ef20f0a26454a929ea1c608973bb2"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "RELAY", "class_name": "ClanksmithRelay" },

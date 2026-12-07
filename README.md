@@ -94,7 +94,7 @@ Market writes stay off. The config sets `CLANKSMITH_LIVE_WRITES` to `false` and 
 
 GitHub Actions workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs worker/index.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
+- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
 - On a push to `main`, it then runs `wrangler deploy --config worker/wrangler.jsonc` for Worker `clanksmith`.
 
 Wrangler is the dev dependency pinned in `package.json` (4.162.0). The workflow installs from the lockfile and calls that binary.
@@ -122,6 +122,16 @@ Create the token on that same account. Scope it to this account, and scope the z
 A custom domain writes its own DNS record. The token does not need a separate DNS permission.
 
 Sources: [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/), [API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/), [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/).
+
+### Guild waitlist
+
+https://clanksmith.com/guild is the waitlist for builders who run Claude Code or Codex on their own subscription. `POST /guild` stores one row per email in the `GUILD` KV namespace. `GET /guild/signups` returns those rows. It uses the existing `X_REVIEW_TOKEN` bearer, the same check as `GET /x/review`. The route is closed when that secret is unset. The token is not logged.
+
+The `GUILD` binding in `worker/wrangler.jsonc` is the namespace `clanksmith-guild` (`443ef20f0a26454a929ea1c608973bb2`). The deploy token needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above.
+
+```sh
+curl -sS https://clanksmith.com/guild/signups -H "Authorization: Bearer $X_REVIEW_TOKEN"
+```
 
 ## X replies
 

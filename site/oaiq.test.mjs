@@ -41,6 +41,7 @@ test("clicks map to the events that exist on the site", () => {
   assert.equal(classifyAnchor("https://twitter.com/clanksmith/", "Follow", job), "x_follow_click");
   assert.equal(classifyAnchor("https://x.com/intent/post?text=%40clanksmith%20", "Open X draft", "https://clanksmith.com/"), "");
   assert.equal(classifyAnchor("/guild", "Guild", jobs), "guild_cta_click");
+  assert.equal(classifyAnchor("/guild", "Guild New", "https://clanksmith.com/"), "guild_cta_click");
   assert.equal(classifyAnchor("/guild", "Join the guild", "https://clanksmith.com/"), "guild_cta_click");
   assert.equal(classifyAnchor("#join", "Join", "https://clanksmith.com/guild"), "guild_cta_click");
   assert.equal(classifyAnchor("#request", "Post a job", "https://clanksmith.com/"), "post_job_click");
