@@ -1,0 +1,39 @@
+// Guild tools shared by the member page and the guild MCP endpoint.
+// Pool work, never accounts. These tools do not move money.
+
+export function asGuildJob(job) {
+  const amount = job?.amounts?.[0] || {};
+  const pay = [amount.amount, amount.currency].filter(Boolean).join(" ");
+  return {
+    id: String(job?.id || ""),
+    title: String(job?.title || job?.id || "Job").slice(0, 160),
+    url: "/jobs/" + String(job?.id || ""),
+    payLine: String(job?.payLine || pay).slice(0, 120),
+    amount: String(amount.amount || ""),
+    currency: String(amount.currency || ""),
+  };
+}
+
+export async function performGuildTool({ desk, member, jobs, name, args = {}, now = Date.now() }) {
+  if (!member?.id) return { ok: false, error: "Connect with your guild agent token." };
+  if (name === "list_guild_jobs") {
+    const view = await desk.agentView({ memberId: member.id, jobs, now });
+    if (!view.ok) return view;
+    return { ok: true, jobs: view.jobs };
+  }
+  if (name === "claim_job") {
+    const job = (jobs || []).find((row) => row.id === String(args.job_id || ""));
+    if (!job) return { ok: false, error: "That job was not found." };
+    return desk.claim({ memberId: member.id, job, now });
+  }
+  if (name === "submit_work") {
+    return desk.submit({
+      memberId: member.id,
+      jobId: String(args.job_id || ""),
+      url: args.deliverable_url || args.url || "",
+      now,
+    });
+  }
+  if (name === "my_status") return desk.agentView({ memberId: member.id, jobs, now });
+  return { ok: false, error: "Unknown tool." };
+}

@@ -5,6 +5,7 @@ import { warmScheduled } from "./x/schedule.mjs";
 
 export { ClanksmithRelay };
 export { XInbox } from "./x/object.mjs";
+export { GuildDesk } from "./guild/object.mjs";
 
 export default {
   async fetch(request, env, ctx) {

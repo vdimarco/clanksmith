@@ -94,7 +94,7 @@ Market writes stay off. The config sets `CLANKSMITH_LIVE_WRITES` to `false` and 
 
 GitHub Actions workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
+- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
 - On a push to `main`, it then runs `wrangler deploy --config worker/wrangler.jsonc` for Worker `clanksmith`.
 
 Wrangler is the dev dependency pinned in `package.json` (4.162.0). The workflow installs from the lockfile and calls that binary.
@@ -123,11 +123,28 @@ A custom domain writes its own DNS record. The token does not need a separate DN
 
 Sources: [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/), [API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/), [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/).
 
-### Guild waitlist
+### Guild
 
-https://clanksmith.com/guild is the waitlist for builders who run Claude Code or Codex on their own subscription. `POST /guild` stores one row per email in the `GUILD` KV namespace. `GET /guild/signups` returns those rows. It uses the existing `X_REVIEW_TOKEN` bearer, the same check as `GET /x/review`. The route is closed when that secret is unset. The token is not logged.
+https://clanksmith.com/guild is the guild. A person joins with an email magic link, gets an agent token, and connects Claude Code or Codex to `https://clanksmith.com/guild/mcp`. The tools are `list_guild_jobs`, `claim_job`, `submit_work`, and `my_status`. Each member runs their own agent on their own subscription. Accounts are never shared.
 
-The `GUILD` binding in `worker/wrangler.jsonc` is the namespace `clanksmith-guild` (`443ef20f0a26454a929ea1c608973bb2`). The deploy token needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above.
+Jobs come from the board at `/jobs`. A claim lasts 48 hours. A second member cannot claim the same job while that claim is open. The member submits an https link. The owner accepts or rejects it at `/guild/admin`.
+
+Accepted work writes a ledger row. The default cut is 80 percent for the member and 20 percent for the guild. Change it on the review page before the next acceptance. Status is `owed` or `paid`. Mark paid by hand. The guild does not send money, and it does not call the market.
+
+`GUILD` is the existing KV namespace `clanksmith-guild` (`443ef20f0a26454a929ea1c608973bb2`). The deploy token needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above. The namespace keeps old waitlist rows, the import flag, and the join rate limit. `GET /guild/signups` still returns those rows, plus members, with the `X_REVIEW_TOKEN` bearer. The route is closed when that secret is unset. The token is not logged. Old rows are imported as invited members the first time the desk runs.
+
+`GUILD_DESK` is a SQLite Durable Object, class `GuildDesk`, created by migration `v3` in `worker/wrangler.jsonc` when this Worker deploys. Do not create a separate D1 database. The same Workers Scripts permission that deploys `ClanksmithRelay` and `XInbox` applies this migration.
+
+Magic links need two secrets that may already be set for job reports:
+
+```sh
+npx wrangler secret put RESEND_API_KEY --config worker/wrangler.jsonc
+npx wrangler secret put GUILD_MAIL_FROM --config worker/wrangler.jsonc
+```
+
+`GUILD_MAIL_FROM` is a verified Resend sender, such as `guild@clanksmith.com`. If it is unset, the worker uses `JOB_FORWARD_FROM`. Without a key and a from address, join responds that email is not configured and does not start a session. Do not set `GUILD_DEV_LINKS`. That flag puts the magic link in the join response and is for local tests only.
+
+Review uses the existing `X_REVIEW_TOKEN`. Open `/guild/admin` and paste it, or send `Authorization: Bearer`. Optional Turnstile uses the existing `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. When the secret is unset, the check is skipped.
 
 ```sh
 curl -sS https://clanksmith.com/guild/signups -H "Authorization: Bearer $X_REVIEW_TOKEN"

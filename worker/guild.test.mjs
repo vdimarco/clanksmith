@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { GuildBook } from "./guild/book.mjs";
 import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 
 const TOKEN = "review-secret";
+const JOB = "x2121989097954697556";
 
 function memoryKv() {
   const store = new Map();
   return {
-    async get(key) {
-      return store.has(key) ? store.get(key) : null;
-    },
-    async put(key, value) {
-      store.set(key, String(value));
-    },
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) { store.set(key, String(value)); },
     async list({ prefix } = {}) {
       const keys = [...store.keys()].filter((name) => name.startsWith(prefix || "")).map((name) => ({ name }));
       return { keys, list_complete: true };
@@ -22,7 +20,32 @@ function memoryKv() {
   };
 }
 
-function post(kv, fields, extra = {}) {
+function world(extra = {}) {
+  const book = extra.book || new GuildBook();
+  return {
+    book,
+    env: {
+      GUILD: extra.kv === undefined ? memoryKv() : extra.kv,
+      GUILD_BOOK: extra.desk === false ? undefined : book,
+      X_REVIEW_TOKEN: extra.token === undefined ? TOKEN : extra.token,
+      RESEND_API_KEY: extra.resend === undefined ? "" : extra.resend,
+      JOB_FORWARD_FROM: extra.from === undefined ? "" : extra.from,
+      GUILD_DEV_LINKS: extra.dev ? "true" : "",
+      TURNSTILE_SECRET_KEY: extra.turnstile || "",
+      TURNSTILE_SITE_KEY: extra.siteKey || "",
+      ASSETS: extra.assets || {
+        fetch(request) {
+          return new Response("guild page " + new URL(request.url).pathname, {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        },
+      },
+    },
+  };
+}
+
+function post(env, fields, extra = {}) {
   return handleGuild(new Request(extra.url || "https://clanksmith.com/guild", {
     method: "POST",
     headers: {
@@ -32,231 +55,428 @@ function post(kv, fields, extra = {}) {
       ...extra.headers,
     },
     body: new URLSearchParams(fields).toString(),
-  }), { GUILD: kv, ...extra.env });
+  }), env);
 }
 
-test("the guild page states the offer without promising income", () => {
+const PERSON = {
+  email: "builder@example.com",
+  handle: "builder_1",
+  skills: "solidity, reviews",
+  agent: "claude-code",
+  payout: "builder.near",
+};
+
+function cookieFrom(response, name) {
+  const raw = response.headers.get("set-cookie") || "";
+  const match = raw.match(new RegExp(name + "=([^;]+)"));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+async function signIn(env, fields = {}) {
+  const response = await post(env, { ...PERSON, ...fields });
+  assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+  const body = await response.json();
+  assert.ok(body.devLink);
+  const entered = await handleGuild(new Request(body.devLink), env);
+  assert.equal(entered.status, 303);
+  assert.match(entered.headers.get("location"), /\/guild\?joined=1$/);
+  const cookie = cookieFrom(entered, "guild_session");
+  assert.ok(cookie);
+  return { cookie, devLink: body.devLink };
+}
+
+test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
   assert.match(html, /Make your Claude or Codex subscription <span class="hot">pay for itself<\/span>/);
-  assert.match(html, /Join the Clanksmith guild\. Your agent works on real paid jobs, and you get a share of the payout\./);
+  assert.match(html, /Join the Clanksmith guild/);
   assert.match(html, /Accounts are never shared or pooled/);
-  assert.match(html, /Clanksmith finds and wins paid jobs and bounties/);
-  assert.match(html, /splits them into pieces/);
-  assert.match(html, /When a job pays, members split the payout based on accepted work/);
-  assert.match(html, /Do I share my account\?/);
-  assert.match(html, /Your agent runs on your own subscription/);
-  assert.match(html, /How are payouts split\?/);
-  assert.match(html, /By accepted work/);
-  assert.match(html, /When do I get paid\?/);
-  assert.match(html, /When the job pays/);
-  assert.match(html, /class="st">Example</);
+  assert.match(html, /80 percent/);
   assert.match(html, /does not promise work, earnings, or income/);
-  assert.match(html, /href="\/jobs"/);
-  assert.match(html, /https:\/\/x\.com\/clanksmith/);
-  assert.match(html, /property="og:url" content="https:\/\/clanksmith\.com\/guild"/);
-  assert.match(html, /property="og:title" content="Make your Claude or Codex subscription pay for itself"/);
-  assert.match(html, /property="og:image" content="https:\/\/clanksmith\.com\/og\.jpg"/);
   assert.match(html, /name="email"/);
+  assert.match(html, /name="handle"/);
+  assert.match(html, /name="skills"/);
+  assert.match(html, /name="payout"/);
   assert.match(html, /value="claude-code"/);
   assert.match(html, /value="codex"/);
   assert.match(html, /value="other"/);
-  assert.match(html, /name="handle"/);
   assert.match(html, /name="guild_hp"/);
-  assert.match(html, /name="utm_source"/);
   assert.match(html, /id="guild-success"/);
+  assert.match(html, /id="guild-check"/);
+  assert.match(html, /id="guild-turnstile"/);
   assert.match(html, /src="\/guild\.js"/);
+  assert.match(html, />Join the guild</);
+  assert.doesNotMatch(html, /waitlist/i);
   assert.doesNotMatch(html, /guaranteed/i);
   assert.equal(html.includes("\u2014"), false);
   assert.equal(html.includes("\u2013"), false);
   const home = readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
   assert.match(home, /<a class="nav-guild" href="\/guild">Guild <span class="new">New<\/span><\/a>/);
-  assert.match(home, /Make your Claude or Codex subscription <span>pay for itself<\/span>/);
-  assert.match(home, /Join the guild\. Your agent works paid jobs on your own plan, and you split the payout\./);
   assert.match(home, /<a class="btn" href="\/guild">Join the guild<\/a>/);
-  assert.doesNotMatch(home, /guild_cta_click|onclick=/);
+  assert.doesNotMatch(home, /waitlist|guild_cta_click|onclick=/i);
   assert.equal(home.includes("\u2014"), false);
-  assert.equal(home.includes("\u2013"), false);
   const script = readFileSync(new URL("../site/guild.js", import.meta.url), "utf8");
   assert.match(script, /utm_source/);
   assert.match(script, /accept: "application\/json"/);
+  assert.match(script, /guild-check/);
+  assert.doesNotMatch(script, /guild-success/);
   assert.equal(script.includes("\u2014"), false);
 });
 
-test("a signup stores the agent, handle, and campaign fields", async () => {
-  const kv = memoryKv();
-  const lines = [];
-  const write = console.log;
-  console.log = (line) => lines.push(String(line));
-  try {
-    const response = await post(kv, {
-      email: "Builder@Example.com",
-      agent: "claude code",
-      handle: "@builder_1",
-      utm_source: "chatgpt",
-      utm_medium: "cpc",
-      utm_campaign: "guild-launch",
-      utm_content: "ad-1",
-    }, { url: "https://clanksmith.com/guild?utm_source=ignored" });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true });
-  } finally {
-    console.log = write;
-  }
-  const signups = await listSignups(kv);
-  assert.equal(signups.length, 1);
-  assert.equal(signups[0].email, "builder@example.com");
-  assert.equal(signups[0].agent, "claude-code");
-  assert.equal(signups[0].handle, "builder_1");
-  assert.equal(signups[0].utmSource, "chatgpt");
-  assert.equal(signups[0].utmMedium, "cpc");
-  assert.equal(signups[0].utmCampaign, "guild-launch");
-  assert.equal(signups[0].utmContent, "ad-1");
-  assert.equal(lines.some((line) => line.includes("builder@example.com") || line.includes(TOKEN)), false);
-  assert.match(lines.join("\n"), /"result":"stored"/);
-
-  const again = await post(kv, { email: "builder@example.com", agent: "codex" });
-  assert.equal(again.status, 200);
-  const updated = await listSignups(kv);
-  assert.equal(updated.length, 1);
-  assert.equal(updated[0].id, signups[0].id);
-  assert.equal(updated[0].agent, "codex");
-  assert.equal(updated[0].handle, "builder_1");
-  assert.equal(updated[0].utmSource, "chatgpt");
-  assert.equal(updated[0].createdAt, signups[0].createdAt);
+test("a magic link signs a member in and the desk shows the token once", async () => {
+  const { env } = world({ dev: true });
+  const session = await signIn(env);
+  const first = await handleRequest(new Request("https://clanksmith.com/guild?joined=1", {
+    headers: { cookie: "guild_session=" + session.cookie },
+  }), env);
+  const html = await first.text();
+  assert.match(html, /Your guild desk/);
+  assert.match(html, /id="guild-success"/);
+  assert.equal(html.includes('id="guild-success" hidden'), false);
+  assert.match(html, /src="\/oaiq\.js"/);
+  assert.match(html, /list_guild_jobs, claim_job, submit_work, my_status/);
+  assert.match(html, /Accounts are never shared or pooled/);
+  assert.equal(html.includes("\u2014"), false);
+  const token = html.match(/id="agent-token">([^<]+)</)[1];
+  assert.match(token, /^gld_[A-Za-z0-9_-]+$/);
+  const second = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + session.cookie },
+  }), env);
+  const again = await second.text();
+  assert.equal(again.includes(token), false);
+  assert.match(again, /id="guild-success" hidden/);
+  assert.match(again, /The token is hidden/);
 });
 
-test("campaign fields come from the url or the referer when the body omits them", async () => {
-  const fromUrl = memoryKv();
-  await post(fromUrl, { email: "url@example.com", agent: "other" }, {
-    url: "https://clanksmith.com/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=spring&utm_content=card",
-  });
-  const urlRow = (await listSignups(fromUrl))[0];
-  assert.equal(urlRow.utmSource, "chatgpt");
-  assert.equal(urlRow.utmMedium, "paid");
-  assert.equal(urlRow.utmCampaign, "spring");
-  assert.equal(urlRow.utmContent, "card");
+test("mail sends a one-time link and stays quiet when the key is missing", async () => {
+  const calls = [];
+  const sent = world({ resend: "re_test", from: "guild@clanksmith.com" });
+  sent.env.GUILD_FETCH = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ id: "email_1" }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const response = await post(sent.env, PERSON);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body, { ok: true, sent: true });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /api\.resend\.com\/emails$/);
+  assert.equal(calls[0].init.headers.authorization, "Bearer re_test");
+  assert.match(calls[0].init.headers["idempotency-key"], /^guild-magic\//);
+  const letter = JSON.parse(calls[0].init.body);
+  assert.equal(letter.from, "guild@clanksmith.com");
+  assert.deepEqual(letter.to, ["builder@example.com"]);
+  assert.match(letter.text, /https:\/\/clanksmith\.com\/guild\/enter\?token=/);
+  assert.equal(letter.text.includes("\u2014"), false);
+  const link = letter.text.match(/https:\/\/clanksmith\.com\/guild\/enter\?token=\S+/)[0];
+  const entered = await handleGuild(new Request(link), sent.env);
+  assert.equal(entered.status, 303);
+  const again = await handleGuild(new Request(link), sent.env);
+  assert.equal(again.status, 400);
+  assert.match(await again.text(), /not valid/);
 
-  const fromReferer = memoryKv();
-  await post(fromReferer, { email: "ref@example.com", agent: "codex" }, {
-    headers: { referer: "https://clanksmith.com/guild?utm_source=chatgpt&utm_medium=cpc&utm_campaign=board&utm_content=bio" },
-  });
-  const refererRow = (await listSignups(fromReferer))[0];
-  assert.equal(refererRow.utmSource, "chatgpt");
-  assert.equal(refererRow.utmCampaign, "board");
-  assert.equal(refererRow.utmContent, "bio");
+  const quiet = world();
+  const unsent = await post(quiet.env, { ...PERSON, email: "other@example.com" });
+  assert.equal(unsent.status, 503);
+  assert.match((await unsent.json()).error, /RESEND_API_KEY/);
+  const closed = world({ desk: false, dev: true });
+  const down = await post(closed.env, PERSON);
+  assert.equal(down.status, 503);
+  assert.match((await down.json()).error, /GuildDesk/);
 });
 
-test("bad input, a filled honeypot, and a foreign origin do not store a signup", async () => {
-  const kv = memoryKv();
-  const bad = await post(kv, { email: "not-an-email", agent: "codex" });
+test("bad input, a honeypot, a foreign origin, and turnstile do not create a session", async () => {
+  const { env, book } = world({ dev: true, turnstile: "turnstile-secret" });
+  const bad = await post(env, { ...PERSON, email: "not-an-email" });
   assert.equal(bad.status, 400);
   assert.equal((await bad.json()).error, "Enter a valid email.");
-  const agent = await post(kv, { email: "a@example.com", agent: "gemini" });
-  assert.equal(agent.status, 400);
-  const handle = await post(kv, { email: "a@example.com", agent: "codex", handle: "has spaces" });
-  assert.equal(handle.status, 400);
-  const bot = await post(kv, { email: "bot@example.com", agent: "codex", guild_hp: "filled" });
+  const payout = await post(env, { ...PERSON, payout: "no spaces" });
+  assert.equal(payout.status, 400);
+  const bot = await post(env, { ...PERSON, guild_hp: "filled" });
   assert.equal(bot.status, 200);
-  assert.deepEqual(await bot.json(), { ok: true });
-  const foreign = await post(kv, { email: "a@example.com", agent: "codex" }, {
-    headers: { origin: "https://evil.example" },
-  });
+  assert.deepEqual(await bot.json(), { ok: true, sent: true });
+  const foreign = await post(env, PERSON, { headers: { origin: "https://evil.example" } });
   assert.equal(foreign.status, 403);
-  assert.equal((await listSignups(kv)).length, 0);
-
-  const page = await post(kv, { email: "html@example.com", agent: "codex" }, {
-    headers: { accept: "text/html" },
-  });
-  assert.equal(page.status, 200);
-  assert.match(page.headers.get("content-type"), /text\/html/);
-  assert.match(await page.text(), /You're on the list\./);
-  assert.equal(page.headers.get("cache-control"), "no-store");
+  const check = await post(env, { ...PERSON, email: "checked@example.com" });
+  assert.equal(check.status, 400);
+  assert.match((await check.json()).error, /Check the box/);
+  assert.equal(book.state.members.length, 0);
 });
 
-test("the same network can only submit a limited number of times an hour", async () => {
-  const kv = memoryKv();
-  for (let i = 0; i < GUILD_RATE_LIMIT; i++) {
-    const response = await post(kv, { email: `person${i}@example.com`, agent: "other" });
-    assert.equal(response.status, 200);
-  }
-  const blocked = await post(kv, { email: "late@example.com", agent: "other" });
-  assert.equal(blocked.status, 429);
-  assert.match((await blocked.json()).error, /Wait an hour/);
-  assert.equal((await listSignups(kv)).length, GUILD_RATE_LIMIT);
-});
-
-test("the owner export reuses the review token and stays closed without it", async () => {
-  const kv = memoryKv();
-  await post(kv, { email: "owner@example.com", agent: "claude-code", handle: "owner" });
-  const closed = await handleGuild(new Request("https://clanksmith.com/guild/signups"), { GUILD: kv });
-  assert.equal(closed.status, 404);
-  const missing = await handleGuild(new Request("https://clanksmith.com/guild/signups", {
-    headers: { authorization: "Bearer " + TOKEN },
-  }), { GUILD: kv });
-  assert.equal(missing.status, 404);
-  const wrong = await handleGuild(new Request("https://clanksmith.com/guild/signups", {
-    headers: { authorization: "Bearer wrong" },
-  }), { GUILD: kv, X_REVIEW_TOKEN: TOKEN });
-  assert.equal(wrong.status, 401);
-  const query = await handleGuild(new Request("https://clanksmith.com/guild/signups?access_token=" + TOKEN), {
-    GUILD: kv,
-    X_REVIEW_TOKEN: TOKEN,
-  });
-  assert.equal(query.status, 401);
-  const open = await handleGuild(new Request("https://clanksmith.com/guild/signups/", {
-    headers: { authorization: "Bearer " + TOKEN },
-  }), { GUILD: kv, X_REVIEW_TOKEN: TOKEN });
-  assert.equal(open.status, 200);
-  const body = await open.json();
-  assert.equal(body.signups.length, 1);
-  assert.equal(body.signups[0].email, "owner@example.com");
-  assert.equal(JSON.stringify(body).includes(TOKEN), false);
-  assert.equal(JSON.stringify(body).includes("rate:"), false);
-  const unready = await post(memoryKv(), { email: "a@example.com", agent: "codex" }, { env: { GUILD: undefined } });
-  assert.equal(unready.status, 503);
-});
-
-test("the worker serves /guild and posts signups without falling through to a static post", async () => {
-  const kv = memoryKv();
-  let fetched = "";
-  let fetches = 0;
-  const env = {
-    GUILD: kv,
-    X_REVIEW_TOKEN: TOKEN,
-    ASSETS: {
-      fetch(request) {
-        fetches += 1;
-        fetched = new URL(request.url).pathname;
-        return new Response("guild page", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
-      },
-    },
-  };
-  const page = await handleRequest(new Request("https://clanksmith.com/guild?utm_source=chatgpt"), env);
-  assert.equal(page.status, 200);
-  assert.equal(fetched, "/guild/index.html");
-  assert.equal(await page.text(), "guild page");
-  assert.match(page.headers.get("content-security-policy"), /form-action 'self' https:\/\/x\.com/);
-  assert.equal(page.headers.get("cache-control"), "public, max-age=300");
-
-  fetches = 0;
-  const saved = await handleRequest(new Request("https://clanksmith.com/guild", {
+test("overlapping claims of one board job leave a single open claim", async () => {
+  const { env } = world({ dev: true });
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  const bea = await signIn(env, { email: "bea@example.com", handle: "bea" });
+  const claim = (cookie) => handleGuild(new Request("https://clanksmith.com/guild/claim", {
     method: "POST",
     headers: {
       origin: "https://clanksmith.com",
-      "content-type": "application/json",
       accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + cookie,
     },
-    body: JSON.stringify({ email: "json@example.com", agent: "codex", utm_medium: "cpc" }),
+    body: new URLSearchParams({ job_id: JOB }).toString(),
   }), env);
-  assert.equal(saved.status, 200);
-  assert.equal(fetches, 0);
-  assert.equal((await listSignups(kv))[0].utmMedium, "cpc");
+  const [first, second] = await Promise.all([claim(ada.cookie), claim(bea.cookie)]);
+  const bodies = await Promise.all([first.json(), second.json()]);
+  assert.equal(bodies.filter((row) => row.ok).length, 1);
+  assert.match(bodies.find((row) => !row.ok).error, /already claimed/i);
+  const replay = await claim(bodies[0].ok ? ada.cookie : bea.cookie);
+  const again = await replay.json();
+  assert.equal(again.ok, true);
+  assert.equal(again.replayed, true);
+});
 
+test("submit, accept, and mark paid record an 80/20 ledger row and do not move money", async () => {
+  const { env, book } = world({ dev: true });
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada", payout: "ada.near" });
+  const claimed = await handleGuild(new Request("https://clanksmith.com/guild/claim", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB }).toString(),
+  }), env);
+  const claim = await claimed.json();
+  assert.equal(claim.ok, true);
+  const submitted = await handleGuild(new Request("https://clanksmith.com/guild/submit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB, url: "https://github.com/example/repo/pull/9" }).toString(),
+  }), env);
+  assert.equal((await submitted.json()).ok, true);
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const closed = await handleGuild(new Request("https://clanksmith.com/guild/admin"), { GUILD_BOOK: book });
+  assert.equal(closed.status, 404);
+  const wrong = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: { ...auth, authorization: "Bearer wrong" },
+    body: JSON.stringify({ claim_id: claim.claim.id, decision: "accept", gross: "100", currency: "USDC" }),
+  }), env);
+  assert.equal(wrong.status, 401);
+  const query = await handleGuild(new Request("https://clanksmith.com/guild/admin?access_token=" + TOKEN), env);
+  assert.equal(query.status, 401);
+  const accepted = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claim_id: claim.claim.id, decision: "accept", gross: "100", currency: "USDC" }),
+  }), env);
+  const ledger = await accepted.json();
+  assert.equal(ledger.ok, true);
+  assert.equal(ledger.ledger.memberAmount, "80");
+  assert.equal(ledger.ledger.guildAmount, "20");
+  assert.equal(ledger.ledger.status, "owed");
+  const repeat = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claim_id: claim.claim.id, decision: "accept", gross: "100", currency: "USDC" }),
+  }), env);
+  assert.equal((await repeat.json()).ledger.id, ledger.ledger.id);
+  const paid = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ ledger_id: ledger.ledger.id }),
+  }), env);
+  assert.equal((await paid.json()).ledger.status, "paid");
+  const dash = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const html = await dash.text();
+  assert.match(html, /Paid: 80 USDC/);
+  assert.match(html, /Owed: Nothing yet/);
+  assert.match(html, /Nothing on this page moves money/);
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  assert.equal(login.status, 303);
+  const adminCookie = cookieFrom(login, "guild_admin");
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { cookie: "guild_admin=" + adminCookie },
+  }), env);
+  const review = await page.text();
+  assert.match(review, /Guild review/);
+  assert.match(review, /80 USDC/);
+  assert.match(review, /Mark paid|Paid /);
+  assert.equal(review.includes("\u2014"), false);
+  assert.equal(JSON.stringify(review).includes(TOKEN), false);
+});
+
+test("a rejected submission writes no ledger row", async () => {
+  const { env, book } = world({ dev: true });
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  const claimed = await handleGuild(new Request("https://clanksmith.com/guild/claim", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB }).toString(),
+  }), env);
+  const claim = await claimed.json();
+  await handleGuild(new Request("https://clanksmith.com/guild/submit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB, url: "http://example.com/nope" }).toString(),
+  }), env);
+  assert.equal(book.state.claims.find((row) => row.id === claim.claim.id).status, "open");
+  await handleGuild(new Request("https://clanksmith.com/guild/submit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB, url: "https://github.com/example/repo/pull/4" }).toString(),
+  }), env);
+  const rejected = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ claim_id: claim.claim.id, decision: "reject", note: "Needs a proof" }),
+  }), env);
+  assert.equal((await rejected.json()).ok, true);
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("old waitlist rows stay exportable and become invited members", async () => {
+  const kv = memoryKv();
+  await kv.put("signup:1", JSON.stringify({
+    id: "1",
+    email: "old@example.com",
+    agent: "codex",
+    handle: "oldhand",
+    createdAt: "2026-12-01T00:00:00.000Z",
+  }));
+  const { env } = world({ kv, dev: true });
+  const closed = await handleGuild(new Request("https://clanksmith.com/guild/signups"), { GUILD: kv });
+  assert.equal(closed.status, 404);
+  const open = await handleGuild(new Request("https://clanksmith.com/guild/signups", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const body = await open.json();
+  assert.equal(body.signups.length, 1);
+  assert.equal(body.signups[0].email, "old@example.com");
+  assert.equal(body.members.length, 1);
+  assert.equal(body.members[0].status, "invited");
+  assert.equal(body.members[0].email, "old@example.com");
+  assert.equal(JSON.stringify(body).includes(TOKEN), false);
+  assert.equal(JSON.stringify(body).includes("rate:"), false);
+  const again = await listSignups(kv);
+  assert.equal(again.length, 1);
+  const second = await handleGuild(new Request("https://clanksmith.com/guild/signups", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  assert.equal((await second.json()).members.length, 1);
+});
+
+test("the same network can only ask for a limited number of links an hour", async () => {
+  const { env } = world({ dev: true });
+  for (let i = 0; i < GUILD_RATE_LIMIT; i++) {
+    const response = await post(env, { ...PERSON, email: `person${i}@example.com`, handle: "p" + i });
+    assert.equal(response.status, 200);
+  }
+  const blocked = await post(env, { ...PERSON, email: "late@example.com", handle: "late" });
+  assert.equal(blocked.status, 429);
+  assert.match((await blocked.json()).error, /Wait an hour/);
+});
+
+test("the worker serves the join page, the desk, and the guild MCP tools", async () => {
+  const { env, book } = world({ dev: true, siteKey: "site-key" });
+  env.ASSETS = {
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      const html = path.endsWith("index.html")
+        ? `<!doctype html><html><head><title>Join</title></head><body><div id="guild-turnstile"></div><a href="/guild">Join the guild</a></body></html>`
+        : "asset";
+      return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  };
+  const page = await handleRequest(new Request("https://clanksmith.com/guild"), env);
+  const join = await page.text();
+  assert.match(join, /data-sitekey="site-key"/);
+  assert.match(join, /challenges\.cloudflare\.com/);
+  assert.match(page.headers.get("content-security-policy"), /frame-src https:\/\/challenges\.cloudflare\.com/);
+  assert.match(page.headers.get("content-security-policy"), /form-action 'self' https:\/\/x\.com/);
+  assert.equal(page.headers.get("cache-control"), "public, max-age=300");
   const home = await handleRequest(new Request("https://clanksmith.com/"), env);
   assert.match(home.headers.get("content-security-policy"), /form-action 'self' https:\/\/x\.com/);
   const jobs = await handleRequest(new Request("https://clanksmith.com/jobs"), env);
   assert.match(await jobs.text(), /href="\/guild"/);
-  const www = await handleRequest(new Request("https://www.clanksmith.com/guild?utm_source=chatgpt"), env);
+  const www = await handleRequest(new Request("https://www.clanksmith.com/guild"), env);
   assert.equal(www.status, 301);
-  assert.equal(www.headers.get("location"), "https://clanksmith.com/guild?utm_source=chatgpt");
+  assert.equal(www.headers.get("location"), "https://clanksmith.com/guild");
+
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild?joined=1", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const denied = await handleRequest(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } }),
+  }), env);
+  assert.equal(denied.status, 401);
+  const init = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } }),
+  }), env);
+  assert.equal(init.status, 200);
+  assert.equal((await init.json()).result.serverInfo.name, "clanksmith-guild");
+  const listed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_guild_jobs", arguments: {} } }),
+  }), env);
+  assert.equal(listed.status, 200);
+  const listedBody = await listed.json();
+  const listedText = listedBody.result.content[0].text;
+  assert.match(listedText, new RegExp(JOB));
+  const claimed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "claim_job", arguments: { job_id: JOB } } }),
+  }), env);
+  const claimText = (await claimed.json()).result.content[0].text;
+  assert.match(claimText, /"ok": true/);
+  const status = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "my_status", arguments: {} } }),
+  }), env);
+  assert.match((await status.json()).result.content[0].text, /ada/);
+  assert.equal(book.state.claims.filter((row) => row.jobId === JOB && row.status === "open").length, 1);
 });

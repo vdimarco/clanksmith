@@ -3,7 +3,7 @@
 This folder is the static site for `https://clanksmith.com/`. It has no build step for the landing page.
 
 - `index.html`, `request.mjs` and `chain.js` are the landing page. `chain.js` reads the mainnet contract in the browser and shows its real counts and receipts.
-- `guild/index.html` and `guild.js` are the guild waitlist at `/guild`. Signups are stored by the Worker in the `GUILD` KV namespace. Setup is in the repository README.
+- `guild/index.html` and `guild.js` are the guild join page at `/guild`. The Worker stores members, claims, and the ledger. Setup is in the repository README.
 - `fonts/` holds Big Shoulders Display 2.002, IBM Plex Sans 3.201 and IBM Plex Mono 2.3. All use SIL Open Font License 1.1; the published font notices are [Big Shoulders Display](fonts/OFL-Big-Shoulders-Display.txt) and [IBM Plex](fonts/OFL-IBM-Plex.txt).
 - `board/` is a copy of `../board/public/`. Do not edit it here. Change `board/public/`, then run `node scripts/build-site.mjs` from the repository root.
 - `.assetsignore` lists files that are not published.
