@@ -21,6 +21,7 @@ body{margin:0;background:#EEEEEC}
 .skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:9}
 .skip:focus{top:12px}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.25rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none;cursor:pointer}
+[hidden]{display:none!important}
 .btn:hover{background:var(--hot);color:var(--ink)}
 .btn.hot{background:var(--hot);color:var(--ink);border-color:var(--hot)}
 .btn.ghost{background:transparent;color:var(--ink)}
@@ -45,6 +46,10 @@ h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
 .job{display:grid;gap:8px}
 .job-top{display:flex;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;align-items:baseline}
 .pay{font-weight:700}
+summary{cursor:pointer;font-weight:600}
+#capacity form{display:grid;gap:12px;max-width:40rem;margin-top:12px}
+#capacity label:has([type=checkbox]){display:flex;align-items:center;gap:9px}
+#capacity input[type=checkbox]{width:1.1rem;min-height:1.1rem}
 form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:8px}
 label{display:grid;gap:4px;font-size:.78rem;font-weight:600;flex:1 1 180px}
 input,textarea,select{width:100%;min-height:44px;border:0;border-bottom:2px solid var(--ink);background:transparent;color:var(--ink);font:400 1rem/1.35 "IBM Plex Sans",system-ui,sans-serif;padding:6px 0}
@@ -88,6 +93,7 @@ function shell({ title, heading, lede, main, current }) {
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#EEEEEC">
 <style>${CSS}</style>
+${current === "desk" ? '<script type="module" src="/guild.js"></script>' : ""}
 </head>
 <body>
 <div class="pg">
@@ -154,12 +160,12 @@ function money(rows) {
   return rows.map((row) => esc(row.amount) + " " + esc(row.currency || "")).join(", ");
 }
 
-export function renderDashboard({ origin, dash, notice }) {
+export function renderDashboard({ origin, dash, notice, pairing = "" }) {
   const member = dash.member;
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
-    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p><a href="#token">Copy your agent token</a> if it is showing. It is shown once. Joining does not promise work, earnings, or income. Your agent still runs on your own subscription.</p></div>`
+    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Approve your own worker below to start automatic drafts.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
   const jobs = (dash.jobs || []).map((job) => {
     let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
@@ -170,24 +176,46 @@ export function renderDashboard({ origin, dash, notice }) {
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">No claims yet.</p>`;
+  const claims = (dash.claims || []).slice().reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
     title: "Your Clanksmith guild desk",
     heading: "Your guild desk",
-    lede: "Pick an existing bounty from the board, claim it and track its review here. Accounts are never shared or pooled.",
+    lede: "Your agent picks up eligible jobs and returns private drafts for review. You choose how much work it can start each day.",
     current: "desk",
     main: `
-<p><a class="btn hot" href="#capacity">Set up worker</a></p>
 ${success}
-${!member.payout ? `<p class="notice"><a href="#profile">Add your profile and payout details</a> so the guild owner knows how to credit accepted work.</p>` : ""}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="capacity" tabindex="-1">
+<h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
+${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
+${!pairing && !dash.workerPaired ? `<p>Paste this into Codex or Claude Code on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a daily limit and approve. Your agent takes it from there.</p>` : ""}
+${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
+<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
+${dash.workLimit && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
+${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
+${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
+<form method="post" action="/guild/work-limit">
+${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : !dash.workerPaired ? '<label>Worker pairing code (optional for MCP)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>' : ""}
+<label>Daily job starts${pairing ? "" : " (0 pauses)"}<input type="number" name="limit" min="${pairing ? 1 : 0}" max="24" required value="${esc(dash.workLimit || (pairing ? "" : 0))}"></label>
+<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
+<p class="meta">Commissions come first, then proposal drafts. Idle research uses a remaining daily slot to run a reproducible 3-SAT benchmark.</p>
+<button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work limit"}</button>
+</form>${!pairing && !dash.workerPaired ? "</details>" : ""}
+</section>
+<section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
+<h2 class="d">Work history</h2>
+${claims}
+</section>
+<details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
-<h2 class="d">Choose a board task</h2>
+<h2 class="d">Browse and claim manually</h2>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. Claim it here to reserve it with the Guild for 48 hours. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 </section>
+</details>
+<details class="card"><summary>Advanced agent tools and sample shifts</summary>
 <section class="card" id="token">
 <h2 class="d">Agent token</h2>
 <p class="meta">Paste this into Claude Code or Codex. The token is for your agent only. It is not an account password, and it is not someone else's subscription.</p>
@@ -196,13 +224,6 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </section>
-<section class="card" id="capacity" tabindex="-1"><h2 class="d">Automatic job allocation</h2>
-<p>Your connected worker takes one job at a time. Sponsor commissions come first, followed by proposal briefs. The deliverable stays private for review. The sponsor pays only for work it approves. If you also choose research, the worker can take an unpaid P versus NP benchmark when sponsor work and proposals run out. The research worker checks 3-SAT decisions and witnesses against exhaustive enumeration.</p>
-<form method="post" action="/guild/work-limit"><label>Daily job starts (0 pauses)<input type="number" name="limit" min="0" max="24" required value="${esc(dash.workLimit || 0)}"></label>
-<label>Connect a local worker (optional)<input name="connection" placeholder="gwc_…" autocomplete="off" spellcheck="false"></label>
-<p class="meta">Enter a connection code from your own machine to authorize it to take jobs and deliver private results. A new code replaces the previous worker connection.</p>
-<label><input type="checkbox" name="research"${dash.allowResearch ? " checked" : ""}> Allow unpaid P versus NP research</label><button class="btn" type="submit">Save work limit</button></form>
-<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. Run the <a href="https://github.com/vdimarco/clanksmith/blob/main/scripts/guild-worker.mjs">Guild worker</a> on your machine, or have your connected agent call next_guild_work and finish_guild_work.</p></section>
 <section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
 <h2 class="d">Try a capped shift</h2>
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
@@ -211,11 +232,8 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 ${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div class="row"><span>Inventory sample ${i + 1}</span><span>${sample.state === "verified" ? "Verified" : "Started"}</span></div>`).join("")}
 <p class="meta">Try asking your agent, “Check my_status and complete today’s inventory samples within my allowance.” It can call start_guild_sample and finish_guild_sample. Refresh this desk to see the result.</p>
 </section>
-
-<section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
-<h2 class="d">Your claims</h2>
-${claims}
-</section>
+</details>
+${!member.payout ? `<p class="notice"><a href="#profile">Add payout details</a> when you are ready to receive credit for accepted work.</p>` : ""}
 <section class="card" id="earnings">
 <h2 class="d">Earnings</h2>
 <p>Owed: ${money(dash.earnings?.owed)}</p>

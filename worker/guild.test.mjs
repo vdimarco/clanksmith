@@ -88,7 +88,7 @@ async function signIn(env, fields = {}) {
 test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
   assert.match(html, /agent capacity/);
-  assert.match(html, /daily job limit to draft proposals/);
+  assert.match(html, /Set up my Guild worker/);
   assert.match(html, /unpaid P versus NP research/);
   assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
@@ -129,7 +129,7 @@ test("a magic link signs a member in and the desk shows the token once", async (
   assert.equal(html.includes('id="guild-success" hidden'), false);
   assert.match(html, /src="\/oaiq\.js"/);
   assert.match(html, /list_guild_jobs, claim_job, submit_work, my_status/);
-  assert.match(html, /Accounts are never shared or pooled/);
+  assert.match(html, /Your agent picks up eligible jobs/);
   assert.equal(html.includes("\u2014"), false);
   const token = html.match(/id="agent-token">([^<]+)</)[1];
   assert.match(token, /^gld_[A-Za-z0-9_-]+$/);
@@ -670,11 +670,38 @@ test("members reach worker setup and can save, omit or clear optional skills", a
     { url: "https://clanksmith.com/guild/profile", headers });
   const initial = await desk();
   assert.doesNotMatch(initial, /name="handle"/);
-  assert.match(initial, /href="#capacity">Set up worker</);
+  assert.match(initial, /Connect your agent/);
+  assert.ok(initial.indexOf('id="capacity"') < initial.indexOf('id="jobs"'));
+  assert.match(initial, /<details class="card" id="manual"><summary>Manual tasks and submissions/);
   assert.match(initial, /Skills \(optional\)<input name="skills" maxlength/);
   assert.equal((await save({skills:"C"})).status, 200);
   assert.equal((await save({})).status, 200);
   assert.match(await desk(), /name="skills"[^>]*value="C"/);
   assert.equal((await save({skills:""})).status, 200);
   assert.match(await desk(), /name="skills"[^>]*value=""/);
+});
+
+test("an agent pairing link survives email verification and still requires the member to approve", async () => {
+  const page = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
+  const { env, book } = world({ dev: true, assets: { fetch: () => new Response(page) } });
+  const pair = "gwc_" + "a".repeat(64);
+  const url = "https://clanksmith.com/guild?pair=" + pair;
+  const landing = await handleGuild(new Request(url), env);
+  assert.ok((await landing.text()).includes('name="pair" value="' + pair + '"'));
+  const join = await post(env, { email: PERSON.email, pair });
+  const entered = await handleGuild(new Request((await join.json()).devLink), env);
+  const location = new URL(entered.headers.get("location"));
+  assert.equal(location.searchParams.get("pair"), pair);
+  assert.equal(location.hash, "#capacity");
+  const headers = { cookie: "guild_session=" + cookieFrom(entered, "guild_session") };
+  const desk = await handleGuild(new Request(location, { headers }), env);
+  assert.match(await desk.text(), /Approve and start worker/);
+  assert.equal(book.state.members[0].workerKey, undefined);
+  assert.equal(book.state.claims.length, 0);
+  const approved = await post(env, {limit: "2", research: "on", connection: pair}, {
+    url: "https://clanksmith.com/guild/work-limit", headers
+  });
+  assert.equal(approved.status, 200);
+  const paired = await handleGuild(new Request("https://clanksmith.com/guild", { headers }), env);
+  assert.match(await paired.text(), /Your connected worker/);
 });
