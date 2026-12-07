@@ -191,7 +191,8 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
 ${!pairing && !dash.workerPaired ? `<p>Paste this into Codex or Claude Code on the machine that will run your jobs.</p><pre id="agent-setup-prompt">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</pre><button type="button" class="btn" data-copy-agent-setup hidden>Copy agent instructions</button><p class="meta">Open the link your agent gives you, choose a daily limit and approve. Your agent takes it from there.</p>` : ""}
-<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC.</p>
+${dash.workerPaired && !dash.lastWorkPoll && !pairing ? "<p>Pairing saved. Leave the worker running on your machine while it checks in.</p>" : ""}
+<p class="meta">${esc(dash.workStarts || 0)} of ${esc(dash.workLimit || 0)} starts used today. Last worker check: ${esc(when(dash.lastWorkPoll) || "never")}. Starts reset at midnight UTC. <a href="/guild#claims">Refresh work history</a>.</p>
 ${dash.workLimit && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 ${!pairing && !dash.workerPaired ? "<details><summary>Already have a pairing code or MCP connection?</summary>" : ""}
