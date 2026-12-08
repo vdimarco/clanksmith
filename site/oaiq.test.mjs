@@ -35,6 +35,8 @@ test("guild lead is the success state, not the empty form", () => {
   assert.equal(guildLeadReady({ pathname: "/guild", heading: "Make your Claude pay", successHidden: false }), true);
   assert.equal(guildLeadReady({ pathname: "/guild", heading: "You're on the list." }), true);
   assert.equal(guildLeadReady({ pathname: "/jobs", heading: "You're on the list." }), false);
+  assert.equal(guildLeadReady({ pathname: "/guild/onboarding/paid", successHidden: false }), true);
+  assert.equal(guildLeadReady({ pathname: "/guild/onboarding/start", successHidden: false }), false);
 });
 
 test("clicks map to the events that exist on the site", () => {
@@ -105,6 +107,26 @@ test("Guild conversion events use verified signup and a stable agent-added recei
   bind({ ...win, document: privateDocument, navigator: { globalPrivacyControl: true } });
   assert.deepEqual(calls.map(([, name]) => name), ["lead_created"]);
   assert.deepEqual(requests, []);
+});
+
+test("paid onboarding can report a connection from polling and suppresses repeat delivery", () => {
+  const eventId = "3c020bea-7720-43b6-bebd-e19318405305";
+  const calls = [];
+  const requests = [];
+  const document = new EventTarget();
+  document.querySelector = selector => selector === "#guild-success" ? { hidden: false, dataset: { signupAttribution: "{}" } } : null;
+  const win = {
+    document, navigator: {}, crypto,
+    location: { pathname: "/guild/onboarding/paid", href: "https://clanksmith.com/guild/onboarding/paid" },
+    oaiq: (...args) => calls.push(args),
+    fetch: async (url, { body }) => requests.push([url, JSON.parse(body)]),
+  };
+  bind(win);
+  document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: eventId }));
+  document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: eventId }));
+  assert.deepEqual(calls.map(([, name]) => name), ["lead_created", "registration_completed", "custom"]);
+  assert.deepEqual(calls[2][3], { custom_event_name: "guild_agent_added", event_id: eventId });
+  assert.deepEqual(requests, [["/guild/connections", { agent_added_event_id: eventId }]]);
 });
 
 test("a job opened after a tagged landing keeps its attribution and excludes sensitive URL fields", async () => {

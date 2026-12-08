@@ -144,7 +144,7 @@ test("a magic link signs a member in and the desk shows the token once", async (
   assert.match(again, /The token is hidden/);
 });
 
-test("organic Guild visits use new onboarding while paid arrivals and returning ad visitors keep the original flow", async () => {
+test("disabling the paid rollout keeps paid arrivals and returning ad visitors on the original flow", async () => {
   const { env, book } = world({
     dev: true,
     assets: { fetch: () => new Response('<!doctype html><head></head><body><form id="guild-form"></form></body>', {
@@ -199,6 +199,63 @@ test("organic Guild visits use new onboarding while paid arrivals and returning 
   const desk = await (await get("/guild", cookie)).text();
   assert.match(desk, /Your guild desk/);
   assert.doesNotMatch(desk, /data-signup-attribution|data-agent-added-event-id/);
+});
+
+test("paid onboarding preserves campaign attribution and the first signup and agent-added conversions", async () => {
+  const { env, book } = world({ dev: true });
+  env.GUILD_ONBOARDING_PREVIEW = "true";
+  env.GUILD_ONBOARDING_ORGANIC = "true";
+  env.GUILD_ONBOARDING_PAID = "true";
+  env.POSTHOG_PROJECT_TOKEN = "phc_Test";
+  env.POSTHOG_REGION = "us";
+  const origin = "https://clanksmith.com";
+  const root = "/guild/onboarding";
+  const paid = root + "/paid";
+  const landingPath = "/guild?oppref=fixture&utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d";
+  const get = (path, cookie, method = "GET") =>
+    handleRequest(new Request(origin + path, { method, headers: cookie ? { cookie } : {} }), env);
+  const landing = await get(landingPath);
+  assert.equal(landing.status, 200);
+  assert.equal(landing.headers.get("location"), null);
+  assert.equal(cookieFrom(landing, "guild_onboarding_paid"), "1");
+  const markup = await landing.text();
+  assert.match(markup, /action="\/guild\/onboarding\/paid\/join"/);
+  assert.match(markup, /name="utm_campaign" value="guild_d"/);
+  assert.match(markup, /src="\/oaiq\.js"/);
+  assert.doesNotMatch(markup, /data-signup-attribution|data-agent-added-event-id/);
+  assert.match(await (await get("/guild", "guild_onboarding_paid=1")).text(), /action="\/guild\/onboarding\/paid\/join"/);
+  assert.equal((await get("/guild")).headers.get("location"), origin + root + "/start");
+
+  const signup = await post(env, { email: "paid-new-flow@example.com", utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d" }, { url: origin + paid + "/join" });
+  assert.equal(signup.status, 200);
+  const magic = new URL((await signup.json()).devLink);
+  const entered = await get(magic.pathname + magic.search);
+  assert.equal(entered.status, 303);
+  assert.equal(entered.headers.get("location"), origin + paid);
+  const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
+  const member = book.state.members.find(member => member.email === "paid-new-flow@example.com");
+  assert.equal(member.acquisition.campaign, "guild_d");
+  assert.ok(member.signupAlerts.verified);
+  assert.equal((await get(paid, cookie, "HEAD")).status, 200);
+  assert.doesNotMatch(await (await get(root, cookie)).text(), /data-signup-attribution|oaiq/);
+  const verified = await (await get(paid, cookie)).text();
+  assert.match(verified, /Choose your agent/);
+  assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
+  assert.match(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=2"/);
+  assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
+
+  const connection = "gwc_" + "b".repeat(64);
+  assert.equal((await get("/guild?pair=" + connection, cookie)).headers.get("location"), origin + paid + "?pair=" + connection);
+  const status = async () => (await get(root + "/status", cookie)).json();
+  assert.equal((await status()).agentAddedEventId, "");
+  assert.equal((await post(env, { connection }, { url: origin + root + "/pair", headers: { cookie } })).status, 200);
+  const eventId = (await status()).agentAddedEventId;
+  assert.match(eventId, /^[a-f0-9-]{36}$/);
+  assert.match(await (await get(paid, cookie)).text(), new RegExp('data-agent-added-event-id="' + eventId + '"'));
+  assert.equal((await post(env, { agent_added_event_id: eventId }, { url: origin + "/guild/connections", headers: { cookie } })).status, 200);
+  assert.equal((await post(env, { connection }, { url: origin + root + "/pair", headers: { cookie } })).status, 200);
+  assert.equal((await status()).agentAddedEventId, "");
 });
 
 test("the opt-in onboarding link isolates preview signups and worker practice from the paid flow", async () => {

@@ -1,4 +1,4 @@
-import { isOnboardingPath } from "./guild/onboarding.mjs";
+import { isOnboardingPath, PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.mjs";
 
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
 // Its sha256 is in the CSP in site.mjs. debug stays true until events are checked in Ads Manager.
@@ -22,16 +22,22 @@ oaiq("init",{pixelId:"5qspFS1psFkULHwaXneXrA",debug:true});`;
 export const PIXEL_INLINE = `\n${PIXEL_SCRIPT}\n`;
 
 const MAX_HTML = 1_500_000;
+const DEFAULT_MEASUREMENT_MODULE = "/oaiq.js";
+const PAID_ONBOARDING_MODULE = "/oaiq.js?v=2";
 
-export function pixelTag() {
-  return `<script>${PIXEL_INLINE}</script>\n<script type="module" src="/oaiq.js"></script>\n`;
+function measurementTag(src) {
+  return `<script type="module" src="${src}">`;
 }
 
-export function injectPixel(html) {
+export function pixelTag(src = DEFAULT_MEASUREMENT_MODULE) {
+  return `<script>${PIXEL_INLINE}</script>\n${measurementTag(src)}</script>\n`;
+}
+
+export function injectPixel(html, src) {
   if (!html || html.includes(PIXEL_SDK)) return html;
   if (!/<head(\s[^>]*)?>/i.test(html)) return html;
   if (html.length > MAX_HTML) return html;
-  return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag());
+  return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag(src));
 }
 
 export function postHogConfig(env) {
@@ -42,22 +48,24 @@ export function postHogConfig(env) {
 }
 
 function campaignPageConfig(path, env) {
-  if (!/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
+  if (path !== PAID_ONBOARDING_PATH && !/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
   return postHogConfig(env);
 }
 
 export async function withMeasurement(response, path = "", env = {}) {
-  if (isOnboardingPath(path)) return response;
+  const pagePath = path.replace(/\/+$/, "");
+  if (isOnboardingPath(pagePath) && !(pagePath === PAID_ONBOARDING_PATH && paidOnboardingEnabled(env))) return response;
   if (!response || (response.status >= 300 && response.status < 400)) return response;
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;
   const html = await response.text();
-  let next = injectPixel(html);
+  const src = pagePath === PAID_ONBOARDING_PATH ? PAID_ONBOARDING_MODULE : DEFAULT_MEASUREMENT_MODULE;
+  const tag = measurementTag(src);
+  let next = injectPixel(html, src);
   const headers = new Headers(response.headers);
-  const config = response.status === 200 && campaignPageConfig(path, env);
-  if (config && next.includes('<script type="module" src="/oaiq.js">')) {
-    next = next.replace('<script type="module" src="/oaiq.js">',
-      '<script type="module" src="/oaiq.js" data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
+  const config = response.status === 200 && campaignPageConfig(pagePath, env);
+  if (config && next.includes(tag)) {
+    next = next.replace(tag, tag.slice(0, -1) + ' data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
     const policy = headers.get("content-security-policy");
     if (policy) headers.set("content-security-policy", policy.replace(/(connect-src [^;]+)/, "$1 " + config.host));
   }

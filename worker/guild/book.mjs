@@ -154,6 +154,12 @@ function recordAgentAdded(member) {
   member.agentAddedEventId = crypto.randomUUID();
 }
 
+function clearSignupAttribution(member) {
+  const attribution = member.signupAttribution;
+  delete member.signupAttribution;
+  return attribution;
+}
+
 const ONBOARDING_JOB = {
   id: "guild-onboarding-practice",
   title: "Explain the Guild worker setup",
@@ -437,7 +443,7 @@ export class GuildBook {
     });
   }
 
-  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", onboardingPreview = false, onboardingOrganic = false, now }) {
+  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const nowIso = new Date(now).toISOString();
@@ -459,7 +465,7 @@ export class GuildBook {
           utmMedium: utm.medium || "",
           utmCampaign: utm.campaign || "",
           utmContent: utm.content || "",
-          ...(!onboardingPreview || onboardingOrganic ? { signupAlerts: { requested: openSignupAlert(nowIso, origin) } } : {}),
+          ...(!onboardingPreview || onboardingOrganic || onboardingPaid ? { signupAlerts: { requested: openSignupAlert(nowIso, origin) } } : {}),
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -480,7 +486,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", onboardingPreview = false, onboardingOrganic = false, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return { ok: false, error: "Join the guild first." };
@@ -496,6 +502,7 @@ export class GuildBook {
         utm,
         ...(onboardingPreview ? { onboardingPreview: true } : {}),
         ...(onboardingOrganic ? { onboardingOrganic: true } : {}),
+        ...(onboardingPaid ? { onboardingPaid: true } : {}),
         createdAt: now,
       });
       return { ok: true };
@@ -512,16 +519,17 @@ export class GuildBook {
       if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       link.usedAt = now;
       const nowIso = new Date(now).toISOString();
+      const excludeAds = link.onboardingPreview && !link.onboardingPaid;
       if (member.status !== "active") {
-        if (link.onboardingPreview) member.previewSignup = true;
-        if (!link.onboardingPreview || link.onboardingOrganic) {
+        if (excludeAds) member.previewSignup = true;
+        if (!excludeAds || link.onboardingOrganic) {
           member.acquisition = link.utm || {};
-          if (!link.onboardingPreview) member.signupAttribution = member.acquisition;
+          if (!excludeAds) member.signupAttribution = member.acquisition;
           member.signupAlerts = member.signupAlerts || {};
           if (!member.signupAlerts.verified) member.signupAlerts.verified = openSignupAlert(nowIso, origin);
         }
       }
-      if (link.onboardingPreview || member.previewSignup) member.previewActivation = true;
+      if (excludeAds || member.previewSignup) member.previewActivation = true;
       else delete member.previewActivation;
       member.status = "active";
       member.updatedAt = nowIso;
@@ -532,6 +540,7 @@ export class GuildBook {
       const onboarding = {
         ...(link.onboardingPreview ? { onboardingPreview: true } : {}),
         ...(link.onboardingOrganic ? { onboardingOrganic: true } : {}),
+        ...(link.onboardingPaid ? { onboardingPaid: true } : {}),
       };
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
       return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", ...onboarding };
@@ -595,6 +604,7 @@ export class GuildBook {
         connections: connectionState(member),
         ...(session.onboardingPreview ? { onboardingPreview: true } : {}),
         ...(session.onboardingOrganic ? { onboardingOrganic: true } : {}),
+        ...(session.onboardingPaid ? { onboardingPaid: true } : {}),
       };
     });
   }
@@ -681,6 +691,14 @@ export class GuildBook {
       const member = this.member(memberId);
       if (eventId && member?.agentAddedEventId === eventId) member.agentAddedEventId = null;
       return { ok: true };
+    });
+  }
+
+  takeSignupAttribution({ memberId }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return null;
+      return clearSignupAttribution(member) ?? null;
     });
   }
 
@@ -1177,8 +1195,7 @@ export class GuildBook {
       if (!member) return null;
       const reveal = member.revealToken || "";
       member.revealToken = "";
-      const signupAttribution = member.signupAttribution;
-      delete member.signupAttribution;
+      const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
       delete member.pendingSampleOptIn;
       const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&

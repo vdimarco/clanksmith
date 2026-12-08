@@ -20,6 +20,7 @@ const METHODS = new Set([
   "findMemberByTokenHash",
   "findWorker",
   "acknowledgeAgentAdded",
+  "takeSignupAttribution",
   "checkinMeasurement",
   "commission",
   "setWorkLimit",
