@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP } from "./book.mjs";
 
@@ -264,7 +265,7 @@ test("automatic assignments consent, compete, resume, expire and settle privatel
   assert.equal(other.state, "waiting");
   assert.equal((await pull(a, 5)).claimId, first.claimId);
   assert.equal((await pull(a, 5, "two")).state, "busy");
-  const result = "A private proposal with explicit tests and expected results.";
+  const result = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. Expected tests stay private.";
   assert.equal((await target.finishWork({ memberId: b, claimId: first.claimId, result, now: 6 })).ok, false);
   for (let i=0; i<2; i++) assert.equal((await target.finishWork({ memberId: a, claimId: first.claimId, result, now: 7 })).ok, true);
   assert.equal((await pull(a, 8)).state, "daily_limit");
@@ -303,7 +304,7 @@ test("restricted sponsor commissions take priority, persist private results and 
   const assigned = await target.nextWork({memberId:a,jobs,now:11});
   assert.equal(assigned.job.id,made.id);
   assert.equal(assigned.job.agreement,undefined);
-  const result = "Exact rational quadrature reference fixtures for the sponsor.";
+  const result = "Exact rational quadrature fixtures are in lib/sat-trial.mjs at commit abc1234. I compared the sponsor values.";
   await target.finishWork({memberId:a,claimId:assigned.claimId,result,now:12});
   assert.ok(!db.prepare("SELECT doc FROM book").get().doc.includes(result));
   const restored = new GuildBook(loadBook(sql));
@@ -371,7 +372,7 @@ test("Claude review reservations are worker scoped, durable, advisory, and cappe
     const id = "test-" + target.state.claims.length;
     const jobs = [{...JOB,id,workBrief:"Reviewed assignment",validUntil:100000}];
     const work = await target.nextWork({...context,jobs});
-    await target.finishWork({...context,claimId:work.claimId,result:"Fixture draft with enough detail for review.",author});
+    await target.finishWork({...context,claimId:work.claimId,result:"Fixture draft for worker/guild/book.mjs. The review path at line 12 keeps the draft private.",author});
   }
   const peek = args => target.nextDraftReview({...context,...args});
   assert.equal((await peek({workerId:"other"})).pending,0);
@@ -409,7 +410,7 @@ test("review feedback revises the same private draft with bounded starts and dur
   const context = { memberId, workerId: "codex-worker", now: 1000, revisions: true,
     jobs: [{ ...JOB, workBrief: "Draft a user interface test plan.", validUntil: 100000 }] };
   const { claimId } = await target.nextWork(context);
-  const original = "Proposed plan for checking the selected text.";
+  const original = "Proposed plan for checking the selected text in site/guild.js at line 12.";
   await target.finishWork({ ...context, claimId, author: "codex", result: original });
   assert.equal((await target.nextDraftReview({ ...context, reserve: true })).version, 0);
   const review = { ...context, claimId, version: 0, model: "claude-sonnet-4-6", text: "REVISE\nGive the exact input and expected output." };
@@ -423,7 +424,7 @@ test("review feedback revises the same private draft with bounded starts and dur
   assert.equal(job.previous, original);
   assert.equal(job.feedback, review.text);
   assert.equal((await target.nextWork(context)).requestId, job.requestId);
-  const revision = { ...context, claimId, action: "finish-revision", version: 1, requestId: job.requestId, result: "Select the word blue, delete it, and compare the entire text." };
+  const revision = { ...context, claimId, action: "finish-revision", version: 1, requestId: job.requestId, result: "Select the word blue in site/guild.js, delete it, and compare the entire text." };
   assert.equal((await target.updateWorkerDraft({ ...revision, requestId: "wrong" })).obsolete, true);
   assert.equal((await target.updateWorkerDraft(revision)).ok, true);
   assert.equal((await target.updateWorkerDraft(revision)).replayed, true);
@@ -494,7 +495,7 @@ test("continuous allowance drains distinct jobs and opt-in reviews beyond numeri
     const next = await target.nextWork({...context, jobs});
     assert.equal(next.job.id, job.id);
     ids.add(next.claimId);
-    await target.finishWork({...context, claimId: next.claimId, result: "Private test of the proposed user interface.", author: "codex"});
+    await target.finishWork({...context, claimId: next.claimId, result: "Private test of the proposed user interface in site/guild.js.", author: "codex"});
   }
   assert.equal(ids.size, 26);
   assert.equal((await target.nextWork({...context, jobs})).state, "waiting");
@@ -504,7 +505,7 @@ test("continuous allowance drains distinct jobs and opt-in reviews beyond numeri
     await target.saveDraftReview({...context, claimId: review.id, version: 0, model: "claude-sonnet-4-6", text: "REVISE\nInclude the exact expected values."});
     const revision = await target.nextWork({...context, jobs});
     assert.equal(revision.state, "revision");
-    await target.updateWorkerDraft({...context, claimId: review.id, action: "finish-revision", version: 1, requestId: revision.requestId, result: "Revised private plan with precise expected values."});
+    await target.updateWorkerDraft({...context, claimId: review.id, action: "finish-revision", version: 1, requestId: revision.requestId, result: "Revised private plan in site/guild.js with the expected values on line 4."});
   }
   await target.setWorkLimit({memberId, limit: 0});
   assert.equal((await target.nextWork({...context, jobs})).state, "paused");
@@ -521,7 +522,7 @@ test("a private draft goes through automatic review and closes privately on READ
   const job = { ...JOB, id: "gh-expensify-91935", validUntil: 50000, workBrief: "Check expense sorting." };
   await target.setWorkLimit({ memberId, limit: "continuous", reviewLimit: "all" });
   const { claimId } = await target.nextWork({ ...ctx, jobs: [job] });
-  await target.finishWork({ ...ctx, claimId, author: "codex", result: "Proposed checks for the sort order in the expense list." });
+  await target.finishWork({ ...ctx, claimId, author: "codex", result: "Check sort order in src/ExpenseList.tsx. Default sort is descending by date. I read the comparator." });
   const reserve = () => target.nextDraftReview({ ...ctx, reserve: true });
   const inspect = async () => (await target.adminState(ctx)).claims.find(c => c.id === claimId);
   await reserve();
@@ -531,7 +532,7 @@ test("a private draft goes through automatic review and closes privately on READ
   assert.equal((await inspect()).inAutomaticReview, true);
   const revision = await target.nextWork({ ...ctx, jobs: [job] });
   await target.updateWorkerDraft({ ...ctx, action: "finish-revision", claimId, requestId: revision.requestId, version: 1,
-    result: "Verify descending date order for default sort." });
+    result: "Verify descending date order for the default sort in src/ExpenseList.tsx. Expected: newest first." });
   const ready = { ...review, text: "READY\nThe test plan covers both expected sort orders." };
   assert.equal((await target.saveDraftReview(ready)).obsolete, true);
   assert.equal((await reserve()).version, 1);
@@ -629,7 +630,7 @@ test("continuous research stops at the daily cap and resumes the next UTC day", 
   const { id: memberId } = await activeMember(target);
   const { researchJobs } = await import("./pipeline.mjs");
   const now = 10_000_000;
-  const note = "Private benchmark note with enough detail.";
+  const note = "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. The benchmark note matches the trial parameters.";
   await target.setWorkLimit({ memberId, limit: "continuous", research: true });
   for (let i = 0; i < RESEARCH_DAILY_CAP; i++) {
     const next = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
@@ -650,7 +651,7 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   const { id: memberId } = await activeMember(target);
   const { researchJobs } = await import("./pipeline.mjs");
   const now = 10_000_000;
-  const note = "Private benchmark note with enough detail.";
+  const note = "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. The benchmark note matches the trial parameters.";
   await target.setWorkLimit({ memberId, limit: "continuous", research: true });
   for (let i = 0; i < RESEARCH_DAILY_CAP; i++) {
     const next = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
@@ -694,7 +695,7 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   assert.equal(target.state.ledger.length, 0);
   const again = await target.nextWork({ memberId, workerId: "mcp", now: now + 1, jobs: [job, ...researchJobs] });
   assert.equal(again.claimId, handed.claimId);
-  const result = "Private write-up of a possible token drain, with the files and the expected effect, for Guild review.";
+  const result = "Possible token drain in contracts/Token.sol. The transfer path can move the full balance. Expected effect: the caller keeps the tokens.";
   assert.equal((await target.finishWork({ memberId, claimId: handed.claimId, result, now })).ok, true);
   const claim = target.state.claims.find(row => row.id === handed.claimId);
   assert.equal(claim.status, "submitted");
@@ -769,4 +770,200 @@ test("the worker logs each waiting reason once until it changes", async () => {
   assert.match(next.line, /^Worker waiting: daily_limit\.$/);
   assert.equal(waitingNotice(next.key, { state: "assigned" }).key, "");
   assert.equal(waitingNotice("", { state: "awaiting_pair" }).line, "");
+});
+
+test("placeholder write-ups stay held and only a passing submission is submitted", async () => {
+  const { submissionQuality } = await import("./quality.mjs");
+  const placeholders = [
+    "The private review of the auth check is drafted, but I couldn't submit it because finish_guild_work is unavailable",
+    "Proposed defensive checks for the handler. No tests were run. finish_guild_work was unavailable.",
+    "Proposed defensive checks for input validation. No tests were run because finish_guild_work was unavailable.",
+    "done",
+    "No tests were run. Proposed defensive checks for the handler.",
+  ];
+  for (const text of placeholders) {
+    const gate = submissionQuality(text);
+    assert.equal(gate.ok, false, text);
+    assert.ok(gate.reason);
+    assert.match(gate.directive, /finish_guild_work/);
+    assert.match(gate.directive, /next_guild_work/);
+    assert.equal(gate.directive.includes("\u2014") || gate.directive.includes("\u2013"), false);
+  }
+  assert.equal(submissionQuality("No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read finishWork.").ok, true);
+  assert.equal(submissionQuality("The service returns unavailable when the upstream is down. See worker/guild/book.mjs line 40.").ok, true);
+  assert.equal(submissionQuality("I drafted the fix in src/auth.js but the test at line 3 still fails. Expected true, actual false.").ok, true);
+
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const now = 10_000_000;
+  const job = { id: "job-held", title: "Held bounty", url: "/jobs/job-held", payLine: "1 ETH", amount: "1", currency: "ETH" };
+  const claimed = await target.claim({ memberId, job, now });
+  const bad = await target.finishWork({ memberId, claimId: claimed.claim.id, result: placeholders[0], now });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /unavailable/);
+  assert.match(bad.directive, /next_guild_work/);
+  const claim = target.state.claims.find(row => row.id === claimed.claim.id);
+  assert.equal(claim.status, "open");
+  assert.equal(claim.workResult, undefined);
+  const good = "Bug in contracts/Token.sol line 40: transfer does not check the balance. Repro: call transfer with amount 0.";
+  const sent = await target.finishWork({ memberId, claimId: claimed.claim.id, result: good, now: now + 1 });
+  assert.equal(sent.ok, true);
+  assert.match(sent.directive, /next_guild_work/);
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.workResult, good);
+});
+
+test("repair returns failing submissions to held and leaves real ones", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const now = 20_000_000;
+  const placeholders = [
+    ["ce4421c0-d519-4f11-aa3d-cd92de56da62", "The private review of the auth check is drafted, but I couldn't submit it because finish_guild_work is unavailable"],
+    ["f84f5beb-c400-4682-8fe6-5e0f33ffbd4e", "Proposed defensive checks for the handler. No tests were run. finish_guild_work was unavailable."],
+    ["d80989bf-e002-447d-909c-25ca24dc42aa", "Proposed defensive checks for input validation. No tests were run because finish_guild_work was unavailable."],
+  ];
+  for (const [id, workResult] of placeholders) {
+    target.state.claims.push({
+      id, memberId, jobId: "job-" + id.slice(0, 4), status: "submitted",
+      claimedAt: now - 48 * 60 * 60 * 1000, expiresAt: now - 1000, submittedAt: now - 1000,
+      title: "Placeholder", workResult, handle: "member",
+    });
+  }
+  target.state.claims.push({
+    id: "good-claim", memberId, jobId: "job-good", status: "submitted",
+    claimedAt: now, expiresAt: now + 1000, submittedAt: now, title: "Real",
+    workResult: "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.",
+  });
+  target.state.claims.push({
+    id: "link-claim", memberId, jobId: "job-link", status: "submitted",
+    claimedAt: now, expiresAt: now + 1000, submittedAt: now, title: "Link",
+    deliverableUrl: "https://github.com/example/repo/pull/9",
+  });
+  target.state.claims.push({
+    id: "reviewed-claim", memberId, jobId: "job-reviewed", status: "submitted", reviewedAt: now,
+    claimedAt: now, expiresAt: now + 1000, submittedAt: now, title: "Reviewed",
+    workResult: "Proposed defensive checks. finish_guild_work was unavailable.",
+  });
+  const first = await target.repairSubmissions({ now });
+  assert.equal(first.returned, 3);
+  assert.deepEqual(first.ids.sort(), placeholders.map((row) => row[0]).sort());
+  for (const [id] of placeholders) {
+    const claim = target.state.claims.find((row) => row.id === id);
+    assert.equal(claim.status, "open");
+    assert.ok(claim.expiresAt > now);
+    assert.equal(claim.submittedAt, 0);
+    assert.match(claim.note, /finish_guild_work/);
+    assert.equal(claim.note.includes("\u2014") || claim.note.includes("\u2013"), false);
+  }
+  const expires = target.state.claims.find((row) => row.id === placeholders[0][0]).expiresAt;
+  const second = await target.repairSubmissions({ now: now + 10 });
+  assert.equal(second.returned, 0);
+  assert.equal(target.state.claims.find((row) => row.id === placeholders[0][0]).expiresAt, expires);
+  assert.equal(target.state.claims.find((row) => row.id === "good-claim").status, "submitted");
+  assert.equal(target.state.claims.find((row) => row.id === "link-claim").status, "submitted");
+  assert.equal(target.state.claims.find((row) => row.id === "reviewed-claim").status, "submitted");
+  const handed = await target.nextWork({ memberId, workerId: "mcp", now: now + 20, jobs: [], fromConnector: true });
+  assert.equal(handed.state, "assigned");
+  assert.match(handed.reworkNote, /finish_guild_work/);
+  assert.match(handed.job.workBrief, /Rework note/);
+  const desk = readFileSync(new URL("./object.mjs", import.meta.url), "utf8");
+  assert.match(desk, /repairSubmissions/);
+});
+
+test("rework is idempotent and remove releases open claims", async () => {
+  const target = book();
+  const member = await activeMember(target);
+  const now = 30_000_000;
+  const job = { id: "job-rm", title: "Removable", url: "/jobs/job-rm", payLine: "1 ETH", amount: "1", currency: "ETH" };
+  const claimed = await target.claim({ memberId: member.id, job, now });
+  const claim = target.state.claims.find((row) => row.id === claimed.claim.id);
+  claim.status = "submitted";
+  claim.workResult = "No issue found after reviewing a.js at commit abc1234.";
+  claim.submittedAt = now;
+  const back = await target.returnToRework({ claimId: claim.id, note: "Add the file you read.", now });
+  assert.equal(back.ok, true);
+  assert.equal(back.claim.status, "open");
+  const again = await target.returnToRework({ claimId: claim.id, now: now + 1 });
+  assert.equal(again.replayed, true);
+  assert.equal(target.state.claims.find((row) => row.id === claim.id).expiresAt, back.claim.expiresAt);
+  const removed = await target.removeMember({ memberId: member.id, now });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.released, 1);
+  assert.equal(target.state.claims.find((row) => row.id === claim.id).status, "released");
+  assert.equal(target.member(member.id).status, "removed");
+  assert.equal(target.member(member.id).agentTokenHash, "");
+  const replay = await target.removeMember({ memberId: member.id, now });
+  assert.equal(replay.replayed, true);
+  assert.equal(await target.findMemberByTokenHash({ tokenHash: "agent-hash-" + member.id, mcpRequest: true }), null);
+});
+
+test("nudges are rate limited, skip opt-out, and cover expiry plus idle work", async () => {
+  const { nudgeLetter } = await import("./nudge.mjs");
+  const target = book();
+  const hour = 60 * 60 * 1000;
+  const now = Date.parse("2026-06-01T00:00:00.000Z");
+  const expiring = await activeMember(target, { email: "due@example.com", handle: "due" });
+  const idle = await activeMember(target, { email: "quiet@example.com", handle: "quiet" });
+  const opted = await activeMember(target, { email: "nomail@example.com", handle: "nomail" });
+  const fresh = await activeMember(target, { email: "new@example.com", handle: "fresh" });
+  await target.setWorkLimit({ memberId: expiring.id, limit: "continuous", now });
+  await target.setWorkLimit({ memberId: idle.id, limit: "continuous", nudges: true, now });
+  await target.setWorkLimit({ memberId: opted.id, limit: "continuous", nudges: false, now });
+  target.member(idle.id).lastWorkPoll = now - 13 * hour;
+  target.member(opted.id).lastWorkPoll = now - 13 * hour;
+  target.member(fresh.id).createdAt = new Date(now).toISOString();
+  target.state.claims.push({
+    id: "soon", memberId: expiring.id, jobId: "job-soon", status: "open", title: "Soon",
+    claimedAt: now - 48 * hour, expiresAt: now + 2 * hour,
+  });
+  const expiryOnly = await target.claimDueNudges({ now, claimable: false });
+  assert.deepEqual(expiryOnly.map((row) => row.memberId), [expiring.id]);
+  assert.equal(expiryOnly[0].kind, "expiring");
+  const letter = nudgeLetter(expiryOnly[0]);
+  assert.match(letter.text, /next_guild_work/);
+  assert.equal(letter.text.includes("\u2014") || letter.text.includes("\u2013"), false);
+  assert.doesNotMatch(letter.text, /gld_/);
+  await target.finishNudge({ memberId: expiring.id, sent: true, now });
+  const idleOnly = await target.claimDueNudges({ now: now + 1000, claimable: true });
+  assert.deepEqual(idleOnly.map((row) => row.memberId), [idle.id]);
+  assert.equal(idleOnly[0].kind, "idle");
+  await target.finishNudge({ memberId: idle.id, sent: false, now: now + 1000 });
+  const retry = await target.claimDueNudges({ now: now + hour, claimable: true });
+  assert.deepEqual(retry.map((row) => row.memberId), [idle.id]);
+  assert.equal(retry[0].nonce, idleOnly[0].nonce);
+  await target.finishNudge({ memberId: idle.id, sent: true, now: now + hour });
+  assert.equal((await target.claimDueNudges({ now: now + 2 * hour, claimable: true })).length, 0);
+});
+
+test("a due nudge sends one reminder and a second pass stays quiet", async () => {
+  const { deliverGuildNudges } = await import("./nudge.mjs");
+  const target = book();
+  const member = await activeMember(target);
+  const now = Date.now();
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  target.member(member.id).lastWorkPoll = now - 13 * 60 * 60 * 1000;
+  const calls = [];
+  const env = {
+    RESEND_API_KEY: "re_test",
+    JOB_FORWARD_FROM: "guild@clanksmith.com",
+  };
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response("ok", { status: 200 });
+  };
+  const deps = {
+    fetchImpl,
+    jobs: async () => [{ id: "job-1", workBrief: "Reviewed brief" }],
+    call: (method, args) => target[method](args),
+  };
+  await deliverGuildNudges(env, deps);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /api\.resend\.com\/emails$/);
+  assert.equal(calls[0].body.to[0], "member@example.com");
+  assert.match(calls[0].body.text, /next_guild_work/);
+  assert.equal(calls[0].body.text.includes("\u2014") || calls[0].body.text.includes("\u2013"), false);
+  assert.doesNotMatch(calls[0].body.text, /gld_|re_test/);
+  assert.ok(target.member(member.id).lastNudgeAt > 0);
+  await deliverGuildNudges(env, deps);
+  assert.equal(calls.length, 1);
 });

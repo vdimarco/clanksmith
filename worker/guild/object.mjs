@@ -39,6 +39,11 @@ const METHODS = new Set([
   "dashboard",
   "agentView",
   "adminState",
+  "returnToRework",
+  "repairSubmissions",
+  "removeMember",
+  "claimDueNudges",
+  "finishNudge",
 ]);
 
 export class GuildDesk extends DurableObject {
@@ -49,6 +54,7 @@ export class GuildDesk extends DurableObject {
       this.book = new GuildBook(loadBook(sql), {
         persist: (state) => saveBook(sql, state),
       });
+      await this.book.repairSubmissions({ now: Date.now() });
     });
   }
 

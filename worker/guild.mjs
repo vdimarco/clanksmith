@@ -14,6 +14,7 @@ import {
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
 } from "./guild/onboarding.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
+import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
   renderAdmin,
   renderCheckEmail,
@@ -262,6 +263,15 @@ export function retrySignupAlerts(env) {
     call: (method, args) => deskCall(env, method, args),
   }).catch(() => {
     console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
+  });
+}
+
+export function retryGuildNudges(env) {
+  return deliverGuildNudges(env, {
+    call: (method, args) => deskCall(env, method, args),
+    jobs: () => guildJobs(env),
+  }).catch(() => {
+    console.log(JSON.stringify({ event: "guild.nudge", result: "error" }));
   });
 }
 
@@ -723,7 +733,8 @@ async function postWorkLimit(request, env) {
   const measurementVisit = request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1"
     ? "" : ready.input.measurement_visit || "";
   const research = Object.hasOwn(ready.input, "research") ? ready.input.research === "on" : undefined;
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, connection });
+  const nudges = Object.hasOwn(ready.input, "nudges") ? ready.input.nudges === "on" : undefined;
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection });
   if (!result.ok) return fail(request, result.error, 400);
   return wantsJson(request) ? json(result) : redirect(new URL(connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity", request.url).toString());
 }
@@ -957,6 +968,45 @@ async function adminReview(request, env) {
   }
 }
 
+async function adminRework(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "returnToRework", {
+      claimId: String(input.claim_id || ""),
+      note: input.note,
+      now: Date.now(),
+    });
+    console.log(JSON.stringify({ event: "guild.rework", result: result.ok ? "ok" : "no" }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    if (!result.ok) return fail(request, result.error || "Unable to return this submission.", 400);
+    return redirect(new URL("/guild/admin?notice=rework#queue", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminRemove(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  if (String(input.confirm || "") !== "yes") {
+    return wantsJson(request) ? json({ ok: false, error: "Confirm the removal." }, 400) : fail(request, "Confirm the removal.", 400);
+  }
+  try {
+    const result = await deskCall(env, "removeMember", { memberId: String(input.member_id || ""), now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.remove", result: result.ok ? "ok" : "no", released: result.released || 0 }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, released: result.released || 0 } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    if (!result.ok) return fail(request, result.error || "Unable to remove that member.", 400);
+    return redirect(new URL("/guild/admin?notice=removed#members", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminPaid(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1082,6 +1132,8 @@ export async function handleGuild(request, env, ctx) {
   if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
