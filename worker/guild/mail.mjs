@@ -6,6 +6,7 @@ export function magicLetter({ email, link }) {
     subject: "Your Clanksmith guild sign-in link",
     text: [
       "Use this link to enter the Clanksmith guild. It expires in 30 minutes and works once.",
+      "The same link opens one-tap setup for hourly Guild work: one button and a QR code add the connector.",
       "",
       link,
       "",
@@ -13,6 +14,55 @@ export function magicLetter({ email, link }) {
       "Joining does not promise work, earnings, or income.",
     ].join("\n"),
   };
+}
+
+export function payoutLetter({ handle, kind, memberAmount, guildAmount, currency, reference }) {
+  const amount = [memberAmount, currency].filter(Boolean).join(" ");
+  const lines = [
+    kind === "paid"
+      ? "Clanksmith Guild marked a recorded amount as paid."
+      : "Clanksmith Guild recorded an amount owed to you.",
+  ];
+  if (handle) lines.push("", "Membership: " + handle);
+  lines.push("", "Your share: " + (amount || "recorded"));
+  if (kind !== "paid" && guildAmount) lines.push("Guild share recorded: " + [guildAmount, currency].filter(Boolean).join(" ") + ".");
+  if (kind === "paid" && reference) lines.push("Reference: " + reference);
+  lines.push(
+    "",
+    "This is a record only. No money was sent automatically.",
+    "Open https://clanksmith.com/guild/dashboard",
+  );
+  return {
+    subject: kind === "paid" ? "Clanksmith Guild: payment recorded" : "Clanksmith Guild: amount owed recorded",
+    text: lines.join("\n"),
+  };
+}
+
+export async function sendPayoutNote({ env, note, fetchImpl }) {
+  const from = mailFrom(env);
+  if (!env?.RESEND_API_KEY || !from || !note?.email || !note?.ledgerId) return { sent: false };
+  const letter = payoutLetter(note);
+  const send = fetchImpl || env?.GUILD_FETCH || globalThis.fetch;
+  try {
+    const res = await send("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + env.RESEND_API_KEY,
+        "content-type": "application/json",
+        "idempotency-key": "guild-payout/" + note.kind + "/" + note.ledgerId,
+      },
+      body: JSON.stringify({
+        from,
+        to: [note.email],
+        subject: letter.subject,
+        text: letter.text,
+      }),
+    });
+    if (!res.ok) return { sent: false };
+    return { sent: true };
+  } catch {
+    return { sent: false };
+  }
 }
 
 export function mailFrom(env) {

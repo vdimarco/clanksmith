@@ -71,7 +71,7 @@ export async function readPipeline(kv, now = Date.now()) {
     const amount = issue.title.match(/^\[\$([\d,]+)\]/)[1];
     const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
     const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
-    return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, url: "https://clanksmith.com/jobs/" + id,
+    return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, repo: "https://github.com/Expensify/App", branch: "main", url: "https://clanksmith.com/jobs/" + id,
       payerName: "Expensify", payLine: "$" + amount + " posted reward", amountLines: ["$" + amount + " for sponsor-approved work"],
       amounts: [], task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
       paymentNote: "The sponsor selects contributors. Preparing a proposal earns no fee. A Guild claim reserves work only inside the Guild.",

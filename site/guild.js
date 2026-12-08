@@ -85,6 +85,20 @@ if (copySetup && navigator.clipboard) {
   });
 }
 
+const copyConfig = document.querySelector("[data-copy-config]");
+if (copyConfig && navigator.clipboard) {
+  copyConfig.addEventListener("click", async () => {
+    const text = copyConfig.getAttribute("data-copy-config") || "";
+    const label = copyConfig.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      copyConfig.textContent = "Copied";
+    } catch {
+      copyConfig.textContent = label;
+    }
+  });
+}
+
 const activityLink = document.querySelector("[data-refresh-connection]");
 if (activityLink) {
   activityLink.addEventListener("click", async event => {
