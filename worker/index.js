@@ -19,7 +19,10 @@ export default {
   },
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(warmScheduled(env));
-    ctx.waitUntil(refreshPipeline(env.GUILD));
+    ctx.waitUntil(refreshPipeline(env).catch((error) => {
+      const message = String(error?.message || error || "").slice(0, 120);
+      console.log(JSON.stringify({ event: "guild.pipeline", result: "error", message }));
+    }));
     ctx.waitUntil(retrySignupAlerts(env));
     ctx.waitUntil(retryGuildNudges(env));
     ctx.waitUntil(sweepDeadJobs(env).catch(() => {

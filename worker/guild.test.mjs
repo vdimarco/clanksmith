@@ -872,11 +872,76 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
   assert.equal(jobs.length, 2);
   assert.match(jobs[0].workBrief, /editor regression/);
   assert.equal(jobs[1].workBrief, "");
-  await assert.rejects(refreshPipeline(kv, async () => new Response(null, { status: 429 }), 120));
+  await refreshPipeline(kv, async () => new Response(null, { status: 429 }), 120);
+  assert.equal(JSON.parse(raw).checkedAt, 100);
   assert.equal((await readPipeline(kv, 121)).length, 2);
-  assert.equal((await readPipeline(kv, 100 + 7200000)).length, 0);
+  assert.equal((await readPipeline(kv, 100 + 2 * 60 * 60 * 1000)).length, 2);
+  assert.equal((await readPipeline(kv, 100 + 24 * 60 * 60 * 1000)).length, 0);
   await refreshPipeline(kv, fetchRows([]), 140);
   assert.deepEqual(await readPipeline(kv, 141), []);
+});
+
+test("a pipeline 403 or network error keeps the last snapshot", async () => {
+  const { refreshPipeline, readPipeline } = await import("./guild/pipeline.mjs");
+  let raw = JSON.stringify({ checkedAt: 50, issues: [{ number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", created_at: "2026-10-13T13:02:56Z" }] });
+  let writes = 0;
+  const kv = { put: async (_, value) => { writes += 1; raw = value; }, get: async () => raw };
+  await refreshPipeline(kv, async () => new Response("limit", { status: 403 }), 200);
+  await refreshPipeline(kv, async () => { throw new TypeError("network"); }, 210);
+  assert.equal(writes, 0);
+  assert.equal(JSON.parse(raw).checkedAt, 50);
+  assert.equal((await readPipeline(kv, 211)).length, 1);
+});
+
+test("pipeline refresh sends the github token when it is set", async () => {
+  const { refreshPipeline } = await import("./guild/pipeline.mjs");
+  const kv = { put: async () => {}, get: async () => null };
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    seen.push(init.headers.Authorization);
+    return Response.json([]);
+  };
+  await refreshPipeline({ GUILD: kv, GITHUB_TOKEN: "github-test-token" }, fetchImpl, 1);
+  await refreshPipeline(kv, fetchImpl, 2);
+  assert.deepEqual(seen, ["Bearer github-test-token", undefined]);
+});
+
+test("the pipeline cron logs a refresh error and does not reject", async () => {
+  // index.js imports Durable Object classes. Node has no cloudflare:workers module.
+  const { register } = await import("node:module");
+  const hook = `export async function resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") {
+      return { url: "data:text/javascript," + encodeURIComponent("export class DurableObject {}"), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  }`;
+  register("data:text/javascript," + encodeURIComponent(hook));
+  const worker = (await import("./index.js")).default;
+  const logs = [];
+  const original = console.log;
+  console.log = (line) => { logs.push(String(line)); original(line); };
+  const pending = [];
+  const token = "github-test-token";
+  let authorization = "";
+  try {
+    await worker.scheduled({}, {
+      GITHUB_TOKEN: token,
+      GUILD_FETCH: async (_url, init) => {
+        authorization = init?.headers?.Authorization || "";
+        return { ok: true, status: 200, async json() { throw new Error("x".repeat(180)); } };
+      },
+      GUILD: { get: async () => null, put: async () => { throw new Error("overwrite"); } },
+    }, { waitUntil(task) { pending.push(task); } });
+    const settled = await Promise.allSettled(pending);
+    assert.equal(settled.every((row) => row.status === "fulfilled"), true);
+  } finally {
+    console.log = original;
+  }
+  assert.equal(authorization, "Bearer " + token);
+  const line = logs.map((row) => { try { return JSON.parse(row); } catch { return null; } }).find((row) => row?.event === "guild.pipeline");
+  assert.equal(line.result, "error");
+  assert.equal(line.message, "x".repeat(120));
+  assert.equal(logs.join("\n").includes(token), false);
 });
 
 test("a member enables allocation, their worker delivers privately, and the desk records the result", async () => {

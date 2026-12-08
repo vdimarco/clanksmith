@@ -20,7 +20,7 @@
   // Do not set GUILD_DEV_LINKS in production. It puts magic links in the join response.
   // Magic links need RESEND_API_KEY and GUILD_MAIL_FROM, or JOB_FORWARD_FROM if GUILD_MAIL_FROM is unset. Admin reuses X_REVIEW_TOKEN.
   // The 30 minute cron also closes dead Guild jobs: GitHub issue state for gh-* jobs, and known deadlines.
-  // GITHUB_TOKEN is optional. Without it the check is unauthenticated, cached, and rate limited.
+  // GITHUB_TOKEN is optional. Without it the issue refresh and the dead-job check are unauthenticated and rate limited.
   // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout. Missing key uses the heuristic.
   // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. Missing key is a no-op.
   // PRIVY_APP_ID and PRIVY_APP_SECRET are optional secrets for the magic wallet. If either is missing, email payout stays as it is.
