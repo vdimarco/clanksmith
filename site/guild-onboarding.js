@@ -1,6 +1,7 @@
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
-const onboardingPath = byId("onboarding").dataset.onboardingPath || ROOT;
+const onboarding = byId("onboarding");
+const onboardingPath = onboarding.dataset.onboardingPath || ROOT;
 const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
 const agents = { codex: "Codex", claude: "Claude Code", mcp: "your MCP agent" };
 const stages = ["choose", "waiting", "connected", "first-draft"];
@@ -37,6 +38,7 @@ function bindSignIn(form) {
     try {
       const data = await request(form.getAttribute("action"), "POST", Object.fromEntries(new FormData(form)));
       status.textContent = "Check your email. The link works once and expires in 30 minutes.";
+      if (data.sent) document.dispatchEvent(new Event("guild-signin-link-sent"));
       if (data.devLink) {
         const link = byId("local-signin");
         link.href = data.devLink;
@@ -78,7 +80,7 @@ function bindDesk() {
   } catch {}
   let stage = "choose";
   let state;
-  let pair = byId("onboarding").dataset.pair || "";
+  let pair = onboarding.dataset.pair || "";
   let pending = false;
   let polling;
   let pollUntil = 0;
@@ -162,6 +164,10 @@ function bindDesk() {
 
   async function refresh(options = {}) {
     state = await request("status");
+    if (state.agentAddedEventId && onboarding.dataset.agentAddedEventId !== state.agentAddedEventId) {
+      onboarding.dataset.agentAddedEventId = state.agentAddedEventId;
+      document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
+    }
     if (options.initial) syncSettings();
     render(options);
   }

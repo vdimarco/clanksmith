@@ -1,5 +1,6 @@
 export const ONBOARDING_PATH = "/guild/onboarding";
 export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
+export const PAID_ONBOARDING_PATH = ONBOARDING_PATH + "/paid";
 
 export function isOnboardingPath(path) {
   return path === ONBOARDING_PATH || path.startsWith(ONBOARDING_PATH + "/");
@@ -13,8 +14,14 @@ export function organicOnboardingEnabled(env) {
   return onboardingEnabled(env) && env.GUILD_ONBOARDING_ORGANIC === "true";
 }
 
-export function memberOnboardingPath(member) {
-  return member.onboardingOrganic ? ORGANIC_ONBOARDING_PATH : ONBOARDING_PATH;
+export function paidOnboardingEnabled(env) {
+  return onboardingEnabled(env) && env.GUILD_ONBOARDING_PAID === "true";
+}
+
+export function memberOnboardingPath(member, env) {
+  if (member.onboardingPaid) return paidOnboardingEnabled(env) ? PAID_ONBOARDING_PATH : "";
+  if (member.onboardingOrganic) return organicOnboardingEnabled(env) ? ORGANIC_ONBOARDING_PATH : "";
+  return member.onboardingPreview && onboardingEnabled(env) ? ONBOARDING_PATH : "";
 }
 
 function escape(value = "") {
@@ -131,8 +138,8 @@ function onboardingDesk() {
 </section>`;
 }
 
-export function renderOnboarding({ signedIn, organic = false, pair = "", siteKey, utm = {} }) {
-  const path = organic ? ORGANIC_ONBOARDING_PATH : ONBOARDING_PATH;
+export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "" }) {
+  const preview = path === ONBOARDING_PATH;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -150,14 +157,14 @@ export function renderOnboarding({ signedIn, organic = false, pair = "", siteKey
   <header class="bar">
     <div class="bar-inner">
       <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
-      <div class="bar-actions">${organic ? "" : '<span class="preview-label">Onboarding preview</span>'}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
+      <div class="bar-actions">${preview ? '<span class="preview-label">Onboarding preview</span>' : ""}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
     </div>
   </header>
-  <main id="onboarding" data-pair="${escape(pair)}" data-onboarding-path="${path}">
+  <main id="onboarding" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
     <h1>Connect your <mark>agent</mark></h1>
     <p class="intro">Check that your agent is ready, then start a private draft for review.</p>
     <ol class="progress" aria-label="Setup progress">
-      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>Email verified</li>
+      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>Email verified</li>
       <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Connect agent</li>
       <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
     </ol>
@@ -176,7 +183,7 @@ export function renderOnboarding({ signedIn, organic = false, pair = "", siteKey
       </aside>
     </div>
   </main>
-  ${organic ? "" : "<footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>"}
+  ${preview ? "<footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>" : ""}
 </body>
 </html>`;
 }

@@ -21,9 +21,12 @@ export function listSeenRatio(top, height, viewport) {
   return seen / span;
 }
 
+function isGuildConversionPage(pathname) {
+  return /^\/guild(?:\/onboarding\/paid)?\/*$/.test(String(pathname || ""));
+}
+
 export function guildLeadReady({ pathname, heading, successHidden }) {
-  const path = String(pathname || "").replace(/\/+$/, "") || "/";
-  if (path !== "/guild") return false;
+  if (!isGuildConversionPage(pathname)) return false;
   if (successHidden === false) return true;
   return /you're on the list/i.test(String(heading || ""));
 }
@@ -152,7 +155,9 @@ function watchGuildAgentAdded(win, send) {
       keepalive: true,
     }).catch(() => {});
   };
-  fire(win.document.querySelector("#capacity[data-agent-added-event-id]")?.dataset.agentAddedEventId);
+  const marker = win.document.querySelector("#capacity[data-agent-added-event-id]") ||
+    win.document.querySelector("#onboarding[data-agent-added-event-id]");
+  fire(marker?.dataset.agentAddedEventId);
   win.document.addEventListener("guild-agent-added", (event) => fire(event.detail));
 }
 
@@ -204,7 +209,7 @@ export function bind(win = globalThis) {
   const id = jobIdFromPath(path);
   if (id) measureJobOpen(send, id, labelOf(doc.querySelector("h1") && doc.querySelector("h1").textContent));
   watchGuild(win, send);
-  if (/^\/guild\/?$/.test(path)) watchGuildAgentAdded(win, sendPixel);
+  if (isGuildConversionPage(path)) watchGuildAgentAdded(win, sendPixel);
   doc.addEventListener("click", (event) => onClick(win, send, event), true);
 }
 

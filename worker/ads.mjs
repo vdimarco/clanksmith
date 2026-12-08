@@ -1,4 +1,4 @@
-import { isOnboardingPath } from "./guild/onboarding.mjs";
+import { isOnboardingPath, PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.mjs";
 
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
 // Its sha256 is in the CSP in site.mjs. debug stays true until events are checked in Ads Manager.
@@ -42,19 +42,20 @@ export function postHogConfig(env) {
 }
 
 function campaignPageConfig(path, env) {
-  if (!/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
+  if (path !== PAID_ONBOARDING_PATH && !/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
   return postHogConfig(env);
 }
 
 export async function withMeasurement(response, path = "", env = {}) {
-  if (isOnboardingPath(path)) return response;
+  const pagePath = path.replace(/\/+$/, "");
+  if (isOnboardingPath(pagePath) && !(pagePath === PAID_ONBOARDING_PATH && paidOnboardingEnabled(env))) return response;
   if (!response || (response.status >= 300 && response.status < 400)) return response;
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;
   const html = await response.text();
   let next = injectPixel(html);
   const headers = new Headers(response.headers);
-  const config = response.status === 200 && campaignPageConfig(path, env);
+  const config = response.status === 200 && campaignPageConfig(pagePath, env);
   if (config && next.includes('<script type="module" src="/oaiq.js">')) {
     next = next.replace('<script type="module" src="/oaiq.js">',
       '<script type="module" src="/oaiq.js" data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
