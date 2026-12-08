@@ -9,7 +9,7 @@ import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS } from "./guild/book.mjs";
 import { sendMagicLink } from "./guild/mail.mjs";
-import { ONBOARDING_PATH, isOnboardingPath, onboardingEnabled, renderOnboarding } from "./guild/onboarding.mjs";
+import { ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, renderOnboarding } from "./guild/onboarding.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import {
   renderAdmin,
@@ -24,6 +24,8 @@ const MAX_BODY = 8192;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 const ADMIN_TTL_S = 12 * 60 * 60;
+const PAID_FLOW_COOKIE = "guild_onboarding_paid";
+const PAID_FLOW_TTL_S = 30 * 24 * 60 * 60;
 const UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content"];
 const encoder = new TextEncoder();
 
@@ -372,7 +374,14 @@ function pairingCode(value) {
   return /^gwc_[0-9a-f]{64}$/.test(value || "") ? value : "";
 }
 
-async function submitJoin(request, env, ctx, onboardingPreview = false) {
+function isPaidGuildVisit(params) {
+  const medium = params.get("utm_medium")?.trim().toLowerCase() || "";
+  return Boolean(params.get("oppref")?.trim()) ||
+    params.get("utm_campaign")?.trim().toLowerCase() === "guild_d" ||
+    /^(?:paid(?:$|[-_ ])|(?:cpc|ppc|cpm|display)$)/.test(medium);
+}
+
+async function submitJoin(request, env, ctx, { onboardingPreview = false, onboardingOrganic = false } = {}) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
   try {
@@ -409,7 +418,8 @@ async function submitJoin(request, env, ctx, onboardingPreview = false) {
     });
     if (!turnstileOk) return fail(request, "Check the box and try again.", 400);
   }
-  const utm = onboardingPreview ? {} : readUtm(input, request);
+  const announceSignup = !onboardingPreview || onboardingOrganic;
+  const utm = announceSignup ? readUtm(input, request) : {};
   let joined;
   try {
     await ensureImported(env);
@@ -417,13 +427,14 @@ async function submitJoin(request, env, ctx, onboardingPreview = false) {
       ...parsed.value,
       utm,
       onboardingPreview,
+      onboardingOrganic,
       origin: new URL(request.url).origin,
       now: Date.now(),
     });
   } catch (error) {
     return deskDown(request, error);
   }
-  if (!onboardingPreview) scheduleSignupAlerts(env, ctx);
+  if (announceSignup) scheduleSignupAlerts(env, ctx);
   const raw = randomToken();
   const tokenHash = await sha256(raw);
   const now = Date.now();
@@ -435,6 +446,7 @@ async function submitJoin(request, env, ctx, onboardingPreview = false) {
       taskId: boardTaskId(input.task),
       pairing: pairingCode(input.pair),
       onboardingPreview,
+      onboardingOrganic,
       utm,
       expiresAt: now + MAGIC_TTL_MS,
       now,
@@ -495,10 +507,10 @@ async function enterGuild(request, env, ctx) {
       now,
     });
     if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
-    if (!result.onboardingPreview) scheduleSignupAlerts(env, ctx);
+    if (!result.onboardingPreview || result.onboardingOrganic) scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const preview = result.onboardingPreview && onboardingEnabled(env);
-    const desk = new URL(preview ? ONBOARDING_PATH : "/guild?joined=1", request.url);
+    const desk = new URL(preview ? memberOnboardingPath(result) : "/guild?joined=1", request.url);
     if (result.pairing) {
       desk.searchParams.set("pair", result.pairing);
       desk.hash = "capacity";
@@ -547,7 +559,7 @@ async function guildPage(request, env) {
   const supplied = url.searchParams.get("pair") || "";
   const pairing = pairingCode(supplied);
   if (member?.onboardingPreview && onboardingEnabled(env) && pairing) {
-    const preview = new URL(ONBOARDING_PATH, url);
+    const preview = new URL(memberOnboardingPath(member), url);
     preview.searchParams.set("pair", pairing);
     return redirect(preview.href);
   }
@@ -559,7 +571,25 @@ async function guildPage(request, env) {
     const known = value.toLowerCase() === member?.connections.workerPairingId && member?.connections.workerPaired;
     return redirect(new URL(known ? "/guild?notice=paired#capacity" : "/guild?notice=approval-link#capacity", url).href);
   }
-  if (!member) return staticJoin(request, env);
+  if (!member) {
+    if (organicOnboardingEnabled(env)) {
+      const paid = isPaidGuildVisit(url.searchParams);
+      const returningPaid = readCookie(request, PAID_FLOW_COOKIE) === "1";
+      const olderFlowLink = ["task", "pair", "joined", "notice"].some(key => url.searchParams.has(key));
+      if (!paid && !returningPaid && !olderFlowLink) {
+        const organic = new URL(ORGANIC_ONBOARDING_PATH, url);
+        for (const key of UTM_KEYS) {
+          const value = cleanUtm(url.searchParams.get(key));
+          if (value) organic.searchParams.set(key, value);
+        }
+        return redirect(organic.href);
+      }
+      const response = await staticJoin(request, env);
+      if (paid && request.method === "GET") response.headers.append("set-cookie", setCookie(PAID_FLOW_COOKIE, "1", request, PAID_FLOW_TTL_S));
+      return response;
+    }
+    return staticJoin(request, env);
+  }
   try { await ensureImported(env); } catch { /* the desk is already serving this member */ }
   const dash = await deskCall(env, "dashboard", {
     pairing,
@@ -687,15 +717,26 @@ async function postWorkLimit(request, env) {
 
 async function onboardingRequest(request, env, ctx, path) {
   if (!onboardingEnabled(env)) return json({ error: "Not found." }, 404);
-  if (path === ONBOARDING_PATH + "/join" && request.method === "POST") return submitJoin(request, env, ctx, true);
-  if (path === ONBOARDING_PATH && ["GET", "HEAD"].includes(request.method)) {
+  const organic = path === ORGANIC_ONBOARDING_PATH || path === ORGANIC_ONBOARDING_PATH + "/join";
+  const landingPath = organic ? ORGANIC_ONBOARDING_PATH : ONBOARDING_PATH;
+  if (organic && !organicOnboardingEnabled(env)) return redirect(new URL("/guild", request.url).href);
+  if (path === landingPath + "/join" && request.method === "POST") {
+    return submitJoin(request, env, ctx, { onboardingPreview: true, onboardingOrganic: organic });
+  }
+  if (path === landingPath && ["GET", "HEAD"].includes(request.method)) {
+    const url = new URL(request.url);
+    if (organic && isPaidGuildVisit(url.searchParams)) {
+      url.pathname = "/guild";
+      return redirect(url.href);
+    }
     const member = await memberFromCookie(request, env);
-    const pair = pairingCode(new URL(request.url).searchParams.get("pair"));
-    return html(renderOnboarding({ signedIn: Boolean(member?.onboardingPreview), pair, siteKey: env.TURNSTILE_SITE_KEY }));
+    const pair = pairingCode(url.searchParams.get("pair"));
+    const utm = organic ? readUtm({}, request) : {};
+    return html(renderOnboarding({ signedIn: Boolean(member?.onboardingPreview), organic, pair, siteKey: env.TURNSTILE_SITE_KEY, utm }));
   }
   if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
     const member = await memberFromCookie(request, env);
-    if (!member?.onboardingPreview) return json({ error: "Sign in through the onboarding preview." }, 401);
+    if (!member?.onboardingPreview) return json({ error: "Sign in through Guild onboarding." }, 401);
     return json(await deskCall(env, "onboardingState", { memberId: member.id }));
   }
   const action = path.slice(ONBOARDING_PATH.length + 1);
@@ -703,7 +744,7 @@ async function onboardingRequest(request, env, ctx, path) {
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
-  if (!ready.member.onboardingPreview) return json({ error: "Sign in through the onboarding preview." }, 401);
+  if (!ready.member.onboardingPreview) return json({ error: "Sign in through Guild onboarding." }, 401);
   const memberId = ready.member.id;
   let result;
   if (action === "pair") {

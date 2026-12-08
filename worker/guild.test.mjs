@@ -144,6 +144,63 @@ test("a magic link signs a member in and the desk shows the token once", async (
   assert.match(again, /The token is hidden/);
 });
 
+test("organic Guild visits use new onboarding while paid arrivals and returning ad visitors keep the original flow", async () => {
+  const { env, book } = world({
+    dev: true,
+    assets: { fetch: () => new Response('<!doctype html><head></head><body><form id="guild-form"></form></body>', {
+      headers: { "content-type": "text/html" },
+    }) },
+  });
+  const origin = "https://clanksmith.com";
+  const start = "/guild/onboarding/start";
+  const get = (path, cookie) => handleRequest(new Request(origin + path, { headers: cookie ? { cookie } : {} }), env);
+  env.GUILD_ONBOARDING_PREVIEW = "true";
+  assert.match(await (await get("/guild")).text(), /guild-form/);
+  env.GUILD_ONBOARDING_ORGANIC = "true";
+
+  const visit = await get("/guild?utm_source=newsletter&utm_medium=email");
+  assert.equal(visit.headers.get("location"), origin + start + "?utm_source=newsletter&utm_medium=email");
+  const landing = await (await get(start + "?utm_source=newsletter&utm_medium=email")).text();
+  assert.match(landing, /action="\/guild\/onboarding\/start\/join"/);
+  assert.match(landing, /name="utm_source" value="newsletter"/);
+  assert.doesNotMatch(landing, /Onboarding preview|oaiq|posthog/i);
+
+  for (const query of ["?oppref=fixture", "?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d", "?utm_campaign=guild_d"]) {
+    const paid = await get("/guild" + query);
+    assert.equal(paid.status, 200);
+    assert.equal(cookieFrom(paid, "guild_onboarding_paid"), "1");
+    const markup = await paid.text();
+    assert.match(markup, /guild-form/);
+    assert.match(markup, /src="\/oaiq\.js"/);
+    assert.doesNotMatch(markup, /guild-onboarding/);
+  }
+  const paidFallback = await get(start + "?oppref=fixture");
+  assert.equal(paidFallback.headers.get("location"), origin + "/guild?oppref=fixture");
+  assert.match(await (await get("/guild", "guild_onboarding_paid=1")).text(), /guild-form/);
+  assert.match(await (await get("/guild?task=" + JOB)).text(), /guild-form/);
+  const standardSession = await signIn(env, { email: "headline@example.com", utm_campaign: "guild_d" });
+  assert.match(await (await get("/guild", "guild_session=" + standardSession.cookie)).text(), /data-signup-attribution/);
+
+  const signup = await post(env, { email: "organic@example.com", utm_source: "newsletter", utm_medium: "email" }, { url: origin + start + "/join" });
+  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  assert.equal(entered.headers.get("location"), origin + start);
+  const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
+  assert.match(await (await get(start, cookie)).text(), /Choose your agent/);
+  const organic = book.state.members.find(member => member.email === "organic@example.com");
+  assert.equal(organic.acquisition.source, "newsletter");
+  assert.ok(organic.signupAlerts.requested);
+  assert.ok(organic.signupAlerts.verified);
+  assert.equal(organic.signupAttribution, undefined);
+
+  const connection = "gwc_" + "a".repeat(64);
+  assert.equal((await get("/guild?pair=" + connection, cookie)).headers.get("location"), origin + start + "?pair=" + connection);
+  assert.equal((await post(env, { connection }, { url: origin + "/guild/onboarding/pair", headers: { cookie } })).status, 200);
+  assert.equal((await (await get("/guild/connections", cookie)).json()).agentAddedEventId, "");
+  const desk = await (await get("/guild", cookie)).text();
+  assert.match(desk, /Your guild desk/);
+  assert.doesNotMatch(desk, /data-signup-attribution|data-agent-added-event-id/);
+});
+
 test("the opt-in onboarding link isolates preview signups and worker practice from the paid flow", async () => {
   const { env, book } = world({ dev: true });
   const origin = "https://clanksmith.com";

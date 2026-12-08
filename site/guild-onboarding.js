@@ -1,11 +1,12 @@
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
+const onboardingPath = byId("onboarding").dataset.onboardingPath || ROOT;
 const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
 const agents = { codex: "Codex", claude: "Claude Code", mcp: "your MCP agent" };
 const stages = ["choose", "waiting", "connected", "first-draft"];
 
 async function request(path, method = "GET", body) {
-  const response = await fetch(ROOT + "/" + path, {
+  const response = await fetch(path.startsWith("/") ? path : ROOT + "/" + path, {
     method,
     cache: "no-store",
     headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
@@ -34,7 +35,7 @@ function bindSignIn(form) {
     const status = byId("login-status");
     status.textContent = "Sending your sign-in link…";
     try {
-      const data = await request("join", "POST", Object.fromEntries(new FormData(form)));
+      const data = await request(form.getAttribute("action"), "POST", Object.fromEntries(new FormData(form)));
       status.textContent = "Check your email. The link works once and expires in 30 minutes.";
       if (data.devLink) {
         const link = byId("local-signin");
@@ -223,7 +224,7 @@ function bindDesk() {
   byId("approve").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
     await request("pair", "POST", { connection: pair });
     pair = "";
-    history.replaceState(null, "", ROOT);
+    history.replaceState(null, "", onboardingPath);
     await refresh();
     startPolling();
   }));
@@ -265,7 +266,7 @@ function bindDesk() {
   });
 }
 
-byId("copy-preview").addEventListener("click", () => copy(location.origin + ROOT, byId("preview-feedback")));
+byId("copy-preview").addEventListener("click", () => copy(location.origin + onboardingPath, byId("preview-feedback")));
 const signIn = byId("preview-login");
 if (signIn) bindSignIn(signIn);
 else bindDesk();
