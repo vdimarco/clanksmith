@@ -113,7 +113,7 @@ async function routeSite(request, env, options = {}) {
     }
   }
   if (url.pathname === "/guild" || url.pathname.startsWith("/guild/")) {
-    const guild = await handleGuild(request, env);
+    const guild = await handleGuild(request, env, options.ctx);
     if (guild) {
       for (const [name, value] of Object.entries(SECURITY)) guild.headers.set(name, value);
       if (env?.TURNSTILE_SITE_KEY) {

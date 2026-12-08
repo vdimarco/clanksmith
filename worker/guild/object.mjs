@@ -9,6 +9,8 @@ const METHODS = new Set([
   "upsertJoin",
   "saveLink",
   "consumeLink",
+  "claimDueSignupAlerts",
+  "finishSignupAlert",
   "readSession",
   "takeReveal",
   "rotateToken",

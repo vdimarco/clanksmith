@@ -13,6 +13,8 @@ export const DEFAULT_MEMBER_BPS = 8000;
 const SCALE = 100000000n;
 const HOUR_MS = 60 * 60 * 1000;
 const LINK_LIMIT = 5;
+const ALERT_LOCK_MS = 2 * 60 * 1000;
+const ALERT_STAGES = ["requested", "verified"];
 
 export function emptyBook() {
   return {
@@ -120,6 +122,20 @@ function cleanHandle(value) {
 function handleFromEmail(email) {
   const local = email.split("@")[0].replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   return local || "member";
+}
+
+function openSignupAlert(at, origin) {
+  return { email: "due", chat: "due", at, origin: String(origin || ""), sendingUntil: 0 };
+}
+
+function alertUtm(member, stage) {
+  const utm = stage === "verified" ? (member.acquisition || {}) : null;
+  return {
+    source: utm ? (utm.source || "") : (member.utmSource || ""),
+    medium: utm ? (utm.medium || "") : (member.utmMedium || ""),
+    campaign: utm ? (utm.campaign || "") : (member.utmCampaign || ""),
+    content: utm ? (utm.content || "") : (member.utmContent || ""),
+  };
 }
 
 function connectionState(member) {
@@ -409,7 +425,7 @@ export class GuildBook {
     });
   }
 
-  upsertJoin({ email, handle, skills, agent, payout, utm = {}, now }) {
+  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", now }) {
     return this.run(() => {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const nowIso = new Date(now).toISOString();
@@ -431,6 +447,7 @@ export class GuildBook {
           utmMedium: utm.medium || "",
           utmCampaign: utm.campaign || "",
           utmContent: utm.content || "",
+          signupAlerts: { requested: openSignupAlert(nowIso, origin) },
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -471,7 +488,7 @@ export class GuildBook {
     });
   }
 
-  consumeLink({ tokenHash, sessionHash, sessionExpires, agentTokenHash, agentToken, now }) {
+  consumeLink({ tokenHash, sessionHash, sessionExpires, agentTokenHash, agentToken, origin = "", now }) {
     return this.run(() => {
       const link = this.state.links.find((row) => row.tokenHash === tokenHash);
       if (!link || link.usedAt || now >= link.expiresAt) {
@@ -480,18 +497,67 @@ export class GuildBook {
       const member = this.member(link.memberId);
       if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       link.usedAt = now;
+      const nowIso = new Date(now).toISOString();
       if (member.status !== "active") {
         member.acquisition = link.utm || {};
         member.signupAttribution = member.acquisition;
+        member.signupAlerts = member.signupAlerts || {};
+        if (!member.signupAlerts.verified) member.signupAlerts.verified = openSignupAlert(nowIso, origin);
       }
       member.status = "active";
-      member.updatedAt = new Date(now).toISOString();
+      member.updatedAt = nowIso;
       if (!member.agentTokenHash) {
         member.agentTokenHash = agentTokenHash;
         member.revealToken = agentToken;
       }
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires });
       return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "" };
+    });
+  }
+
+  claimDueSignupAlerts({ now = Date.now() } = {}) {
+    return this.run(() => {
+      const due = [];
+      const at = Number(now) || Date.now();
+      for (const member of this.state.members) {
+        const alerts = member.signupAlerts || {};
+        for (const stage of ALERT_STAGES) {
+          const alert = alerts[stage];
+          if (!alert) continue;
+          const sendEmail = alert.email !== "sent";
+          const sendChat = alert.chat !== "sent";
+          if (!sendEmail && !sendChat) continue;
+          if (alert.sendingUntil && alert.sendingUntil > at) continue;
+          alert.sendingUntil = at + ALERT_LOCK_MS;
+          due.push({
+            memberId: member.id,
+            email: member.email,
+            handle: member.handle || "",
+            stage,
+            utm: alertUtm(member, stage),
+            at: alert.at,
+            origin: alert.origin || "",
+            sendEmail,
+            sendChat,
+          });
+        }
+      }
+      return due;
+    });
+  }
+
+  finishSignupAlert({ memberId, stage, channels = {} }) {
+    return this.run(() => {
+      const alert = this.member(memberId)?.signupAlerts?.[stage];
+      if (!alert) return { ok: false };
+      for (const channel of ["email", "chat"]) {
+        const outcome = channels[channel];
+        if (outcome !== "sent" && outcome !== "failed") continue;
+        if (alert[channel] === "sent") continue;
+        alert[channel] = outcome;
+      }
+      alert.sendingUntil = 0;
+      return { ok: true };
     });
   }
 

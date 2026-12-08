@@ -9,6 +9,7 @@ import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS } from "./guild/book.mjs";
 import { sendMagicLink } from "./guild/mail.mjs";
+import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import {
   renderAdmin,
   renderCheckEmail,
@@ -250,6 +251,23 @@ export async function deskCall(env, method, args) {
   return env.GUILD_DESK.getByName("guild").run(method, args);
 }
 
+export function retrySignupAlerts(env) {
+  return deliverSignupAlerts(env, {
+    call: (method, args) => deskCall(env, method, args),
+  }).catch(() => {
+    console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
+  });
+}
+
+function scheduleSignupAlerts(env, ctx) {
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  try {
+    ctx.waitUntil(retrySignupAlerts(env));
+  } catch {
+    console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
+  }
+}
+
 async function nextAuthenticatedWork(env, member, args) {
   const result = await deskCall(env, "nextWork", args);
   const config = member?.measureCheckin && postHogConfig(env);
@@ -353,7 +371,7 @@ function pairingCode(value) {
   return /^gwc_[0-9a-f]{64}$/.test(value || "") ? value : "";
 }
 
-async function submitJoin(request, env) {
+async function submitJoin(request, env, ctx) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
   try {
@@ -397,11 +415,13 @@ async function submitJoin(request, env) {
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
       utm,
+      origin: new URL(request.url).origin,
       now: Date.now(),
     });
   } catch (error) {
     return deskDown(request, error);
   }
+  scheduleSignupAlerts(env, ctx);
   const raw = randomToken();
   const tokenHash = await sha256(raw);
   const now = Date.now();
@@ -453,7 +473,7 @@ function okJoin(request, { sent, devLink }) {
   return html(renderCheckEmail({ devLink }));
 }
 
-async function enterGuild(request, env) {
+async function enterGuild(request, env, ctx) {
   const token = new URL(request.url).searchParams.get("token") || "";
   if (!token || token.length > 200) {
     return html(renderMessage({ title: "Try again.", message: "That sign-in link is not valid. Ask for a new one." }), 400);
@@ -468,9 +488,11 @@ async function enterGuild(request, env) {
       sessionExpires: now + SESSION_TTL_MS,
       agentTokenHash: await sha256(agentToken),
       agentToken,
+      origin: new URL(request.url).origin,
       now,
     });
     if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
+    scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL("/guild?joined=1", request.url);
     if (result.pairing) {
@@ -913,7 +935,7 @@ function guildPath(pathname) {
   return pathname.replace(/\/+$/, "") || "/";
 }
 
-export async function handleGuild(request, env) {
+export async function handleGuild(request, env, ctx) {
   const path = guildPath(new URL(request.url).pathname);
   if (path === "/guild/mcp") return guildMcp(request, env);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
@@ -933,7 +955,7 @@ export async function handleGuild(request, env) {
   if (path === "/guild/signups") return exportSignups(request, env);
   if (path === "/guild/enter") {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
-    return enterGuild(request, env);
+    return enterGuild(request, env, ctx);
   }
   if (path === "/guild/admin") {
     if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env);
@@ -952,9 +974,9 @@ export async function handleGuild(request, env) {
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/logout") return request.method === "POST" ? postLogout(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/join") return request.method === "POST" ? submitJoin(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/join") return request.method === "POST" ? submitJoin(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild") {
-    if (request.method === "POST") return submitJoin(request, env);
+    if (request.method === "POST") return submitJoin(request, env, ctx);
     if (request.method === "GET" || request.method === "HEAD") return guildPage(request, env);
     return json({ error: "method" }, 405);
   }

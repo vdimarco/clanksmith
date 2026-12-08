@@ -45,7 +45,7 @@ export function chatNotice(event) {
 export async function postNotify(env, body, { fetchImpl = globalThis.fetch, timeoutMs = NOTIFY_TIMEOUT_MS } = {}) {
   const url = env?.CHAT_WAKE_URL;
   const auth = env?.CHAT_WAKE_AUTH;
-  if (!url || !auth) return;
+  if (!url || !auth) return { sent: false };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let status = 0;
@@ -60,10 +60,12 @@ export async function postNotify(env, body, { fetchImpl = globalThis.fetch, time
       signal: controller.signal,
     });
     status = res.status || 0;
+    try { await res.body?.cancel?.(); } catch { /* the status is enough */ }
   } catch {
     status = 0;
   } finally {
     clearTimeout(timer);
     console.log(JSON.stringify({ event: "x.notify", status }));
   }
+  return { sent: status >= 200 && status < 300 };
 }
