@@ -1,3 +1,5 @@
+import { recentCampaignTags } from "./campaign-capture.js";
+
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
 const onboarding = byId("onboarding");
@@ -36,7 +38,11 @@ function bindSignIn(form) {
     const status = byId("login-status");
     status.textContent = "Sending your sign-in link…";
     try {
-      const data = await request(form.getAttribute("action"), "POST", Object.fromEntries(new FormData(form)));
+      const fields = Object.fromEntries(new FormData(form));
+      if (onboardingPath === ROOT + "/paid" && !Object.keys(fields).some(key => key.startsWith("utm_"))) {
+        Object.assign(fields, recentCampaignTags(window));
+      }
+      const data = await request(form.getAttribute("action"), "POST", fields);
       status.textContent = "Check your email. The link works once and expires in 30 minutes.";
       if (data.sent) document.dispatchEvent(new Event("guild-signin-link-sent"));
       if (data.devLink) {
