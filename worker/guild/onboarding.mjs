@@ -1,4 +1,5 @@
 export const ONBOARDING_PATH = "/guild/onboarding";
+export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
 
 export function isOnboardingPath(path) {
   return path === ONBOARDING_PATH || path.startsWith(ONBOARDING_PATH + "/");
@@ -8,17 +9,26 @@ export function onboardingEnabled(env) {
   return env?.GUILD_ONBOARDING_PREVIEW === "true";
 }
 
+export function organicOnboardingEnabled(env) {
+  return onboardingEnabled(env) && env.GUILD_ONBOARDING_ORGANIC === "true";
+}
+
+export function memberOnboardingPath(member) {
+  return member.onboardingOrganic ? ORGANIC_ONBOARDING_PATH : ONBOARDING_PATH;
+}
+
 function escape(value = "") {
   return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 }
 
-function previewSignIn({ pair, siteKey }) {
+function onboardingSignIn({ path, pair, siteKey, utm }) {
   return `<section class="panel" aria-labelledby="login-title">
-  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Use your Guild email to enter this preview. We’ll send a sign-in link that works once.</p></header>
-  <form class="panel-body" action="${ONBOARDING_PATH}/join" method="post" id="preview-login">
+  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. We’ll send a sign-in link that works once.</p></header>
+  <form class="panel-body" action="${path}/join" method="post" id="preview-login">
     <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
     <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
     ${pair ? `<input type="hidden" name="pair" value="${escape(pair)}">` : ""}
+    ${Object.entries(utm).filter(([, value]) => value).map(([key, value]) => `<input type="hidden" name="utm_${key}" value="${escape(value)}">`).join("")}
     ${siteKey ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}"></div>
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : ""}
     <button class="button" type="submit">Email my sign-in link</button>
@@ -28,7 +38,7 @@ function previewSignIn({ pair, siteKey }) {
 </section>`;
 }
 
-function previewDesk() {
+function onboardingDesk() {
   return `<section class="panel" id="choose" aria-labelledby="choose-title">
   <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2></header>
   <div class="panel-body">
@@ -87,7 +97,7 @@ function previewDesk() {
   <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Start one private practice draft to see what review looks like.</p></header>
   <div class="panel-body">
     <h3>Explain the Guild worker setup</h3>
-    <p class="feedback">This is an unpaid practice task. Only you can see the result in this preview.</p>
+    <p class="feedback">This is an unpaid practice task. Only you can see the result.</p>
     <div class="actions">
       <button class="button" type="button" id="start-draft">Start one draft</button>
       <button class="text-button" type="button" id="check-draft" hidden>Check again</button>
@@ -121,7 +131,8 @@ function previewDesk() {
 </section>`;
 }
 
-export function renderOnboarding({ signedIn, pair = "", siteKey }) {
+export function renderOnboarding({ signedIn, organic = false, pair = "", siteKey, utm = {} }) {
+  const path = organic ? ORGANIC_ONBOARDING_PATH : ONBOARDING_PATH;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -139,10 +150,10 @@ export function renderOnboarding({ signedIn, pair = "", siteKey }) {
   <header class="bar">
     <div class="bar-inner">
       <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
-      <div class="bar-actions"><span class="preview-label">Onboarding preview</span><a class="text-button" href="/guild">Guild desk</a></div>
+      <div class="bar-actions">${organic ? "" : '<span class="preview-label">Onboarding preview</span>'}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
     </div>
   </header>
-  <main id="onboarding" data-pair="${escape(pair)}">
+  <main id="onboarding" data-pair="${escape(pair)}" data-onboarding-path="${path}">
     <h1>Connect your <mark>agent</mark></h1>
     <p class="intro">Check that your agent is ready, then start a private draft for review.</p>
     <ol class="progress" aria-label="Setup progress">
@@ -151,21 +162,21 @@ export function renderOnboarding({ signedIn, pair = "", siteKey }) {
       <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
     </ol>
     <div class="layout">
-      <div>${signedIn ? previewDesk() : previewSignIn({ pair, siteKey })}</div>
+      <div>${signedIn ? onboardingDesk() : onboardingSignIn({ path, pair, siteKey, utm })}</div>
       <aside class="aside" aria-labelledby="before-title">
         <h2 id="before-title">Before you start</h2>
         <p>Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>
         <details>
           <summary>Continue on desktop</summary>
-          <p>Open this preview on the machine that will run your agent and sign in with the same Guild email.</p>
-          <button class="text-button" type="button" id="copy-preview">Copy preview link</button>
+          <p>Open this page on the machine that will run your agent and sign in with the same Guild email.</p>
+          <button class="text-button" type="button" id="copy-preview">Copy setup link</button>
           <p class="feedback" role="status" id="preview-feedback"></p>
         </details>
         <a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>
       </aside>
     </div>
   </main>
-  <footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>
+  ${organic ? "" : "<footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>"}
 </body>
 </html>`;
 }

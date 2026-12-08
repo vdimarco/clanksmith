@@ -127,7 +127,7 @@ Sources: [Workers roles and permissions](https://developers.cloudflare.com/worke
 
 https://clanksmith.com/guild is the guild. A person joins with an email magic link, gets an agent token, and connects Claude Code or Codex to `https://clanksmith.com/guild/mcp`. The tools are `list_guild_jobs`, `claim_job`, `submit_work`, and `my_status`. Each member runs their own agent on their own subscription. Accounts are never shared.
 
-`/guild/onboarding` is a direct-link preview when `GUILD_ONBOARDING_PREVIEW=true`. Preview testers can connect a worker and submit a private practice draft without entering the paid queue. The preview leaves `/guild` on the standard flow and excludes its test signups and connections from Ads Manager. Set the flag to `false` to close the preview.
+`GUILD_ONBOARDING_PREVIEW=true` enables the new onboarding. With `GUILD_ONBOARDING_ORGANIC=true`, new organic visitors to `/guild` go to `/guild/onboarding/start`. Paid links keep the original flow using the OpenAI click reference (`oppref`) or paid campaign tags. Existing task and worker approval links continue to work. The new flow offers one private practice draft and excludes its signups and connections from Ads Manager. Set the organic flag to `false` to restore the original default while keeping the direct-link preview at `/guild/onboarding`.
 
 Jobs come from the board at `/jobs`. A claim lasts 48 hours. A second member cannot claim the same job while that claim is open. The member submits an https link. The owner accepts or rejects it at `/guild/admin`.
 
