@@ -150,8 +150,20 @@ function connectionState(member) {
 
 function recordAgentAdded(member) {
   // Existing connections and acknowledged events do not count as new activations.
-  if (member.agentAddedEventId !== undefined || member.workerKey || member.lastMcpRequest || member.lastWorkPoll) return;
+  if (member.previewActivation || member.agentAddedEventId !== undefined || member.workerKey || member.lastMcpRequest || member.lastWorkPoll) return;
   member.agentAddedEventId = crypto.randomUUID();
+}
+
+const ONBOARDING_JOB = {
+  id: "guild-onboarding-practice",
+  title: "Explain the Guild worker setup",
+  payLine: "Unpaid practice draft",
+  workBrief: "Write a short private checklist that helps a new Clanksmith Guild member connect an agent. Explain that the agent gives the member an approval link and an eight-character pairing ID. The member compares that ID, approves the worker, and keeps it running until the Guild receives its first check-in. Return only the draft text. Do not submit anything publicly, change files, or claim that you ran tests.",
+};
+
+function practiceStatus(practice, now) {
+  if (practice?.status === "open" && practice.expiresAt <= now) return "failed";
+  return practice?.status || "";
 }
 
 function publicMember(member) {
@@ -425,7 +437,7 @@ export class GuildBook {
     });
   }
 
-  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", now }) {
+  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", onboardingPreview = false, now }) {
     return this.run(() => {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const nowIso = new Date(now).toISOString();
@@ -447,7 +459,7 @@ export class GuildBook {
           utmMedium: utm.medium || "",
           utmCampaign: utm.campaign || "",
           utmContent: utm.content || "",
-          signupAlerts: { requested: openSignupAlert(nowIso, origin) },
+          ...(onboardingPreview ? {} : { signupAlerts: { requested: openSignupAlert(nowIso, origin) } }),
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -468,7 +480,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", onboardingPreview = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return { ok: false, error: "Join the guild first." };
@@ -482,6 +494,7 @@ export class GuildBook {
         taskId,
         pairing,
         utm,
+        ...(onboardingPreview ? { onboardingPreview: true } : {}),
         createdAt: now,
       });
       return { ok: true };
@@ -499,19 +512,25 @@ export class GuildBook {
       link.usedAt = now;
       const nowIso = new Date(now).toISOString();
       if (member.status !== "active") {
-        member.acquisition = link.utm || {};
-        member.signupAttribution = member.acquisition;
-        member.signupAlerts = member.signupAlerts || {};
-        if (!member.signupAlerts.verified) member.signupAlerts.verified = openSignupAlert(nowIso, origin);
+        if (link.onboardingPreview) member.previewSignup = true;
+        else {
+          member.acquisition = link.utm || {};
+          member.signupAttribution = member.acquisition;
+          member.signupAlerts = member.signupAlerts || {};
+          if (!member.signupAlerts.verified) member.signupAlerts.verified = openSignupAlert(nowIso, origin);
+        }
       }
+      if (link.onboardingPreview || member.previewSignup) member.previewActivation = true;
+      else delete member.previewActivation;
       member.status = "active";
       member.updatedAt = nowIso;
       if (!member.agentTokenHash) {
         member.agentTokenHash = agentTokenHash;
         member.revealToken = agentToken;
       }
-      this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "" };
+      const preview = link.onboardingPreview ? { onboardingPreview: true } : {};
+      this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...preview });
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", ...preview };
     });
   }
 
@@ -567,7 +586,7 @@ export class GuildBook {
       if (!session || now >= session.expiresAt) return null;
       const member = this.member(session.memberId);
       if (!member || member.status !== "active") return null;
-      return { ...publicMember(member), connections: connectionState(member) };
+      return { ...publicMember(member), connections: connectionState(member), ...(session.onboardingPreview ? { onboardingPreview: true } : {}) };
     });
   }
 
@@ -731,22 +750,30 @@ export class GuildBook {
     return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, measurementVisit = "", connection = "", now = Date.now() }) {
+  setWorkLimit({ memberId, limit, research, reviewLimit, measurementVisit = "", connection = "", previewPair = false, previewSettings = false, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
         return { ok: false, error: "Choose continuous work or a daily job limit from 0 to 24." };
       if (reviewLimit !== undefined && !["all", "2"].includes(reviewLimit))
         return { ok: false, error: "Choose a review allowance." };
+      if (previewSettings && limit && ["queued", "open"].includes(practiceStatus(member.onboardingPractice, now)))
+        return { ok: false, error: "Wait for the practice draft to finish before enabling automatic starts." };
       if (connection) {
         if (!/^gwc_[0-9a-f]{64}$/.test(connection))
           return { ok: false, error: "Open the approval link from your local worker." };
+        if (previewPair && member.workerKey) {
+          return member.workerKey === connection.slice(4) ? { ok: true } :
+            { ok: false, error: "This membership already has a paired worker. Manage that connection in your Guild desk." };
+        }
+        if (previewPair && member.workLimit) return { ok: false, error: "Pause automatic starts in your Guild desk before pairing here." };
         if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
+        if (member.workerKey !== connection.slice(4)) delete member.lastPairedWorkPoll;
         recordAgentAdded(member);
         member.workerKey = connection.slice(4);
       }
-      if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
+      if (limit && !previewSettings) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
       if (!member.lastWorkPoll) {
         delete member.checkinMeasurement;
         if (limit && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(measurementVisit)) {
@@ -776,13 +803,57 @@ export class GuildBook {
       && !todaysClaims.some(claim => claim.sourceJobId === jobId);
   }
 
-  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false }) {
+  onboardingState({ memberId, now = Date.now() }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return null;
+      const practice = member.onboardingPractice;
+      const status = practiceStatus(practice, now);
+      return {
+        workerPaired: Boolean(member.workerKey),
+        localReady: Boolean(member.workerKey && member.lastPairedWorkPoll),
+        mcpReady: Boolean(member.lastMcpRequest),
+        workLimit: member.workLimit || 0,
+        research: member.allowResearch === true,
+        practice: status ? { status, agent: practice.agent, result: status === "submitted" ? practice.result : "" } : null,
+      };
+    });
+  }
+
+  queueOnboardingPractice({ memberId, agent, now = Date.now() }) {
+    return this.run(() => {
+      this.expire(now);
+      const member = this.member(memberId);
+      const connected = agent === "local" ? member?.workerKey && member.lastPairedWorkPoll : agent === "mcp" && member?.lastMcpRequest;
+      if (member?.status !== "active" || !connected) return { ok: false, error: "Wait for your agent to check in first." };
+      const status = practiceStatus(member.onboardingPractice, now);
+      if (status && status !== "failed") return { ok: true };
+      if (member.workLimit || this.state.claims.some(row => row.automatic && row.memberId === memberId && row.status === "open")) {
+        return { ok: false, error: "Pause automatic starts and finish any open assignment before starting the practice draft." };
+      }
+      member.onboardingPractice = { status: "queued", agent };
+      return { ok: true };
+    });
+  }
+
+  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
+      if (pairedWorker) member.lastPairedWorkPoll = now;
+      const practice = member.onboardingPractice;
+      if (allowOnboarding && practice?.agent === (pairedWorker ? "local" : "mcp")) {
+        const status = practiceStatus(practice, now);
+        if (status === "queued" && !member.workLimit) {
+          Object.assign(practice, { status: "open", claimId: crypto.randomUUID(), workerId, expiresAt: now + 30 * 60 * 1000 });
+        }
+        if (practiceStatus(practice, now) === "open" && practice.workerId === workerId) {
+          return { ok: true, state: "assigned", claimId: practice.claimId, job: ONBOARDING_JOB, expiresAt: practice.expiresAt };
+        }
+      }
       if (!member.workLimit) {
         clearWait(member);
         return { ok: true, state: "paused" };
@@ -844,9 +915,21 @@ export class GuildBook {
     });
   }
 
-  finishWork({ memberId, claimId, result, author, now }) {
+  finishWork({ memberId, claimId, result, author, now, pairedWorker = false, workerId }) {
     return this.run(() => {
       this.expire(now);
+      const member = this.member(memberId);
+      const practice = member?.onboardingPractice;
+      if (claimId && practice?.claimId === claimId && practice.agent === (pairedWorker ? "local" : "mcp")
+        && (!pairedWorker || practice.workerId === workerId)) {
+        if (practice.status === "submitted" && practice.result === result) return { ok: true, replayed: true };
+        if (practiceStatus(practice, now) !== "open") return { ok: false, error: "The practice assignment is no longer open." };
+        if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
+          return { ok: false, error: "Submit a written result between 20 and 6000 characters." };
+        practice.status = "submitted";
+        practice.result = result;
+        return { ok: true };
+      }
       const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId && row.automatic);
       if (claim?.workResult === result && typeof result === "string" && claim.submittedAt)
         return { ok: true, replayed: true };
@@ -857,7 +940,6 @@ export class GuildBook {
       claim.workResult = result;
       claim.status = "submitted";
       claim.submittedAt = now;
-      const member = this.member(memberId);
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
@@ -865,8 +947,13 @@ export class GuildBook {
     });
   }
 
-  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, reason, now }) {
+  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, reason, now, pairedWorker = false }) {
     return this.run(() => {
+      const practice = this.member(memberId)?.onboardingPractice;
+      if (action === "failed" && pairedWorker && claimId && practice?.claimId === claimId && practice.workerId === workerId) {
+        if (practice.status === "open") practice.status = "failed";
+        return { ok: true };
+      }
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (!claim) return { ok: false, error: "Unknown worker assignment." };
       if (action === "request-revision") return queueRevision(claim, feedback, "Worker operator", version);

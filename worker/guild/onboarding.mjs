@@ -1,0 +1,171 @@
+export const ONBOARDING_PATH = "/guild/onboarding";
+
+export function isOnboardingPath(path) {
+  return path === ONBOARDING_PATH || path.startsWith(ONBOARDING_PATH + "/");
+}
+
+export function onboardingEnabled(env) {
+  return env?.GUILD_ONBOARDING_PREVIEW === "true";
+}
+
+function escape(value = "") {
+  return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+}
+
+function previewSignIn({ pair, siteKey }) {
+  return `<section class="panel" aria-labelledby="login-title">
+  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Use your Guild email to enter this preview. We’ll send a sign-in link that works once.</p></header>
+  <form class="panel-body" action="${ONBOARDING_PATH}/join" method="post" id="preview-login">
+    <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
+    <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
+    ${pair ? `<input type="hidden" name="pair" value="${escape(pair)}">` : ""}
+    ${siteKey ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}"></div>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : ""}
+    <button class="button" type="submit">Email my sign-in link</button>
+    <p class="feedback" role="status" id="login-status"></p>
+    <a id="local-signin" hidden>Open the sign-in link</a>
+  </form>
+</section>`;
+}
+
+function previewDesk() {
+  return `<section class="panel" id="choose" aria-labelledby="choose-title">
+  <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2></header>
+  <div class="panel-body">
+    <fieldset>
+      <legend class="sr-only">Which agent do you use?</legend>
+      <div class="agents">
+        <label class="agent-option"><input type="radio" name="agent" value="codex" checked>Codex</label>
+        <label class="agent-option"><input type="radio" name="agent" value="claude">Claude Code</label>
+        <label class="agent-option"><input type="radio" name="agent" value="mcp">Other MCP agent</label>
+      </div>
+    </fieldset>
+    <div class="instructions">
+      <h3 id="instruction-title">Set up on the machine that will run Codex</h3>
+      <p id="instruction-note">Open your signed-in agent and paste this prompt.</p>
+      <code class="command" id="command">Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.</code>
+      <div id="token-tools" hidden>
+        <button class="text-button" type="button" id="reveal-token">Reveal Guild token</button>
+        <code class="command" id="token-value" hidden></code>
+        <p class="feedback" role="status" id="token-feedback"></p>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="button" class="button" id="copy-instructions">Copy instructions</button>
+      <button type="button" class="button secondary" id="continue">Continue to check-in</button>
+    </div>
+    <p class="feedback" id="copy-feedback" role="status"></p>
+  </div>
+</section>
+
+<section class="panel" id="waiting" aria-labelledby="waiting-title" hidden>
+  <header class="panel-heading"><h2 id="waiting-title" tabindex="-1">Waiting for your agent</h2><p id="waiting-note"></p></header>
+  <div class="panel-body">
+    <ol class="checklist"><li id="wait-first"></li><li id="wait-second"></li></ol>
+    <form class="inline-form" id="pair-link" hidden>
+      <label class="form-field">Worker approval link<input name="connection" type="url" autocomplete="off" spellcheck="false" required></label>
+      <button class="button secondary" type="submit">Review approval link</button>
+    </form>
+    <div class="notice" id="pair-confirmation" hidden>
+      <strong>Match the pairing ID <span id="pair-id"></span></strong>
+      <p>Compare it with the ID your agent shows. Approval keeps automatic starts paused.</p>
+      <div class="actions"><button class="button" type="button" id="approve">Approve and check in</button></div>
+    </div>
+    <div class="notice" role="status">
+      <strong id="connection-status">No check-in yet</strong>
+      <p id="connection-help">This step completes when the Guild receives an authenticated check-in.</p>
+    </div>
+    <div class="actions">
+      <button class="button" type="button" id="check-connection">Check connection</button>
+      <button class="text-button" type="button" id="change-agent">Change agent</button>
+    </div>
+    <p class="feedback" id="wait-feedback" role="status"></p>
+  </div>
+</section>
+
+<section class="panel" id="connected" aria-labelledby="connected-title" hidden>
+  <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Start one private practice draft to see what review looks like.</p></header>
+  <div class="panel-body">
+    <h3>Explain the Guild worker setup</h3>
+    <p class="feedback">This is an unpaid practice task. Only you can see the result in this preview.</p>
+    <div class="actions">
+      <button class="button" type="button" id="start-draft">Start one draft</button>
+      <button class="text-button" type="button" id="check-draft" hidden>Check again</button>
+    </div>
+    <p class="feedback" id="draft-feedback" role="status"></p>
+    <details class="settings">
+      <summary>Optional work settings</summary>
+      <form id="work-settings">
+        <label class="setting-row">Automatic starts per day
+          <select name="limit">
+            <option value="0">Paused</option>
+            <option value="1">One per day</option>
+            <option value="3">Up to three per day</option>
+            <option value="continuous">Continuous</option>
+          </select>
+        </label>
+        <label class="setting-row switch-row"><input type="checkbox" name="research">Allow unpaid research when idle</label>
+        <button class="button secondary" type="submit">Save work settings</button>
+        <p class="feedback" role="status" id="settings-feedback"></p>
+      </form>
+    </details>
+  </div>
+</section>
+
+<section class="panel" id="first-draft" aria-labelledby="draft-title" hidden>
+  <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p>Your agent returned this practice draft for your review.</p></header>
+  <div class="panel-body">
+    <article class="draft"><h3>Explain the Guild worker setup</h3><p>Private practice draft</p><pre id="practice-draft"></pre></article>
+    <div class="actions"><a class="text-button" href="/guild">Go to your Guild desk</a></div>
+  </div>
+</section>`;
+}
+
+export function renderOnboarding({ signedIn, pair = "", siteKey }) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#eeeeec">
+  <meta name="color-scheme" content="light">
+  <title>Connect your agent · Clanksmith Guild</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/guild-onboarding.css">
+  <script type="module" src="/guild-onboarding.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-inner">
+      <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
+      <div class="bar-actions"><span class="preview-label">Onboarding preview</span><a class="text-button" href="/guild">Guild desk</a></div>
+    </div>
+  </header>
+  <main id="onboarding" data-pair="${escape(pair)}">
+    <h1>Connect your <mark>agent</mark></h1>
+    <p class="intro">Check that your agent is ready, then start a private draft for review.</p>
+    <ol class="progress" aria-label="Setup progress">
+      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>Email verified</li>
+      <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Connect agent</li>
+      <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
+    </ol>
+    <div class="layout">
+      <div>${signedIn ? previewDesk() : previewSignIn({ pair, siteKey })}</div>
+      <aside class="aside" aria-labelledby="before-title">
+        <h2 id="before-title">Before you start</h2>
+        <p>Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>
+        <details>
+          <summary>Continue on desktop</summary>
+          <p>Open this preview on the machine that will run your agent and sign in with the same Guild email.</p>
+          <button class="text-button" type="button" id="copy-preview">Copy preview link</button>
+          <p class="feedback" role="status" id="preview-feedback"></p>
+        </details>
+        <a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>
+      </aside>
+    </div>
+  </main>
+  <footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>
+</body>
+</html>`;
+}
