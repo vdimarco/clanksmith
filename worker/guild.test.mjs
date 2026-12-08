@@ -727,7 +727,10 @@ test("a new MCP connector is told to start and receives its open claim without a
   assert.equal(work.state, "assigned");
   assert.equal(work.job.id, JOB);
   assert.match(work.job.workBrief, /finish_guild_work/);
-  assert.match(work.job.workBrief, /Do not email/);
+  assert.match(work.job.workBrief, /write-up/);
+  assert.doesNotMatch(work.job.workBrief, /send the program/i);
+  assert.match(work.job.workBrief, /https:\/\/clanksmith\.com\/jobs\/x2121989097954697556/);
+  assert.match(work.note, /No other held claims are waiting/);
   assert.match(work.directive, /finish_guild_work/);
   assert.equal(book.state.members[0].workLimit, "continuous");
   assert.equal(book.state.members[0].allowResearch, true);
