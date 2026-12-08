@@ -658,21 +658,38 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   }
   const job = {
     id: "x2121989097954697556", title: "Aktionariat contract bounty", payLine: "3 ETH",
-    amount: "3", currency: "ETH", url: "https://clanksmith.com/jobs/x2121989097954697556",
+    amount: "3", currency: "ETH", url: "/jobs/x2121989097954697556",
     task: "Review the public contracts and send the program the proof it asked for.",
     repo: "https://github.com/aktionariat/contracts", scope: "A high-impact bug is a takeover or drain.",
   };
+  const paraloom = {
+    id: "x2124329425684791409", title: "Paraloom Stage 1 bug bounty", payLine: "3000 USDC pool",
+    amount: "3000", currency: "USDC", url: "/jobs/x2124329425684791409",
+    task: "Find a bug and send the program a proof of concept.",
+  };
   const claimed = await target.claim({ memberId, job, now });
+  const second = await target.claim({ memberId, job: paraloom, now });
+  const later = now + 72 * 60 * 60 * 1000;
+  target.state.claims.find(row => row.id === second.claim.id).expiresAt = later;
   const before = target.state.claims.length;
-  const handed = await target.nextWork({ memberId, workerId: "mcp", now, jobs: [job, ...researchJobs] });
+  const handed = await target.nextWork({ memberId, workerId: "mcp", now, jobs: [job, paraloom, ...researchJobs] });
   assert.equal(handed.state, "assigned");
   assert.equal(handed.claimId, claimed.claim.id);
   assert.equal(handed.job.id, job.id);
   assert.match(handed.job.workBrief, /finish_guild_work/);
-  assert.match(handed.job.workBrief, /Do not email/);
+  assert.match(handed.job.workBrief, /write-up/);
+  assert.doesNotMatch(handed.job.workBrief, /send the program/i);
+  assert.match(handed.job.workBrief, /https:\/\/clanksmith\.com\/jobs\/x2121989097954697556/);
+  assert.doesNotMatch(handed.job.workBrief, /Listing: \/jobs\//);
   assert.match(handed.job.workBrief, /aktionariat\/contracts/);
+  assert.equal(handed.otherHeldClaims, 1);
+  const due = new Date(later).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  assert.match(handed.note, /1 other held claim is waiting/);
+  assert.match(handed.note, /Paraloom Stage 1 bug bounty/);
+  assert.match(handed.note, new RegExp(due));
+  assert.match(handed.note, /next_guild_work/);
   assert.match(handed.directive, /next_guild_work/);
-  assert.equal(handed.job.workBrief.includes("\u2014") || handed.directive.includes("\u2013"), false);
+  assert.equal((handed.job.workBrief + handed.note).includes("\u2014") || handed.directive.includes("\u2013"), false);
   assert.equal(target.state.claims.length, before);
   assert.equal(target.state.ledger.length, 0);
   const again = await target.nextWork({ memberId, workerId: "mcp", now: now + 1, jobs: [job, ...researchJobs] });
@@ -691,9 +708,17 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   assert.equal(target.state.ledger[0].gross, "3");
   assert.equal(target.state.ledger[0].currency, "ETH");
   assert.equal(target.state.ledger[0].status, "owed");
-  const waiting = await target.nextWork({ memberId, workerId: "mcp", now: now + 2, jobs: researchJobs });
+  const nextHeld = await target.nextWork({ memberId, workerId: "mcp", now: now + 2, jobs: [paraloom, ...researchJobs] });
+  assert.equal(nextHeld.state, "assigned");
+  assert.equal(nextHeld.job.id, paraloom.id);
+  assert.equal(nextHeld.otherHeldClaims, 0);
+  assert.match(nextHeld.note, /No other held claims are waiting/);
+  assert.doesNotMatch(nextHeld.job.workBrief, /send the program/i);
+  assert.equal((await target.finishWork({ memberId, claimId: nextHeld.claimId, result, now: now + 2 })).ok, true);
+  const waiting = await target.nextWork({ memberId, workerId: "mcp", now: now + 3, jobs: researchJobs });
   assert.equal(waiting.state, "waiting");
   assert.equal(waiting.reason, "research_daily_cap");
+  assert.equal(target.state.ledger.length, 1);
 });
 
 test("an unset connector starts work, and an explicit pause still holds open claims", async () => {
