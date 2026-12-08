@@ -75,7 +75,7 @@ export function classifyAnchor(href, text, pageUrl) {
 
 export function createSender(getOaiq, newId) {
   return (name, data, options = {}) => {
-    const event_id = newId();
+    const event_id = options.event_id || newId();
     const oaiq = typeof getOaiq === "function" ? getOaiq() : getOaiq;
     if (typeof oaiq === "function") oaiq("measure", name, data, { ...options, event_id });
     return event_id;
@@ -122,12 +122,38 @@ function watchGuild(win, send) {
     if (!ready) return;
     sent = true;
     send("lead_created", { type: "customer_action" });
+    if (success?.dataset.signupAttribution !== undefined && allowsConversionTracking(win)) {
+      send("registration_completed", { type: "customer_action" });
+    }
   };
   fire();
   const success = doc.querySelector("#guild-success");
   if (!success || typeof win.MutationObserver !== "function") return;
   const observer = new win.MutationObserver(fire);
   observer.observe(success, { attributes: true, attributeFilter: ["hidden"] });
+}
+
+function allowsConversionTracking(win) {
+  return !win.navigator.globalPrivacyControl && win.navigator.doNotTrack !== "1";
+}
+
+function watchGuildAgentAdded(win, send) {
+  if (typeof win.oaiq !== "function" || !allowsConversionTracking(win)) return;
+  let sent = false;
+  const fire = (eventId) => {
+    if (!eventId || sent) return;
+    send("custom", { type: "custom" }, { custom_event_name: "guild_agent_added", event_id: eventId });
+    sent = true;
+    // Only clear the server marker once the browser has queued the pixel call.
+    win.fetch("/guild/connections", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ agent_added_event_id: eventId }),
+      keepalive: true,
+    }).catch(() => {});
+  };
+  fire(win.document.querySelector("#capacity[data-agent-added-event-id]")?.dataset.agentAddedEventId);
+  win.document.addEventListener("guild-agent-added", (event) => fire(event.detail));
 }
 
 function onClick(win, send, event) {
@@ -178,6 +204,7 @@ export function bind(win = globalThis) {
   const id = jobIdFromPath(path);
   if (id) measureJobOpen(send, id, labelOf(doc.querySelector("h1") && doc.querySelector("h1").textContent));
   watchGuild(win, send);
+  if (/^\/guild\/?$/.test(path)) watchGuildAgentAdded(win, sendPixel);
   doc.addEventListener("click", (event) => onClick(win, send, event), true);
 }
 

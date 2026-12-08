@@ -732,7 +732,16 @@ test("the desk recognizes existing workers and distinguishes token validity from
   assert.equal((await info()).lastMcpRequest, 0);
   assert.match((await (await probe(token)).json()).result.content[0].text, /"ok": true/);
   assert.ok((await info()).lastMcpRequest > 0);
+  const eventId = (await info()).agentAddedEventId;
+  assert.match(eventId, /^[0-9a-f-]{36}$/);
   assert.match(await (await get()).text(), /Last authenticated MCP request:/);
+  assert.match(await (await get()).text(), new RegExp('data-agent-added-event-id="' + eventId + '"'));
+  assert.equal((await post(env, { agent_added_event_id: "wrong-id" }, { url: url + "/connections", headers })).status, 200);
+  assert.equal((await info()).agentAddedEventId, eventId);
+  assert.equal((await post(env, { agent_added_event_id: eventId }, { url: url + "/connections", headers })).status, 200);
+  assert.equal((await info()).agentAddedEventId, "");
+  assert.equal((await probe(token)).status, 200);
+  assert.equal((await info()).agentAddedEventId, "");
   await post(env, {}, {url: url + "/token", headers});
   assert.equal((await info()).lastMcpRequest, 0);
   assert.equal((await probe(token)).status, 401);
@@ -790,13 +799,16 @@ test("an agent pairing link survives email verification and still requires the m
   const desk = await handleGuild(new Request(location, { headers }), env);
   assert.match(await desk.text(), /Approve and start worker/);
   assert.equal(book.state.members[0].workerKey, undefined);
+  assert.equal(book.state.members[0].agentAddedEventId, undefined);
   assert.equal(book.state.claims.length, 0);
   const approved = await post(env, {limit: "2", research: "on", connection: pair}, {
     url: "https://clanksmith.com/guild/work-limit", headers
   });
   assert.equal(approved.status, 200);
   const paired = await handleGuild(new Request("https://clanksmith.com/guild", { headers }), env);
-  assert.match(await paired.text(), /Your connected worker/);
+  const pairedHtml = await paired.text();
+  assert.match(pairedHtml, /Your connected worker/);
+  assert.match(pairedHtml, /data-agent-added-event-id="[0-9a-f-]{36}"/);
 });
 
 test("Guild screens hide completed idle SAT receipts and keep actionable work", () => {
