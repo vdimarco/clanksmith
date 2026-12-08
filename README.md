@@ -94,7 +94,7 @@ Market writes stay off. The config sets `CLANKSMITH_LIVE_WRITES` to `false` and 
 
 GitHub Actions workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
+- On every pull request and push, it runs `node relay/test/all.mjs`, `node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/guild/signup-alert.test.mjs worker/x/*.test.mjs`, `node scripts/build-site.mjs --check`, then `wrangler deploy --dry-run --config worker/wrangler.jsonc`. The dry run builds the Worker and the asset manifest without deploying or using the secrets below.
 - On a push to `main`, it then runs `wrangler deploy --config worker/wrangler.jsonc` for Worker `clanksmith`.
 
 Wrangler is the dev dependency pinned in `package.json` (4.162.0). The workflow installs from the lockfile and calls that binary.
@@ -143,6 +143,8 @@ npx wrangler secret put GUILD_MAIL_FROM --config worker/wrangler.jsonc
 ```
 
 `GUILD_MAIL_FROM` is a verified Resend sender, such as `guild@clanksmith.com`. If it is unset, the worker uses `JOB_FORWARD_FROM`. Without a key and a from address, join responds that email is not configured and does not start a session. Do not set `GUILD_DEV_LINKS`. That flag puts the magic link in the join response and is for local tests only.
+
+A brand-new email on the join form alerts Vaughn at stage `requested`. The first time that member becomes active alerts again at stage `verified`. Each member is alerted once per stage. Repeat sign-ins and honeypot hits do not alert. The message goes to `SIGNUP_ALERT_TO` (default `v@ug.hn`) from the same Resend sender, and a JSON post goes to the existing chat webhook (`CHAT_WAKE_URL` and `CHAT_WAKE_AUTH`). No new secret is required. The join response does not wait on those sends. The 30 minute cron retries a channel that failed. The Resend idempotency key is one per member and stage.
 
 Review uses the existing `X_REVIEW_TOKEN`. Open `/guild/admin` and paste it, or send `Authorization: Bearer`. Optional Turnstile uses the existing `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. When the secret is unset, the check is skipped.
 
