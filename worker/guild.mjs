@@ -9,6 +9,9 @@ import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
+import { gradeWriteup } from "./guild/grade.mjs";
+import { flushGuildAnalytics } from "./guild/analytics.mjs";
+import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
   ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH,
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
@@ -135,7 +138,7 @@ export function validateJoin(input = {}) {
   if (input.agent && !agent) errors.push("Choose Claude Code, Codex, or other.");
   if (handle && !/^[A-Za-z0-9_-]{1,39}$/.test(handle)) errors.push("Use a short handle, letters, numbers, _ or -.");
   if (skills.length > 200) errors.push("Keep skills to 200 characters or fewer.");
-  if (payout && (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout))) errors.push("Enter a NEAR account or an email for payouts.");
+  if (payout && (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout))) errors.push("Enter a NEAR account, an email, or an EVM address for payouts.");
   if (errors.length) return { ok: false, error: errors[0] };
   return { ok: true, value: { email, agent, handle, skills, payout } };
 }
@@ -149,7 +152,7 @@ function validateProfile(input = {}) {
   if (!agent) return { ok: false, error: "Choose Claude Code, Codex, or other." };
   if (handle && !/^[A-Za-z0-9_-]{1,39}$/.test(handle)) return { ok: false, error: "Use a short handle, letters, numbers, _ or -." };
   if (skills.length > 200) return { ok: false, error: "Keep skills to 200 characters or fewer." };
-  if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) return { ok: false, error: "Enter a NEAR account or an email for payouts." };
+  if (payout.length < 3 || payout.length > 120 || !/^[A-Za-z0-9._+@:-]+$/.test(payout)) return { ok: false, error: "Enter a NEAR account, an email, or an EVM address for payouts." };
   return { ok: true, value: { handle, skills: input.skills === undefined ? undefined : skills, agent, payout } };
 }
 
@@ -311,10 +314,35 @@ async function nextAuthenticatedWork(env, member, args) {
   return result;
 }
 
+async function finishAndGrade(env, args) {
+  const result = await deskCall(env, "finishWork", args);
+  if (!result?.passedGate) return result;
+  try {
+    const grade = await gradeWriteup(args?.result, env, env?.GUILD_FETCH);
+    if (grade?.source === "model") await deskCall(env, "saveGrade", { claimId: args?.claimId, grade });
+  } catch {
+    console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
+  }
+  return result;
+}
+
+function walletOptions(env, member) {
+  const ready = privyReady(env);
+  if (!ready || !member?.email) return null;
+  return {
+    enabled: true,
+    appId: ready.appId,
+    clientId: String(env.PRIVY_CLIENT_ID || "").trim(),
+    email: member.email,
+    payout: member.payout || "",
+    payoutSource: member.payoutSource || "",
+  };
+}
+
 function bookApi(env, member) {
   return {
     nextWork: args => nextAuthenticatedWork(env, member, args),
-    finishWork: args => deskCall(env, "finishWork", args),
+    finishWork: args => finishAndGrade(env, args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
     submit: (args) => deskCall(env, "submit", args),
@@ -323,7 +351,7 @@ function bookApi(env, member) {
   };
 }
 
-async function guildJobs(env) {
+export async function guildJobs(env) {
   let inbox = env.jobsInbox || null;
   if (!inbox && env?.X_INBOX) {
     const { durableInbox } = await import("./x/object.mjs");
@@ -627,6 +655,7 @@ async function guildPage(request, env) {
     pairing: dash.alreadyPaired ? "" : pairing,
     dash,
     notice: url.searchParams.get("notice") || "",
+    wallet: walletOptions(env, dash.member),
   }));
 }
 
@@ -835,7 +864,7 @@ async function capacityRequest(request, env, action) {
     return json(review, review.ok ? 200 : 400);
   }
   const result = action === "finish"
-    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now(), pairedWorker, workerId: input.worker_id })
+    ? await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now(), pairedWorker, workerId: input.worker_id })
     : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80), pairedWorker });
   return json(result, result.ok ? 200 : 400);
 }
@@ -1003,6 +1032,86 @@ async function adminRework(request, env) {
   }
 }
 
+async function adminResendSignin(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const memberId = String(input.member_id || "").trim();
+  const email = String(input.email || "").trim().toLowerCase();
+  if (!memberId && !email) return fail(request, "Name the member.", 400);
+  let found;
+  try { found = await deskCall(env, "lookupMember", { memberId, email }); }
+  catch (error) { return deskDown(request, error); }
+  if (!found) return fail(request, "That member was not found.", 404);
+  if (found.status !== "pending") return fail(request, "That member is not waiting for a sign-in link.", 400);
+  const raw = randomToken();
+  const tokenHash = await sha256(raw);
+  const now = Date.now();
+  let saved;
+  try {
+    saved = await deskCall(env, "saveLink", { memberId: found.id, tokenHash, expiresAt: now + MAGIC_TTL_MS, now });
+  } catch (error) { return deskDown(request, error); }
+  if (!saved.ok) return fail(request, saved.error, 429);
+  const link = new URL("/guild/enter", request.url);
+  link.search = "";
+  link.searchParams.set("token", raw);
+  const dev = env.GUILD_DEV_LINKS === "true";
+  let sent = false;
+  try {
+    const mail = await sendMagicLink({
+      email: found.email,
+      link: link.toString(),
+      memberId: found.id,
+      tokenHash,
+      env,
+      fetchImpl: env.GUILD_FETCH,
+    });
+    sent = mail.sent === true;
+  } catch {
+    sent = false;
+  }
+  if (!sent && !dev) return fail(request, "Sign-in email is not configured yet.", 503);
+  console.log(JSON.stringify({ event: "guild.resend_signin", result: sent ? "sent" : "dev" }));
+  const payload = { ok: true, sent };
+  if (dev) payload.devLink = link.toString();
+  if (wantsJson(request)) return json(payload);
+  return redirect(new URL("/guild/admin?notice=resent#members", request.url).toString());
+}
+
+async function postWallet(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const accessToken = String(ready.input.access_token || ready.input.accessToken || "").trim();
+  try {
+    if (accessToken) {
+      if (!privyReady(env)) return fail(request, "Wallet login is not configured.", 404);
+      const verified = await verifyPrivyAccessToken({
+        token: accessToken,
+        appId: env.PRIVY_APP_ID,
+        appSecret: env.PRIVY_APP_SECRET,
+        fetchImpl: env.GUILD_FETCH,
+      });
+      if (!verified.ok) return fail(request, verified.error, 401);
+      if (verified.email !== ready.member.email) return fail(request, "Sign in to Privy with the same email as this Guild membership.", 403);
+      const saved = await deskCall(env, "setPayoutWallet", { memberId: ready.member.id, address: verified.address, source: "privy" });
+      if (!saved.ok) return fail(request, saved.error, 400);
+      if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
+      return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+    }
+    const saved = await deskCall(env, "setPayoutWallet", {
+      memberId: ready.member.id,
+      address: ready.input.address,
+      source: "external",
+    });
+    if (!saved.ok) return fail(request, saved.error, 400);
+    if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
+    return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminRemove(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1123,7 +1232,7 @@ async function memberDashboard(request, env) {
   try {
     const url = new URL(request.url);
     const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now() });
-    return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "" }));
+    return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "", wallet: walletOptions(env, dash.member) }));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1134,6 +1243,16 @@ function guildPath(pathname) {
 }
 
 export async function handleGuild(request, env, ctx) {
+  try {
+    return await handleGuildRequest(request, env, ctx);
+  } finally {
+    await flushGuildAnalytics(env, (method, args) => deskCall(env, method, args)).catch(() => {
+      console.log(JSON.stringify({ event: "guild.analytics", result: "error" }));
+    });
+  }
+}
+
+async function handleGuildRequest(request, env, ctx) {
   const path = guildPath(new URL(request.url).pathname);
   if (isOnboardingPath(path)) {
     try { return await onboardingRequest(request, env, ctx, path); }
@@ -1174,6 +1293,8 @@ export async function handleGuild(request, env, ctx) {
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);

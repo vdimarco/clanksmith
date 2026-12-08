@@ -45,6 +45,12 @@ const METHODS = new Set([
   "removeMember",
   "claimDueNudges",
   "finishNudge",
+  "takeAnalytics",
+  "saveGrade",
+  "lookupMember",
+  "setPayoutWallet",
+  "watchJobs",
+  "closeDeadJobs",
 ]);
 
 export class GuildDesk extends DurableObject {

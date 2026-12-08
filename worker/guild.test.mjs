@@ -1523,3 +1523,57 @@ test("approving a submission records the 80/20 split and emails owed and paid", 
   assert.equal(status.earnings.paid[0].currency, "USDC");
   assert.equal(status.payouts.find((row) => row.status === "paid").reference, "wire-42");
 });
+
+test("admin can resend a sign-in link to a pending member and the magic wallet stays hidden without Privy secrets", async () => {
+  const { env, book } = world({ dev: true, resend: "re_test", from: "guild@clanksmith.com" });
+  env.GUILD_FETCH = async () => ({ ok: true, status: 200, json: async () => ({}) });
+  const join = await post(env, { email: "pending@example.com", handle: "pending" });
+  assert.equal(join.status, 200);
+  assert.equal(book.state.members[0].status, "pending");
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json", origin: "https://clanksmith.com" };
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/resend-signin", {
+    method: "POST",
+    headers: { ...auth, authorization: "Bearer wrong" },
+    body: JSON.stringify({ member_id: book.state.members[0].id }),
+  }), env);
+  assert.equal(denied.status, 401);
+  const resent = await handleGuild(new Request("https://clanksmith.com/guild/admin/resend-signin", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ member_id: book.state.members[0].id }),
+  }), env);
+  const body = await resent.json();
+  assert.equal(body.ok, true);
+  assert.match(body.devLink, /\/guild\/enter\?token=/);
+  assert.equal(JSON.stringify(body).includes("re_test"), false);
+  assert.equal(book.state.members[0].status, "pending");
+  const active = await handleGuild(new Request(body.devLink), env);
+  assert.equal(active.status, 303);
+  const cookie = cookieFrom(active, "guild_session");
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", { headers: { cookie: "guild_session=" + cookie } }), env);
+  const html = await desk.text();
+  assert.doesNotMatch(html, /guild-wallet\.js|magic-wallet|PRIVY_APP_SECRET/);
+  const again = await handleGuild(new Request("https://clanksmith.com/guild/admin/resend-signin", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ email: "pending@example.com" }),
+  }), env);
+  assert.equal(again.status, 400);
+
+  env.PRIVY_APP_ID = "clank-app-1";
+  env.PRIVY_APP_SECRET = "privy-test-secret";
+  const shown = await handleGuild(new Request("https://clanksmith.com/guild/dashboard", { headers: { cookie: "guild_session=" + cookie } }), env);
+  const wallet = await shown.text();
+  assert.match(wallet, /guild-wallet\.js/);
+  assert.match(wallet, /data-app-id="clank-app-1"/);
+  assert.match(wallet, /data-email="pending@example.com"/);
+  assert.doesNotMatch(wallet, /privy-test-secret/);
+  const external = await handleGuild(new Request("https://clanksmith.com/guild/wallet", {
+    method: "POST",
+    headers: { cookie: "guild_session=" + cookie, origin: "https://clanksmith.com", "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ address: "0x2222222222222222222222222222222222222222" }),
+  }), env);
+  const saved = await external.json();
+  assert.equal(saved.payout, "0x2222222222222222222222222222222222222222");
+  assert.equal(saved.payoutSource, "external");
+});

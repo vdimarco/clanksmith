@@ -5,6 +5,8 @@ import { submissionQuality } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { presentJob } from "./repo-brief.mjs";
+import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
+import { heuristicGrade } from "./grade.mjs";
 
 // Guild desk state. One member, one claim, one ledger row.
 // Mutations run on a tail so two claims of the same job cannot both land.
@@ -31,6 +33,7 @@ export function emptyBook() {
     commissions: [],
     claims: [],
     ledger: [],
+    closedJobs: {},
     settings: { memberBps: DEFAULT_MEMBER_BPS },
   };
 }
@@ -45,6 +48,7 @@ function normalize(state) {
     commissions: Array.isArray(state.commissions) ? state.commissions : [],
     claims: Array.isArray(state.claims) ? state.claims : [],
     ledger: Array.isArray(state.ledger) ? state.ledger : [],
+    closedJobs: state.closedJobs && typeof state.closedJobs === "object" && !Array.isArray(state.closedJobs) ? state.closedJobs : {},
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
     },
@@ -187,6 +191,7 @@ function publicMember(member) {
     skills: member.skills,
     agent: member.agent,
     payout: member.payout,
+    payoutSource: member.payoutSource || "",
     status: member.status,
     createdAt: member.createdAt,
     updatedAt: member.updatedAt,
@@ -420,12 +425,31 @@ function absoluteListingUrl(claim, job) {
 
 // Listing tasks sometimes say to send the program a proof. The Guild deliverable is always a write-up.
 function guildTaskLine(task) {
-  let work = String(task || "").replace(/\s+/g, " ").trim();
-  work = work.replace(/\band\s+send the program\b[^.]*\.?/gi, "");
-  work = work.replace(/\bsend the program\b[^.]*\.?/gi, "");
-  work = work.replace(/\s+/g, " ").replace(/\s+\./g, ".").trim().replace(/[.\s]+$/, "");
-  const lead = work ? work + ". " : "";
-  return "Task: " + lead + "The deliverable is a private write-up submitted to the Guild with finish_guild_work.";
+  return "Task: " + guildFacingTask(task);
+}
+
+const ANALYTICS_PROPS = ["job_id", "claim_id"];
+
+function queueAnalytics(member, event, properties = {}, once = false) {
+  if (!member || !event) return;
+  member.analytics ??= { sent: {}, queue: [] };
+  if (once && member.analytics.sent[event]) return;
+  if (once) member.analytics.sent[event] = true;
+  const safe = {};
+  for (const key of ANALYTICS_PROPS) {
+    if (properties[key] == null || properties[key] === "") continue;
+    const text = String(properties[key]);
+    if (/@/.test(text)) continue;
+    safe[key] = text.slice(0, 80);
+  }
+  member.analytics.queue = [...member.analytics.queue, { event, memberId: member.id, properties: safe }].slice(-30);
+}
+
+function closeNote(title, reason) {
+  const name = title || "A claim";
+  if (reason === "github_closed") return name + " was closed because the GitHub issue is closed. The claim was released. Do not submit this work.";
+  if (reason === "bounty_label") return name + " was closed because the bounty label was removed. The claim was released. Do not submit this work.";
+  return name + " was closed because the deadline passed. The claim was released. Do not submit this work.";
 }
 
 function heldClaimsNote(others) {
@@ -442,7 +466,8 @@ function heldClaimsNote(others) {
 function claimWorkBrief(claim, job) {
   const title = String(claim?.title || job?.title || claim?.jobId || "Job");
   const facts = [guildTaskLine(job?.task)];
-  if (job?.scope) facts.push("Scope: " + job.scope);
+  const scope = sanitizeShortCopy(job?.scope);
+  if (scope) facts.push("Scope: " + scope);
   if (job?.repo) facts.push("Repository: " + job.repo);
   if (job?.programUrl) facts.push("Program page: " + job.programUrl);
   if (job?.sourceUrl) facts.push("Source: " + job.sourceUrl);
@@ -578,6 +603,8 @@ export class GuildBook {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const nowIso = new Date(now).toISOString();
       let member = this.memberByEmail(cleanEmail);
+      const created = !member;
+      const wasInvited = member?.status === "invited";
       if (!member) {
         const id = crypto.randomUUID();
         member = {
@@ -612,6 +639,7 @@ export class GuildBook {
         if (utm.content) member.utmContent = utm.content;
         member.updatedAt = nowIso;
       }
+      if (created || wasInvited) queueAnalytics(member, "signup_started", {}, true);
       return { member: publicMember(member) };
     });
   }
@@ -647,6 +675,7 @@ export class GuildBook {
       }
       const member = this.member(link.memberId);
       if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
+      const wasActive = member.status === "active";
       link.usedAt = now;
       const nowIso = new Date(now).toISOString();
       const excludeAds = link.onboardingPreview && !link.onboardingPaid;
@@ -663,6 +692,7 @@ export class GuildBook {
       else delete member.previewActivation;
       member.status = "active";
       member.updatedAt = nowIso;
+      if (!wasActive) queueAnalytics(member, "signin_completed", {}, true);
       if (!member.agentTokenHash) {
         member.agentTokenHash = agentTokenHash;
         member.revealToken = agentToken;
@@ -797,7 +827,9 @@ export class GuildBook {
       if (nextHandle) member.handle = nextHandle;
       if (skills !== undefined) member.skills = String(skills || "").slice(0, 200);
       member.agent = agent || member.agent;
-      member.payout = String(payout || "").slice(0, 120);
+      const nextPayout = String(payout || "").slice(0, 120);
+      if (nextPayout !== member.payout) member.payoutSource = /^0x[a-fA-F0-9]{40}$/.test(nextPayout) ? "external" : "";
+      member.payout = nextPayout;
       member.updatedAt = new Date().toISOString();
       return { ok: true, member: publicMember(member) };
     });
@@ -813,6 +845,7 @@ export class GuildBook {
       if (mcpRequest) {
         recordAgentAdded(member);
         member.lastMcpRequest = Date.now();
+        queueAnalytics(member, "connector_connected", {}, true);
       }
       return { ...publicMember(member), measureCheckin: Boolean(member.checkinMeasurement) };
     });
@@ -840,6 +873,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild before claiming a job." };
       if (!job?.id) return { ok: false, error: "That job was not found." };
+      if (this.isClosedJob(job.id)) return { ok: false, error: "That job is closed." };
       const mine = this.state.claims.find((claim) => (
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
@@ -872,6 +906,7 @@ export class GuildBook {
     if (allocation) Object.assign(claim, allocation);
     this.state.claims.push(claim);
     recordTaskMilestone(member, allocation ? "guild_work_allocated" : "guild_board_task_claimed", now, allocation?.sourceJobId || job.id);
+    queueAnalytics(member, "first_assignment", { job_id: allocation?.sourceJobId || job.id, claim_id: claim.id }, true);
     return { ok: true, claim: publicClaim(claim), replayed: false };
   }
 
@@ -957,15 +992,20 @@ export class GuildBook {
   }
 
   commissionJobs(memberId, now) {
-    return this.state.commissions.filter(row => row.expiresAt > now && (!row.memberId || row.memberId === memberId)).flatMap(row => {
+    return this.state.commissions.filter(row => row.expiresAt > now && !this.isClosedJob(row.id) && (!row.memberId || row.memberId === memberId)).flatMap(row => {
       const brief = commissionBriefs.find(brief => brief.id === row.briefId);
       return brief ? [{ id: row.id, title: brief.title, workBrief: brief.workBrief, commissioned: true, skillSource: brief.id,
         amount: row.amount, currency: row.currency, payLine: row.amount + " " + row.currency + " agreed fee", url: "/guild#claims", validUntil: row.expiresAt }] : [];
     });
   }
 
+  isClosedJob(id) {
+    const key = String(id || "").replace(/^draft-/, "");
+    return Boolean(key && (this.state.closedJobs?.[key] || this.state.closedJobs?.[id]));
+  }
+
   canStartJob(jobId, now, todaysClaims) {
-    return !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
+    return !this.isClosedJob(jobId) && !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
       && !todaysClaims.some(claim => claim.sourceJobId === jobId);
   }
 
@@ -1039,7 +1079,7 @@ export class GuildBook {
       const commissions = this.commissionJobs(memberId, now);
       const list = jobs || [];
       const pool = withResearchGeneration(list, this.state.claims);
-      const eligible = job => job.workBrief && (job.research ? member.allowResearch : job.validUntil > now);
+      const eligible = job => job.workBrief && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
       let job = open && [...commissions, ...pool, ...list].find(row => row.id === open.sourceJobId && eligible(row));
       if (open && job && open.workerId !== workerId) {
         clearWait(member);
@@ -1078,7 +1118,7 @@ export class GuildBook {
         }
       }
       const heldQueue = this.state.claims
-        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open")
+        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !this.isClosedJob(row.jobId))
         .sort((a, b) => a.expiresAt - b.expiresAt);
       const held = heldQueue[0];
       if (held) {
@@ -1148,15 +1188,18 @@ export class GuildBook {
         return { ok: true, replayed: true, directive: CONTINUE };
       if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open.", directive: CONTINUE };
       touchActivity(member, claim.id, now);
+      if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
       const gate = submissionQuality(result);
       if (!gate.ok) return rejectSubmission(gate);
       // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
+      claim.grade = heuristicGrade(result);
+      queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       if (!claim.automatic) {
         claim.workResult = result;
         claim.status = "submitted";
         claim.submittedAt = now;
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
-        return { ok: true, directive: CONTINUE };
+        return { ok: true, directive: CONTINUE, passedGate: true };
       }
       if (["codex", "claude", "sat-trial"].includes(author)) claim.workAuthor = author;
       claim.workResult = result;
@@ -1165,7 +1208,7 @@ export class GuildBook {
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
-      return { ok: true, directive: CONTINUE };
+      return { ok: true, directive: CONTINUE, passedGate: true };
     });
   }
 
@@ -1287,7 +1330,9 @@ export class GuildBook {
       claim.status = "submitted";
       claim.deliverableUrl = deliverable;
       claim.submittedAt = now;
-      recordTaskMilestone(this.member(memberId), "guild_board_task_submitted", now, jobId);
+      const submitter = this.member(memberId);
+      recordTaskMilestone(submitter, "guild_board_task_submitted", now, jobId);
+      queueAnalytics(submitter, "first_submission", { claim_id: claim.id, job_id: jobId }, true);
       return { ok: true, claim: publicClaim(claim) };
     });
   }
@@ -1320,6 +1365,7 @@ export class GuildBook {
         claim.status = "accepted";
         claim.reviewedAt ||= now;
         claim.note = String(note || "").slice(0, 280);
+        queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
         return { ok: true, claim: publicClaim(claim) };
       }
       const parts = splitAmount(amount, this.state.settings.memberBps);
@@ -1346,6 +1392,7 @@ export class GuildBook {
       claim.note = String(note || "").slice(0, 280);
       this.state.ledger.push(ledger);
       recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
+      queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const payee = this.member(claim.memberId);
       const payoutMail = payee?.email ? {
         email: payee.email,
@@ -1370,6 +1417,7 @@ export class GuildBook {
       ledger.paidAt = new Date(now).toISOString();
       ledger.reference = ref;
       recordTaskMilestone(this.member(ledger.memberId), "guild_board_payment_recorded", now, ledger.jobId);
+      queueAnalytics(this.member(ledger.memberId), "payout_marked_paid", { claim_id: ledger.claimId, job_id: ledger.jobId });
       const payee = this.member(ledger.memberId);
       const payoutMail = payee?.email ? {
         email: payee.email,
@@ -1639,6 +1687,102 @@ export class GuildBook {
         }
       }
       return { ok: true };
+    });
+  }
+
+  takeAnalytics() {
+    return this.run(() => {
+      const events = [];
+      for (const member of this.state.members) {
+        const queue = member.analytics?.queue || [];
+        if (!queue.length) continue;
+        events.push(...queue);
+        member.analytics.queue = [];
+      }
+      return events;
+    });
+  }
+
+  saveGrade({ claimId, grade }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim || claim.status !== "submitted" || !grade) return { ok: false };
+      const score = Math.round(Number(grade.score));
+      if (!Number.isInteger(score) || score < 0 || score > 100) return { ok: false };
+      claim.grade = {
+        score,
+        rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
+        flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
+        source: grade.source === "model" ? "model" : "heuristic",
+      };
+      return { ok: true, grade: claim.grade, status: claim.status };
+    });
+  }
+
+  lookupMember({ memberId, email }) {
+    return this.run(() => {
+      const member = memberId ? this.member(String(memberId)) : this.memberByEmail(String(email || "").trim().toLowerCase());
+      if (!member) return null;
+      return { id: member.id, email: member.email, status: member.status, handle: member.handle || "" };
+    });
+  }
+
+  setPayoutWallet({ memberId, address, source }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      const wallet = String(address || "").trim();
+      if (!/^0x[a-fA-F0-9]{40}$/.test(wallet)) return { ok: false, error: "Enter an EVM address." };
+      member.payout = wallet;
+      member.payoutSource = source === "privy" ? "privy" : "external";
+      member.updatedAt = new Date().toISOString();
+      return { ok: true, payout: wallet, payoutSource: member.payoutSource };
+    });
+  }
+
+  watchJobs() {
+    return this.run(() => {
+      const rows = [];
+      const seen = new Set();
+      for (const claim of this.state.claims) {
+        if (claim.status !== "open") continue;
+        const id = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        rows.push({ id, sourceUrl: claim.url || "" });
+      }
+      for (const row of this.state.commissions) {
+        rows.push({ id: row.id, deadline: row.expiresAt });
+      }
+      return rows;
+    });
+  }
+
+  closeDeadJobs({ closed, now }) {
+    return this.run(() => {
+      this.state.closedJobs ??= {};
+      let released = 0;
+      for (const row of closed || []) {
+        const id = String(row?.id || "").replace(/^draft-/, "");
+        const reason = row?.reason;
+        if (!id || !["github_closed", "bounty_label", "deadline"].includes(reason)) continue;
+        this.state.closedJobs[id] = { reason, at: now };
+        for (const claim of this.state.claims) {
+          if (claim.status !== "open") continue;
+          const ids = [claim.jobId, claim.sourceJobId, String(claim.jobId || "").replace(/^draft-/, "")];
+          if (!ids.includes(id)) continue;
+          claim.status = "released";
+          claim.releasedAt = now;
+          claim.note = closeNote(claim.title, reason);
+          released += 1;
+          const member = this.member(claim.memberId);
+          if (!member) continue;
+          const note = { claimId: claim.id, jobId: id, title: claim.title || id, at: now, message: claim.note };
+          member.releaseLog = [...(member.releaseLog || []), note].slice(-10);
+          member.pendingReleases = [...(member.pendingReleases || []), note].slice(-10);
+        }
+      }
+      return { ok: true, released };
     });
   }
 

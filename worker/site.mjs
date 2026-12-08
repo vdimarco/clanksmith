@@ -8,6 +8,7 @@ import { closedRounds, readPipeline } from "./guild/pipeline.mjs";
 // HTML from routeSite gets the ChatGPT Ads pixel in withMeasurement.
 import { withMeasurement } from "./ads.mjs";
 import { handleGuild } from "./guild.mjs";
+import { privyReady } from "./guild/privy.mjs";
 import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
@@ -31,6 +32,18 @@ const BOARD_CSP = SECURITY["content-security-policy"].replace(
 );
 
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
+
+export function withPrivyCsp(policy) {
+  let next = policy;
+  if (!next.includes("https://esm.sh")) {
+    next = next.replace("script-src 'self'", "script-src 'self' https://esm.sh https://cdn.esm.sh");
+  }
+  if (next.includes("https://auth.privy.io")) return next;
+  next = next.replace("connect-src 'self'", "connect-src 'self' https://auth.privy.io https://api.privy.io https://*.rpc.privy.systems");
+  if (next.includes("frame-src ")) next = next.replace("frame-src ", "frame-src https://auth.privy.io https://*.privy.io ");
+  else next = next.replace("frame-ancestors 'none'", "frame-src https://auth.privy.io https://*.privy.io; frame-ancestors 'none'");
+  return next;
+}
 
 function cacheFor(pathname, status, type) {
   if (status !== 200) return "no-store";
@@ -121,6 +134,7 @@ async function routeSite(request, env, options = {}) {
           .replace("script-src 'self'", "script-src 'self' https://challenges.cloudflare.com")
           .replace("frame-ancestors 'none'", "frame-src https://challenges.cloudflare.com; frame-ancestors 'none'"));
       }
+      if (privyReady(env)) guild.headers.set("content-security-policy", withPrivyCsp(guild.headers.get("content-security-policy") || SECURITY["content-security-policy"]));
       return guild;
     }
   }
