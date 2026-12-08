@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bind,
   classifyAnchor,
   createSender,
   guildLeadReady,
@@ -71,6 +72,39 @@ test("opening a job sends contents_viewed and the Ads Manager contents event", (
   assert.equal(calls[1].options.custom_event_name, "contents");
   assert.equal(calls[1].options.event_id, "id-2");
   assert.notEqual(calls[0].options.event_id, calls[1].options.event_id);
+});
+
+test("Guild conversion events use verified signup and a stable agent-added receipt", () => {
+  const eventId = "3c020bea-7720-43b6-bebd-e19318405305";
+  const calls = [];
+  const requests = [];
+  const document = new EventTarget();
+  document.querySelector = selector => {
+    if (selector === "#guild-success") return { hidden: false, dataset: { signupAttribution: "{}" } };
+    if (selector.startsWith("#capacity")) return { dataset: { agentAddedEventId: eventId } };
+    return null;
+  };
+  const win = {
+    document, navigator: {}, crypto,
+    location: { pathname: "/guild", href: "https://clanksmith.com/guild" },
+    oaiq: (...args) => calls.push(args),
+    fetch: async (url, { body }) => requests.push([url, JSON.parse(body)]),
+  };
+  bind(win);
+  document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: eventId }));
+  assert.equal(calls.filter(([, name]) => name === "registration_completed").length, 1);
+  assert.deepEqual(calls.filter(([, name]) => name === "custom"), [[
+    "measure", "custom", { type: "custom" }, { custom_event_name: "guild_agent_added", event_id: eventId },
+  ]]);
+  assert.deepEqual(requests, [["/guild/connections", { agent_added_event_id: eventId }]]);
+
+  calls.length = 0;
+  requests.length = 0;
+  const privateDocument = new EventTarget();
+  privateDocument.querySelector = document.querySelector;
+  bind({ ...win, document: privateDocument, navigator: { globalPrivacyControl: true } });
+  assert.deepEqual(calls.map(([, name]) => name), ["lead_created"]);
+  assert.deepEqual(requests, []);
 });
 
 test("a job opened after a tagged landing keeps its attribution and excludes sensitive URL fields", async () => {

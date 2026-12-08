@@ -102,6 +102,9 @@ if (activityLink) {
       output.textContent = state.lastMcpRequest
         ? "Last authenticated MCP request: " + new Date(state.lastMcpRequest).toLocaleString() + "."
         : "No authenticated MCP request recorded for this token yet. Ask your agent to call my_status, then check again.";
+      if (state.agentAddedEventId) {
+        document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
+      }
     } catch {
       output.textContent = "Couldn’t check connector activity. Try again.";
     }

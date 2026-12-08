@@ -128,7 +128,14 @@ function connectionState(member) {
     workerPairingId: member.workerKey?.slice(-8) || "",
     tokenReady: Boolean(member.agentTokenHash),
     lastMcpRequest: member.lastMcpRequest || 0,
+    agentAddedEventId: member.agentAddedEventId || "",
   };
+}
+
+function recordAgentAdded(member) {
+  // Existing connections and acknowledged events do not count as new activations.
+  if (member.agentAddedEventId !== undefined || member.workerKey || member.lastMcpRequest || member.lastWorkPoll) return;
+  member.agentAddedEventId = crypto.randomUUID();
 }
 
 function publicMember(member) {
@@ -513,6 +520,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       member.agentTokenHash = agentTokenHash;
+      if (member.lastMcpRequest && member.agentAddedEventId === undefined) member.agentAddedEventId = null;
       delete member.lastMcpRequest;
       member.revealToken = agentToken;
       member.updatedAt = new Date().toISOString();
@@ -566,8 +574,19 @@ export class GuildBook {
       if (!tokenHash) return null;
       const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
       if (!member || member.status !== "active") return null;
-      if (mcpRequest) member.lastMcpRequest = Date.now();
+      if (mcpRequest) {
+        recordAgentAdded(member);
+        member.lastMcpRequest = Date.now();
+      }
       return { ...publicMember(member), measureCheckin: Boolean(member.checkinMeasurement) };
+    });
+  }
+
+  acknowledgeAgentAdded({ memberId, eventId }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (eventId && member?.agentAddedEventId === eventId) member.agentAddedEventId = null;
+      return { ok: true };
     });
   }
 
@@ -658,6 +677,7 @@ export class GuildBook {
           return { ok: false, error: "Open the approval link from your local worker." };
         if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
+        recordAgentAdded(member);
         member.workerKey = connection.slice(4);
       }
       if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");

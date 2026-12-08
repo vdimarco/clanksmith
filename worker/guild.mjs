@@ -918,6 +918,14 @@ export async function handleGuild(request, env) {
   if (path === "/guild/mcp") return guildMcp(request, env);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {
+    if (request.method === "POST") {
+      const ready = await memberPost(request, env);
+      if (ready instanceof Response) return ready;
+      return json(await deskCall(env, "acknowledgeAgentAdded", {
+        memberId: ready.member.id,
+        eventId: ready.input.agent_added_event_id,
+      }));
+    }
     if (request.method !== "GET") return json({ error: "method" }, 405);
     const member = await memberFromCookie(request, env);
     return member ? json(member.connections) : json({ error: "Sign in to see your connections." }, 401);

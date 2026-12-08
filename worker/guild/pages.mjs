@@ -216,7 +216,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
     main: `
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-<section class="card" id="capacity" tabindex="-1">
+<section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
 ${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
 ${dash.alreadyPaired || (dash.workerPaired && notice === "paired") ? '<p class="notice" role="status">This worker is already paired. You can use your existing work volume.</p>' : ""}
