@@ -33,7 +33,7 @@ const research = [
 
 export const closedRounds = new Set(["x2127809834158604789-2", "x2127809834158604789-3", "x2124689035625124043"]);
 const key = "pipeline:expensify:v1";
-const ttl = 2 * 60 * 60 * 1000;
+const ttl = 24 * 60 * 60 * 1000;
 const base = "https://api.github.com/repos/Expensify/App/issues";
 
 export function eligibleIssue(issue) {
@@ -44,12 +44,22 @@ export function eligibleIssue(issue) {
     && /^\[\$[\d,]+\]\s+/.test(issue.title);
 }
 
-export async function refreshPipeline(kv, fetchImpl = fetch, now = Date.now()) {
-  if (!kv) return;
-  const response = await fetchImpl(base + "?state=open&labels=External%2CHelp%20Wanted&sort=updated&direction=desc&per_page=100", {
-    headers: { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" },
-    signal: AbortSignal.timeout(12000)
-  });
+export async function refreshPipeline(env, fetchImpl = env?.GUILD_FETCH || fetch, now = Date.now()) {
+  const kv = env?.GUILD?.get ? env.GUILD : env;
+  if (!kv?.put) return;
+  const token = String(env?.GITHUB_TOKEN || env?.GH_TOKEN || "").trim();
+  const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
+  if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
+  let response;
+  try {
+    response = await fetchImpl(base + "?state=open&labels=External%2CHelp%20Wanted&sort=updated&direction=desc&per_page=100", {
+      headers,
+      signal: AbortSignal.timeout(12000)
+    });
+  } catch {
+    return;
+  }
+  if (response.status === 403 || response.status === 429) return;
   if (!response.ok) throw new Error("Pipeline source returned " + response.status);
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error("Invalid issue feed");
