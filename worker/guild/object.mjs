@@ -17,6 +17,7 @@ const METHODS = new Set([
   "sampleJob",
   "findMemberByTokenHash",
   "findWorker",
+  "acknowledgeAgentAdded",
   "checkinMeasurement",
   "commission",
   "setWorkLimit",
