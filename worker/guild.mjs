@@ -318,8 +318,16 @@ async function guildJobs(env) {
     inbox = durableInbox(env.X_INBOX);
   }
   const [board, pipeline] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD)]);
-  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil }));
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(asGuildJob), ...researchJobs];
+  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil, ...listingFacts(job) }));
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...researchJobs];
+}
+
+function listingFacts(job) {
+  const facts = {};
+  for (const key of ["task", "repo", "scope", "programUrl", "sourceUrl"]) {
+    if (job?.[key]) facts[key] = String(job[key]).slice(0, 600);
+  }
+  return facts;
 }
 
 async function ensureImported(env) {

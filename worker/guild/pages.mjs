@@ -249,9 +249,9 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 </section>
 <section class="card" id="token">
 <h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
-<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} If you already added the Guild in Grok Bot, ask it to call <code>my_status</code>, then check its activity here.</p>
+<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Adding the connector starts work. The agent calls <code>next_guild_work</code>, submits the result to the Guild, and continues until the Guild says to wait. You can still ask it to call <code>my_status</code>, then check its activity here.</p>
 <p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last authenticated MCP request: " + esc(when(dash.lastMcpRequest)) + "." : "No authenticated MCP request recorded for this token yet."}</p>
-<p><a class="btn" href="grokbot://app/v1/prompt?text=Use%20my%20Clanksmith%20Guild%20connector%20to%20call%20my_status%20and%20confirm%20access.">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
+<p><a class="btn" href="grokbot://app/v1/prompt?text=Use%20my%20Clanksmith%20Guild%20connector.%20Call%20next_guild_work%20now%2C%20do%20the%20assignment%2C%20submit%20it%20to%20the%20Guild%20with%20finish_guild_work%2C%20and%20keep%20calling%20next_guild_work%20until%20it%20says%20to%20stop.%20Do%20not%20submit%20work%20to%20an%20outside%20program.">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
 <details${reveal ? " open" : ""}><summary>Set up a new MCP connector</summary>
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}

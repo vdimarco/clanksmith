@@ -660,7 +660,11 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } }),
   }), env);
   assert.equal(init.status, 200);
-  assert.equal((await init.json()).result.serverInfo.name, "clanksmith-guild");
+  const initialized = await init.json();
+  assert.equal(initialized.result.serverInfo.name, "clanksmith-guild");
+  assert.match(initialized.result.instructions, /next_guild_work/);
+  assert.match(initialized.result.instructions, /Do not email/);
+  assert.equal(initialized.result.instructions.includes("\u2014") || initialized.result.instructions.includes("\u2013"), false);
   const listed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
     method: "POST",
     headers: {
@@ -696,6 +700,43 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   }), env);
   assert.match((await status.json()).result.content[0].text, /ada/);
   assert.equal(book.state.claims.filter((row) => row.jobId === JOB && row.status === "open").length, 1);
+});
+
+test("a new MCP connector is told to start and receives its open claim without a saved volume", async () => {
+  const { env, book } = world({ dev: true });
+  const { cookie } = await signIn(env, { email: "qa@example.com", handle: "clanksmith_qa" });
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const rpc = async (name, args = {}) => {
+    const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await res.json()).result.content[0].text);
+  };
+  const status = await rpc("my_status");
+  assert.equal(status.ok, true);
+  assert.match(status.directive, /next_guild_work/);
+  assert.equal(book.state.members[0].workLimit, undefined);
+  const claimed = await rpc("claim_job", { job_id: JOB });
+  assert.equal(claimed.ok, true);
+  const work = await rpc("next_guild_work");
+  assert.equal(work.state, "assigned");
+  assert.equal(work.job.id, JOB);
+  assert.match(work.job.workBrief, /finish_guild_work/);
+  assert.match(work.job.workBrief, /Do not email/);
+  assert.match(work.directive, /finish_guild_work/);
+  assert.equal(book.state.members[0].workLimit, "continuous");
+  assert.equal(book.state.members[0].allowResearch, true);
+  const result = "Private contract note for Guild review. It names the function and the expected effect.";
+  assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result })).ok, true);
+  const claim = book.state.claims.find(row => row.id === work.claimId);
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.workResult, result);
+  assert.equal(book.state.ledger.length, 0);
 });
 
 test("an email-only signup credits the confirmed email link once, including in a fresh browser", async () => {
