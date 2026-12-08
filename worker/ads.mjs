@@ -22,16 +22,22 @@ oaiq("init",{pixelId:"5qspFS1psFkULHwaXneXrA",debug:true});`;
 export const PIXEL_INLINE = `\n${PIXEL_SCRIPT}\n`;
 
 const MAX_HTML = 1_500_000;
+const DEFAULT_MEASUREMENT_MODULE = "/oaiq.js";
+const PAID_ONBOARDING_MODULE = "/oaiq.js?v=2";
 
-export function pixelTag() {
-  return `<script>${PIXEL_INLINE}</script>\n<script type="module" src="/oaiq.js"></script>\n`;
+function measurementTag(src) {
+  return `<script type="module" src="${src}">`;
 }
 
-export function injectPixel(html) {
+export function pixelTag(src = DEFAULT_MEASUREMENT_MODULE) {
+  return `<script>${PIXEL_INLINE}</script>\n${measurementTag(src)}</script>\n`;
+}
+
+export function injectPixel(html, src) {
   if (!html || html.includes(PIXEL_SDK)) return html;
   if (!/<head(\s[^>]*)?>/i.test(html)) return html;
   if (html.length > MAX_HTML) return html;
-  return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag());
+  return html.replace(/<head(\s[^>]*)?>/i, (open) => open + pixelTag(src));
 }
 
 export function postHogConfig(env) {
@@ -53,12 +59,13 @@ export async function withMeasurement(response, path = "", env = {}) {
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;
   const html = await response.text();
-  let next = injectPixel(html);
+  const src = pagePath === PAID_ONBOARDING_PATH ? PAID_ONBOARDING_MODULE : DEFAULT_MEASUREMENT_MODULE;
+  const tag = measurementTag(src);
+  let next = injectPixel(html, src);
   const headers = new Headers(response.headers);
   const config = response.status === 200 && campaignPageConfig(pagePath, env);
-  if (config && next.includes('<script type="module" src="/oaiq.js">')) {
-    next = next.replace('<script type="module" src="/oaiq.js">',
-      '<script type="module" src="/oaiq.js" data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
+  if (config && next.includes(tag)) {
+    next = next.replace(tag, tag.slice(0, -1) + ' data-ph-token="' + config.token + '" data-ph-host="' + config.host + '">');
     const policy = headers.get("content-security-policy");
     if (policy) headers.set("content-security-policy", policy.replace(/(connect-src [^;]+)/, "$1 " + config.host));
   }

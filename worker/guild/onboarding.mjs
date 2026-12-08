@@ -151,7 +151,7 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <title>Connect your agent · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/guild-onboarding.css">
-  <script type="module" src="/guild-onboarding.js"></script>
+  <script type="module" src="/guild-onboarding.js${path === PAID_ONBOARDING_PATH ? "?v=2" : ""}"></script>
 </head>
 <body>
   <header class="bar">

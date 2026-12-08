@@ -241,7 +241,8 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   const verified = await (await get(paid, cookie)).text();
   assert.match(verified, /Choose your agent/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
-  assert.match(verified, /src="\/oaiq\.js" data-ph-token=/);
+  assert.match(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=2"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);
