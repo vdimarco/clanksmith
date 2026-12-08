@@ -645,6 +645,95 @@ test("continuous research stops at the daily cap and resumes the next UTC day", 
   assert.equal(target.state.ledger.length, 0);
 });
 
+test("a capped member is handed an open claim with a guild brief, and payout still waits for review", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const { researchJobs } = await import("./pipeline.mjs");
+  const now = 10_000_000;
+  const note = "Private benchmark note with enough detail.";
+  await target.setWorkLimit({ memberId, limit: "continuous", research: true });
+  for (let i = 0; i < RESEARCH_DAILY_CAP; i++) {
+    const next = await target.nextWork({ memberId, workerId: "paired", now, jobs: researchJobs });
+    await target.finishWork({ memberId, claimId: next.claimId, result: note, now });
+  }
+  const job = {
+    id: "x2121989097954697556", title: "Aktionariat contract bounty", payLine: "3 ETH",
+    amount: "3", currency: "ETH", url: "https://clanksmith.com/jobs/x2121989097954697556",
+    task: "Review the public contracts and send the program the proof it asked for.",
+    repo: "https://github.com/aktionariat/contracts", scope: "A high-impact bug is a takeover or drain.",
+  };
+  const claimed = await target.claim({ memberId, job, now });
+  const before = target.state.claims.length;
+  const handed = await target.nextWork({ memberId, workerId: "mcp", now, jobs: [job, ...researchJobs] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, claimed.claim.id);
+  assert.equal(handed.job.id, job.id);
+  assert.match(handed.job.workBrief, /finish_guild_work/);
+  assert.match(handed.job.workBrief, /Do not email/);
+  assert.match(handed.job.workBrief, /aktionariat\/contracts/);
+  assert.match(handed.directive, /next_guild_work/);
+  assert.equal(handed.job.workBrief.includes("\u2014") || handed.directive.includes("\u2013"), false);
+  assert.equal(target.state.claims.length, before);
+  assert.equal(target.state.ledger.length, 0);
+  const again = await target.nextWork({ memberId, workerId: "mcp", now: now + 1, jobs: [job, ...researchJobs] });
+  assert.equal(again.claimId, handed.claimId);
+  const result = "Private write-up of a possible token drain, with the files and the expected effect, for Guild review.";
+  assert.equal((await target.finishWork({ memberId, claimId: handed.claimId, result, now })).ok, true);
+  const claim = target.state.claims.find(row => row.id === handed.claimId);
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.workResult, result);
+  assert.equal(claim.automatic, undefined);
+  assert.equal(claim.deliverableUrl, "");
+  assert.equal(target.state.ledger.length, 0);
+  const accepted = await target.review({ claimId: claim.id, decision: "accept", now });
+  assert.equal(accepted.ok, true);
+  assert.equal(target.state.ledger.length, 1);
+  assert.equal(target.state.ledger[0].gross, "3");
+  assert.equal(target.state.ledger[0].currency, "ETH");
+  assert.equal(target.state.ledger[0].status, "owed");
+  const waiting = await target.nextWork({ memberId, workerId: "mcp", now: now + 2, jobs: researchJobs });
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.reason, "research_daily_cap");
+});
+
+test("an unset connector starts work, and an explicit pause still holds open claims", async () => {
+  const target = book();
+  const fresh = (await activeMember(target)).id;
+  const paused = (await activeMember(target, { email: "pause@example.com", handle: "paused" })).id;
+  const { researchJobs } = await import("./pipeline.mjs");
+  const now = 10_000_000;
+  const member = id => target.state.members.find(row => row.id === id);
+  const started = await target.nextWork({ memberId: fresh, workerId: "mcp", now, jobs: researchJobs, fromConnector: true });
+  assert.equal(member(fresh).workLimit, "continuous");
+  assert.equal(member(fresh).allowResearch, true);
+  assert.equal(started.state, "assigned");
+  assert.equal(started.job.research, true);
+  assert.match(started.directive, /finish_guild_work/);
+  assert.equal(target.state.ledger.length, 0);
+  const view = await target.agentView({ memberId: fresh, jobs: researchJobs, now });
+  assert.match(view.directive, /next_guild_work/);
+
+  await target.setWorkLimit({ memberId: paused, limit: 0, research: false });
+  const board = { id: "x1", title: "Posted bounty", amount: "1", currency: "ETH", payLine: "1 ETH" };
+  await target.claim({ memberId: paused, job: board, now });
+  const idle = await target.nextWork({ memberId: paused, workerId: "mcp", now, jobs: [...researchJobs, board] });
+  assert.equal(idle.state, "paused");
+  assert.match(idle.directive, /paused/);
+  assert.equal(target.state.claims.find(row => row.memberId === paused).status, "open");
+  assert.equal(member(paused).allowResearch, false);
+  assert.equal(target.state.ledger.length, 0);
+
+  const opted = (await activeMember(target, { email: "off@example.com", handle: "optout" })).id;
+  await target.setWorkLimit({ memberId: opted, limit: "continuous", research: false });
+  const bounty = { id: "x2", title: "Listed bounty", amount: "2", currency: "ETH", payLine: "2 ETH", repo: "https://github.com/example/repo" };
+  const claimed = await target.claim({ memberId: opted, job: bounty, now });
+  const handed = await target.nextWork({ memberId: opted, workerId: "mcp", now, jobs: [...researchJobs, bounty], fromConnector: true });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, claimed.claim.id);
+  assert.equal(member(opted).allowResearch, false);
+  assert.equal(target.state.ledger.length, 0);
+});
+
 test("the worker logs each waiting reason once until it changes", async () => {
   const { waitingNotice } = await import("../../scripts/guild-status.mjs");
   const first = waitingNotice("", { state: "waiting", reason: "research_opt_out", message: "Only unpaid research is left, and research is turned off for this membership." });
