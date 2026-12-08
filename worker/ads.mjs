@@ -1,3 +1,5 @@
+import { isOnboardingPath } from "./guild/onboarding.mjs";
+
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
 // Its sha256 is in the CSP in site.mjs. debug stays true until events are checked in Ads Manager.
 // Server-side Conversions API is not wired. There is no API key yet.
@@ -45,6 +47,7 @@ function campaignPageConfig(path, env) {
 }
 
 export async function withMeasurement(response, path = "", env = {}) {
+  if (isOnboardingPath(path)) return response;
   if (!response || (response.status >= 300 && response.status < 400)) return response;
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;

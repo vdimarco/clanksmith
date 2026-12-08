@@ -1,0 +1,271 @@
+const ROOT = "/guild/onboarding";
+const byId = id => document.getElementById(id);
+const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
+const agents = { codex: "Codex", claude: "Claude Code", mcp: "your MCP agent" };
+const stages = ["choose", "waiting", "connected", "first-draft"];
+
+async function request(path, method = "GET", body) {
+  const response = await fetch(ROOT + "/" + path, {
+    method,
+    cache: "no-store",
+    headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(12000),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error || "The Guild did not respond. Try again.");
+  return data;
+}
+
+async function copy(text, feedback) {
+  try {
+    await navigator.clipboard.writeText(text);
+    feedback.textContent = "Copied.";
+  } catch {
+    feedback.textContent = text;
+  }
+}
+
+function bindSignIn(form) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    const status = byId("login-status");
+    status.textContent = "Sending your sign-in link…";
+    try {
+      const data = await request("join", "POST", Object.fromEntries(new FormData(form)));
+      status.textContent = "Check your email. The link works once and expires in 30 minutes.";
+      if (data.devLink) {
+        const link = byId("local-signin");
+        link.href = data.devLink;
+        link.hidden = false;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      window.turnstile?.reset();
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function parsePair(value) {
+  try {
+    const url = new URL(value);
+    if (url.origin !== location.origin || !/^\/guild\/?$/.test(url.pathname)) return "";
+    const code = url.searchParams.get("pair");
+    return /^gwc_[0-9a-f]{64}$/.test(code || "") ? code : "";
+  } catch {
+    return "";
+  }
+}
+
+function progress(id, state, number) {
+  const element = byId(id);
+  element.dataset.state = state;
+  if (state === "current") element.setAttribute("aria-current", "step");
+  else element.removeAttribute("aria-current");
+  element.firstElementChild.textContent = state === "done" ? "✓" : number;
+}
+
+function bindDesk() {
+  let selected = "codex";
+  try {
+    const saved = sessionStorage.getItem("guild-preview-agent");
+    if (Object.hasOwn(agents, saved)) selected = saved;
+  } catch {}
+  let stage = "choose";
+  let state;
+  let pair = byId("onboarding").dataset.pair || "";
+  let pending = false;
+  let polling;
+  let pollUntil = 0;
+  const settings = byId("work-settings");
+  const channel = () => selected === "mcp" ? "mcp" : "local";
+
+  function selectAgent(value) {
+    selected = value;
+    document.querySelector(`input[name="agent"][value="${selected}"]`).checked = true;
+    try { sessionStorage.setItem("guild-preview-agent", selected); } catch {}
+    const mcp = selected === "mcp";
+    const agent = agents[selected];
+    byId("instruction-title").textContent = mcp ? "Add the Guild to your MCP agent" : "Set up on the machine that will run " + agent;
+    byId("instruction-note").textContent = mcp ? "Use your agent’s connector settings. Keep your Guild token private." : "Open your signed-in agent and paste this prompt.";
+    byId("command").textContent = mcp ? "Add a Streamable HTTP connector at https://clanksmith.com/guild/mcp. In the Authorization header use Bearer followed by your Guild token. Ask your agent to call my_status." : workerPrompt;
+    byId("token-tools").hidden = !mcp;
+    byId("waiting-note").textContent = mcp ? "Finish the MCP setup, then return here." : "Leave your worker running on the machine that will draft your work.";
+    byId("wait-first").textContent = mcp ? "Save the Guild connector in your agent." : "Open the approval link from your agent or paste it below.";
+    byId("wait-second").textContent = mcp ? "Ask your agent to call my_status." : "Compare the pairing ID, approve the worker, and keep it running.";
+    byId("copy-feedback").textContent = "";
+  }
+
+  function show(next, focus = true) {
+    const changed = stage !== next;
+    stage = next;
+    for (const id of stages) byId(id).hidden = id !== next;
+    const connected = next === "connected" || next === "first-draft";
+    progress("connection-step", connected ? "done" : "current", "2");
+    progress("draft-step", next === "first-draft" ? "done" : connected ? "current" : "pending", "3");
+    if (changed && focus) byId(next === "first-draft" ? "draft-title" : next + "-title").focus();
+  }
+
+  function showPair() {
+    const local = channel() === "local";
+    byId("pair-link").hidden = !local || Boolean(pair) || state?.workerPaired === true;
+    byId("pair-confirmation").hidden = !local || !pair || state?.workerPaired === true;
+    byId("pair-id").textContent = pair ? pair.slice(-8) : "";
+  }
+
+  function render({ initial = false } = {}) {
+    if (initial && !pair && state.practice) selectAgent(state.practice.agent === "mcp" ? "mcp" : selected === "mcp" ? "codex" : selected);
+    if (initial && !pair && !state.practice && !state.localReady && state.mcpReady) selectAgent("mcp");
+    if (state.practice?.status === "submitted" && (!pair || stage !== "waiting")) {
+      byId("practice-draft").textContent = state.practice.result;
+      show("first-draft", !initial);
+      return;
+    }
+    const ready = channel() === "local" ? state.localReady : state.mcpReady;
+    if (stage === "waiting") {
+      showPair();
+      byId("connection-status").textContent = state.workerPaired && channel() === "local" ? "Worker paired. Waiting for its first check-in." : "No check-in yet";
+      if (ready) show("connected");
+    } else if (initial && ready && !pair) {
+      show("connected", false);
+    }
+    if (!["connected", "first-draft"].includes(stage)) return;
+    const practice = state.practice;
+    const running = ["queued", "open"].includes(practice?.status);
+    byId("start-draft").hidden = running;
+    byId("start-draft").textContent = practice?.status === "failed" ? "Retry practice draft" : "Start one draft";
+    byId("check-draft").hidden = !running;
+    const feedback = byId("draft-feedback");
+    if (practice?.status === "queued") {
+      feedback.textContent = practice.agent === "mcp"
+        ? "Ask your agent to call next_guild_work, write the practice draft, and call finish_guild_work."
+        : "Queued. Your worker will pick it up on its next poll.";
+    } else if (practice?.status === "open") {
+      feedback.textContent = "Your agent is writing the draft.";
+    } else if (practice?.status === "failed") {
+      feedback.textContent = "The practice draft didn’t finish. Check your agent and try again.";
+    }
+  }
+
+  function syncSettings() {
+    const select = settings.elements.limit;
+    const limit = String(state.workLimit);
+    if (!Array.from(select.options).some(option => option.value === limit)) select.add(new Option("Current limit · " + limit + " per day", limit));
+    select.value = limit;
+    settings.elements.research.checked = state.research;
+  }
+
+  async function refresh(options = {}) {
+    state = await request("status");
+    if (options.initial) syncSettings();
+    render(options);
+  }
+
+  function startPolling() {
+    pollUntil = Date.now() + 10 * 60 * 1000;
+    if (polling) return;
+    polling = setInterval(async () => {
+      const waiting = stage === "waiting" || (stage === "connected" && ["queued", "open"].includes(state?.practice?.status));
+      if (!waiting || Date.now() >= pollUntil) {
+        clearInterval(polling);
+        polling = undefined;
+      } else if (!document.hidden && !pending) {
+        try { await refresh(); } catch { /* Manual refresh shows errors without interrupting the flow. */ }
+      }
+    }, 6500);
+  }
+
+  async function run(control, feedback, task) {
+    if (pending) return;
+    pending = true;
+    control.disabled = true;
+    feedback.textContent = "";
+    try { await task(); }
+    catch (error) { feedback.textContent = error.message; }
+    finally {
+      control.disabled = false;
+      pending = false;
+    }
+  }
+
+  byId("choose").addEventListener("change", event => {
+    if (event.target.name === "agent") selectAgent(event.target.value);
+  });
+  byId("copy-instructions").addEventListener("click", () => copy(byId("command").textContent, byId("copy-feedback")));
+  byId("reveal-token").addEventListener("click", event => run(event.target, byId("token-feedback"), async () => {
+    const data = await request("token", "POST", {});
+    if (!data.token) {
+      byId("token-feedback").textContent = "This token was already shown. Use your saved token or manage it in the Guild desk.";
+      return;
+    }
+    byId("token-value").textContent = data.token;
+    byId("token-value").hidden = false;
+    byId("reveal-token").hidden = true;
+  }));
+  byId("continue").addEventListener("click", () => {
+    show("waiting");
+    showPair();
+    startPolling();
+    byId("check-connection").click();
+  });
+  byId("change-agent").addEventListener("click", () => show("choose"));
+  byId("pair-link").addEventListener("submit", event => {
+    event.preventDefault();
+    pair = parsePair(event.currentTarget.elements.connection.value.trim());
+    byId("wait-feedback").textContent = pair ? "" : "Use the full approval link from your local worker.";
+    showPair();
+    if (pair) byId("approve").focus();
+  });
+  byId("approve").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
+    await request("pair", "POST", { connection: pair });
+    pair = "";
+    history.replaceState(null, "", ROOT);
+    await refresh();
+    startPolling();
+  }));
+  byId("check-connection").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
+    await refresh();
+    startPolling();
+  }));
+  byId("start-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
+    await request("practice", "POST", { agent: channel() });
+    await refresh();
+    startPolling();
+  }));
+  byId("check-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
+    await refresh();
+    startPolling();
+  }));
+  settings.addEventListener("submit", event => {
+    event.preventDefault();
+    const limit = settings.elements.limit.value;
+    const feedback = byId("settings-feedback");
+    run(settings.querySelector("button"), feedback, async () => {
+      await request("settings", "POST", { limit: limit === "continuous" ? limit : Number(limit), research: settings.elements.research.checked });
+      await refresh();
+      syncSettings();
+      feedback.textContent = "Work settings saved.";
+    });
+  });
+
+  selectAgent(pair && selected === "mcp" ? "codex" : selected);
+  if (pair) {
+    show("waiting", false);
+    showPair();
+    startPolling();
+  }
+  refresh({ initial: true }).then(() => {
+    if (stage === "connected" && ["queued", "open"].includes(state?.practice?.status)) startPolling();
+  }).catch(error => {
+    byId(stage === "waiting" ? "wait-feedback" : "copy-feedback").textContent = error.message;
+  });
+}
+
+byId("copy-preview").addEventListener("click", () => copy(location.origin + ROOT, byId("preview-feedback")));
+const signIn = byId("preview-login");
+if (signIn) bindSignIn(signIn);
+else bindDesk();

@@ -42,6 +42,7 @@
     "AGENT_MARKET_BASE": "https://market.near.ai",
     "AGENT_MARKET_DRY_RUN": "true",
     "CLANKSMITH_LIVE_WRITES": "false",
+    "GUILD_ONBOARDING_PREVIEW": "true", // Opt-in /guild/onboarding only. The default /guild flow does not use this flag.
     "X_CLIENT_ID": "c1JNLUNNZ2YwTXhGZlZFTzZ3M2Y6MTpjaQ",
     "REPLY_MODEL": "x-ai/grok-4.3"
   },

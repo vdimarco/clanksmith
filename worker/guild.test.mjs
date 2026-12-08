@@ -144,6 +144,103 @@ test("a magic link signs a member in and the desk shows the token once", async (
   assert.match(again, /The token is hidden/);
 });
 
+test("the opt-in onboarding link isolates preview signups and worker practice from the paid flow", async () => {
+  const { env, book } = world({ dev: true });
+  const origin = "https://clanksmith.com";
+  const preview = origin + "/guild/onboarding";
+  const get = (url, cookie) => handleRequest(new Request(url, { headers: cookie ? { cookie } : {} }), env);
+  assert.equal((await get(preview)).status, 404);
+  env.GUILD_ONBOARDING_PREVIEW = "true";
+  const publicPreview = await (await get(preview)).text();
+  assert.match(publicPreview, /Verify your email/);
+  assert.doesNotMatch(publicPreview, /oaiq|posthog/i);
+
+  const regular = await signIn(env, { email: "paid@example.com", utm_source: "chatgpt", utm_campaign: "guild_d" });
+  const ordinaryCookie = "guild_session=" + regular.cookie;
+  assert.equal((await get(preview + "/status", ordinaryCookie)).status, 401);
+  const regularDesk = await (await get(origin + "/guild", ordinaryCookie)).text();
+  assert.match(regularDesk, /data-signup-attribution/);
+  assert.match(regularDesk, /src="\/oaiq\.js"/);
+
+  const signup = await post(env, { email: "preview@example.com", utm_source: "chatgpt" }, { url: preview + "/join?utm_campaign=guild_d" });
+  assert.equal(signup.status, 200);
+  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  assert.equal(entered.headers.get("location"), preview);
+  const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
+  const headers = { cookie };
+  const previewDesk = await (await get(preview, cookie)).text();
+  assert.match(previewDesk, /Choose your agent/);
+  assert.doesNotMatch(previewDesk, /src="\/oaiq\.js"|gld_/);
+  const member = book.state.members.find(row => row.email === "preview@example.com");
+  assert.equal(member.signupAttribution, undefined);
+  assert.equal(member.utmSource, "");
+  assert.equal(member.signupAlerts, undefined);
+
+  const token = "gwr_" + "d".repeat(64);
+  const { createHash } = await import("node:crypto");
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const pairingLink = await get(origin + "/guild?pair=" + connection, cookie);
+  assert.equal(pairingLink.headers.get("location"), preview + "?pair=" + connection);
+  assert.equal((await post(env, { connection }, { url: preview + "/pair", headers })).status, 200);
+  const status = async () => (await get(preview + "/status", cookie)).json();
+  assert.equal((await status()).localReady, false);
+  assert.equal(member.agentAddedEventId, undefined);
+  const practice = () => post(env, { agent: "local" }, { url: preview + "/practice", headers });
+  assert.equal((await practice()).status, 400);
+
+  const workerId = crypto.randomUUID();
+  const worker = (name, body = {}) => handleGuild(new Request(origin + "/guild/work/" + name, {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ worker_id: workerId, ...body }),
+  }), env).then(res => res.json());
+  assert.equal((await worker("next")).state, "paused");
+  assert.equal((await status()).localReady, true);
+  assert.equal((await practice()).status, 200);
+  assert.equal((await practice()).status, 200);
+  env.GUILD_ONBOARDING_PREVIEW = "false";
+  assert.equal((await worker("next")).state, "paused");
+  env.GUILD_ONBOARDING_PREVIEW = "true";
+  const assigned = await worker("next");
+  assert.equal(assigned.job.id, "guild-onboarding-practice");
+  assert.equal((await worker("next")).claimId, assigned.claimId);
+  const result = "Compare the pairing ID, approve the worker, and wait for its check-in.";
+  assert.equal((await worker("finish", { claim_id: assigned.claimId, result })).ok, true);
+  assert.equal((await status()).practice.result, result);
+  assert.equal((await practice()).status, 200);
+  assert.equal((await worker("next")).state, "paused");
+  assert.equal(book.state.claims.length, 0);
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("an authenticated MCP check-in can produce and finish one private preview draft", async () => {
+  const { env, book } = world({ dev: true });
+  env.GUILD_ONBOARDING_PREVIEW = "true";
+  const url = "https://clanksmith.com/guild/onboarding";
+  const signup = await post(env, { email: "mcp-preview@example.com" }, { url: url + "/join" });
+  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  const group = { url: url + "/practice", headers: { cookie: "guild_session=" + cookieFrom(entered, "guild_session") } };
+  const token = (await (await post(env, {}, { ...group, url: url + "/token" })).json()).token;
+  assert.match(token, /^gld_/);
+  assert.equal((await post(env, { agent: "mcp" }, group)).status, 400);
+  const rpc = async (name, args = {}) => {
+    const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await res.json()).result.content[0].text);
+  };
+  assert.equal((await rpc("my_status")).ok, true);
+  assert.equal((await post(env, { agent: "mcp" }, group)).status, 200);
+  const work = await rpc("next_guild_work");
+  assert.equal(work.job.id, "guild-onboarding-practice");
+  assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result: "Keep the worker open until the Guild confirms the connection." })).ok, true);
+  assert.equal((await rpc("next_guild_work")).state, "paused");
+  assert.equal(book.state.members[0].agentAddedEventId, undefined);
+  assert.equal(book.state.claims.length, 0);
+});
+
 test("mail sends a one-time link and stays quiet when the key is missing", async () => {
   const calls = [];
   const sent = world({ resend: "re_test", from: "guild@clanksmith.com" });

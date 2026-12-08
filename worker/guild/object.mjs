@@ -23,6 +23,8 @@ const METHODS = new Set([
   "checkinMeasurement",
   "commission",
   "setWorkLimit",
+  "onboardingState",
+  "queueOnboardingPractice",
   "nextWork",
   "finishWork",
   "updateWorkerDraft",

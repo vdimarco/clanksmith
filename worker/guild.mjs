@@ -9,6 +9,7 @@ import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS } from "./guild/book.mjs";
 import { sendMagicLink } from "./guild/mail.mjs";
+import { ONBOARDING_PATH, isOnboardingPath, onboardingEnabled, renderOnboarding } from "./guild/onboarding.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import {
   renderAdmin,
@@ -269,7 +270,7 @@ function scheduleSignupAlerts(env, ctx) {
 }
 
 async function nextAuthenticatedWork(env, member, args) {
-  const result = await deskCall(env, "nextWork", args);
+  const result = await deskCall(env, "nextWork", { ...args, allowOnboarding: onboardingEnabled(env) });
   const config = member?.measureCheckin && postHogConfig(env);
   if (!result.ok || !config) return result;
   try {
@@ -371,7 +372,7 @@ function pairingCode(value) {
   return /^gwc_[0-9a-f]{64}$/.test(value || "") ? value : "";
 }
 
-async function submitJoin(request, env, ctx) {
+async function submitJoin(request, env, ctx, onboardingPreview = false) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
   try {
@@ -408,20 +409,21 @@ async function submitJoin(request, env, ctx) {
     });
     if (!turnstileOk) return fail(request, "Check the box and try again.", 400);
   }
-  const utm = readUtm(input, request);
+  const utm = onboardingPreview ? {} : readUtm(input, request);
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
       utm,
+      onboardingPreview,
       origin: new URL(request.url).origin,
       now: Date.now(),
     });
   } catch (error) {
     return deskDown(request, error);
   }
-  scheduleSignupAlerts(env, ctx);
+  if (!onboardingPreview) scheduleSignupAlerts(env, ctx);
   const raw = randomToken();
   const tokenHash = await sha256(raw);
   const now = Date.now();
@@ -432,6 +434,7 @@ async function submitJoin(request, env, ctx) {
       tokenHash,
       taskId: boardTaskId(input.task),
       pairing: pairingCode(input.pair),
+      onboardingPreview,
       utm,
       expiresAt: now + MAGIC_TTL_MS,
       now,
@@ -492,9 +495,10 @@ async function enterGuild(request, env, ctx) {
       now,
     });
     if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
-    scheduleSignupAlerts(env, ctx);
+    if (!result.onboardingPreview) scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
-    const desk = new URL("/guild?joined=1", request.url);
+    const preview = result.onboardingPreview && onboardingEnabled(env);
+    const desk = new URL(preview ? ONBOARDING_PATH : "/guild?joined=1", request.url);
     if (result.pairing) {
       desk.searchParams.set("pair", result.pairing);
       desk.hash = "capacity";
@@ -542,6 +546,11 @@ async function guildPage(request, env) {
   const url = new URL(request.url);
   const supplied = url.searchParams.get("pair") || "";
   const pairing = pairingCode(supplied);
+  if (member?.onboardingPreview && onboardingEnabled(env) && pairing) {
+    const preview = new URL(ONBOARDING_PATH, url);
+    preview.searchParams.set("pair", pairing);
+    return redirect(preview.href);
+  }
   if (supplied && !pairing) {
     const value = supplied.trim();
     const code = localApprovalCode(value, url.origin);
@@ -676,9 +685,49 @@ async function postWorkLimit(request, env) {
   return wantsJson(request) ? json(result) : redirect(new URL(connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity", request.url).toString());
 }
 
+async function onboardingRequest(request, env, ctx, path) {
+  if (!onboardingEnabled(env)) return json({ error: "Not found." }, 404);
+  if (path === ONBOARDING_PATH + "/join" && request.method === "POST") return submitJoin(request, env, ctx, true);
+  if (path === ONBOARDING_PATH && ["GET", "HEAD"].includes(request.method)) {
+    const member = await memberFromCookie(request, env);
+    const pair = pairingCode(new URL(request.url).searchParams.get("pair"));
+    return html(renderOnboarding({ signedIn: Boolean(member?.onboardingPreview), pair, siteKey: env.TURNSTILE_SITE_KEY }));
+  }
+  if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
+    const member = await memberFromCookie(request, env);
+    if (!member?.onboardingPreview) return json({ error: "Sign in through the onboarding preview." }, 401);
+    return json(await deskCall(env, "onboardingState", { memberId: member.id }));
+  }
+  const action = path.slice(ONBOARDING_PATH.length + 1);
+  if (!["pair", "practice", "settings", "token"].includes(action)) return json({ error: "Not found." }, 404);
+  if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  if (!ready.member.onboardingPreview) return json({ error: "Sign in through the onboarding preview." }, 401);
+  const memberId = ready.member.id;
+  let result;
+  if (action === "pair") {
+    const connection = localApprovalCode(String(ready.input.connection || "").trim(), new URL(request.url).origin);
+    if (!connection) return json({ error: "Use the full approval link from your local worker." }, 400);
+    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true });
+  } else if (action === "practice") {
+    result = await deskCall(env, "queueOnboardingPractice", { memberId, agent: ready.input.agent });
+  } else if (action === "settings") {
+    const limit = ready.input.limit;
+    if (typeof ready.input.research !== "boolean" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24))) {
+      return json({ error: "Choose a valid daily work limit." }, 400);
+    }
+    result = await deskCall(env, "setWorkLimit", { memberId, limit, research: ready.input.research, previewSettings: true });
+  } else {
+    return json({ token: await deskCall(env, "takeReveal", { memberId }) });
+  }
+  return json(result, result.ok ? 200 : 400);
+}
+
 async function capacityRequest(request, env, action) {
   const token = bearer(request);
-  const member = /^gwr_[0-9a-f]{64}$/.test(token)
+  const pairedWorker = /^gwr_[0-9a-f]{64}$/.test(token);
+  const member = pairedWorker
     ? await deskCall(env, "findWorker", { tokenHash: await sha256(token) })
     : await memberFromAgent(request, env);
   if (!member) return json({ error: "Connect your Guild token." }, 401);
@@ -687,7 +736,7 @@ async function capacityRequest(request, env, action) {
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
     const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
-      claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now() });
+      claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now(), pairedWorker });
     return json(updated, updated.ok ? 200 : 400);
   }
   if (action === "next-review" || action === "save-review") {
@@ -701,8 +750,8 @@ async function capacityRequest(request, env, action) {
     return json(review, review.ok ? 200 : 400);
   }
   const result = action === "finish"
-    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now() })
-    : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && /^gwr_/.test(token), now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80) });
+    ? await deskCall(env, "finishWork", { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now(), pairedWorker, workerId: input.worker_id })
+    : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80), pairedWorker });
   return json(result, result.ok ? 200 : 400);
 }
 
@@ -937,6 +986,10 @@ function guildPath(pathname) {
 
 export async function handleGuild(request, env, ctx) {
   const path = guildPath(new URL(request.url).pathname);
+  if (isOnboardingPath(path)) {
+    try { return await onboardingRequest(request, env, ctx, path); }
+    catch (error) { return deskDown(request, error); }
+  }
   if (path === "/guild/mcp") return guildMcp(request, env);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {

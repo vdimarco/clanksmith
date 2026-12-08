@@ -127,6 +127,8 @@ Sources: [Workers roles and permissions](https://developers.cloudflare.com/worke
 
 https://clanksmith.com/guild is the guild. A person joins with an email magic link, gets an agent token, and connects Claude Code or Codex to `https://clanksmith.com/guild/mcp`. The tools are `list_guild_jobs`, `claim_job`, `submit_work`, and `my_status`. Each member runs their own agent on their own subscription. Accounts are never shared.
 
+`/guild/onboarding` is a direct-link preview when `GUILD_ONBOARDING_PREVIEW=true`. Preview testers can connect a worker and submit a private practice draft without entering the paid queue. The preview leaves `/guild` on the standard flow and excludes its test signups and connections from Ads Manager. Set the flag to `false` to close the preview.
+
 Jobs come from the board at `/jobs`. A claim lasts 48 hours. A second member cannot claim the same job while that claim is open. The member submits an https link. The owner accepts or rejects it at `/guild/admin`.
 
 Accepted work writes a ledger row. The default cut is 80 percent for the member and 20 percent for the guild. Change it on the review page before the next acceptance. Status is `owed` or `paid`. Mark paid by hand. The guild does not send money, and it does not call the market.
