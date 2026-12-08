@@ -662,7 +662,8 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.equal(init.status, 200);
   const initialized = await init.json();
   assert.equal(initialized.result.serverInfo.name, "clanksmith-guild");
-  assert.equal(initialized.result.serverInfo.version, "1.1.0");
+  assert.equal(initialized.result.serverInfo.version, "1.2.0");
+  assert.match(initialized.result.instructions, /check_guild_work/);
   assert.match(initialized.result.instructions, /next_guild_work/);
   assert.match(initialized.result.instructions, /Do not email/);
   assert.equal(initialized.result.instructions.includes("\u2014") || initialized.result.instructions.includes("\u2013"), false);
@@ -1319,4 +1320,206 @@ test("admin rework and remove require the review token and a confirm", async () 
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "my_status", arguments: {} } }),
   }), env);
   assert.equal(blocked.status, 401);
+});
+
+test("the sign-in email and desk offer one-tap setup without a second copy of the token", async () => {
+  const { magicLetter } = await import("./guild/mail.mjs");
+  const letter = magicLetter({ email: "member@example.com", link: "https://clanksmith.com/guild/enter?token=secret-link" });
+  assert.match(letter.text, /https:\/\/clanksmith\.com\/guild\/enter\?token=secret-link/);
+  assert.match(letter.text, /one-tap setup/);
+  assert.match(letter.text, /QR code/);
+  assert.equal(letter.text.includes("\u2014") || letter.text.includes("\u2013"), false);
+  assert.doesNotMatch(letter.text, /gld_/);
+  const { env } = world({ dev: true });
+  const session = await signIn(env, { email: "setup@example.com", handle: "setup" });
+  const first = await handleGuild(new Request("https://clanksmith.com/guild?joined=1", {
+    headers: { cookie: "guild_session=" + session.cookie },
+  }), env);
+  const html = await first.text();
+  const token = html.match(/id="agent-token">([^<]+)</)[1];
+  const tap = html.match(/id="one-tap" href="([^"]+)"/);
+  assert.ok(tap);
+  const install = new URL(tap[1].replaceAll("&amp;", "&"));
+  assert.equal(install.protocol, "cursor:");
+  assert.equal(install.hostname, "anysphere.cursor-deeplink");
+  const config = JSON.parse(Buffer.from(decodeURIComponent(install.searchParams.get("config")), "base64").toString());
+  assert.equal(config.url, "https://clanksmith.com/guild/mcp");
+  assert.equal(config.headers.Authorization, "Bearer " + token);
+  assert.match(html, /id="one-tap" href="cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=clanksmith-guild/);
+  assert.match(html, /id="setup"/);
+  assert.match(html, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(html, /grokbot:\/\/app\/v1\/prompt\?text=/);
+  assert.match(html, /data-copy-config="/);
+  assert.match(html, /Copy connector/);
+  assert.match(html, /href="\/guild\/dashboard"/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+  const again = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + session.cookie },
+  }), env).then((response) => response.text());
+  assert.equal(again.includes(token), false);
+  assert.match(again, /Open the hourly routine in Grok/);
+});
+
+test("check_guild_work reports a draft and the dashboard pauses work", async () => {
+  const { env, book } = world({ dev: true });
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const rpc = async (name, args = {}) => {
+    const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await res.json()).result.content[0].text);
+  };
+  const listed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+  }), env);
+  const toolList = (await listed.json()).result.tools;
+  assert.ok(toolList.map((tool) => tool.name).includes("check_guild_work"));
+  assert.match(toolList.find((tool) => tool.name === "finish_guild_work").description, /check_guild_work/);
+  await rpc("next_guild_work");
+  const work = await rpc("next_guild_work");
+  const claimId = work.claimId;
+  const checked = await rpc("check_guild_work", { claim_id: claimId, result: "No file path yet." });
+  assert.equal(checked.pass, false);
+  assert.ok(checked.reasons.length);
+  assert.ok(checked.add);
+  assert.equal(book.state.claims.find((row) => row.id === claimId).status, "open");
+  const http = await handleGuild(new Request("https://clanksmith.com/guild/work/check", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ claim_id: claimId, result: "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the parameters." }),
+  }), env);
+  const body = await http.json();
+  assert.equal(http.status, 200);
+  assert.equal(body.pass, true);
+  assert.equal(book.state.claims.find((row) => row.id === claimId).status, "open");
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/dashboard", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const page = await home.text();
+  assert.match(page, /viewport/);
+  assert.match(page, /Current claims/);
+  assert.match(page, /Pause work/);
+  assert.match(page, /Email a work reminder/);
+  assert.match(page, /Owed:/);
+  assert.match(page, /Paid:/);
+  assert.equal(page.includes("\u2014") || page.includes("\u2013"), false);
+  assert.equal(page.includes(token), false);
+  const paused = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      cookie: "guild_session=" + ada.cookie,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ limit: "0", next: "/guild/dashboard" }).toString(),
+  }), env);
+  assert.equal(paused.status, 303);
+  assert.match(paused.headers.get("location"), /\/guild\/dashboard\?notice=saved$/);
+  assert.equal(book.state.members[0].workLimit, 0);
+  const quiet = await handleGuild(new Request("https://clanksmith.com/guild/dashboard?notice=saved", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env).then((response) => response.text());
+  assert.match(quiet, /Resume work/);
+  assert.match(quiet, /New work is paused/);
+  const resumed = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      cookie: "guild_session=" + ada.cookie,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ limit: "continuous", next: "/guild/dashboard", nudges: "off" }).toString(),
+  }), env);
+  assert.equal(resumed.status, 303);
+  assert.equal(book.state.members[0].workLimit, "continuous");
+  assert.equal(book.state.members[0].nudgeOptOut, true);
+  const closed = await handleGuild(new Request("https://clanksmith.com/guild/dashboard"), env);
+  assert.equal(closed.status, 303);
+  assert.match(closed.headers.get("location"), /\/guild$/);
+});
+
+test("approving a submission records the 80/20 split and emails owed and paid", async () => {
+  const { env, book } = world({ dev: true, resend: "re_test", from: "guild@clanksmith.com" });
+  const sent = [];
+  env.GUILD_FETCH = async (url, init) => {
+    sent.push(JSON.parse(init.body));
+    return new Response("ok", { status: 200 });
+  };
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  sent.length = 0;
+  const claimed = await handleGuild(new Request("https://clanksmith.com/guild/claim", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB }).toString(),
+  }), env);
+  const claim = (await claimed.json()).claim;
+  await handleGuild(new Request("https://clanksmith.com/guild/submit", {
+    method: "POST",
+    headers: {
+      origin: "https://clanksmith.com",
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "guild_session=" + ada.cookie,
+    },
+    body: new URLSearchParams({ job_id: JOB, url: "https://github.com/example/repo/pull/9" }).toString(),
+  }), env);
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const accepted = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claim_id: claim.id, decision: "accept", gross: "100", currency: "USDC" }),
+  }), env);
+  const ledger = await accepted.json();
+  assert.equal(ledger.ledger.memberAmount, "80");
+  assert.equal(ledger.ledger.guildAmount, "20");
+  assert.equal(ledger.ledger.status, "owed");
+  assert.equal(book.state.settings.memberBps, 8000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to[0], "ada@example.com");
+  assert.match(sent[0].text, /80 USDC/);
+  assert.match(sent[0].text, /No money was sent/);
+  assert.doesNotMatch(sent[0].text, /gld_|re_test/);
+  assert.equal(sent[0].text.includes("\u2014") || sent[0].subject.includes("\u2013"), false);
+  const paid = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ ledger_id: ledger.ledger.id, reference: "wire-42" }),
+  }), env);
+  const paidBody = await paid.json();
+  assert.equal(paidBody.ledger.status, "paid");
+  assert.equal(paidBody.ledger.reference, "wire-42");
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /wire-42/);
+  assert.match(sent[1].text, /No money was sent/);
+  const repeat = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ ledger_id: ledger.ledger.id, reference: "wire-42" }),
+  }), env);
+  assert.equal((await repeat.json()).ledger.status, "paid");
+  assert.equal(sent.length, 2);
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/dashboard", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const page = await home.text();
+  assert.match(page, /Owed: Nothing yet/);
+  assert.match(page, /Paid: 80 USDC/);
+  assert.match(page, /wire-42/);
+  const status = await book.agentView({ memberId: book.state.members[0].id, jobs: [], now: Date.now() });
+  assert.equal(status.earnings.paid[0].amount, "80");
+  assert.equal(status.earnings.paid[0].currency, "USDC");
+  assert.equal(status.payouts.find((row) => row.status === "paid").reference, "wire-42");
 });

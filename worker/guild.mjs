@@ -7,8 +7,8 @@ import { closedRounds, readPipeline, researchJobs } from "./guild/pipeline.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
-import { MAGIC_TTL_MS, SESSION_TTL_MS } from "./guild/book.mjs";
-import { sendMagicLink } from "./guild/mail.mjs";
+import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
+import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
 import {
   ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH,
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
@@ -20,6 +20,7 @@ import {
   renderCheckEmail,
   renderDashboard,
   renderLogin,
+  renderMemberDashboard,
   renderMessage,
 } from "./guild/pages.mjs";
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
@@ -317,6 +318,7 @@ function bookApi(env, member) {
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
     submit: (args) => deskCall(env, "submit", args),
+    checkWork: (args) => deskCall(env, "checkWork", args),
     agentView: (args) => deskCall(env, "agentView", args),
   };
 }
@@ -334,7 +336,7 @@ async function guildJobs(env) {
 
 function listingFacts(job) {
   const facts = {};
-  for (const key of ["task", "repo", "scope", "programUrl", "sourceUrl"]) {
+  for (const key of ["task", "repo", "scope", "programUrl", "sourceUrl", "branch", "commit"]) {
     if (job?.[key]) facts[key] = String(job[key]).slice(0, 600);
   }
   return facts;
@@ -736,7 +738,10 @@ async function postWorkLimit(request, env) {
   const nudges = Object.hasOwn(ready.input, "nudges") ? ready.input.nudges === "on" : undefined;
   const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection });
   if (!result.ok) return fail(request, result.error, 400);
-  return wantsJson(request) ? json(result) : redirect(new URL(connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity", request.url).toString());
+  const next = ready.input.next === "/guild/dashboard"
+    ? "/guild/dashboard?notice=saved"
+    : connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity";
+  return wantsJson(request) ? json(result) : redirect(new URL(next, request.url).toString());
 }
 
 async function onboardingRequest(request, env, ctx, path) {
@@ -807,6 +812,12 @@ async function capacityRequest(request, env, action) {
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }
+  if (action === "check") {
+    const checked = ensureDirective(await deskCall(env, "checkWork", {
+      memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(),
+    }));
+    return json(checked, checked.ok ? 200 : 400);
+  }
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
     const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
@@ -959,6 +970,10 @@ async function adminReview(request, env) {
       now: Date.now(),
     });
     console.log(JSON.stringify({ event: "guild.review", result: result.ok ? decision : "no" }));
+    if (result.payoutMail) {
+      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
+      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "approved" })); }
+    }
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
     const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
@@ -1013,8 +1028,16 @@ async function adminPaid(request, env) {
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
   try {
-    const result = await deskCall(env, "markPaid", { ledgerId: String(input.ledger_id || ""), now: Date.now() });
+    const result = await deskCall(env, "markPaid", {
+      ledgerId: String(input.ledger_id || ""),
+      reference: input.reference,
+      now: Date.now(),
+    });
     console.log(JSON.stringify({ event: "guild.paid", result: result.ok ? "paid" : "no" }));
+    if (result.payoutMail) {
+      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
+      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "paid" })); }
+    }
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     return redirect(new URL("/guild/admin?notice=" + (result.ok ? "paid" : "missing"), request.url).toString());
   } catch (error) {
@@ -1093,6 +1116,19 @@ async function guildMcp(request, env) {
   });
 }
 
+async function memberDashboard(request, env) {
+  let member = null;
+  try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+  if (!member) return redirect(new URL("/guild", request.url).toString());
+  try {
+    const url = new URL(request.url);
+    const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now() });
+    return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "" }));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 function guildPath(pathname) {
   return pathname.replace(/\/+$/, "") || "/";
 }
@@ -1123,6 +1159,10 @@ export async function handleGuild(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
     return enterGuild(request, env, ctx);
   }
+  if (path === "/guild/dashboard") {
+    if (request.method === "GET" || request.method === "HEAD") return memberDashboard(request, env);
+    return json({ error: "method" }, 405);
+  }
   if (path === "/guild/admin") {
     if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env);
     return json({ error: "method" }, 405);
@@ -1137,7 +1177,7 @@ export async function handleGuild(request, env, ctx) {
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
-  if (["/guild/work/next", "/guild/work/finish", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
+  if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);

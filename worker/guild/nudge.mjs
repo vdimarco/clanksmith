@@ -9,7 +9,11 @@ export const NUDGE_GAP_MS = 12 * 60 * 60 * 1000;
 export function nudgeLetter({ handle, kind, claims = [] }) {
   const lines = ["Clanksmith Guild work is waiting."];
   if (handle) lines.push("", "Membership: " + handle);
-  if (kind === "expiring") {
+  if (kind === "released") {
+    lines.push("", "A claim with no progress for 24 hours went back to the pool.");
+    for (const claim of claims) lines.push((claim.title || "Claim") + " is open for someone else.");
+    lines.push("", "Your status lists this release.");
+  } else if (kind === "expiring") {
     lines.push("", "A claim you hold is close to expiry.");
     for (const claim of claims) {
       const when = new Date(claim.expiresAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
@@ -70,7 +74,13 @@ async function sendOne(env, item, call, fetchImpl) {
     sent = false;
   }
   try {
-    await call("finishNudge", { memberId: item.memberId, sent, now: Date.now() });
+    await call("finishNudge", {
+      memberId: item.memberId,
+      sent,
+      now: Date.now(),
+      kind: item.kind || "",
+      claimIds: (item.claims || []).map((row) => row.claimId).filter(Boolean),
+    });
   } catch {
     console.log(JSON.stringify({ event: "guild.nudge", result: "error", kind: item.kind || "" }));
   }

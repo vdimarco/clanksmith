@@ -23,8 +23,8 @@ const MAX_CHARS = 6000;
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
 
-function reject(reason, directive) {
-  return { ok: false, reason, directive };
+function reject(reason, directive, add = ADD) {
+  return { ok: false, reason, directive, add };
 }
 
 function saysUnavailable(text) {
@@ -84,6 +84,7 @@ export function submissionQuality(result, { practice = false } = {}) {
     return reject(
       "This write-up is longer than 6000 characters.",
       "Shorten the write-up and call finish_guild_work again with the same claim. Then call next_guild_work again.",
+      "Shorten the write-up to 6000 characters or less.",
     );
   }
   const min = practice ? PRACTICE_MIN_CHARS : MIN_CHARS;
@@ -94,12 +95,14 @@ export function submissionQuality(result, { practice = false } = {}) {
     return reject(
       "This write-up says the submission tool was unavailable.",
       retry("The claim is still held. Do not write that the tool was unavailable. Submit the findings."),
+      "Replace the note that the tool was unavailable with the findings.",
     );
   }
   if (saysElsewhere(text)) {
     return reject(
       "This write-up says the draft lives somewhere else.",
       retry("The claim is still held. Paste the findings in the result. A draft that lives somewhere else is not a submission."),
+      "Paste the findings into the result.",
     );
   }
   if (!practice && !hasEvidence(text)) {

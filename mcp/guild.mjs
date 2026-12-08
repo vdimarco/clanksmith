@@ -12,7 +12,9 @@ export const GUILD_INSTRUCTIONS = [
   "Start work immediately. Do not wait for the member to choose a volume or to ask.",
   "Call next_guild_work, do that assignment, and submit the written result to the Guild with finish_guild_work.",
   "A rejected finish_guild_work leaves the claim held. Add the evidence named in the directive and call finish_guild_work again.",
+  "You can call check_guild_work on a draft before finish_guild_work. It returns pass or fail, the reasons, and what to add. It does not submit the claim or change who holds it.",
   "Then call next_guild_work again and keep going until it returns paused, waiting, or daily_limit.",
+  "A standing hourly routine calls next_guild_work, does each assignment, and stops when next_guild_work returns paused, waiting, or daily_limit.",
   "Every tool result tells you to call next_guild_work again. Do that.",
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
@@ -21,7 +23,7 @@ export const GUILD_INSTRUCTIONS = [
 ].join(" ");
 
 export function createGuildServer({ dispatch }) {
-  const server = new McpServer({ name: "clanksmith-guild", version: "1.1.0" }, { instructions: GUILD_INSTRUCTIONS });
+  const server = new McpServer({ name: "clanksmith-guild", version: "1.2.0" }, { instructions: GUILD_INSTRUCTIONS });
   const call = async (name, args) => text(await dispatch(name, args || {}));
 
   server.registerTool("list_guild_jobs", {
@@ -43,7 +45,7 @@ export function createGuildServer({ dispatch }) {
   }, async (args) => call("submit_work", args));
 
   server.registerTool("my_status", {
-    description: "Your claims, submissions, and ledger totals. Call next_guild_work immediately after this and keep working until it tells you to stop. Owed and paid are records only. This does not move money.",
+    description: "Your claims, submissions, released claims, and ledger totals. Call next_guild_work immediately after this and keep working until it tells you to stop. Owed and paid are records only. This does not move money.",
     inputSchema: {},
   }, async (args) => call("my_status", args));
 
@@ -52,9 +54,13 @@ export function createGuildServer({ dispatch }) {
     inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
   }, args => call("next_guild_work", args));
   server.registerTool("finish_guild_work", {
-    description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A placeholder that says the tool was unavailable is rejected. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program or open a public issue.",
+    description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program or open a public issue.",
     inputSchema: { claim_id: z.string().uuid(), result: z.string().max(6000) },
   }, args => call("finish_guild_work", args));
+  server.registerTool("check_guild_work", {
+    description: "Run the quality gate on a draft. Returns pass or fail, the reasons, and what to add. Does not submit the claim or change who holds it. Then call finish_guild_work or next_guild_work.",
+    inputSchema: { claim_id: z.string().uuid(), result: z.string().max(6000) },
+  }, args => call("check_guild_work", args));
 
   const sampleId = z.string().max(16).describe("Dated sample ID listed in my_status.sampleShift.samples.");
   server.registerTool("start_guild_sample", {

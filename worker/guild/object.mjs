@@ -28,6 +28,7 @@ const METHODS = new Set([
   "queueOnboardingPractice",
   "nextWork",
   "finishWork",
+  "checkWork",
   "updateWorkerDraft",
   "nextDraftReview",
   "saveDraftReview",

@@ -1,6 +1,7 @@
 import { workVolumes, RESEARCH_DAILY_CAP } from "./book.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
+import { connectorQr, cursorInstallLink, genericMcpConfig, grokRoutineLink } from "./setup.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -64,6 +65,10 @@ input,textarea,select{width:100%;min-height:44px;border:0;border-bottom:2px soli
 textarea{min-height:72px;resize:vertical}
 input:focus-visible,textarea:focus-visible{outline:0;border-bottom-color:var(--hot)}
 pre{white-space:pre-wrap;word-break:break-word;background:var(--ink);color:#FBFBFA;padding:12px;margin:10px 0 0;font:400 .82rem/1.45 "IBM Plex Mono",ui-monospace,monospace}
+.qr{margin-top:12px;max-width:240px}
+.qr svg{width:100%;height:auto;display:block}
+.claims{display:grid;gap:12px}
+form.stack{display:grid;gap:12px;margin-top:8px}
 .token{background:var(--hot);color:var(--ink);font-weight:600}
 .row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--ink)}
 .row:first-of-type{border-top:0}
@@ -78,6 +83,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--ink);color:#FBFB
 .top nav a:not(.nav-guild){display:none}
 .btn,.inline button{width:100%}
 form.inline{display:grid}
+input,select,textarea{font-size:16px}
 }
 `;
 
@@ -101,7 +107,7 @@ function shell({ title, heading, lede, main, current }) {
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#EEEEEC">
 <style>${CSS}</style>
-${current === "desk" ? '<script type="module" src="/guild.js"></script>' : ""}
+${current === "desk" || current === "home" ? '<script type="module" src="/guild.js"></script>' : ""}
 </head>
 <body>
 <div class="pg">
@@ -113,6 +119,7 @@ ${current === "desk" ? '<script type="module" src="/guild.js"></script>' : ""}
 <a href="/jobs">Jobs</a>
 <a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
 ${current === "admin" ? `<a href="/guild/admin" aria-current="page">Review</a>` : ""}
+${current === "home" ? `<a href="/guild/dashboard" aria-current="page">Dashboard</a>` : `<a href="/guild/dashboard">Dashboard</a>`}
 </nav>
 </div>
 </header>
@@ -155,6 +162,41 @@ const NOTICES = {
 
 export function noticeText(code) {
   return NOTICES[code] || "";
+}
+
+function setupBlock({ origin, token }) {
+  const grok = grokRoutineLink();
+  if (!token) {
+    return `<section class="card" id="setup">
+<h2 class="d">Hourly work</h2>
+<p>The one-tap connector link is shown once, when you open the sign-in email. It adds the Guild connector and the hourly routine.</p>
+<p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
+<p class="meta"><a href="/guild/dashboard">Open your dashboard</a>. <a href="#setup">One-tap setup</a> stays on this desk.</p>
+</section>`;
+  }
+  const link = cursorInstallLink(origin, token);
+  const config = genericMcpConfig(origin, token);
+  let qr = "";
+  try { qr = connectorQr(link); } catch { qr = ""; }
+  return `<section class="card" id="setup">
+<h2 class="d">Start hourly work</h2>
+<p>Open this one link, or scan the code. It adds the Guild connector. The connector tells your agent to call next_guild_work every hour and to keep working until the result is paused, waiting, or daily_limit.</p>
+<p><a class="btn hot" id="one-tap" href="${esc(link)}">Add the Guild connector</a></p>
+${qr ? `<div class="qr" role="img" aria-label="QR code for the Guild connector link">${qr}</div>` : ""}
+<p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
+<button type="button" class="btn ghost" data-copy-config="${esc(config)}">Copy connector</button>
+<p class="meta">The copy button is the fallback for an MCP client that has no install link.</p>
+</section>`;
+}
+
+function claimCards(rows, empty) {
+  if (!rows.length) return `<p class="meta">${empty}</p>`;
+  return `<div class="claims">${rows.map((claim) => `<article class="card">
+<h3>${esc(claim.title || claim.jobId)}</h3>
+<p class="meta">${esc(claim.status)}${claim.expiresAt ? " · due " + esc(when(claim.expiresAt)) : ""}</p>
+${claim.status === "rejected" && claim.note ? `<p>Reason: ${esc(claim.note)}</p>` : ""}
+${claim.note && claim.status !== "rejected" ? `<p class="meta">${esc(claim.note)}</p>` : ""}
+</article>`).join("")}</div>`;
 }
 
 function when(ms) {
@@ -216,6 +258,8 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
     main: `
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${setupBlock({ origin, token: reveal })}
+<p><a class="btn" href="/guild/dashboard">Open your dashboard</a></p>
 <section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
 ${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
@@ -258,7 +302,7 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
-<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status.</p>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status. check_guild_work checks a draft before you submit.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
 </section>
@@ -304,6 +348,73 @@ ${ledger}
   });
 }
 
+export function renderMemberDashboard({ dash, notice }) {
+  const member = dash.member;
+  const visible = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
+  const open = visible.filter((claim) => claim.status === "open");
+  const rejected = visible.filter((claim) => claim.status === "rejected");
+  const reviewing = visible.filter((claim) => claim.status === "submitted");
+  const running = Boolean(dash.workLimit);
+  const resume = dash.workLimitBeforePause || "continuous";
+  const limitValue = dash.workLimit === "continuous" ? "continuous" : (dash.workLimit || 0);
+  const released = (dash.released || []).map((row) => `<p>${esc(row.message || row.title)}</p>`).join("");
+  const note = notice === "saved" ? "Saved." : noticeText(notice);
+  const pace = dash.workLimit === "continuous"
+    ? "Continuous work is on."
+    : running
+      ? "Work volume is " + dash.workLimit + " starts a day."
+      : "New work is paused.";
+  return shell({
+    title: "Your Guild dashboard",
+    heading: "Your dashboard",
+    lede: "Claims, write-ups, and recorded earnings. Nothing on this page moves money.",
+    current: "home",
+    main: `
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<section class="card" id="pace">
+<h2 class="d">Continuous work</h2>
+<p>${esc(pace)}</p>
+<form class="stack" method="post" action="/guild/work-limit">
+<input type="hidden" name="limit" value="${esc(running ? 0 : resume)}">
+<input type="hidden" name="next" value="/guild/dashboard">
+<button class="btn ${running ? "" : "hot"}" type="submit">${running ? "Pause work" : "Resume work"}</button>
+</form>
+</section>
+<section class="card" id="reminders">
+<h2 class="d">Reminders</h2>
+<form class="stack" method="post" action="/guild/work-limit">
+<input type="hidden" name="limit" value="${esc(limitValue)}">
+<input type="hidden" name="next" value="/guild/dashboard">
+<input type="hidden" name="nudges" value="off">
+<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptOut ? "" : " checked"}> Email a work reminder at most once every 12 hours</label>
+<button class="btn" type="submit">Save reminders</button>
+</form>
+</section>
+${released ? `<section class="card" id="released"><h2 class="d">Released claims</h2>${released}</section>` : ""}
+<section class="card" id="open-claims">
+<h2 class="d">Current claims</h2>
+${claimCards(open, "No open claims.")}
+</section>
+<section class="card" id="in-review">
+<h2 class="d">Submitted</h2>
+<p class="meta">These write-ups are in review.</p>
+${claimCards(reviewing, "Nothing is in review.")}
+</section>
+<section class="card" id="rejected">
+<h2 class="d">Rejected write-ups</h2>
+${claimCards(rejected, "No rejected write-ups.")}
+</section>
+<section class="card" id="earnings">
+<h2 class="d">Earnings</h2>
+<p>Owed: ${money(dash.earnings?.owed)}</p>
+<p>Paid: ${money(dash.earnings?.paid)}</p>
+${(dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}${row.reference ? " · " + esc(row.reference) : ""}</span></span></div>`).join("")}
+<p class="meta">Owed and paid are records for ${esc(member.handle)}. No money moves from this page.</p>
+</section>
+<p><a class="btn ghost" href="/guild#setup">One-tap setup on the desk</a></p>`,
+  });
+}
+
 export function renderAdmin({ state, notice }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
@@ -319,10 +430,14 @@ ${revisionHistory(claim)}${draftReview(claim)}
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="accept">
-${claim.workResult && !claim.commissioned ? `<p>Accept this private draft without creating a payout.</p>` : `<label>Amount for this submission<input name="gross" inputmode="decimal" value="${esc(claim.amount)}" required></label>
-<label>Currency<input name="currency" value="${esc(claim.currency)}" required></label>`}
+${(() => {
+  const optional = claim.workResult && !claim.commissioned && !claim.amount && !claim.currency;
+  return `<label>Amount<input name="gross" inputmode="decimal" value="${esc(claim.amount)}"${optional ? "" : " required"}></label>
+<label>Currency<input name="currency" value="${esc(claim.currency)}" maxlength="12"${optional ? "" : " required"}></label>
+<p class="meta">${optional ? "Leave amount and currency blank to approve with no payout, or fill both to record an owed earning at the current split." : "Approving records the member share at the current split."} Nothing here moves money.</p>`;
+})()}
 <label>Note<input name="note" maxlength="280"></label>
-<button class="btn hot" type="submit">Accept</button>
+<button class="btn hot" type="submit">Approve</button>
 </form>
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
@@ -340,7 +455,7 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
-  const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
+  const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form class="stack" method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><label>Payment reference<input name="reference" maxlength="120" autocomplete="off" placeholder="Bank reference or note"></label><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}${row.reference ? " · " + esc(row.reference) : ""}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
   const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "removed" ? "" : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."

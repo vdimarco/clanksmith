@@ -916,6 +916,7 @@ test("nudges are rate limited, skip opt-out, and cover expiry plus idle work", a
     id: "soon", memberId: expiring.id, jobId: "job-soon", status: "open", title: "Soon",
     claimedAt: now - 48 * hour, expiresAt: now + 2 * hour,
   });
+  target.member(expiring.id).claimActivity = { soon: now - hour };
   const expiryOnly = await target.claimDueNudges({ now, claimable: false });
   assert.deepEqual(expiryOnly.map((row) => row.memberId), [expiring.id]);
   assert.equal(expiryOnly[0].kind, "expiring");
@@ -966,4 +967,107 @@ test("a due nudge sends one reminder and a second pass stays quiet", async () =>
   assert.ok(target.member(member.id).lastNudgeAt > 0);
   await deliverGuildNudges(env, deps);
   assert.equal(calls.length, 1);
+});
+
+test("github jobs carry a guild-only repo brief and skills rank the pool", async () => {
+  const target = book();
+  const now = 20_000_000;
+  const coder = await activeMember(target, { email: "code@example.com", handle: "coder", skills: "code" });
+  const auditor = await activeMember(target, { email: "sol@example.com", handle: "auditor", skills: "solidity" });
+  const only = await activeMember(target, { email: "only@example.com", handle: "only", skills: "code" });
+  for (const memberId of [coder.id, auditor.id, only.id]) {
+    await target.setWorkLimit({ memberId, limit: "continuous", research: true, now });
+  }
+  const gh = {
+    id: "gh-expensify-91935",
+    title: "Sort order",
+    workBrief: "Check expense sorting.",
+    validUntil: now + 100000,
+    sourceUrl: "https://github.com/Expensify/App/issues/91935",
+    branch: "main",
+  };
+  const contract = {
+    id: "x-contract",
+    title: "Token contract bounty",
+    workBrief: "Review the token contract.",
+    validUntil: now + 100000,
+    repo: "https://github.com/aktionariat/contracts",
+    task: "Review the contracts.",
+  };
+  const { researchJobs } = await import("./pipeline.mjs");
+  const jobs = [gh, contract, ...researchJobs];
+  const codeJob = await target.nextWork({ memberId: coder.id, now, jobs, workerId: "mcp" });
+  assert.equal(codeJob.job.id, gh.id);
+  assert.match(codeJob.job.cloneCommand, /^git clone https:\/\/github.com\/Expensify\/App\.git$/);
+  assert.equal(codeJob.job.issueUrl, "https://github.com/Expensify/App/issues/91935");
+  assert.equal(codeJob.job.reviewRef, "main");
+  assert.match(codeJob.job.workBrief, /git clone https:\/\/github.com\/Expensify\/App\.git/);
+  assert.match(codeJob.job.workBrief, /Branch to review: main/);
+  assert.match(codeJob.job.cloudAgentPrompt, /Record the commit SHA/);
+  assert.match(codeJob.job.cloudAgentPrompt, /finish_guild_work/);
+  assert.match(codeJob.job.cloudAgentPrompt, /Do not open a pull request/);
+  assert.match(codeJob.job.cloudAgentPrompt, /Do not open a public issue/);
+  assert.match(codeJob.job.cloudAgentPrompt, /Do not contact the program/);
+  assert.doesNotMatch(codeJob.job.workBrief, /send the program/i);
+  assert.equal((codeJob.job.workBrief + codeJob.job.cloudAgentPrompt).includes("\u2014") || codeJob.directive.includes("\u2013"), false);
+  const sol = await target.nextWork({ memberId: auditor.id, now, jobs, workerId: "mcp" });
+  assert.equal(sol.job.id, contract.id);
+  assert.match(sol.job.cloneCommand, /aktionariat\/contracts/);
+  const research = await target.nextWork({ memberId: only.id, now, jobs: researchJobs, workerId: "mcp" });
+  assert.equal(research.state, "assigned");
+  assert.equal(research.job.research, true);
+  const pool = target.annotate(jobs, coder.id, now);
+  assert.equal(pool.some((row) => row.id === gh.id), true);
+  assert.equal(pool.some((row) => String(row.id).startsWith("math-")), false);
+  assert.equal(pool[0].skills.includes("code"), true);
+});
+
+test("a draft check does not submit, and a silent claim returns to the pool", async () => {
+  const target = book();
+  const now = 50_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const member = await activeMember(target, { email: "active@example.com", handle: "active" });
+  const quiet = await activeMember(target, { email: "silent@example.com", handle: "silent" });
+  const drafted = await activeMember(target, { email: "draft@example.com", handle: "drafted" });
+  const job = { id: "job-live", title: "Live claim", url: "/jobs/job-live", payLine: "1 ETH", amount: "1", currency: "ETH" };
+  const live = await target.claim({ memberId: member.id, job, now });
+  const bad = await target.checkWork({
+    memberId: member.id, claimId: live.claim.id, result: "too short", now: now + 1000,
+  });
+  assert.equal(bad.ok, true);
+  assert.equal(bad.pass, false);
+  assert.match(bad.reasons[0], /too short/);
+  assert.match(bad.add, /file path|concrete|commit/i);
+  assert.equal(target.state.claims.find((row) => row.id === live.claim.id).status, "open");
+  const finding = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.";
+  const good = await target.checkWork({ memberId: member.id, claimId: live.claim.id, result: finding, now: now + 2000 });
+  assert.equal(good.pass, true);
+  assert.deepEqual(good.reasons, []);
+  const held = target.state.claims.find((row) => row.id === live.claim.id);
+  assert.equal(held.status, "open");
+  assert.equal(held.workResult, undefined);
+  const missed = await target.finishWork({ memberId: member.id, claimId: live.claim.id, result: "still too short", now: now + 3000 });
+  assert.equal(missed.ok, false);
+  assert.equal(held.status, "open");
+
+  const quietJob = { ...job, id: "job-quiet", title: "Quiet claim" };
+  const quietClaim = await target.claim({ memberId: quiet.id, job: quietJob, now });
+  const draftJob = { ...job, id: "job-draft", title: "Drafted claim" };
+  const draftClaim = await target.claim({ memberId: drafted.id, job: draftJob, now });
+  target.state.claims.find((row) => row.id === draftClaim.claim.id).workResult = finding;
+  await target.setWorkLimit({ memberId: quiet.id, limit: "continuous", nudges: true, now });
+  const later = now + day + 10;
+  const due = await target.claimDueNudges({ now: later, claimable: false });
+  assert.equal(target.state.claims.find((row) => row.id === quietClaim.claim.id).status, "released");
+  assert.equal(target.state.claims.find((row) => row.id === live.claim.id).status, "open");
+  assert.equal(target.state.claims.find((row) => row.id === draftClaim.claim.id).status, "open");
+  const note = due.find((row) => row.memberId === quiet.id);
+  assert.equal(note.kind, "released");
+  assert.match(note.claims[0].title, /Quiet claim/);
+  const view = await target.agentView({ memberId: quiet.id, jobs: [], now: later + 1 });
+  assert.match(view.released[0].message, /back to the pool/);
+  assert.equal(view.released[0].message.includes("\u2014") || view.directive.includes("\u2013"), false);
+  const again = await target.claim({ memberId: quiet.id, job: quietJob, now: later + 2 });
+  assert.equal(again.ok, true);
+  assert.notEqual(again.claim.id, quietClaim.claim.id);
 });
