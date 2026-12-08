@@ -1,6 +1,8 @@
 import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
+import { submissionQuality } from "./quality.mjs";
+import { NUDGE_GAP_MS } from "./nudge.mjs";
 
 // Guild desk state. One member, one claim, one ledger row.
 // Mutations run on a tail so two claims of the same job cannot both land.
@@ -15,6 +17,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const LINK_LIMIT = 5;
 const ALERT_LOCK_MS = 2 * 60 * 1000;
 const ALERT_STAGES = ["requested", "verified"];
+const NUDGE_LOCK_MS = 2 * 60 * 1000;
+const NEAR_EXPIRY_MS = 6 * 60 * 60 * 1000;
 
 export function emptyBook() {
   return {
@@ -334,7 +338,7 @@ function waiting(member, reason) {
 export function workDirective(state) {
   if (state === "assigned") return "Do this assignment now. Submit the written result to the Guild with finish_guild_work. Do not email a program, open a public issue, or submit the work anywhere except the Guild. Then call next_guild_work again.";
   if (state === "revision") return "Revise the draft and submit the replacement to the Guild. Then call next_guild_work again.";
-  if (state === "paused") return "This membership has new work paused. Do not start jobs and do not change that setting.";
+  if (state === "paused") return "This membership has new work paused. Do not start jobs and do not change that setting. Call next_guild_work again later.";
   if (state === "daily_limit") return "The daily start limit is reached. Call next_guild_work again after midnight UTC. Do not start another job today.";
   if (state === "busy") return "Another worker on this membership holds the open assignment. Call next_guild_work again later.";
   if (state === "waiting") return "Nothing new is eligible right now. Call next_guild_work again later. Do not submit work outside the Guild.";
@@ -348,8 +352,44 @@ export function statusDirective(workLimit) {
 
 function withDirective(result) {
   if (!result?.state) return result;
-  return { ...result, directive: workDirective(result.state) };
+  return ensureDirective({ ...result, directive: result.directive || workDirective(result.state) });
 }
+
+export function ensureDirective(result) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  let directive = result.directive || (result.state ? workDirective(result.state) : "Call next_guild_work again. Submit results only to the Guild.");
+  if (!String(directive).includes("next_guild_work")) directive = String(directive).replace(/\s+$/, "") + " Call next_guild_work again.";
+  return directive === result.directive ? result : { ...result, directive };
+}
+
+function rejectSubmission(gate) {
+  return { ok: false, reason: gate.reason, directive: gate.directive, error: gate.reason };
+}
+
+function holdWindow(claim) {
+  const span = Number(claim.expiresAt) - Number(claim.claimedAt);
+  if (Number.isFinite(span) && span >= 60 * 1000) return span;
+  return claim.automatic ? 30 * 60 * 1000 : CLAIM_WINDOW_MS;
+}
+
+function holdForRework(claim, note, now) {
+  claim.status = "open";
+  claim.note = String(note || "Returned for rework. Submit a concrete write-up with finish_guild_work.").slice(0, 280);
+  claim.submittedAt = 0;
+  delete claim.reviewQueued;
+  delete claim.revisionRequest;
+  delete claim.reviewFailure;
+  claim.expiresAt = now + holdWindow(claim);
+}
+
+function claimIsNearing(claim, now) {
+  const span = Number(claim.expiresAt) - Number(claim.claimedAt || claim.expiresAt);
+  const left = Number(claim.expiresAt) - now;
+  const windowMs = Number.isFinite(span) && span > 0 ? span : CLAIM_WINDOW_MS;
+  return left > 0 && left <= Math.min(NEAR_EXPIRY_MS, windowMs / 2);
+}
+
+const CONTINUE = "Call next_guild_work again. Submit results only to the Guild.";
 
 function absoluteListingUrl(claim, job) {
   const id = String(claim?.jobId || job?.id || "").replace(/[^A-Za-z0-9_-]/g, "");
@@ -752,6 +792,8 @@ export class GuildBook {
     return this.run(() => {
       if (!tokenHash) return null;
       const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
+      // Pending means the email sign-in link has not been used. That link sets status to active and creates the agent token.
+      // A connector cannot authorize before then, so pending is not a second approval step.
       if (!member || member.status !== "active") return null;
       if (mcpRequest) {
         recordAgentAdded(member);
@@ -852,7 +894,7 @@ export class GuildBook {
     return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, measurementVisit = "", connection = "", previewPair = false, previewSettings = false, now = Date.now() }) {
+  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", previewPair = false, previewSettings = false, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
@@ -888,6 +930,8 @@ export class GuildBook {
       if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
       if (research === true || research === false) member.allowResearch = research;
       else if (connection && member.allowResearch === undefined) member.allowResearch = true;
+      if (nudges === true) member.nudgeOptOut = false;
+      if (nudges === false) member.nudgeOptOut = true;
       return { ok: true };
     });
   }
@@ -957,7 +1001,9 @@ export class GuildBook {
           return answer({ ok: true, state: "assigned", claimId: practice.claimId, job: ONBOARDING_JOB, expiresAt: practice.expiresAt });
         }
       }
-      // The MCP connector starts work when the member has never saved a volume.
+      // The MCP connector starts continuous work and research on the first next_guild_work
+      // when the member has never saved a volume and is not in the practice draft.
+      // The email sign-in link is what sets status to active and issues the token. Pending has no token.
       // The local worker still waits for an explicit choice. A saved pause or research opt-out stays as saved.
       if (fromConnector && member.workLimit === undefined && !member.onboardingPractice) {
         member.workLimit = "continuous";
@@ -981,7 +1027,18 @@ export class GuildBook {
       }
       if (open && job) {
         clearWait(member);
-        return answer({ ok: true, state: "assigned", claimId: open.id, job, expiresAt: open.expiresAt });
+        const assigned = open.note ? { ...job, workBrief: (String(job.workBrief || job.title || "") + " Rework note: " + open.note).slice(0, 4000) } : job;
+        return answer({ ok: true, state: "assigned", claimId: open.id, job: assigned, expiresAt: open.expiresAt, ...(open.note ? { reworkNote: open.note } : {}) });
+      }
+      if (open && open.note) {
+        clearWait(member);
+        return answer({
+          ok: true, state: "assigned", claimId: open.id, expiresAt: open.expiresAt, reworkNote: open.note,
+          job: {
+            id: open.sourceJobId || open.jobId, title: open.title, payLine: open.payLine, amount: open.amount, currency: open.currency,
+            workBrief: ((open.reviewBrief || open.title || "Held claim") + " Rework note: " + open.note).slice(0, 4000),
+          },
+        });
       }
       if (open) open.status = "expired";
       const day = Math.floor(now / 86400000);
@@ -1015,8 +1072,9 @@ export class GuildBook {
           job: {
             id: held.jobId, title: held.title, payLine: held.payLine, amount: held.amount, currency: held.currency,
             url: absoluteListingUrl(held, listed),
-            workBrief: claimWorkBrief(held, listed),
+            workBrief: (claimWorkBrief(held, listed) + (held.note ? " Rework note: " + held.note : "")).slice(0, 4000),
           },
+          ...(held.note ? { reworkNote: held.note } : {}),
         });
       }
       const todaysClaims = claims.filter(row => Math.floor(row.claimedAt / 86400000) === day);
@@ -1051,26 +1109,28 @@ export class GuildBook {
       const practice = member?.onboardingPractice;
       if (claimId && practice?.claimId === claimId && practice.agent === (pairedWorker ? "local" : "mcp")
         && (!pairedWorker || practice.workerId === workerId)) {
-        if (practice.status === "submitted" && practice.result === result) return { ok: true, replayed: true };
-        if (practiceStatus(practice, now) !== "open") return { ok: false, error: "The practice assignment is no longer open." };
-        if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
-          return { ok: false, error: "Submit a written result between 20 and 6000 characters." };
+        if (practice.status === "submitted" && practice.result === result) return { ok: true, replayed: true, directive: CONTINUE };
+        if (practiceStatus(practice, now) !== "open") return { ok: false, error: "The practice assignment is no longer open.", directive: CONTINUE };
+        const practiceGate = submissionQuality(result, { practice: true });
+        if (!practiceGate.ok) return rejectSubmission(practiceGate);
         practice.status = "submitted";
         practice.result = result;
-        return { ok: true };
+        return { ok: true, directive: CONTINUE };
       }
       const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId);
-      if (claim?.workResult === result && typeof result === "string" && claim.submittedAt)
-        return { ok: true, replayed: true };
-      if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open." };
-      if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
-        return { ok: false, error: "Submit a written result between 20 and 6000 characters." };
+      // Replay only a submission that already passed. A held claim must be judged again.
+      if (claim?.status === "submitted" && claim.workResult === result && typeof result === "string" && claim.submittedAt)
+        return { ok: true, replayed: true, directive: CONTINUE };
+      if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open.", directive: CONTINUE };
+      const gate = submissionQuality(result);
+      if (!gate.ok) return rejectSubmission(gate);
+      // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
       if (!claim.automatic) {
         claim.workResult = result;
         claim.status = "submitted";
         claim.submittedAt = now;
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
-        return { ok: true };
+        return { ok: true, directive: CONTINUE };
       }
       if (["codex", "claude", "sat-trial"].includes(author)) claim.workAuthor = author;
       claim.workResult = result;
@@ -1079,7 +1139,7 @@ export class GuildBook {
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
-      return { ok: true };
+      return { ok: true, directive: CONTINUE };
     });
   }
 
@@ -1103,8 +1163,8 @@ export class GuildBook {
       if (version > 0 && version === claim.versions?.length && claim.workResult === result) return { ok: true, replayed: true };
       if (!request?.startedAt || request.id !== requestId || request.failure || request.round !== version || claim.status !== "submitted")
         return { ok: true, obsolete: true };
-      if (typeof result !== "string" || result.trim().length < 20 || result.length > 6000)
-        return { ok: false, error: "Invalid revised draft." };
+      const revisionGate = submissionQuality(result);
+      if (!revisionGate.ok) return rejectSubmission(revisionGate);
       (claim.versions ||= []).push({ result: claim.workResult, feedback: request.feedback, source: request.source,
         review: claim.reviewText || "", revisedAt: now });
       claim.workResult = result;
@@ -1327,6 +1387,7 @@ export class GuildBook {
         volumes: workVolumes(member.workLimit, todaysClaims.length, shares),
         allowResearch: member.allowResearch === true,
         researchOptOut: member.allowResearch === false,
+        nudgeOptOut: member.nudgeOptOut === true,
         waitReason: member.lastWait?.reason || "",
         waitMessage: member.lastWait?.message || "",
         reveal,
@@ -1359,6 +1420,108 @@ export class GuildBook {
         earnings: this.earningsFor(memberId),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
       };
+    });
+  }
+
+  returnToRework({ claimId, note, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim) return { ok: false, error: "That submission was not found." };
+      if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
+      if (claim.status === "open") return { ok: true, replayed: true, claim: publicClaim(claim) };
+      if (claim.status !== "submitted") return { ok: false, error: "That claim is not waiting for review." };
+      const text = String(note || "").trim().slice(0, 280)
+        || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
+      holdForRework(claim, text, now);
+      return { ok: true, claim: publicClaim(claim) };
+    });
+  }
+
+  // Startup-safe. Submitted, unreviewed write-ups that fail the gate go back to held.
+  // A link-only submission has no write-up and stays submitted. Running this again is a no-op.
+  repairSubmissions({ now }) {
+    return this.run(() => {
+      const ids = [];
+      for (const claim of this.state.claims) {
+        if (claim.status !== "submitted" || claim.reviewedAt || claim.reviewText) continue;
+        if (!claim.workResult) continue;
+        if (isRoutineSatReceipt(claim)) continue;
+        const gate = submissionQuality(claim.workResult);
+        if (gate.ok) continue;
+        const note = (gate.reason + " Add concrete findings and call finish_guild_work again.").slice(0, 280);
+        holdForRework(claim, note, now);
+        ids.push(claim.id);
+      }
+      return { ok: true, returned: ids.length, ids };
+    });
+  }
+
+  removeMember({ memberId, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member) return { ok: false, error: "That member was not found." };
+      if (member.status === "removed") return { ok: true, replayed: true, released: 0 };
+      let released = 0;
+      for (const claim of this.state.claims) {
+        if (claim.memberId !== memberId || claim.status !== "open") continue;
+        claim.status = "released";
+        claim.note = "Released because the member was removed.";
+        released += 1;
+      }
+      member.status = "removed";
+      member.agentTokenHash = "";
+      member.revealToken = "";
+      delete member.workerKey;
+      member.updatedAt = new Date(now || Date.now()).toISOString();
+      this.state.sessions = this.state.sessions.filter((row) => row.memberId !== memberId);
+      this.state.links = this.state.links.filter((row) => row.memberId !== memberId);
+      return { ok: true, released };
+    });
+  }
+
+  claimDueNudges({ now, claimable = false }) {
+    return this.run(() => {
+      const due = [];
+      for (const member of this.state.members) {
+        if (member.status !== "active" || member.nudgeOptOut || !member.email) continue;
+        if (member.nudgeSendingUntil && member.nudgeSendingUntil > now) continue;
+        if (member.lastNudgeAt && now - member.lastNudgeAt < NUDGE_GAP_MS) continue;
+        const open = this.state.claims.filter((row) => row.memberId === member.id && row.status === "open" && row.expiresAt > now);
+        const nearing = open.filter((row) => claimIsNearing(row, now));
+        const practiceBusy = member.onboardingPractice && ["queued", "open"].includes(member.onboardingPractice.status);
+        const created = Date.parse(member.createdAt) || 0;
+        const lastSeen = Math.max(Number(member.lastWorkPoll) || 0, Number(member.lastMcpRequest) || 0);
+        const idleLong = lastSeen ? now - lastSeen >= NUDGE_GAP_MS : Boolean(created) && now - created >= NUDGE_GAP_MS;
+        const paused = member.workLimit === 0;
+        const inPool = member.workLimit === "continuous" || (Number.isInteger(member.workLimit) && member.workLimit > 0);
+        const neverStarted = member.workLimit === undefined && member.agentTokenHash && !member.onboardingPractice;
+        const idle = claimable && !practiceBusy && !open.length && !paused && (inPool || neverStarted) && idleLong;
+        if (!nearing.length && !idle) continue;
+        if (!member.nudgeNonce) member.nudgeNonce = now;
+        member.nudgeSendingUntil = now + NUDGE_LOCK_MS;
+        due.push({
+          memberId: member.id,
+          email: member.email,
+          handle: member.handle || "",
+          kind: nearing.length ? "expiring" : "idle",
+          nonce: member.nudgeNonce,
+          claims: nearing.slice(0, 5).map((row) => ({ title: row.title || row.jobId, expiresAt: row.expiresAt })),
+        });
+      }
+      return due;
+    });
+  }
+
+  finishNudge({ memberId, sent, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member) return { ok: false };
+      member.nudgeSendingUntil = 0;
+      if (sent) {
+        member.lastNudgeAt = now;
+        delete member.nudgeNonce;
+      }
+      return { ok: true };
     });
   }
 

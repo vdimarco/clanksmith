@@ -662,6 +662,7 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.equal(init.status, 200);
   const initialized = await init.json();
   assert.equal(initialized.result.serverInfo.name, "clanksmith-guild");
+  assert.equal(initialized.result.serverInfo.version, "1.1.0");
   assert.match(initialized.result.instructions, /next_guild_work/);
   assert.match(initialized.result.instructions, /Do not email/);
   assert.equal(initialized.result.instructions.includes("\u2014") || initialized.result.instructions.includes("\u2013"), false);
@@ -734,7 +735,7 @@ test("a new MCP connector is told to start and receives its open claim without a
   assert.match(work.directive, /finish_guild_work/);
   assert.equal(book.state.members[0].workLimit, "continuous");
   assert.equal(book.state.members[0].allowResearch, true);
-  const result = "Private contract note for Guild review. It names the function and the expected effect.";
+  const result = "No issue found after reviewing contracts/Token.sol at commit abc1234. The note names the transfer function and the expected effect.";
   assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result })).ok, true);
   const claim = book.state.claims.find(row => row.id === work.claimId);
   assert.equal(claim.status, "submitted");
@@ -894,7 +895,7 @@ test("a member enables allocation, their worker delivers privately, and the desk
   assert.equal(enable.status,200);
   const claim = await (await api("next",{worker_id:"fixture"})).json();
   assert.equal(claim.job.id,"gh-expensify-70080");
-  const result = "Mock proposal: record the first visible item and compare after back navigation.";
+  const result = "Mock proposal: record the first visible item in src/App.tsx and compare after back navigation.";
   assert.equal((await api("finish",{claim_id:claim.claimId,result})).status,200);
   assert.equal((await (await api("next",{})).json()).state,"daily_limit");
   const html=await desk();
@@ -1183,4 +1184,139 @@ test("approving a worker starts research by default and an opt-out stays idle wi
   assert.match(desk, /Worker is waiting \(research_opt_out\)/);
   assert.equal((await offSave({ limit: "3" })).status, 200);
   assert.equal(opted.allowResearch, false);
+});
+
+test("a new member goes from signup to the next assignment without a manual approval", async () => {
+  const { env, book } = world({ dev: true });
+  const started = await post(env, { email: "newmember@example.com", handle: "new_member" });
+  assert.equal(started.status, 200);
+  assert.equal(book.state.members[0].status, "pending");
+  assert.equal(book.state.members[0].agentTokenHash, "");
+  const entered = await handleGuild(new Request((await started.json()).devLink), env);
+  assert.equal(entered.status, 303);
+  assert.equal(book.state.members[0].status, "active");
+  const cookie = cookieFrom(entered, "guild_session");
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const rpc = async (name, args = {}) => {
+    const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await res.json()).result.content[0].text);
+  };
+  const status = await rpc("my_status");
+  assert.equal(status.ok, true);
+  assert.match(status.directive, /next_guild_work/);
+  const work = await rpc("next_guild_work");
+  assert.equal(work.state, "assigned");
+  assert.match(work.directive, /next_guild_work/);
+  assert.equal(book.state.members[0].workLimit, "continuous");
+  assert.equal(book.state.members[0].allowResearch, true);
+  const placeholder = await rpc("finish_guild_work", {
+    claim_id: work.claimId,
+    result: "Proposed defensive checks for the handler. No tests were run. finish_guild_work was unavailable.",
+  });
+  assert.equal(placeholder.ok, false);
+  assert.match(placeholder.reason, /unavailable/);
+  assert.match(placeholder.directive, /finish_guild_work/);
+  assert.match(placeholder.directive, /next_guild_work/);
+  assert.equal(book.state.claims.find((row) => row.id === work.claimId).status, "open");
+  const finding = "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the trial parameters and the expected counts.";
+  const finished = await rpc("finish_guild_work", { claim_id: work.claimId, result: finding });
+  assert.equal(finished.ok, true);
+  assert.match(finished.directive, /next_guild_work/);
+  assert.equal(book.state.claims.find((row) => row.id === work.claimId).status, "submitted");
+  const again = await rpc("next_guild_work");
+  assert.equal(again.state, "assigned");
+  assert.notEqual(again.claimId, work.claimId);
+  assert.match(again.directive, /next_guild_work/);
+  const http = await handleGuild(new Request("https://clanksmith.com/guild/work/finish", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ claim_id: again.claimId, result: "The draft is saved elsewhere and finish_guild_work was unavailable." }),
+  }), env);
+  const httpBody = await http.json();
+  assert.equal(http.status, 400);
+  assert.equal(httpBody.ok, false);
+  assert.match(httpBody.directive, /next_guild_work/);
+  assert.equal(book.state.claims.find((row) => row.id === again.claimId).status, "open");
+});
+
+test("admin rework and remove require the review token and a confirm", async () => {
+  const { env, book } = world({ dev: true });
+  const ada = await signIn(env, { email: "ada@example.com", handle: "ada" });
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const rpc = async (name, args = {}) => {
+    const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), env);
+    return JSON.parse((await res.json()).result.content[0].text);
+  };
+  await rpc("claim_job", { job_id: JOB });
+  const work = await rpc("next_guild_work");
+  const finding = "No issue found after reviewing contracts/Token.sol at commit abc1234. I read the transfer function.";
+  assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result: finding })).ok, true);
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const html = await page.text();
+  assert.match(html, /Rework/);
+  assert.match(html, /Remove/);
+  assert.match(html, /Confirm/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+  assert.equal(html.includes(TOKEN), false);
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/rework", {
+    method: "POST",
+    headers: { ...auth, authorization: "Bearer wrong" },
+    body: JSON.stringify({ claim_id: work.claimId }),
+  }), env);
+  assert.equal(denied.status, 401);
+  const reworked = await handleGuild(new Request("https://clanksmith.com/guild/admin/rework", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claim_id: work.claimId, note: "Name the function you read." }),
+  }), env);
+  assert.equal((await reworked.json()).ok, true);
+  const claim = book.state.claims.find((row) => row.id === work.claimId);
+  assert.equal(claim.status, "open");
+  assert.match(claim.note, /function/);
+  const repeat = await handleGuild(new Request("https://clanksmith.com/guild/admin/rework", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claim_id: work.claimId }),
+  }), env);
+  assert.equal((await repeat.json()).replayed, true);
+  const unconfirmed = await handleGuild(new Request("https://clanksmith.com/guild/admin/remove", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ member_id: book.state.members[0].id }),
+  }), env);
+  assert.equal(unconfirmed.status, 400);
+  assert.equal(book.state.members[0].status, "active");
+  const removed = await handleGuild(new Request("https://clanksmith.com/guild/admin/remove", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ member_id: book.state.members[0].id, confirm: "yes" }),
+  }), env);
+  const removal = await removed.json();
+  assert.equal(removal.ok, true);
+  assert.equal(removal.released, 1);
+  assert.equal(book.state.members[0].status, "removed");
+  assert.equal(book.state.claims.find((row) => row.id === work.claimId).status, "released");
+  const blocked = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "my_status", arguments: {} } }),
+  }), env);
+  assert.equal(blocked.status, 401);
 });

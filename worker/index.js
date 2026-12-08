@@ -1,7 +1,7 @@
 import { refreshPipeline } from "./guild/pipeline.mjs";
 // The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
 import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
-import { retrySignupAlerts } from "./guild.mjs";
+import { retryGuildNudges, retrySignupAlerts } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 import { warmScheduled } from "./x/schedule.mjs";
 
@@ -20,5 +20,6 @@ export default {
     ctx.waitUntil(warmScheduled(env));
     ctx.waitUntil(refreshPipeline(env.GUILD));
     ctx.waitUntil(retrySignupAlerts(env));
+    ctx.waitUntil(retryGuildNudges(env));
   },
 };

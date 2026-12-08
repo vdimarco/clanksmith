@@ -242,6 +242,8 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
 <input type="hidden" name="research" value="off">
 <label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
+<input type="hidden" name="nudges" value="off">
+<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptOut ? "" : " checked"}> Email a work reminder at most once every 12 hours</label>
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after that queue is empty. Each membership can start ${RESEARCH_DAILY_CAP} research jobs per day. A finished batch opens the next batch. New worker approvals leave this on unless you turn it off.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
 </form>
@@ -329,14 +331,21 @@ ${claim.workResult && !claim.commissioned ? `<p>Accept this private draft withou
 <label>Reason<input name="note" maxlength="280" placeholder="Optional"></label>
 <button class="btn ghost" type="submit">Reject</button>
 </form>
+<form method="post" action="/guild/admin/rework">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<label>Note for the member<input name="note" maxlength="280" placeholder="What to add before resubmitting"></label>
+<button class="btn" type="submit">Rework</button>
+</form>
 ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
   const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
-  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span></div>`).join("") || `<p class="meta">No members yet.</p>`;
+  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "removed" ? "" : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
+    : notice === "rework" ? "Returned for rework. The claim stays with the member."
+    : notice === "removed" ? "Member removed. Open claims went back to the pool."
     : notice === "paid" ? "Marked paid. No money was sent."
     : notice === "split" ? "The cut is saved for the next acceptance."
     : noticeText(notice);
