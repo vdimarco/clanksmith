@@ -189,6 +189,24 @@ ${qr ? `<div class="qr" role="img" aria-label="QR code for the Guild connector l
 </section>`;
 }
 
+function walletBlock(wallet) {
+  if (!wallet?.enabled || !wallet.appId || !wallet.email) return "";
+  const current = wallet.payout
+    ? `<p>Current payout wallet: <code>${esc(wallet.payout)}</code></p>`
+    : `<p class="meta">No payout wallet saved yet. Email payout still works until you save one.</p>`;
+  return `<section class="card" id="wallet">
+<h2 class="d">Magic wallet</h2>
+<p>Create an embedded EVM wallet with your Guild email. Privy holds the key. There is no seed phrase. You can paste an external wallet instead.</p>
+${current}
+<div id="magic-wallet" data-app-id="${esc(wallet.appId)}" data-email="${esc(wallet.email)}"${wallet.clientId ? ` data-client-id="${esc(wallet.clientId)}"` : ""}></div>
+<script type="module" src="/guild-wallet.js"></script>
+<form method="post" action="/guild/wallet">
+<label>External EVM address<input name="address" maxlength="42" placeholder="0x..." spellcheck="false" autocomplete="off"></label>
+<button class="btn" type="submit">Save external wallet</button>
+</form>
+</section>`;
+}
+
 function claimCards(rows, empty) {
   if (!rows.length) return `<p class="meta">${empty}</p>`;
   return `<div class="claims">${rows.map((claim) => `<article class="card">
@@ -228,7 +246,7 @@ function draftReview(claim) {
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
 }
 
-export function renderDashboard({ origin, dash, notice, pairing = "" }) {
+export function renderDashboard({ origin, dash, notice, pairing = "", wallet = null }) {
   const member = dash.member;
   const volumes = dash.volumes || workVolumes(dash.workLimit);
   const researchChecked = pairing ? !dash.researchOptOut : Boolean(dash.allowResearch);
@@ -259,6 +277,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "" }) {
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${setupBlock({ origin, token: reveal })}
+${walletBlock(wallet)}
 <p><a class="btn" href="/guild/dashboard">Open your dashboard</a></p>
 <section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
 <h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
@@ -340,7 +359,7 @@ ${ledger}
 <form method="post" action="/guild/profile">
 <label>Skills (optional)<input name="skills" maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
 <label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
-<label>Payout address<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near or you@example.com" spellcheck="false"></label>
+<label>Payout address<input name="payout" required maxlength="120" value="${esc(member.payout)}" placeholder="name.near, you@example.com, or 0x wallet" spellcheck="false"></label>
 <button class="btn" type="submit">Save profile</button>
 </form>
 <form method="post" action="/guild/logout"><button class="btn ghost" type="submit">Sign out</button></form>
@@ -348,7 +367,7 @@ ${ledger}
   });
 }
 
-export function renderMemberDashboard({ dash, notice }) {
+export function renderMemberDashboard({ dash, notice, wallet = null }) {
   const member = dash.member;
   const visible = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
   const open = visible.filter((claim) => claim.status === "open");
@@ -390,6 +409,7 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <button class="btn" type="submit">Save reminders</button>
 </form>
 </section>
+${walletBlock(wallet)}
 ${released ? `<section class="card" id="released"><h2 class="d">Released claims</h2>${released}</section>` : ""}
 <section class="card" id="open-claims">
 <h2 class="d">Current claims</h2>
@@ -419,11 +439,26 @@ export function renderAdmin({ state, notice }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
-  const pending = submitted.filter(claim => !claim.inAutomaticReview);
+  const payoutFor = (memberId) => (state.members || []).find((member) => member.id === memberId) || {};
+  const gradeScore = (claim) => Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : -1;
+  const pending = submitted.filter(claim => !claim.inAutomaticReview).slice().sort((a, b) => gradeScore(b) - gradeScore(a));
   const automaticCount = submitted.length - pending.length;
+  const payoutText = (memberId) => {
+    const member = payoutFor(memberId);
+    if (!member.payout) return "Payout wallet: none yet.";
+    return (member.payoutSource === "privy" ? "Privy wallet: " : "Payout wallet: ") + member.payout;
+  };
+  const gradeText = (claim) => {
+    const grade = claim.grade;
+    if (!grade || !Number.isFinite(Number(grade.score))) return "";
+    const flags = (grade.flags || []).filter(Boolean).join(", ");
+    return `<p class="meta">Grade ${esc(grade.score)} of 100. ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
+  };
   const queue = pending.map((claim) => `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
+<p class="meta">${esc(payoutText(claim.memberId))}</p>
+${gradeText(claim)}
 ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
 ${revisionHistory(claim)}${draftReview(claim)}
 <form method="post" action="/guild/admin/review">
@@ -455,12 +490,13 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
-  const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form class="stack" method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><label>Payment reference<input name="reference" maxlength="120" autocomplete="off" placeholder="Bank reference or note"></label><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}${row.reference ? " · " + esc(row.reference) : ""}</span>`}</div><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
-  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "removed" ? "" : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
+  const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form class="stack" method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><label>Payment reference<input name="reference" maxlength="120" autocomplete="off" placeholder="Bank reference or note"></label><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}${row.reference ? " · " + esc(row.reference) : ""}</span>`}</div><p class="meta">${esc(payoutText(row.memberId))}</p><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
+  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "pending" ? `<form method="post" action="/guild/admin/resend-signin"><input type="hidden" name="member_id" value="${esc(member.id)}"><button class="btn" type="submit">Resend sign-in</button></form>` : ""}${member.status === "removed" ? "" : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
     : notice === "removed" ? "Member removed. Open claims went back to the pool."
+    : notice === "resent" ? "Sign-in email sent again."
     : notice === "paid" ? "Marked paid. No money was sent."
     : notice === "split" ? "The cut is saved for the next acceptance."
     : noticeText(notice);

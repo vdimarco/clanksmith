@@ -1,0 +1,125 @@
+// Close Guild jobs the cron can prove are dead.
+// GitHub checks are cached and capped. A missing token uses the unauthenticated API.
+
+import { deskCall, guildJobs } from "../guild.mjs";
+
+const CACHE_MS = 30 * 60 * 1000;
+const MAX_FETCHES = 6;
+
+export function issueTarget(job) {
+  const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
+  const expensify = id.match(/^gh-expensify-(\d+)$/);
+  if (expensify) return { id, owner: "Expensify", repo: "App", number: expensify[1] };
+  const url = [job?.issueUrl, job?.sourceUrl, job?.programUrl].map((value) => String(value || "")).join(" ");
+  const match = url.match(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)/i);
+  if (match && id.startsWith("gh-")) return { id, owner: match[1], repo: match[2].replace(/\.git$/i, ""), number: match[3] };
+  return null;
+}
+
+export function githubDecision(issue) {
+  if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
+  const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
+  const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
+  if (!bounty) return { close: true, reason: "bounty_label" };
+  return { close: false };
+}
+
+export function deadlinePassed(job, now) {
+  if (job?.deadline == null || job.deadline === "") return false;
+  const at = typeof job.deadline === "number" ? job.deadline : Date.parse(String(job.deadline));
+  return Number.isFinite(at) && now > at;
+}
+
+async function readCache(kv, key) {
+  if (!kv?.get) return null;
+  try {
+    const raw = await kv.get(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCache(kv, key, value) {
+  if (!kv?.put) return;
+  try { await kv.put(key, JSON.stringify(value)); } catch { /* the next cron checks again */ }
+}
+
+export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = globalThis.fetch, env = {}, now = Date.now() } = {}) {
+  const closures = [];
+  const seen = new Set();
+  const consider = (id, reason) => {
+    const key = String(id || "").replace(/^draft-/, "");
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    closures.push({ id: key, reason });
+  };
+  for (const job of [...watch, ...jobs]) {
+    const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
+    if (deadlinePassed(job, now)) consider(id, "deadline");
+  }
+  let fetches = 0;
+  let remaining = Infinity;
+  const token = String(env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+  for (const job of [...watch, ...jobs]) {
+    const target = issueTarget(job);
+    if (!target || seen.has(target.id)) continue;
+    const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
+    const cached = await readCache(kv, cacheKey);
+    if (cached && Number.isFinite(cached.at) && now - cached.at < CACHE_MS && cached.issue) {
+      const decision = githubDecision(cached.issue);
+      if (decision.close) consider(target.id, decision.reason);
+      continue;
+    }
+    if (fetches >= MAX_FETCHES || remaining < 8) continue;
+    fetches += 1;
+    const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
+    if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
+    let response;
+    try {
+      response = await fetchImpl("https://api.github.com/repos/" + target.owner + "/" + target.repo + "/issues/" + target.number, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      continue;
+    }
+    const left = Number(response.headers?.get?.("x-ratelimit-remaining"));
+    if (Number.isFinite(left)) remaining = left;
+    if (response.status === 403 || response.status === 429) break;
+    if (response.status === 404) {
+      const issue = { state: "closed", labels: [] };
+      await writeCache(kv, cacheKey, { at: now, issue });
+      consider(target.id, "github_closed");
+      continue;
+    }
+    if (!response.ok) continue;
+    let issue = null;
+    try { issue = await response.json(); } catch { issue = null; }
+    if (!issue) continue;
+    const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
+    await writeCache(kv, cacheKey, { at: now, issue: stored });
+    const decision = githubDecision(stored);
+    if (decision.close) consider(target.id, decision.reason);
+  }
+  return closures;
+}
+
+export async function sweepDeadJobs(env, deps = {}) {
+  const now = deps.now || Date.now();
+  const fetchImpl = deps.fetchImpl || env?.GUILD_FETCH || globalThis.fetch;
+  let jobs = [];
+  let watch = [];
+  try { jobs = await guildJobs(env); } catch { jobs = []; }
+  try { watch = await deskCall(env, "watchJobs", { now }) || []; } catch { watch = []; }
+  const closed = await planDeadJobs({ jobs, watch, kv: env?.GUILD, fetchImpl, env, now });
+  if (!closed.length) return { ok: true, released: 0 };
+  try {
+    const result = await deskCall(env, "closeDeadJobs", { closed, now });
+    console.log(JSON.stringify({ event: "guild.dead_jobs", result: "closed", count: result?.released || 0 }));
+    return result;
+  } catch {
+    console.log(JSON.stringify({ event: "guild.dead_jobs", result: "error" }));
+    return { ok: false, released: 0 };
+  }
+}

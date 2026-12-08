@@ -19,6 +19,16 @@
   // GUILD_DESK is one SQLite Durable Object for claims, sessions, and the payout ledger. Migration v3 creates the class on deploy.
   // Do not set GUILD_DEV_LINKS in production. It puts magic links in the join response.
   // Magic links need RESEND_API_KEY and GUILD_MAIL_FROM, or JOB_FORWARD_FROM if GUILD_MAIL_FROM is unset. Admin reuses X_REVIEW_TOKEN.
+  // The 30 minute cron also closes dead Guild jobs: GitHub issue state for gh-* jobs, and known deadlines.
+  // GITHUB_TOKEN is optional. Without it the check is unauthenticated, cached, and rate limited.
+  // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout. Missing key uses the heuristic.
+  // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. Missing key is a no-op.
+  // PRIVY_APP_ID and PRIVY_APP_SECRET are optional secrets for the magic wallet. If either is missing, email payout stays as it is.
+  // Set them with: npx wrangler secret put PRIVY_APP_ID --config worker/wrangler.jsonc
+  // and: npx wrangler secret put PRIVY_APP_SECRET --config worker/wrangler.jsonc
+  // Optional: npx wrangler secret put POSTHOG_KEY --config worker/wrangler.jsonc
+  // Optional: npx wrangler secret put POSTHOG_HOST --config worker/wrangler.jsonc
+  // Optional: npx wrangler secret put GITHUB_TOKEN --config worker/wrangler.jsonc
   // Signup alerts email SIGNUP_ALERT_TO (default v@ug.hn) and POST the existing CHAT_WAKE_URL. No new secret.
   // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is the automatic backup.
   "name": "clanksmith",
