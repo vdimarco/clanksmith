@@ -84,6 +84,7 @@ test("the heuristic grades a passing write-up and an LLM grade replaces it witho
   assert.equal(saved.ok, true);
   assert.equal(saved.status, "submitted");
   assert.equal(claim.status, "submitted");
+  assert.equal(claim.gradeHistory, undefined);
   assert.equal(book.state.ledger.length, 0);
 });
 

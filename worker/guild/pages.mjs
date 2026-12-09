@@ -478,11 +478,35 @@ export function renderAdmin({ state, notice }) {
     const source = grade.source === "model" ? "Model grade." : "Heuristic grade. The model did not grade this write-up.";
     return `<p class="meta">Grade ${esc(grade.score)} of 100. ${source} ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
   };
+  const regradeHistory = (claim) => {
+    const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory : [];
+    const current = claim.grade;
+    if (!history.length || !current || !Number.isFinite(Number(current.score))) return "";
+    const lines = [];
+    for (let index = 0; index < history.length; index += 1) {
+      const row = history[index];
+      const next = index + 1 < history.length ? history[index + 1] : current;
+      const fromScore = Number(row?.score);
+      const toScore = Number(next?.score);
+      if (!Number.isFinite(fromScore) || !Number.isFinite(toScore)) continue;
+      const fromSource = row?.source === "model" ? "model" : "heuristic";
+      const toSource = next?.source === "model" ? "model" : "heuristic";
+      const at = formatDue(row?.at);
+      lines.push(fromScore + " " + fromSource + " to " + toScore + " " + toSource + (at ? ". " + at : ""));
+    }
+    if (!lines.length) return "";
+    return `<p class="meta">${lines.map((line) => esc(line)).join("<br>")}</p>`;
+  };
   const queue = pending.map((claim) => `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
 <p class="meta">${esc(payoutText(claim.memberId))}</p>
 ${gradeText(claim)}
+${regradeHistory(claim)}
+<form method="post" action="/guild/admin/regrade">
+<input type="hidden" name="claimId" value="${esc(claim.id)}">
+<button class="btn" type="submit">Regrade</button>
+</form>
 ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
 ${revisionHistory(claim)}${draftReview(claim)}
 <form method="post" action="/guild/admin/review">
@@ -522,6 +546,8 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
     : notice === "reopened" ? "Board job reopened. It can be claimed again."
     : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
     : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
+    : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
+    : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
     : notice === "removed" ? "Member removed. Open claims went back to the pool."
     : notice === "resent" ? "Sign-in email sent again."
     : notice === "paid" ? "Marked paid. No money was sent."
@@ -554,7 +580,7 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>
-<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${automaticCount ? `<p class="meta">${automaticCount} private ${automaticCount === 1 ? "draft is" : "drafts are"} in automatic review.</p>` : ""}${queue}</section>
+<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automaticCount ? `<p class="meta">${automaticCount} private ${automaticCount === 1 ? "draft is" : "drafts are"} in automatic review.</p>` : ""}${queue}</section>
 <section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">

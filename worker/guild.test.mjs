@@ -1350,6 +1350,9 @@ test("admin rework and remove require the review token and a confirm", async () 
   }), env);
   const html = await page.text();
   assert.match(html, /Rework/);
+  assert.match(html, /action="\/guild\/admin\/regrade"/);
+  assert.match(html, /Regrade all submitted/);
+  assert.match(html, /name="claimId"/);
   assert.match(html, /Reopen/);
   assert.match(html, /Remove/);
   assert.match(html, /Confirm/);
@@ -1758,4 +1761,123 @@ test("the member dashboard shows rework, accepted pay, and ET due times", () => 
   assert.match(html, /30 minutes/);
   assert.match(html, /48 hours/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+});
+
+test("admin regrade reruns the grader, keeps history, and caps a batch at 25", async () => {
+  const { env, book } = world();
+  const writeup = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I ran npm test. 12 passed. Expected the gate to hold. Actual: it held.";
+  book.state.claims.push({
+    id: "claim-one",
+    status: "submitted",
+    title: "Regrade me",
+    url: "/jobs/claim-one",
+    jobId: "claim-one",
+    amount: "1",
+    currency: "ETH",
+    submittedAt: 10,
+    workResult: writeup,
+    grade: { score: 40, rationale: "Thin notes.", flags: ["short write-up"], source: "heuristic" },
+  });
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/regrade", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ claimId: "claim-one" }),
+  }), env);
+  assert.equal(denied.status, 401);
+  const missing = await handleGuild(new Request("https://clanksmith.com/guild/admin/regrade", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claimId: "missing-claim" }),
+  }), env);
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).ok, false);
+  let nous = 0;
+  let aiCalls = 0;
+  env.HERMES_API_KEY = "grade-test-key";
+  env.REPLY_MODEL = "x-ai/grok-4.3";
+  env.GUILD_FETCH = async () => {
+    nous += 1;
+    return { ok: false, status: 404, json: async () => ({ error: { message: "requires available credits" } }) };
+  };
+  env.AI = {
+    run(model, input) {
+      aiCalls += 1;
+      assert.equal(model, "@cf/openai/gpt-oss-120b");
+      assert.equal(input.max_tokens, 1500);
+      assert.equal(input.temperature, 0);
+      assert.equal(input.messages[1].content, writeup);
+      return { choices: [{ message: { content: '{"score":81,"rationale":"Workers AI regraded the note.","flags":[]}' } }] };
+    },
+  };
+  const regraded = await handleGuild(new Request("https://clanksmith.com/guild/admin/regrade", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ claimId: "claim-one" }),
+  }), env);
+  const body = await regraded.json();
+  assert.equal(regraded.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.claimId, "claim-one");
+  assert.deepEqual(body.old, { score: 40, source: "heuristic" });
+  assert.deepEqual(body.new, { score: 81, source: "model", model: "@cf/openai/gpt-oss-120b" });
+  assert.equal(nous, 2);
+  assert.equal(aiCalls, 1);
+  const claim = book.state.claims.find((row) => row.id === "claim-one");
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.grade.score, 81);
+  assert.equal(claim.grade.source, "model");
+  assert.equal(claim.gradeHistory.length, 1);
+  assert.equal(claim.gradeHistory[0].score, 40);
+  assert.equal(claim.gradeHistory[0].source, "heuristic");
+  assert.equal(Number.isFinite(claim.gradeHistory[0].at), true);
+  assert.equal(book.state.ledger.length, 0);
+  assert.equal(JSON.stringify(body).includes("grade-test-key"), false);
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const html = await page.text();
+  assert.match(html, /<button class="btn" type="submit">Regrade<\/button>/);
+  assert.match(html, /Regrade all submitted/);
+  assert.match(html, /40 heuristic to 81 model\. \d{4}-\d{2}-\d{2} \d{2}:\d{2} ET/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+  assert.equal(html.includes("grade-test-key"), false);
+
+  const batch = world();
+  const calls = [];
+  batch.env.AI = {
+    run() {
+      calls.push(1);
+      return { response: '{"score":77,"rationale":"Batch regrade.","flags":[]}' };
+    },
+  };
+  for (let i = 0; i < 26; i += 1) {
+    batch.book.state.claims.push({
+      id: "c" + String(i).padStart(2, "0"),
+      status: "submitted",
+      submittedAt: i + 1,
+      workResult: writeup,
+      grade: { score: 10, rationale: "Old.", flags: [], source: "heuristic" },
+    });
+  }
+  const held = batch.book.state.claims.find((row) => row.id === "c25");
+  const all = await handleGuild(new Request("https://clanksmith.com/guild/admin/regrade", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ all: true, status: "submitted" }),
+  }), batch.env);
+  const batchBody = await all.json();
+  assert.equal(all.status, 200);
+  assert.equal(batchBody.ok, true);
+  assert.equal(batchBody.capped, true);
+  assert.equal(batchBody.results.length, 25);
+  assert.equal(calls.length, 25);
+  assert.equal(batchBody.results.every((row) => row.ok && row.new.score === 77 && row.new.model === "@cf/openai/gpt-oss-120b"), true);
+  assert.equal(batchBody.results[0].old.score, 10);
+  assert.equal(batchBody.results[0].old.source, "heuristic");
+  assert.equal(held.grade.score, 10);
+  assert.equal(held.gradeHistory, undefined);
+  assert.equal(held.status, "submitted");
+  assert.equal(batch.book.state.claims.every((row) => row.status === "submitted"), true);
+  assert.equal(batch.book.state.ledger.length, 0);
 });

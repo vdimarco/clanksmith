@@ -1034,6 +1034,76 @@ async function adminReopen(request, env) {
 
 const GRADE_CHECK_SAMPLE = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I read the chat URL. npm test. 1 passed.";
 
+const REGRADE_CAP = 25;
+
+async function regradeOne(env, claim, now) {
+  const saved = await deskCall(env, "saveGrade", {
+    claimId: claim.id,
+    grade: claim.graded,
+    keepHistory: true,
+    now,
+  });
+  if (!saved?.ok) return { ok: false, claimId: claim.id, error: "not saved" };
+  const previous = saved.previous;
+  return {
+    ok: true,
+    claimId: claim.id,
+    old: {
+      score: Number.isFinite(Number(previous?.score)) ? Number(previous.score) : null,
+      source: previous?.source === "model" ? "model" : (previous?.source === "heuristic" ? "heuristic" : ""),
+    },
+    new: {
+      score: saved.grade.score,
+      source: saved.grade.source,
+      model: String(claim.model || "").slice(0, 80),
+    },
+  };
+}
+
+async function adminRegrade(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const all = input.all === true || input.all === "true";
+  const claimId = String(input.claimId || input.claim_id || "").trim();
+  if (all && String(input.status || "") !== "submitted") return fail(request, "Name submitted claims.", 400);
+  if (!all && !claimId) return fail(request, "Name the claim.", 400);
+  try {
+    const loaded = await deskCall(env, "claimsToRegrade", {
+      claimId: all ? "" : claimId,
+      limit: REGRADE_CAP,
+    });
+    if (!loaded?.ok) {
+      const missing = loaded?.error === "not found";
+      return fail(request, missing ? "That claim was not found." : "That claim is not submitted.", missing ? 404 : 400);
+    }
+    const now = Date.now();
+    const results = [];
+    for (const claim of loaded.claims) {
+      if (!String(claim.workResult || "").trim()) {
+        results.push({ ok: false, claimId: claim.id, error: "no write-up" });
+        continue;
+      }
+      let graded;
+      try {
+        graded = await gradeWriteup(claim.workResult, env, env.GUILD_FETCH || fetch);
+      } catch {
+        results.push({ ok: false, claimId: claim.id, error: "grade failed" });
+        continue;
+      }
+      results.push(await regradeOne(env, { id: claim.id, graded, model: graded?.model }, now));
+    }
+    const payload = all ? { ok: true, capped: loaded.capped === true, results } : (results[0] || { ok: false, claimId, error: "not saved" });
+    console.log(JSON.stringify({ event: "guild.regrade", result: results.some((row) => row.ok) ? "ok" : "no", count: results.length }));
+    if (wantsJson(request)) return json(payload, payload.ok ? 200 : 400);
+    const notice = results.some((row) => row.ok) ? "regraded" : "regrade-failed";
+    return redirect(new URL("/guild/admin?notice=" + notice + "#queue", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminGradeCheck(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1339,6 +1409,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/regrade") return request.method === "POST" ? adminRegrade(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);

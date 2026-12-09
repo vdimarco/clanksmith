@@ -47,6 +47,7 @@ const METHODS = new Set([
   "finishNudge",
   "takeAnalytics",
   "saveGrade",
+  "claimsToRegrade",
   "lookupMember",
   "setPayoutWallet",
   "watchJobs",
