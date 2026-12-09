@@ -520,6 +520,8 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
     : notice === "reopened" ? "Board job reopened. It can be claimed again."
+    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
+    : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
     : notice === "removed" ? "Member removed. Open claims went back to the pool."
     : notice === "resent" ? "Sign-in email sent again."
     : notice === "paid" ? "Marked paid. No money was sent."
@@ -559,6 +561,10 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 <label>Board job id<input name="job_id" maxlength="80" required placeholder="gh-expensify-106264" spellcheck="false"></label>
 <button class="btn" type="submit">Reopen</button>
 </form>
+<form method="post" action="/guild/admin/grade-check">
+<button class="btn" type="submit">Check model grade</button>
+</form>
+<p class="meta">The grade check sends one fixed note to the model. It does not submit board work and it does not show the key.</p>
 ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <span class="meta">${esc(job.reason || "closed")}</span></span><form method="post" action="/guild/admin/reopen"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn" type="submit">Reopen</button></form></div>`).join("") || `<p class="meta">No closed jobs in this desk.</p>`}
 </section>
 <section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>

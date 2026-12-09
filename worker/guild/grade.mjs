@@ -4,7 +4,7 @@
 // Logs name the fallback reason and status. They never include the API key.
 
 import { hasWorkPath } from "./quality.mjs";
-import { HERMES_URL, replyModel } from "../x/compose.mjs";
+import { HERMES_URL, replyModel, replyModels } from "../x/compose.mjs";
 
 function clampScore(value) {
   const score = Math.round(Number(value));
@@ -98,10 +98,19 @@ function requestTarget(url) {
   }
 }
 
-function logGradeFallback(reason, status, url) {
+function shortError(detail, key) {
+  let text = String(detail || "").replace(/\s+/g, " ").trim();
+  if (key && text.includes(key)) text = text.split(key).join("[redacted]");
+  text = text.replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+  return text.slice(0, 180);
+}
+
+function logGradeFallback(reason, status, url, detail, key) {
   const line = { event: "guild.grade", result: "fallback", reason, status: status ?? null };
   const target = requestTarget(url);
   if (target) line.url = target;
+  const error = shortError(detail, key);
+  if (error) line.error = error;
   console.log(JSON.stringify(line));
 }
 
@@ -126,7 +135,6 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
     logGradeFallback(/\s/.test(key) ? "bad_key" : "missing_key", null);
     return base;
   }
-  const model = replyModel(env).slice(0, 80);
   const messages = [
     {
       role: "system",
@@ -134,42 +142,47 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
     },
     { role: "user", content: String(text || "").slice(0, 6000) },
   ];
-  // Same URL as X replies. reasoning_effort is low, the same value compose.mjs sends.
-  const request = { model, temperature: 0, max_tokens: 800, stream: false, messages };
+  // Same URL as X replies. A 404 from Nous is "model not found", so try the same fallback model compose.mjs uses.
+  let lastStatus = null;
   try {
-    let reasoning = true;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await fetchImpl(HERMES_URL, {
-        method: "POST",
-        headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(reasoning ? { ...request, reasoning_effort: "low" } : request),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!response.ok) {
-        const status = Number(response.status) || 0;
-        let detail = "";
-        try { detail = JSON.stringify(await response.json()); } catch { detail = ""; }
-        if (reasoning && status === 400 && /reasoning/i.test(detail)) {
-          reasoning = false;
-          continue;
+    for (const model of replyModels(env)) {
+      const request = { model: model.slice(0, 80), temperature: 0, max_tokens: 800, stream: false, messages };
+      let reasoning = true;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await fetchImpl(HERMES_URL, {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify(reasoning ? { ...request, reasoning_effort: "low" } : request),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!response.ok) {
+          const status = Number(response.status) || 0;
+          lastStatus = status;
+          let detail = "";
+          try { detail = JSON.stringify(await response.json()); } catch { detail = ""; }
+          if (reasoning && status === 400 && /reasoning/i.test(detail)) {
+            reasoning = false;
+            continue;
+          }
+          const reason = status === 401 || status === 403 ? "http_auth" : "http";
+          logGradeFallback(reason, status, HERMES_URL, detail, key);
+          if (reason === "http_auth") return { ...base, httpStatus: status, model };
+          break;
         }
-        logGradeFallback(status === 401 || status === 403 ? "http_auth" : "http", status, HERMES_URL);
-        return base;
+        const payload = await response.json();
+        const content = messageText(payload?.choices?.[0]?.message);
+        const parsed = parseModelGrade(content);
+        if (!parsed) {
+          logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200, HERMES_URL, content ? "bad json" : "", key);
+          return { ...base, httpStatus: Number(response.status) || 200, model };
+        }
+        return { ...parsed, httpStatus: 200, model };
       }
-      const payload = await response.json();
-      const content = messageText(payload?.choices?.[0]?.message);
-      const parsed = parseModelGrade(content);
-      if (!parsed) {
-        logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200, HERMES_URL);
-        return base;
-      }
-      return parsed;
     }
-    logGradeFallback("http", 400, HERMES_URL);
-    return base;
+    return { ...base, httpStatus: lastStatus, model: replyModel(env) };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
-    logGradeFallback(reason, null, HERMES_URL);
-    return base;
+    logGradeFallback(reason, null, HERMES_URL, error?.message || reason, key);
+    return { ...base, httpStatus: null, model: replyModel(env) };
   }
 }

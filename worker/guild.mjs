@@ -10,6 +10,7 @@ import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
+import { replyModel } from "./x/compose.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
@@ -1031,6 +1032,26 @@ async function adminReopen(request, env) {
   }
 }
 
+const GRADE_CHECK_SAMPLE = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I read the chat URL. npm test. 1 passed.";
+
+async function adminGradeCheck(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  try {
+    const grade = await gradeWriteup(GRADE_CHECK_SAMPLE, env, env.GUILD_FETCH || fetch);
+    const payload = {
+      ok: grade?.source === "model",
+      model: String(grade?.model || replyModel(env) || "").slice(0, 80),
+      status: Number.isFinite(Number(grade?.httpStatus)) ? Number(grade.httpStatus) : null,
+    };
+    console.log(JSON.stringify({ event: "guild.grade_check", result: payload.ok ? "ok" : "fallback", status: payload.status }));
+    if (wantsJson(request)) return json(payload);
+    return redirect(new URL("/guild/admin?notice=" + (payload.ok ? "grade-ok" : "grade-failed") + "#closed", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminRework(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1317,6 +1338,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);

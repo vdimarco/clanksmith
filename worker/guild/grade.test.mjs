@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { HERMES_URL } from "../x/compose.mjs";
+import { FALLBACK_REPLY_MODEL, HERMES_URL } from "../x/compose.mjs";
 import { gradeWriteup, heuristicGrade } from "./grade.mjs";
 import { renderAdmin } from "./pages.mjs";
 
@@ -187,7 +187,7 @@ test("the grade request uses the Nous chat completions URL and a 404 names that 
   const missed = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async () => ({
     ok: false,
     status: 404,
-    json: async () => ({ error: { message: "no such route" } }),
+    json: async () => ({ error: { message: "Model not found. grade-test-key" } }),
   })));
   assert.equal(missed.value.source, "heuristic");
   const line = JSON.parse(missed.lines.at(-1));
@@ -196,5 +196,33 @@ test("the grade request uses the Nous chat completions URL and a 404 names that 
   assert.equal(line.reason, "http");
   assert.equal(line.status, 404);
   assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
+  assert.match(line.error, /Model not found/);
   assert.equal(missed.lines.join("").includes("grade-test-key"), false);
+});
+
+test("a model-not-found 404 retries the fallback model on the same chat URL", async () => {
+  const models = [];
+  const grade = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key", REPLY_MODEL: "x-ai/grok-4.3" }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    models.push(body.model);
+    assert.equal(url, HERMES_URL);
+    if (body.model === "x-ai/grok-4.3") {
+      return { ok: false, status: 404, json: async () => ({ status: 404, message: "Model 'x-ai/grok-4.3' not found. key grade-test-key" }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: '{"score":84,"rationale":"The fallback model graded the note.","flags":[]}' } }] }),
+    };
+  }));
+  assert.deepEqual(models, ["x-ai/grok-4.3", FALLBACK_REPLY_MODEL]);
+  assert.equal(grade.value.source, "model");
+  assert.equal(grade.value.model, FALLBACK_REPLY_MODEL);
+  assert.equal(grade.value.httpStatus, 200);
+  assert.equal(grade.value.score, 84);
+  const line = JSON.parse(grade.lines[0]);
+  assert.equal(line.status, 404);
+  assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
+  assert.match(line.error, /Model 'x-ai\/grok-4\.3' not found/);
+  assert.equal(grade.lines.join("").includes("grade-test-key"), false);
 });

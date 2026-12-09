@@ -53,6 +53,7 @@ const METHODS = new Set([
   "closeDeadJobs",
   "reopenJob",
   "reopenDraftCloses",
+  "settleStaleHolds",
 ]);
 
 export class GuildDesk extends DurableObject {
@@ -64,6 +65,7 @@ export class GuildDesk extends DurableObject {
         persist: (state) => saveBook(sql, state),
       });
       await this.book.repairSubmissions({ now: Date.now() });
+      await this.book.settleStaleHolds({ now: Date.now() });
       await this.book.reopenDraftCloses({ now: Date.now() });
     });
   }

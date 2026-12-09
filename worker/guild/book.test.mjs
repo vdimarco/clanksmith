@@ -932,15 +932,74 @@ test("repair returns failing submissions to held and leaves real ones", async ()
   assert.equal(target.state.claims.find((row) => row.id === "link-claim").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "reviewed-claim").status, "submitted");
   const handed = await target.nextWork({ memberId, workerId: "mcp", now: now + 20, jobs: [], fromConnector: true });
-  assert.equal(handed.state, "assigned");
-  assert.match(handed.reworkNote, /finish_guild_work/);
+  assert.equal(handed.state, "waiting");
+  assert.equal(handed.claimId, undefined);
+  assert.equal(handed.reworkNote, undefined);
+  for (const [id] of placeholders) {
+    assert.equal(target.state.claims.find((row) => row.id === id).status, "released");
+  }
   const status = await target.agentView({ memberId, jobs: [], now: now + 20 });
-  assert.ok(status.rework.some((row) => row.claimId === placeholders[0][0]));
-  assert.match(status.directive, /Rework is waiting/);
-  assert.match(handed.job.workBrief, /Rework note/);
+  assert.equal(status.rework.some((row) => placeholders.some(([id]) => row.claimId === id)), false);
+  assert.doesNotMatch(status.directive, /Rework is waiting/);
   const desk = readFileSync(new URL("./object.mjs", import.meta.url), "utf8");
   assert.match(desk, /repairSubmissions/);
   assert.match(desk, /reopenDraftCloses/);
+  assert.match(desk, /settleStaleHolds/);
+});
+
+test("passed work is filed for review and a stale unavailable note is not served again", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const now = 90_000_000;
+  await target.setWorkLimit({ memberId, limit: "continuous", now });
+  const note = "This write-up says the submission tool was unavailable. Add concrete findings and call finish_guild_work again.";
+  const passed = "Bug in src/Bill.tsx line 12. Repro: copy the actor line. Expected the name to stay. Actual: it changes. npm test. 2 passed.";
+  const paraloom = "d80989bf-e002-447d-909c-25ca24dc42aa";
+  const expensify = "f84f5beb-c400-4682-8fe6-5e0f33ffbd4e";
+  const aktionariat = "ce4421c0-d519-4f11-aa3d-cd92de56da62";
+  target.state.claims.push(
+    { id: paraloom, memberId, jobId: "xparaloom", status: "open", automatic: false, note, workResult: passed, title: "Paraloom", claimedAt: now, expiresAt: now + 1e8 },
+    { id: expensify, memberId, jobId: "gh-expensify-102630", status: "open", automatic: false, note, title: "Expensify", claimedAt: now, expiresAt: now + 1e8, workResult: "Proposed defensive checks for the handler. No tests were run. finish_guild_work was unavailable." },
+    { id: aktionariat, memberId, jobId: "xaktionariat", status: "open", automatic: false, note, title: "Aktionariat", claimedAt: now, expiresAt: now + 1e8, workResult: "The private review is drafted, but I couldn't submit it because finish_guild_work is unavailable" },
+  );
+  const work = await target.nextWork({ memberId, jobs: [], now: now + 1, workerId: "mcp", fromConnector: true });
+  assert.equal(work.state, "waiting");
+  assert.equal(work.claimId, undefined);
+  const filed = target.state.claims.find((row) => row.id === paraloom);
+  assert.equal(filed.status, "submitted");
+  assert.equal(filed.note, "");
+  assert.equal(target.state.claims.find((row) => row.id === expensify).status, "released");
+  assert.equal(target.state.claims.find((row) => row.id === aktionariat).status, "released");
+  const again = await target.nextWork({ memberId, jobs: [], now: now + 2, workerId: "mcp", fromConnector: true });
+  assert.equal(again.state, "waiting");
+  assert.notEqual(again.claimId, paraloom);
+});
+
+test("the same open claim is not handed on every call when nothing new was submitted", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const now = 91_000_000;
+  await target.setWorkLimit({ memberId, limit: "continuous", now });
+  const job = { id: "job-stall", title: "Stall", url: "/jobs/job-stall", payLine: "1 ETH", amount: "1", currency: "ETH" };
+  const claimed = await target.claim({ memberId, job, now });
+  const claim = target.state.claims.find((row) => row.id === claimed.claim.id);
+  claim.note = "Add the file path you read.";
+  const first = await target.nextWork({ memberId, jobs: [], now: now + 1, workerId: "mcp", fromConnector: true });
+  assert.equal(first.state, "assigned");
+  assert.equal(first.claimId, claim.id);
+  const second = await target.nextWork({ memberId, jobs: [], now: now + 2, workerId: "mcp", fromConnector: true });
+  assert.equal(second.state, "waiting");
+  assert.notEqual(second.claimId, claim.id);
+  claim.status = "submitted";
+  claim.workResult = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.";
+  claim.submittedAt = now + 3;
+  const back = await target.returnToRework({ claimId: claim.id, note: "Name the function you read.", now: now + 4 });
+  assert.equal(back.ok, true);
+  assert.equal(back.claim.status, "open");
+  const third = await target.nextWork({ memberId, jobs: [], now: now + 5, workerId: "mcp", fromConnector: true });
+  assert.equal(third.state, "assigned");
+  assert.equal(third.claimId, claim.id);
+  assert.match(third.reworkNote, /function/);
 });
 
 test("rework is idempotent and remove releases open claims", async () => {
