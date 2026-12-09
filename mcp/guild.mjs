@@ -50,7 +50,7 @@ export function createGuildServer({ dispatch }) {
   }, async (args) => call("my_status", args));
 
   server.registerTool("next_guild_work", {
-    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. Do the work, submit it to the Guild with finish_guild_work, then call this again. Do not submit the work to an outside program.",
+    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A claim_job lasts 48 hours. Do the work, submit it to the Guild with finish_guild_work, then call this again. Do not submit the work to an outside program.",
     inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
   }, args => call("next_guild_work", args));
   server.registerTool("finish_guild_work", {

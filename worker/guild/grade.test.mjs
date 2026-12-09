@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
+import { HERMES_URL } from "../x/compose.mjs";
 import { gradeWriteup, heuristicGrade } from "./grade.mjs";
 import { renderAdmin } from "./pages.mjs";
+
+function captureLogs(fn) {
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => { console.log = original; })
+    .then((value) => ({ value, lines }));
+}
 
 const FINDING = "No issue found after reviewing contracts/Token.sol at commit abc1234. I read the transfer function. Expected effect: the balance stays. Actual effect: the balance stays.";
 
@@ -14,28 +25,46 @@ test("the heuristic grades a passing write-up and an LLM grade replaces it witho
   assert.equal(heuristic.rationale.includes("\u2014") || heuristic.rationale.includes("\u2013"), false);
 
   let seenKey = "";
+  let seenBody = null;
   const grade = await gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key", REPLY_MODEL: "x-ai/grok-4.3" }, async (url, init) => {
     seenKey = init.headers.authorization;
-    assert.equal(url, "https://inference-api.nousresearch.com/v1/chat/completions");
+    seenBody = JSON.parse(init.body);
+    assert.equal(url, HERMES_URL);
+    assert.equal(init.headers["content-type"], "application/json");
+    assert.equal(init.headers.accept, "application/json");
     return {
       ok: true,
+      status: 200,
       json: async () => ({ choices: [{ message: { content: '{"score":91,"rationale":"The note names a file and a commit.","flags":["no repro"]}' } }] }),
     };
   });
+  assert.equal(seenBody.model, "x-ai/grok-4.3");
+  assert.equal(seenBody.stream, false);
+  assert.equal(seenBody.reasoning_effort, "none");
+  assert.equal(seenBody.messages[0].role, "system");
+  assert.equal(seenBody.messages[1].role, "user");
   assert.equal(seenKey, "Bearer grade-test-key");
   assert.equal(grade.source, "model");
   assert.equal(grade.score, 91);
   assert.deepEqual(grade.flags, ["no repro"]);
   assert.equal(JSON.stringify(grade).includes("grade-test-key"), false);
 
-  const fallback = await gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async () => ({
+  const fallbackRun = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async () => ({
     ok: true,
+    status: 200,
     json: async () => ({ choices: [{ message: { content: "not json" } }] }),
-  }));
-  assert.equal(fallback.source, "heuristic");
+  })));
+  assert.equal(fallbackRun.value.source, "heuristic");
+  const fallbackLog = JSON.parse(fallbackRun.lines.at(-1));
+  assert.equal(fallbackLog.event, "guild.grade");
+  assert.equal(fallbackLog.result, "fallback");
+  assert.equal(fallbackLog.reason, "bad_json");
+  assert.equal(fallbackLog.status, 200);
+  assert.equal(fallbackRun.lines.join("").includes("grade-test-key"), false);
 
-  const offline = await gradeWriteup(FINDING, {});
-  assert.equal(offline.source, "heuristic");
+  const offlineRun = await captureLogs(() => gradeWriteup(FINDING, {}));
+  assert.equal(offlineRun.value.source, "heuristic");
+  assert.equal(JSON.parse(offlineRun.lines.at(-1)).reason, "missing_key");
 
   const book = new GuildBook();
   const member = await book.upsertJoin({ email: "grade@example.com", handle: "grader", now: 1 });
@@ -78,8 +107,58 @@ test("the review page sorts by grade and shows the payout wallet", () => {
   assert.ok(html.indexOf("Grade 90 of 100") < html.indexOf("Grade 40 of 100"));
   assert.match(html, /Privy wallet: 0x1111111111111111111111111111111111111111/);
   assert.match(html, /Payout wallet: none yet/);
+  assert.match(html, /Model grade/);
+  assert.match(html, /Heuristic grade\. The model did not grade this write-up/);
   assert.match(html, /The owner still approves/);
   assert.match(html, /Mark paid/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   assert.doesNotMatch(html, /auto-approv/i);
+});
+
+test("a write-up that did not run, or has no command and no output, stays at 50 or below", () => {
+  const skipped = heuristicGrade("I didn't clone the repo or run anything. See worker/guild/quality.mjs for the note. ".repeat(2));
+  assert.ok(skipped.score <= 50);
+  assert.ok(skipped.flags.includes("did not run"));
+  const bare = heuristicGrade("Reviewed worker/guild/quality.mjs at commit abc1234. I read the function and the comments around the gate.");
+  assert.ok(bare.score <= 50);
+  assert.ok(bare.flags.includes("no command or output"));
+  assert.ok(bare.flags.includes("no file path") === false);
+  const slash = heuristicGrade(("The note says n/a and/or yes/no and a/b after a careful read of the handler. ").repeat(3));
+  assert.ok(slash.flags.includes("no file path"));
+  assert.ok(slash.score <= 50);
+  const ran = heuristicGrade("Reviewed worker/guild/quality.mjs and src/a.ts. I ran npm test. 12 passed. Expected the gate to reject n/a. Actual: it rejected n/a.");
+  assert.ok(ran.score > 50);
+  assert.equal(ran.flags.includes("no file path"), false);
+});
+
+test("the grade request retries without reasoning_effort and reads content parts", async () => {
+  const calls = [];
+  const parts = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    assert.equal(url, HERMES_URL);
+    if (calls.length === 1) return { ok: false, status: 400, json: async () => ({ error: { message: "reasoning_effort is not supported" } }) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{ message: { content: [{ type: "text", text: '{"score":77,"rationale":"The parts parser found the JSON.","flags":[]}' }] } }],
+      }),
+    };
+  }));
+  assert.equal(calls[0].reasoning_effort, "none");
+  assert.equal(calls[1].reasoning_effort, undefined);
+  assert.equal(parts.value.source, "model");
+  assert.equal(parts.value.score, 77);
+  assert.equal(parts.lines.length, 0);
+
+  const denied = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({ error: { message: "invalid api key grade-test-key" } }),
+  })));
+  assert.equal(denied.value.source, "heuristic");
+  const line = JSON.parse(denied.lines.at(-1));
+  assert.equal(line.reason, "http_auth");
+  assert.equal(line.status, 401);
+  assert.equal(denied.lines.join("").includes("grade-test-key"), false);
 });

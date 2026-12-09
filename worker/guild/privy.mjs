@@ -78,24 +78,31 @@ function accountEmail(user) {
   return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(address) ? address : "";
 }
 
+const LOGIN_ERROR = "That Privy login could not be verified.";
+
+function denyPrivy(reason, status = null) {
+  console.log(JSON.stringify({ event: "guild.privy.verify", result: "error", reason, status }));
+  return { ok: false, error: LOGIN_ERROR, reason, status };
+}
+
 export async function verifyPrivyAccessToken({ token, appId, appSecret, fetchImpl = globalThis.fetch, now = Date.now() }) {
   const parts = String(token || "").split(".");
-  if (parts.length !== 3 || !appId || !appSecret) return { ok: false, error: "That Privy login could not be verified." };
+  if (parts.length !== 3 || !appId || !appSecret) return denyPrivy("bad_claims");
   let header;
   let claims;
   try {
     header = jsonFromSegment(parts[0]);
     claims = jsonFromSegment(parts[1]);
   } catch {
-    return { ok: false, error: "That Privy login could not be verified." };
+    return denyPrivy("bad_claims");
   }
-  if (header.alg !== "ES256") return { ok: false, error: "That Privy login could not be verified." };
-  if (claims.iss !== "privy.io") return { ok: false, error: "That Privy login could not be verified." };
+  if (header.alg !== "ES256") return denyPrivy("bad_claims");
+  if (claims.iss !== "privy.io") return denyPrivy("bad_claims");
   const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!audience.includes(appId)) return { ok: false, error: "That Privy login could not be verified." };
-  if (!Number.isFinite(claims.exp) || claims.exp * 1000 < now - 60_000) return { ok: false, error: "That Privy login could not be verified." };
+  if (!audience.includes(appId)) return denyPrivy("bad_claims");
+  if (!Number.isFinite(claims.exp) || claims.exp * 1000 < now - 60_000) return denyPrivy("bad_claims");
   const userId = String(claims.sub || "");
-  if (!userId.startsWith("did:privy:")) return { ok: false, error: "That Privy login could not be verified." };
+  if (!userId.startsWith("did:privy:")) return denyPrivy("bad_claims");
   let keys = [];
   try { keys = await verificationKeys(appId, appSecret, fetchImpl); } catch { keys = []; }
   const chosen = keys.filter((row) => !header.kid || row.kid === header.kid || !row.kid);
@@ -110,17 +117,17 @@ export async function verifyPrivyAccessToken({ token, appId, appSecret, fetchImp
       }
     } catch { /* try the next key */ }
   }
-  if (!signed) return { ok: false, error: "That Privy login could not be verified." };
+  if (!signed) return denyPrivy("bad_signature");
   let user;
   try {
     const response = await fetchImpl(AUTH + "/api/v1/users/" + encodeURIComponent(userId), {
       headers: { authorization: basic(appId, appSecret), "privy-app-id": appId, accept: "application/json" },
       signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) return { ok: false, error: "That Privy login could not be verified." };
+    if (!response.ok) return denyPrivy("user_lookup_failed", Number(response.status) || 0);
     user = await response.json();
   } catch {
-    return { ok: false, error: "That Privy login could not be verified." };
+    return denyPrivy("user_lookup_failed", 0);
   }
   const email = accountEmail(user);
   const address = embeddedAddress(user);

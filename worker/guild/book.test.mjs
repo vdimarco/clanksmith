@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP } from "./book.mjs";
+import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue } from "./book.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -691,10 +691,13 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   assert.doesNotMatch(handed.job.workBrief, /Listing: \/jobs\//);
   assert.match(handed.job.workBrief, /aktionariat\/contracts/);
   assert.equal(handed.otherHeldClaims, 1);
-  const due = new Date(later).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const due = formatDue(later);
+  assert.match(due, / ET$/);
+  assert.doesNotMatch(due, /UTC/);
   assert.match(handed.note, /1 other held claim is waiting/);
   assert.match(handed.note, /Paraloom Stage 1 bug bounty/);
-  assert.match(handed.note, new RegExp(due));
+  assert.match(handed.note, new RegExp(due.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(handed.directive, /48 hours/);
   assert.match(handed.note, /next_guild_work/);
   assert.match(handed.directive, /next_guild_work/);
   assert.equal((handed.job.workBrief + handed.note).includes("\u2014") || handed.directive.includes("\u2013"), false);
@@ -802,6 +805,25 @@ test("placeholder write-ups stay held and only a passing submission is submitted
   assert.equal(submissionQuality("No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read finishWork.").ok, true);
   assert.equal(submissionQuality("The service returns unavailable when the upstream is down. See worker/guild/book.mjs line 40.").ok, true);
   assert.equal(submissionQuality("I drafted the fix in src/auth.js but the test at line 3 still fails. Expected true, actual false.").ok, true);
+  const slashWords = "The handler and/or the parser returns yes/no for a/b. n/a is not a path. ".repeat(2);
+  const slashGate = submissionQuality(slashWords);
+  assert.equal(slashGate.ok, false);
+  assert.match(slashGate.reason, /concrete|evidence/i);
+  for (const text of [
+    "TODO: write this later. Lorem ipsum placeholder, n/a.",
+    "TBD. Nothing else is written here yet for this bounty.",
+    "Lorem ipsum dolor sit amet, placeholder only.",
+    "TODO: write this later in worker/guild/quality.mjs.",
+  ]) {
+    const gate = submissionQuality(text);
+    assert.equal(gate.ok, false, text);
+    assert.match(gate.reason, /placeholder/);
+  }
+  assert.equal(submissionQuality("Reviewed worker/guild/quality.mjs. The gate is in hasWorkPath. Repro: submit n/a as the only path.").ok, true);
+  assert.equal(submissionQuality("The bug is in src/a.ts. Expected the export to exist. Actual: the file ends early.").ok, true);
+  const todoAside = "No issue found after reviewing worker/guild/quality.mjs at commit abc1234. I ran npm test and 12 passed. Expected the gate to reject a slash word. Actual: it rejected n/a. The TODO on line 12 is a stale comment inside a real function, and this note is long enough that the marker is not the write-up.";
+  assert.ok(todoAside.length >= 240);
+  assert.equal(submissionQuality(todoAside).ok, true);
 
   const target = book();
   const memberId = (await activeMember(target)).id;
@@ -875,6 +897,9 @@ test("repair returns failing submissions to held and leaves real ones", async ()
   const handed = await target.nextWork({ memberId, workerId: "mcp", now: now + 20, jobs: [], fromConnector: true });
   assert.equal(handed.state, "assigned");
   assert.match(handed.reworkNote, /finish_guild_work/);
+  const status = await target.agentView({ memberId, jobs: [], now: now + 20 });
+  assert.ok(status.rework.some((row) => row.claimId === placeholders[0][0]));
+  assert.match(status.directive, /Rework is waiting/);
   assert.match(handed.job.workBrief, /Rework note/);
   const desk = readFileSync(new URL("./object.mjs", import.meta.url), "utf8");
   assert.match(desk, /repairSubmissions/);
@@ -1086,4 +1111,40 @@ test("a draft check does not submit, and a silent claim returns to the pool", as
   const again = await target.claim({ memberId: quiet.id, job: quietJob, now: later + 2 });
   assert.equal(again.ok, true);
   assert.notEqual(again.claim.id, quietClaim.claim.id);
+});
+
+test("an approved paid job is closed and an unpaid draft is not", async () => {
+  const target = book();
+  const member = await activeMember(target, { email: "paid@example.com", handle: "paid" });
+  const other = await activeMember(target, { email: "other@example.com", handle: "other" });
+  const now = 40_000_000;
+  const job = { id: "job-paid", title: "Paid bounty", url: "/jobs/job-paid", payLine: "2 ETH", amount: "2", currency: "ETH" };
+  const claimed = await target.claim({ memberId: member.id, job, now });
+  assert.match(claimed.directive, /48 hours/);
+  assert.match(claimed.claimWindow, /48 hours/);
+  const finding = "Bug in contracts/Token.sol line 12. Repro: call transfer. Expected revert. Actual: it succeeds. npm test. 4 passed.";
+  assert.equal((await target.finishWork({ memberId: member.id, claimId: claimed.claim.id, result: finding, now: now + 1 })).ok, true);
+  const accepted = await target.review({ claimId: claimed.claim.id, decision: "accept", now: now + 2 });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.ledger.status, "owed");
+  assert.equal(target.state.closedJobs["job-paid"].reason, "approved");
+  const taken = await target.claim({ memberId: other.id, job, now: now + 3 });
+  assert.equal(taken.ok, false);
+  const listed = target.annotate([job], other.id, now + 3);
+  assert.equal(listed[0].state, "closed");
+  await target.markPaid({ ledgerId: accepted.ledger.id, reference: "wire", now: now + 4 });
+  assert.equal(target.annotate([job], other.id, now + 5)[0].state, "closed");
+
+  await target.setWorkLimit({ memberId: other.id, limit: "continuous", now: now + 6 });
+  const draft = { id: "job-draft", title: "Draft only", url: "/jobs/job-draft", payLine: "Private draft", amount: "", currency: "", workBrief: "Review the draft.", validUntil: now + 999999 };
+  const assigned = await target.nextWork({ memberId: other.id, jobs: [draft], now: now + 6, workerId: "mcp" });
+  assert.equal(assigned.state, "assigned");
+  assert.match(assigned.directive, /30 minutes/);
+  assert.equal((await target.finishWork({ memberId: other.id, claimId: assigned.claimId, result: finding, now: now + 7 })).ok, true);
+  const draftClaim = target.state.claims.find((row) => row.id === assigned.claimId);
+  const reviewed = await target.review({ claimId: draftClaim.id, decision: "accept", now: now + 8 });
+  assert.equal(reviewed.ok, true);
+  assert.equal(reviewed.ledger, undefined);
+  assert.equal(target.state.closedJobs["job-draft"], undefined);
+  assert.equal(target.annotate([draft], member.id, now + 9)[0].state, "open");
 });

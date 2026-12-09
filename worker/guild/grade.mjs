@@ -1,7 +1,10 @@
 // Grade a write-up that already passed the quality gate.
 // The owner still approves. A grade never accepts a payout.
+// The model call uses the same Nous chat completions endpoint as X replies.
+// Logs name the fallback reason and status. They never include the API key.
 
-const MODEL_URL = "https://inference-api.nousresearch.com/v1/chat/completions";
+import { hasWorkPath } from "./quality.mjs";
+import { HERMES_URL, replyModel } from "../x/compose.mjs";
 
 function clampScore(value) {
   const score = Math.round(Number(value));
@@ -27,7 +30,7 @@ export function heuristicGrade(text) {
     flags.push("short write-up");
   }
   if (body.length > 1800) score += 4;
-  if (/(?:^|[\s`'"(])(?:[\w.-]+\/)+[\w.-]+/.test(body) || /\b[\w.-]+\.(?:sol|js|mjs|ts|py|rs|go|md)\b/.test(body)) score += 12;
+  if (hasWorkPath(body)) score += 12;
   else flags.push("no file path");
   if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(body)) score += 10;
   else flags.push("no commit");
@@ -35,11 +38,59 @@ export function heuristicGrade(text) {
   if (/\b(?:forge test|npm test|cargo test|pytest)\b/i.test(body) || /\b\d+\s+(?:passed|failed)\b/i.test(body)) score += 8;
   if (/\bexpected\b/i.test(body) && /\bactual\b/i.test(body)) score += 6;
   if (/\bno issue found\b/i.test(body)) flags.push("no issue found");
+  if (admitsSkippedRun(body)) {
+    score = Math.min(score, 50);
+    flags.push("did not run");
+  } else if (!hasCommand(body) && !hasOutput(body)) {
+    score = Math.min(score, 50);
+    flags.push("no command or output");
+  }
   score = clampScore(score);
   const rationale = flags.length
     ? "Heuristic grade from the write-up. " + flags.join(", ") + "."
     : "Heuristic grade from the write-up. It names concrete evidence.";
   return { score, rationale: rationale.slice(0, 280), flags, source: "heuristic" };
+}
+
+function admitsSkippedRun(body) {
+  return /\b(?:did not|didn't|didnt|could not|couldn't|cannot|can't|unable to|never|without)\s+(?:clone|cloning|run|running|execute|executing|test|testing)\b/i.test(body)
+    || /\bno tests?(?: were| was)? run\b/i.test(body)
+    || /\bnot cloned\b/i.test(body);
+}
+
+function hasCommand(body) {
+  return /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run)\b/i.test(body)
+    || /\b(?:cargo test|pytest|vitest|jest|forge test|go test|git (?:clone|diff|log|status|rev-parse))\b/i.test(body)
+    || /(?:^|\n)\s*\$\s+\S+/.test(body);
+}
+
+function hasOutput(body) {
+  return /\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(body)
+    || (/\bexpected\b/i.test(body) && /\bactual\b/i.test(body))
+    || /\b(?:stdout|stderr|panic|assertion failed|exit code)\b/i.test(body);
+}
+
+function messageText(message) {
+  if (!message || typeof message !== "object") return "";
+  const content = message.content;
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content.map((part) => {
+      if (typeof part === "string") return part;
+      if (typeof part?.text === "string") return part.text;
+      if (typeof part?.content === "string") return part.content;
+      return "";
+    }).join("");
+  } else if (typeof content?.text === "string") text = content.text;
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<redacted_thinking>[\s\S]*?<\/redacted_thinking>/gi, "").trim();
+  if (text) return text;
+  const reasoning = message.reasoning_content || message.reasoning;
+  return typeof reasoning === "string" ? reasoning.replace(/<think>[\s\S]*?<\/think>/gi, "").trim() : "";
+}
+
+function logGradeFallback(reason, status) {
+  console.log(JSON.stringify({ event: "guild.grade", result: "fallback", reason, status: status ?? null }));
 }
 
 function parseModelGrade(content) {
@@ -59,30 +110,53 @@ function parseModelGrade(content) {
 export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch) {
   const base = heuristicGrade(text);
   const key = String(env?.HERMES_API_KEY || "").trim();
-  if (!key || /\s/.test(key)) return base;
-  const model = String(env.REPLY_MODEL || "x-ai/grok-4.3").slice(0, 80);
+  if (!key || /\s/.test(key)) {
+    logGradeFallback(/\s/.test(key) ? "bad_key" : "missing_key", null);
+    return base;
+  }
+  const model = replyModel(env).slice(0, 80);
+  const messages = [
+    {
+      role: "system",
+      content: "Grade a private Guild write-up. Reply with JSON only: {\"score\":0-100,\"rationale\":\"one short sentence\",\"flags\":[\"short phrases\"]}. Score the evidence. Do not approve a payout.",
+    },
+    { role: "user", content: String(text || "").slice(0, 6000) },
+  ];
+  const request = { model, temperature: 0, max_tokens: 800, stream: false, messages };
   try {
-    const response = await fetchImpl(MODEL_URL, {
-      method: "POST",
-      headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        messages: [
-          {
-            role: "system",
-            content: "Grade a private Guild write-up. Reply with JSON only: {\"score\":0-100,\"rationale\":\"one short sentence\",\"flags\":[\"short phrases\"]}. Score the evidence. Do not approve a payout.",
-          },
-          { role: "user", content: String(text || "").slice(0, 6000) },
-        ],
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) return base;
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    return parseModelGrade(content) || base;
-  } catch {
+    let reasoning = true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await fetchImpl(HERMES_URL, {
+        method: "POST",
+        headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(reasoning ? { ...request, reasoning_effort: "none" } : request),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!response.ok) {
+        const status = Number(response.status) || 0;
+        let detail = "";
+        try { detail = JSON.stringify(await response.json()); } catch { detail = ""; }
+        if (reasoning && status === 400 && /reasoning/i.test(detail)) {
+          reasoning = false;
+          continue;
+        }
+        logGradeFallback(status === 401 || status === 403 ? "http_auth" : "http", status);
+        return base;
+      }
+      const payload = await response.json();
+      const content = messageText(payload?.choices?.[0]?.message);
+      const parsed = parseModelGrade(content);
+      if (!parsed) {
+        logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200);
+        return base;
+      }
+      return parsed;
+    }
+    logGradeFallback("http", 400);
+    return base;
+  } catch (error) {
+    const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
+    logGradeFallback(reason, null);
     return base;
   }
 }

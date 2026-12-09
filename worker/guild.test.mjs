@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { satTrial } from "../lib/sat-trial.mjs";
-import { renderAdmin, renderDashboard } from "./guild/pages.mjs";
+import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
 import { GuildBook } from "./guild/book.mjs";
 import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
@@ -185,7 +185,20 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   const entered = await handleGuild(new Request((await signup.json()).devLink), env);
   assert.equal(entered.headers.get("location"), origin + start);
   const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
-  assert.match(await (await get(start, cookie)).text(), /Choose your agent/);
+  const signedIn = await (await get(start, cookie)).text();
+  assert.match(signedIn, /Choose your agent/);
+  assert.match(signedIn, /id="one-tap"/);
+  assert.match(signedIn, /Add the Guild connector/);
+  assert.match(signedIn, /Open the hourly routine in Grok/);
+  assert.match(signedIn, /grokbot:\/\/app\/v1\/prompt\?text=/);
+  const revealed = await post(env, {}, { url: origin + "/guild/onboarding/token", headers: { cookie, "content-type": "application/json" } });
+  const tokenBody = await revealed.json();
+  assert.match(tokenBody.token, /^gld_/);
+  assert.match(tokenBody.cursor, /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install/);
+  const config = JSON.parse(Buffer.from(decodeURIComponent(new URL(tokenBody.cursor).searchParams.get("config")), "base64").toString());
+  assert.equal(config.headers.Authorization, "Bearer " + tokenBody.token);
+  const onboardingJs = readFileSync(new URL("../site/guild-onboarding.js", import.meta.url), "utf8");
+  assert.match(onboardingJs, /tap\.href = data\.cursor/);
   const organic = book.state.members.find(member => member.email === "organic@example.com");
   assert.equal(organic.acquisition.source, "newsletter");
   assert.ok(organic.signupAlerts.requested);
@@ -1471,6 +1484,10 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const page = await home.text();
   assert.match(page, /viewport/);
   assert.match(page, /Current claims/);
+  assert.match(page, /30 minutes/);
+  assert.match(page, /48 hours/);
+  assert.match(page, /id="accepted"/);
+  assert.match(page, /No accepted work yet/);
   assert.match(page, /Pause work/);
   assert.match(page, /Email a work reminder/);
   assert.match(page, /Owed:/);
@@ -1641,4 +1658,31 @@ test("admin can resend a sign-in link to a pending member and the magic wallet s
   const saved = await external.json();
   assert.equal(saved.payout, "0x2222222222222222222222222222222222222222");
   assert.equal(saved.payoutSource, "external");
+});
+
+test("the member dashboard shows rework, accepted pay, and ET due times", () => {
+  const html = renderMemberDashboard({
+    dash: {
+      member: { handle: "ada", payout: "", skills: "", agent: "other" },
+      workLimit: 0,
+      claims: [
+        { id: "c1", status: "open", title: "Fix the gate", note: "Returned for rework. Add a path.", expiresAt: Date.parse("2026-06-01T16:00:00.000Z"), jobId: "j1" },
+        { id: "c2", status: "accepted", title: "Paid review", amount: "2", currency: "ETH", jobId: "j2" },
+      ],
+      ledger: [{ claimId: "c2", memberAmount: "1.6", currency: "ETH", status: "paid" }],
+      earnings: { owed: [], paid: [{ amount: "1.6", currency: "ETH" }] },
+    },
+    notice: "",
+  });
+  assert.match(html, /id="rework"/);
+  assert.match(html, /Rework requested/);
+  assert.match(html, /Returned for rework/);
+  assert.match(html, /2026-06-01 12:00 ET/);
+  assert.doesNotMatch(html, /16:00 UTC/);
+  assert.match(html, /id="accepted"/);
+  assert.match(html, /Paid review/);
+  assert.match(html, /1\.6 ETH · paid/);
+  assert.match(html, /30 minutes/);
+  assert.match(html, /48 hours/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
 });

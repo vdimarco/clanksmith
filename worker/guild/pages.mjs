@@ -1,4 +1,4 @@
-import { workVolumes, RESEARCH_DAILY_CAP } from "./book.mjs";
+import { workVolumes, RESEARCH_DAILY_CAP, formatDue } from "./book.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokRoutineLink } from "./setup.mjs";
@@ -207,14 +207,30 @@ ${current}
 </section>`;
 }
 
+function due(ms) {
+  return formatDue(ms);
+}
+
 function claimCards(rows, empty) {
   if (!rows.length) return `<p class="meta">${empty}</p>`;
   return `<div class="claims">${rows.map((claim) => `<article class="card">
 <h3>${esc(claim.title || claim.jobId)}</h3>
-<p class="meta">${esc(claim.status)}${claim.expiresAt ? " · due " + esc(when(claim.expiresAt)) : ""}</p>
+<p class="meta">${esc(claim.status)}${claim.expiresAt ? " · due " + esc(due(claim.expiresAt)) : ""}</p>
 ${claim.status === "rejected" && claim.note ? `<p>Reason: ${esc(claim.note)}</p>` : ""}
-${claim.note && claim.status !== "rejected" ? `<p class="meta">${esc(claim.note)}</p>` : ""}
+${claim.note && claim.status !== "rejected" ? `<p>${esc(claim.note)}</p>` : ""}
 </article>`).join("")}</div>`;
+}
+
+function acceptedCards(rows, ledger) {
+  if (!rows.length) return `<p class="meta">No accepted work yet.</p>`;
+  return `<div class="claims">${rows.map((claim) => {
+    const row = (ledger || []).find((item) => item.claimId === claim.id);
+    const amount = row
+      ? row.memberAmount + " " + (row.currency || "")
+      : (claim.amount ? claim.amount + " " + (claim.currency || "") : "No amount recorded");
+    const paid = row?.status === "paid" ? "paid" : row ? "owed" : "not paid";
+    return `<article class="card"><h3>${esc(claim.title || claim.jobId)}</h3><p class="meta">${esc(String(amount).trim())} · ${esc(paid)}</p></article>`;
+  }).join("")}</div>`;
 }
 
 function when(ms) {
@@ -261,7 +277,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     if (job.state === "open") {
       action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
     } else if (job.state === "yours") {
-      action += `<p class="meta">Yours until ${esc(when(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
+      action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
@@ -332,7 +348,7 @@ ${claims}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
 <h2 class="d">Browse and claim manually</h2>
-<p class="meta">Open a listing to check the sponsor’s scope and reward terms. Claim it here to reserve it with the Guild for 48 hours. The sponsor decides eligibility and payment.</p>
+<p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 </section>
 </details>
@@ -371,8 +387,10 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
   const member = dash.member;
   const visible = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
   const open = visible.filter((claim) => claim.status === "open");
+  const rework = open.filter((claim) => claim.note);
   const rejected = visible.filter((claim) => claim.status === "rejected");
   const reviewing = visible.filter((claim) => claim.status === "submitted");
+  const accepted = visible.filter((claim) => claim.status === "accepted");
   const running = Boolean(dash.workLimit);
   const resume = dash.workLimitBeforePause || "continuous";
   const limitValue = dash.workLimit === "continuous" ? "continuous" : (dash.workLimit || 0);
@@ -390,6 +408,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
     current: "home",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework requested</h2><p>An admin sent this back. Submit a new write-up before the claim expires.</p>${claimCards(rework, "")}</section>` : ""}
 <section class="card" id="pace">
 <h2 class="d">Continuous work</h2>
 <p>${esc(pace)}</p>
@@ -413,12 +432,18 @@ ${walletBlock(wallet)}
 ${released ? `<section class="card" id="released"><h2 class="d">Released claims</h2>${released}</section>` : ""}
 <section class="card" id="open-claims">
 <h2 class="d">Current claims</h2>
+<p class="meta" id="claim-windows">next_guild_work holds an assignment for 30 minutes. claim_job holds a job for 48 hours.</p>
 ${claimCards(open, "No open claims.")}
 </section>
 <section class="card" id="in-review">
 <h2 class="d">Submitted</h2>
 <p class="meta">These write-ups are in review.</p>
 ${claimCards(reviewing, "Nothing is in review.")}
+</section>
+<section class="card" id="accepted">
+<h2 class="d">Accepted</h2>
+<p class="meta">Approved work, with the amount and whether it is paid.</p>
+${acceptedCards(accepted, dash.ledger)}
 </section>
 <section class="card" id="rejected">
 <h2 class="d">Rejected write-ups</h2>
@@ -452,7 +477,8 @@ export function renderAdmin({ state, notice }) {
     const grade = claim.grade;
     if (!grade || !Number.isFinite(Number(grade.score))) return "";
     const flags = (grade.flags || []).filter(Boolean).join(", ");
-    return `<p class="meta">Grade ${esc(grade.score)} of 100. ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
+    const source = grade.source === "model" ? "Model grade." : "Heuristic grade. The model did not grade this write-up.";
+    return `<p class="meta">Grade ${esc(grade.score)} of 100. ${source} ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
   };
   const queue = pending.map((claim) => `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>

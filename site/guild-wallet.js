@@ -60,15 +60,27 @@ if (root) {
     status.textContent = message;
   }
 
+  function embeddedEthereum(accounts) {
+    return (accounts || []).find((account) => {
+      if (account?.type !== "wallet") return false;
+      const chain = account.chain_type || account.chainType || "ethereum";
+      if (chain !== "ethereum") return false;
+      const clientType = account.wallet_client_type || account.walletClientType || "";
+      const connector = account.connector_type || account.connectorType || "";
+      return clientType === "privy" || connector === "embedded";
+    });
+  }
+
   send.addEventListener("click", async () => {
+    if (send.disabled) return;
     send.disabled = true;
     try {
       const api = await client();
       await api.auth.email.sendCode(email);
-      say("Check " + email + " for the code. That address has to match this Guild membership.");
+      say("Check " + email + " for the code. A new code replaces the old one. That address has to match this Guild membership.");
+      window.setTimeout(() => { send.disabled = false; }, 30000);
     } catch {
       say("The wallet login could not send a code. Try again in a moment.");
-    } finally {
       send.disabled = false;
     }
   });
@@ -76,17 +88,16 @@ if (root) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
+    let step = "login";
     try {
       const api = await client();
       await api.auth.email.loginWithCode(email, code.value.trim());
-      const user = await api.user?.get?.();
-      const accounts = user?.linked_accounts || user?.linkedAccounts || [];
-      const embedded = accounts.some((account) => account?.type === "wallet" && (account.wallet_client_type === "privy" || account.connector_type === "embedded"));
-      if (!embedded) {
-        if (typeof api.embeddedWallet?.createEthereumWallet === "function") await api.embeddedWallet.createEthereumWallet();
-        else await api.embeddedWallet.create({});
-      }
+      step = "create";
+      const { user } = await api.user.get();
+      const accounts = user?.linked_accounts || [];
+      if (!embeddedEthereum(accounts)) await api.embeddedWallet.create({});
       const accessToken = await api.getAccessToken();
+      step = "save";
       const response = await fetch("/guild/wallet", {
         method: "POST",
         credentials: "same-origin",
@@ -95,13 +106,17 @@ if (root) {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || !body.ok) {
-        say(body.error || "The Guild could not save that wallet.");
+        say(body.error || "The magic wallet could not be created (save). You can paste an external address instead.");
         return;
       }
       say("Magic wallet saved. Payouts use " + body.payout + ".");
       code.value = "";
-    } catch {
-      say("The magic wallet could not be created. You can paste an external address instead.");
+    } catch (error) {
+      const code = typeof error?.code === "string" || typeof error?.code === "number" ? error.code : "";
+      const message = typeof error?.message === "string" ? error.message.slice(0, 300) : "";
+      console.error("guild wallet", step, code, message);
+      if (step === "login") say("That code did not work. Request a new code and use the newest email.");
+      else say("The magic wallet could not be created (" + step + "). You can paste an external address instead.");
     } finally {
       submit.disabled = false;
     }

@@ -27,6 +27,7 @@ import {
   renderMessage,
 } from "./guild/pages.mjs";
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
+import { cursorInstallLink } from "./guild/setup.mjs";
 
 const MAX_BODY = 8192;
 export const GUILD_RATE_LIMIT = 60;
@@ -319,7 +320,7 @@ async function finishAndGrade(env, args) {
   if (!result?.passedGate) return result;
   try {
     const grade = await gradeWriteup(args?.result, env, env?.GUILD_FETCH);
-    if (grade?.source === "model") await deskCall(env, "saveGrade", { claimId: args?.claimId, grade });
+    if (grade && Number.isFinite(Number(grade.score))) await deskCall(env, "saveGrade", { claimId: args?.claimId, grade });
   } catch {
     console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
   }
@@ -827,7 +828,9 @@ async function onboardingRequest(request, env, ctx, path) {
     }
     result = await deskCall(env, "setWorkLimit", { memberId, limit, research: ready.input.research, previewSettings: true });
   } else {
-    return json({ token: await deskCall(env, "takeReveal", { memberId }) });
+    const token = await deskCall(env, "takeReveal", { memberId });
+    const cursor = token ? cursorInstallLink(new URL(request.url).origin, token) : "";
+    return json(cursor ? { token, cursor } : { token });
   }
   return json(result, result.ok ? 200 : 400);
 }
@@ -1092,7 +1095,12 @@ async function postWallet(request, env) {
         appSecret: env.PRIVY_APP_SECRET,
         fetchImpl: env.GUILD_FETCH,
       });
-      if (!verified.ok) return fail(request, verified.error, 401);
+      if (!verified.ok) {
+        if (verified.reason === "user_lookup_failed" && (verified.status === 401 || verified.status === 403)) {
+          return fail(request, "Wallet login is misconfigured on our side. Paste an external address for now.", 503);
+        }
+        return fail(request, verified.error, 401);
+      }
       if (verified.email !== ready.member.email) return fail(request, "Sign in to Privy with the same email as this Guild membership.", 403);
       const saved = await deskCall(env, "setPayoutWallet", { memberId: ready.member.id, address: verified.address, source: "privy" });
       if (!saved.ok) return fail(request, saved.error, 400);

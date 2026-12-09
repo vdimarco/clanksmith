@@ -13,6 +13,23 @@ import { heuristicGrade } from "./grade.mjs";
 // The Durable Object persists this document. Nothing here moves money.
 
 export const CLAIM_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+export function formatDue(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Toronto",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(n));
+  const get = (type) => parts.find((part) => part.type === type)?.value || "";
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  return get("year") + "-" + get("month") + "-" + get("day") + " " + hour + ":" + get("minute") + " ET";
+}
 export const MAGIC_TTL_MS = 30 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_MEMBER_BPS = 8000;
@@ -374,6 +391,32 @@ function rejectSubmission(gate) {
   return { ok: false, reason: gate.reason, directive: gate.directive, error: gate.reason };
 }
 
+const WINDOW_48 = "This claim_job window is 48 hours. Submit before it ends.";
+const WINDOW_30 = "This next_guild_work window is 30 minutes. Submit before it ends.";
+
+function claimWindowSentence(claim) {
+  const span = Number(claim?.expiresAt) - Number(claim?.claimedAt || 0);
+  if (claim && claim.automatic !== true && span >= 12 * 60 * 60 * 1000) return WINDOW_48;
+  return WINDOW_30;
+}
+
+function claimResult(claim, replayed) {
+  return {
+    ok: true,
+    claim: publicClaim(claim),
+    replayed,
+    claimWindow: WINDOW_48,
+    directive: WINDOW_48 + " Call next_guild_work for the brief and submit the written result with finish_guild_work. Then call next_guild_work again.",
+  };
+}
+
+function closePaidJob(state, claim, now) {
+  const id = String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
+  if (!id || researchKey(id) || id.startsWith("guild-onboarding")) return;
+  state.closedJobs ??= {};
+  if (!state.closedJobs[id]) state.closedJobs[id] = { reason: "approved", at: now };
+}
+
 function holdWindow(claim) {
   const span = Number(claim.expiresAt) - Number(claim.claimedAt);
   if (Number.isFinite(span) && span >= 60 * 1000) return span;
@@ -456,7 +499,7 @@ function heldClaimsNote(others) {
   if (!others.length) return "No other held claims are waiting. After you submit this write-up with finish_guild_work, call next_guild_work again.";
   const noun = others.length === 1 ? "1 other held claim is waiting." : others.length + " other held claims are waiting.";
   const lines = others.map(row => {
-    const when = new Date(row.expiresAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    const when = formatDue(row.expiresAt);
     return (row.title || row.jobId) + " is due " + when;
   });
   return noun + " After you submit this write-up with finish_guild_work, call next_guild_work again. " + lines.join(". ") + ".";
@@ -877,9 +920,11 @@ export class GuildBook {
       const mine = this.state.claims.find((claim) => (
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
-      if (mine) return { ok: true, claim: publicClaim(mine), replayed: true };
+      if (mine) return claimResult(mine, true);
       if (this.blocker(job.id, now)) return { ok: false, error: "This job is already claimed." };
-      return this.createClaim(member, job, now, windowMs);
+      const created = this.createClaim(member, job, now, windowMs);
+      const stored = this.state.claims.find((row) => row.id === created.claim.id);
+      return claimResult(stored, false);
     });
   }
 
@@ -1044,7 +1089,18 @@ export class GuildBook {
 
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, fromConnector = false }) {
     return this.run(() => {
-      const answer = (result) => withDirective(result);
+      const answer = (result) => {
+        let next = result;
+        if (next?.state === "assigned") {
+          const claim = this.state.claims.find((row) => row.id === next.claimId);
+          next = { ...next, claimWindow: claimWindowSentence(claim) };
+        }
+        const out = withDirective(next);
+        if (out?.claimWindow && !String(out.directive).includes(out.claimWindow)) {
+          return { ...out, directive: out.claimWindow + " " + out.directive };
+        }
+        return out;
+      };
       this.expire(now);
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
@@ -1352,7 +1408,10 @@ export class GuildBook {
       }
       if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
       const existing = this.state.ledger.find((row) => row.claimId === claim.id);
-      if (existing) return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
+      if (existing) {
+        closePaidJob(this.state, claim, now);
+        return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
+      }
       if (claim.status !== "submitted" && claim.status !== "accepted") {
         return { ok: false, error: "That claim has no submission yet." };
       }
@@ -1391,6 +1450,7 @@ export class GuildBook {
       claim.reviewedAt = now;
       claim.note = String(note || "").slice(0, 280);
       this.state.ledger.push(ledger);
+      closePaidJob(this.state, claim, now);
       recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
       queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const payee = this.member(claim.memberId);
@@ -1454,9 +1514,11 @@ export class GuildBook {
   annotate(jobs, memberId, now) {
     const member = this.member(memberId);
     const rows = (jobs || []).filter(job => !job.research).map((job) => {
-      const claim = this.blocker(job.id, now);
+      const closed = this.isClosedJob(job.id);
+      const claim = closed ? null : this.blocker(job.id, now);
       let state = "open";
-      if (claim?.status === "accepted") state = "accepted";
+      if (closed) state = "closed";
+      else if (claim?.status === "accepted") state = "accepted";
       else if (claim?.status === "submitted") state = claim.memberId === memberId ? "submitted" : "in-review";
       else if (claim?.status === "open") state = claim.memberId === memberId ? "yours" : "claimed";
       return {
@@ -1526,8 +1588,15 @@ export class GuildBook {
       this.expire(now);
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      const rework = this.state.claims
+        .filter((row) => row.memberId === memberId && row.status === "open" && row.note && !isRoutineSatReceipt(row))
+        .map((row) => ({ claimId: row.id, title: row.title || row.jobId, note: row.note, expiresAt: row.expiresAt }));
+      const directive = rework.length
+        ? "Rework is waiting. " + rework.map((row) => (row.title || "A claim") + ": " + row.note).join(" ") + " " + statusDirective(member.workLimit)
+        : statusDirective(member.workLimit);
       return {
         ok: true,
+        rework,
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
         workLimit: member.workLimit || 0,
@@ -1535,7 +1604,7 @@ export class GuildBook {
         lastWorkPoll: member.lastWorkPoll || 0,
         workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
         allowResearch: Boolean(member.allowResearch),
-        directive: statusDirective(member.workLimit),
+        directive,
         jobs: this.annotate(jobs, memberId, now),
         claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map(publicClaim),
         earnings: this.earningsFor(memberId),
