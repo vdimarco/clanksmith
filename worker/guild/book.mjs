@@ -264,6 +264,16 @@ function publicClaim(claim) {
   return { ...claim };
 }
 
+function regradeBrief(claim) {
+  return {
+    id: claim.id,
+    status: claim.status,
+    submittedAt: claim.submittedAt || 0,
+    workResult: typeof claim.workResult === "string" ? claim.workResult : "",
+    grade: claim.grade ? { score: claim.grade.score, source: claim.grade.source } : null,
+  };
+}
+
 export function loadBook(sql) {
   sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
   const rows = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
@@ -1836,19 +1846,51 @@ export class GuildBook {
     });
   }
 
-  saveGrade({ claimId, grade }) {
+  saveGrade({ claimId, grade, keepHistory, now }) {
     return this.run(() => {
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (!claim || claim.status !== "submitted" || !grade) return { ok: false };
       const score = Math.round(Number(grade.score));
       if (!Number.isInteger(score) || score < 0 || score > 100) return { ok: false };
+      let previous = null;
+      if (keepHistory === true && Number.isFinite(Number(claim.grade?.score))) {
+        previous = {
+          score: Math.round(Number(claim.grade.score)),
+          source: claim.grade.source === "model" ? "model" : "heuristic",
+          rationale: String(claim.grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
+          flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
+          at: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
+        };
+        claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), previous].slice(-20);
+      }
       claim.grade = {
         score,
         rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
         flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
         source: grade.source === "model" ? "model" : "heuristic",
       };
-      return { ok: true, grade: claim.grade, status: claim.status };
+      return { ok: true, grade: claim.grade, status: claim.status, previous };
+    });
+  }
+
+  // Submitted claims only. The caller grades the write-up and saveGrade stores it.
+  // One call returns at most 25 claims. Status and payouts stay where they are.
+  claimsToRegrade({ claimId, limit }) {
+    return this.run(() => {
+      const cap = 25;
+      const take = Math.min(cap, Math.max(1, Number(limit) || cap));
+      const id = String(claimId || "").trim();
+      if (id) {
+        const claim = this.state.claims.find((row) => row.id === id);
+        if (!claim) return { ok: false, error: "not found" };
+        if (claim.status !== "submitted") return { ok: false, error: "not submitted" };
+        return { ok: true, claims: [regradeBrief(claim)], capped: false };
+      }
+      const rows = this.state.claims
+        .filter((row) => row.status === "submitted")
+        .slice()
+        .sort((a, b) => (Number(a.submittedAt) || 0) - (Number(b.submittedAt) || 0) || String(a.id).localeCompare(String(b.id)));
+      return { ok: true, claims: rows.slice(0, take).map(regradeBrief), capped: rows.length > take };
     });
   }
 
