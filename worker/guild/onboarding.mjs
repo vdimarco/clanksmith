@@ -1,3 +1,5 @@
+import { grokRoutineLink } from "./setup.mjs";
+
 export const ONBOARDING_PATH = "/guild/onboarding";
 export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
 export const PAID_ONBOARDING_PATH = ONBOARDING_PATH + "/paid";
@@ -67,6 +69,11 @@ function onboardingDesk() {
         <p class="feedback" role="status" id="token-feedback"></p>
       </div>
     </div>
+    <div class="actions" id="connector-setup">
+      <a class="button" id="one-tap" hidden href="#connector-setup">Add the Guild connector</a>
+      <a class="button secondary" id="grok-routine" href="${escape(grokRoutineLink())}">Open the hourly routine in Grok</a>
+    </div>
+    <p class="feedback">The Guild connector link turns on when you reveal your token. The Grok button opens the hourly routine.</p>
     <div class="actions">
       <button type="button" class="button" id="copy-instructions">Copy instructions</button>
       <button type="button" class="button secondary" id="continue">Continue to check-in</button>

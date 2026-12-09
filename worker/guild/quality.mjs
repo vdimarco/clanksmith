@@ -8,9 +8,12 @@
 // - a note that the draft lives somewhere else
 // - a real assignment with no concrete evidence
 //
-// Concrete evidence is any one of: a file path, a code reference (line, function, or commit),
+// Concrete evidence is any one of: a real file path, a code reference (line, function, or commit),
 // repro steps, test output, a 3-SAT receipt, or a clear
 // "no issue found after reviewing X at commit Y" that names what was reviewed.
+// A path needs a file extension, a known directory segment, or a leading ./ or /.
+// Slash words such as n/a, and/or, yes/no, and a/b are not paths.
+// TODO, TBD, lorem ipsum, and "write this later" are placeholders when they are the write-up.
 // The practice checklist is not a code review, so it skips the evidence rule only.
 // An https link submitted with submit_work is not a write-up and is not judged here.
 //
@@ -42,9 +45,46 @@ function saysElsewhere(text) {
   return false;
 }
 
+const FILE_EXT = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|sol|md|json|toml|yml|yaml|html|css|wasm)$/i;
+const DIR_NAMES = new Set([
+  "src", "lib", "libs", "test", "tests", "contracts", "contract", "worker", "workers",
+  "site", "app", "apps", "pkg", "packages", "internal", "cmd", "scripts", "script",
+  "public", "dist", "build", "docs", "doc", "config", "configs", "crates",
+]);
+const SLASH_WORDS = new Set([
+  "n/a", "and/or", "yes/no", "a/b", "y/n", "w/o", "i/o", "r/w", "on/off", "in/out", "read/write", "true/false",
+]);
+
+export function hasWorkPath(text) {
+  const source = String(text || "");
+  if (/\b[\w.-]+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|sol|md|json|toml|yml|yaml|html|css|wasm)\b/i.test(source)) return true;
+  const re = /(?:^|[\s`'"(])(\.?\/?(?:[\w.-]+\/)+[\w.-]+)/g;
+  let match;
+  while ((match = re.exec(source))) {
+    const path = match[1];
+    if (SLASH_WORDS.has(path.toLowerCase())) continue;
+    if (path.startsWith("./") || path.startsWith("/")) return true;
+    const parts = path.split("/").filter(Boolean);
+    if (parts.length < 2) continue;
+    if (FILE_EXT.test(parts[parts.length - 1])) return true;
+    if (parts.slice(0, -1).some((part) => DIR_NAMES.has(part.toLowerCase()))) return true;
+  }
+  return false;
+}
+
 function hasPath(text) {
-  if (/(?:^|[\s`'"(])(?:[\w.-]+\/)+[\w.-]+/.test(text)) return true;
-  return /\b[\w.-]+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|sol|md|json|toml|yml|yaml|html|css|wasm)\b/.test(text);
+  return hasWorkPath(text);
+}
+
+function placeholderMain(text) {
+  const lorem = /\blorem ipsum\b/i.test(text);
+  const later = /\bwrite this later\b/i.test(text);
+  const todo = /\b(?:TODO|TBD)\b/i.test(text);
+  if (!lorem && !later && !todo) return false;
+  if (lorem || later) return true;
+  if (text.length < 240) return true;
+  const without = text.replace(/\b(?:TODO|TBD)\b:?/gi, " ").replace(/\s+/g, " ").trim();
+  return without.length < MIN_CHARS || !hasEvidence(without);
 }
 
 function hasEvidence(text) {
@@ -103,6 +143,13 @@ export function submissionQuality(result, { practice = false } = {}) {
       "This write-up says the draft lives somewhere else.",
       retry("The claim is still held. Paste the findings in the result. A draft that lives somewhere else is not a submission."),
       "Paste the findings into the result.",
+    );
+  }
+  if (!practice && placeholderMain(text)) {
+    return reject(
+      "This write-up is a placeholder.",
+      retry("The claim is still held. Replace TODO, TBD, lorem ipsum, and write-this-later notes with the findings."),
+      "Replace the placeholder with the findings.",
     );
   }
   if (!practice && !hasEvidence(text)) {

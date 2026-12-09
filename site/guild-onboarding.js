@@ -218,6 +218,11 @@ function bindDesk() {
     byId("token-value").textContent = data.token;
     byId("token-value").hidden = false;
     byId("reveal-token").hidden = true;
+    if (data.cursor) {
+      const tap = byId("one-tap");
+      tap.href = data.cursor;
+      tap.hidden = false;
+    }
   }));
   byId("continue").addEventListener("click", () => {
     show("waiting");
