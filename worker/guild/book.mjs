@@ -439,7 +439,55 @@ function holdForRework(claim, note, now) {
   delete claim.reviewQueued;
   delete claim.revisionRequest;
   delete claim.reviewFailure;
+  delete claim.servedAt;
   claim.expiresAt = now + holdWindow(claim);
+}
+
+const STALE_UNAVAILABLE = /submission tool was unavailable/i;
+
+function passingWriteup(claim) {
+  const text = claim?.workResult;
+  if (typeof text !== "string" || !submissionQuality(text).ok) return "";
+  return text;
+}
+
+function unavailableHold(claim) {
+  if (STALE_UNAVAILABLE.test(String(claim?.note || ""))) return true;
+  const text = claim?.workResult;
+  if (typeof text !== "string" || !text.trim()) return false;
+  const gate = submissionQuality(text);
+  return !gate.ok && STALE_UNAVAILABLE.test(String(gate.reason || ""));
+}
+
+// Open claims left behind by the unavailable-tool repair. A write-up that already
+// passes is waiting for review. A placeholder that only says the tool was down is not work to repeat.
+function applyStaleHoldFix(state, now) {
+  const settled = [];
+  const released = [];
+  for (const claim of state.claims) {
+    if (claim.status !== "open") continue;
+    const passed = passingWriteup(claim);
+    const staleNote = STALE_UNAVAILABLE.test(String(claim.note || ""));
+    if (passed && (staleNote || !String(claim.note || "").trim())) {
+      claim.workResult = passed;
+      claim.status = "submitted";
+      claim.submittedAt = claim.submittedAt || now;
+      claim.note = "";
+      delete claim.servedAt;
+      settled.push(claim.id);
+      continue;
+    }
+    if (!unavailableHold(claim)) continue;
+    claim.status = "released";
+    claim.releasedAt = now;
+    claim.note = "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.";
+    released.push(claim.id);
+  }
+  return { settled, released };
+}
+
+function stalled(claim) {
+  return Boolean(claim?.servedAt) && claim.status === "open" && Boolean(String(claim.note || "").trim()) && !passingWriteup(claim);
 }
 
 function touchActivity(member, claimId, now) {
@@ -1113,6 +1161,7 @@ export class GuildBook {
       this.expire(now);
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      applyStaleHoldFix(this.state, now);
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
       if (pairedWorker) member.lastPairedWorkPoll = now;
@@ -1140,7 +1189,7 @@ export class GuildBook {
         return answer({ ok: true, state: "paused" });
       }
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
-      const open = claims.find(row => row.status === "open" && !isPendingReview(row));
+      const open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row));
       const commissions = this.commissionJobs(memberId, now);
       const list = jobs || [];
       const pool = withResearchGeneration(list, this.state.claims);
@@ -1152,11 +1201,13 @@ export class GuildBook {
       }
       if (open && job) {
         clearWait(member);
+        if (open.note) open.servedAt = now;
         const assigned = open.note ? { ...job, workBrief: (String(job.workBrief || job.title || "") + " Rework note: " + open.note).slice(0, 4000) } : job;
         return answer({ ok: true, state: "assigned", claimId: open.id, job: presentJob(assigned), expiresAt: open.expiresAt, ...(open.note ? { reworkNote: open.note } : {}) });
       }
       if (open && open.note) {
         clearWait(member);
+        open.servedAt = now;
         return answer({
           ok: true, state: "assigned", claimId: open.id, expiresAt: open.expiresAt, reworkNote: open.note,
           job: presentJob({
@@ -1183,13 +1234,14 @@ export class GuildBook {
         }
       }
       const heldQueue = this.state.claims
-        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !isPendingReview(row) && !this.isClosedJob(row.jobId))
+        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.jobId))
         .sort((a, b) => a.expiresAt - b.expiresAt);
       const held = heldQueue[0];
       if (held) {
         const listed = [...commissions, ...pool, ...list].find(row => row.id === held.jobId);
         const others = heldQueue.slice(1);
         clearWait(member);
+        if (held.note) held.servedAt = now;
         return answer({
           ok: true, state: "assigned", claimId: held.id, expiresAt: held.expiresAt,
           otherHeldClaims: others.length,
@@ -1865,6 +1917,10 @@ export class GuildBook {
       }
       return { ok: true, released };
     });
+  }
+
+  settleStaleHolds({ now }) {
+    return this.run(() => ({ ok: true, ...applyStaleHoldFix(this.state, now) }));
   }
 
   reopenJob({ jobId }) {

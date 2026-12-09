@@ -1399,6 +1399,37 @@ test("admin rework and remove require the review token and a confirm", async () 
   assert.equal(opened.reopened, true);
   assert.equal(book.state.closedJobs["gh-expensify-106264"], undefined);
   assert.equal(queue.includes(TOKEN), false);
+  assert.match(queue, /Check model grade/);
+  const gradeDenied = await handleGuild(new Request("https://clanksmith.com/guild/admin/grade-check", {
+    method: "POST",
+    headers: { ...auth, authorization: "Bearer wrong" },
+    body: "{}",
+  }), env);
+  assert.equal(gradeDenied.status, 401);
+  let gradeModel = "";
+  env.HERMES_API_KEY = "grade-test-key";
+  env.REPLY_MODEL = "x-ai/grok-4.3";
+  env.GUILD_FETCH = async (url, init) => {
+    gradeModel = JSON.parse(init.body).model;
+    assert.equal(url, "https://inference-api.nousresearch.com/v1/chat/completions");
+    assert.equal(init.headers.authorization, "Bearer grade-test-key");
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: '{"score":70,"rationale":"The check note names a file.","flags":[]}' } }] }),
+    };
+  };
+  const checked = await handleGuild(new Request("https://clanksmith.com/guild/admin/grade-check", {
+    method: "POST",
+    headers: auth,
+    body: "{}",
+  }), env);
+  const gradeBody = await checked.json();
+  assert.equal(gradeBody.ok, true);
+  assert.equal(gradeBody.model, "x-ai/grok-4.3");
+  assert.equal(gradeBody.status, 200);
+  assert.equal(gradeModel, "x-ai/grok-4.3");
+  assert.equal(JSON.stringify(gradeBody).includes("grade-test-key"), false);
   const unconfirmed = await handleGuild(new Request("https://clanksmith.com/guild/admin/remove", {
     method: "POST",
     headers: auth,
