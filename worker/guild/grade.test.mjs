@@ -190,13 +190,15 @@ test("the grade request uses the Nous chat completions URL and a 404 names that 
     json: async () => ({ error: { message: "Model not found. grade-test-key" } }),
   })));
   assert.equal(missed.value.source, "heuristic");
-  const line = JSON.parse(missed.lines.at(-1));
+  const logged = missed.lines.map((line) => JSON.parse(line));
+  const line = logged.filter((entry) => entry.reason === "http").at(-1);
   assert.equal(line.event, "guild.grade");
   assert.equal(line.result, "fallback");
   assert.equal(line.reason, "http");
   assert.equal(line.status, 404);
   assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
   assert.match(line.error, /Model not found/);
+  assert.equal(logged.at(-1).reason, "workers_ai_missing");
   assert.equal(missed.lines.join("").includes("grade-test-key"), false);
 });
 
@@ -225,4 +227,179 @@ test("a model-not-found 404 retries the fallback model on the same chat URL", as
   assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
   assert.match(line.error, /Model 'x-ai\/grok-4\.3' not found/);
   assert.equal(grade.lines.join("").includes("grade-test-key"), false);
+});
+
+test("Workers AI grades after every Nous model returns a credits 404", async () => {
+  const models = [];
+  let seen = null;
+  const grade = await captureLogs(() => gradeWriteup(FINDING, {
+    HERMES_API_KEY: "grade-test-key",
+    REPLY_MODEL: "x-ai/grok-4.3",
+    AI: {
+      run(model, input) {
+        seen = { model, input };
+        return {
+          choices: [{ message: { content: '{"score":81,"rationale":"Workers AI graded after Nous refused.","flags":[]}' } }],
+        };
+      },
+    },
+  }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    models.push(body.model);
+    assert.equal(url, HERMES_URL);
+    return {
+      ok: false,
+      status: 404,
+      json: async () => ({ error: { message: "requires available credits" } }),
+    };
+  }));
+  assert.deepEqual(models, ["x-ai/grok-4.3", FALLBACK_REPLY_MODEL]);
+  assert.equal(seen.model, "@cf/openai/gpt-oss-120b");
+  assert.equal(seen.input.max_tokens, 1500);
+  assert.equal(seen.input.temperature, 0);
+  assert.deepEqual(Object.keys(seen.input).sort(), ["max_tokens", "messages", "temperature"]);
+  assert.equal(seen.input.messages[1].content, FINDING);
+  assert.equal(grade.value.source, "model");
+  assert.equal(grade.value.score, 81);
+  assert.equal(grade.value.httpStatus, 200);
+  assert.equal(grade.value.model, "@cf/openai/gpt-oss-120b");
+  assert.equal(/llama/i.test(grade.value.model), false);
+  const http = grade.lines.map((line) => JSON.parse(line)).filter((line) => line.reason === "http");
+  assert.equal(http.length, 2);
+  assert.equal(http[0].status, 404);
+  assert.match(http[0].error, /requires available credits/);
+  assert.equal(grade.lines.join("").includes("grade-test-key"), false);
+  assert.equal(JSON.stringify(grade.value).includes("\u2014") || JSON.stringify(grade.value).includes("\u2013"), false);
+});
+
+test("a missing or blank Nous key grades with Workers AI", async () => {
+  const calls = [];
+  const ai = {
+    run(model, input) {
+      calls.push({ model, input });
+      return { response: '{"score":73,"rationale":"The response field graded the note.","flags":["short write-up"]}' };
+    },
+  };
+  const missing = await captureLogs(() => gradeWriteup(FINDING, { AI: ai }));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, "@cf/openai/gpt-oss-120b");
+  assert.equal(calls[0].input.max_tokens, 1500);
+  assert.equal(calls[0].input.temperature, 0);
+  assert.equal(calls[0].input.messages[0].role, "system");
+  assert.equal(calls[0].input.messages[1].role, "user");
+  assert.equal(missing.value.source, "model");
+  assert.equal(missing.value.score, 73);
+  assert.equal(missing.value.httpStatus, 200);
+  assert.equal(missing.value.model, "@cf/openai/gpt-oss-120b");
+  assert.deepEqual(missing.value.flags, ["short write-up"]);
+  assert.equal(missing.lines.length, 0);
+
+  const blank = await gradeWriteup(FINDING, {
+    HERMES_API_KEY: "   ",
+    AI: {
+      run(model) {
+        calls.push({ model });
+        return { choices: [{ message: { content: '{"score":74,"rationale":"A blank key used Workers AI.","flags":[]}' } }] };
+      },
+    },
+  });
+  assert.equal(calls.at(-1).model, "@cf/openai/gpt-oss-120b");
+  assert.equal(blank.source, "model");
+  assert.equal(blank.score, 74);
+  assert.equal(blank.httpStatus, 200);
+  assert.equal(blank.model, "@cf/openai/gpt-oss-120b");
+});
+
+test("a Workers AI failure keeps the heuristic grade", async () => {
+  const failed = await captureLogs(() => gradeWriteup(FINDING, {
+    HERMES_API_KEY: "grade-test-key",
+    REPLY_MODEL: "x-ai/grok-4.3",
+    AI: {
+      run() {
+        throw new Error("workers ai down");
+      },
+    },
+  }, async () => ({
+    ok: false,
+    status: 404,
+    json: async () => ({ error: { message: "requires available credits. grade-test-key" } }),
+  })));
+  assert.equal(failed.value.source, "heuristic");
+  assert.equal(failed.value.httpStatus, 404);
+  assert.equal(failed.value.model, "x-ai/grok-4.3");
+  const logged = failed.lines.map((line) => JSON.parse(line));
+  const ai = logged.find((line) => line.reason === "workers_ai_error");
+  assert.ok(ai);
+  assert.match(ai.error, /workers ai down/);
+  assert.equal(failed.lines.join("").includes("grade-test-key"), false);
+
+  const missingBinding = await captureLogs(() => gradeWriteup(FINDING, {}));
+  assert.equal(missingBinding.value.source, "heuristic");
+  const reasons = missingBinding.lines.map((line) => JSON.parse(line).reason);
+  assert.equal(reasons[0], "workers_ai_missing");
+  assert.equal(reasons.at(-1), "missing_key");
+
+  const thrown = await captureLogs(() => gradeWriteup(FINDING, {
+    AI: { run() { throw new Error("workers ai down"); } },
+  }));
+  assert.equal(thrown.value.source, "heuristic");
+  assert.equal(thrown.value.httpStatus, undefined);
+  const thrownReasons = thrown.lines.map((line) => JSON.parse(line).reason);
+  assert.ok(thrownReasons.includes("workers_ai_error"));
+  assert.equal(thrownReasons.at(-1), "missing_key");
+
+  const ignoredResponse = await captureLogs(() => gradeWriteup(FINDING, {
+    AI: {
+      run() {
+        return { choices: [], response: '{"score":99,"rationale":"Choices were present, so this response must not grade.","flags":[]}' };
+      },
+    },
+  }));
+  assert.equal(ignoredResponse.value.source, "heuristic");
+  assert.ok(ignoredResponse.lines.map((line) => JSON.parse(line).reason).includes("workers_ai_empty"));
+});
+
+test("commit detection accepts a markdown label and a 7 to 40 hex sha", () => {
+  const sha = "abc1234";
+  const long = "a".repeat(40);
+  const evidence = " I ran npm test. 12 passed. Expected the gate to hold. Actual: it held.";
+  const accepted = [
+    `Reviewed worker/guild/grade.mjs at commit ${sha}.${evidence}`,
+    `Reviewed worker/guild/grade.mjs.\n**Commit:** ${sha}\n${evidence}`,
+    `Reviewed worker/guild/grade.mjs.\nCommit: ${sha}\n${evidence}`,
+    `Reviewed worker/guild/grade.mjs.\n**Commit:** \`${long}\`\n${evidence}`,
+    `Reviewed worker/guild/grade.mjs.\nCommit: ${"ABCDEF0"}\n${evidence}`,
+  ];
+  for (const body of accepted) {
+    const grade = heuristicGrade(body);
+    assert.equal(grade.flags.includes("no commit"), false, body);
+  }
+  const missing = heuristicGrade(`Reviewed worker/guild/grade.mjs.${evidence}`);
+  assert.ok(missing.flags.includes("no commit"));
+  const short = heuristicGrade(`Reviewed worker/guild/grade.mjs at commit abc123.${evidence}`);
+  assert.ok(short.flags.includes("no commit"));
+  const huge = heuristicGrade(`Reviewed worker/guild/grade.mjs at commit ${"a".repeat(41)}.${evidence}`);
+  assert.ok(huge.flags.includes("no commit"));
+  assert.equal(missing.rationale.includes("\u2014") || missing.rationale.includes("\u2013"), false);
+});
+
+test("Workers AI uses a 15 second timeout and then the heuristic", async () => {
+  const original = globalThis.setTimeout;
+  let delay = null;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    delay = ms;
+    return original(fn, 0, ...args);
+  };
+  try {
+    const run = await captureLogs(() => gradeWriteup(FINDING, {
+      AI: { run() { return new Promise(() => {}); } },
+    }));
+    assert.equal(delay, 15000);
+    assert.equal(run.value.source, "heuristic");
+    const reasons = run.lines.map((line) => JSON.parse(line).reason);
+    assert.ok(reasons.includes("workers_ai_timeout"));
+    assert.equal(reasons.at(-1), "missing_key");
+  } finally {
+    globalThis.setTimeout = original;
+  }
 });
