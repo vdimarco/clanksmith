@@ -1,6 +1,8 @@
 // Grade a write-up that already passed the quality gate.
 // The owner still approves. A grade never accepts a payout.
 // The model call uses the same Nous chat completions endpoint as X replies.
+// When the Nous key is missing or every Nous model refuses, Workers AI grades with gpt-oss-120b.
+// Llama is not a fallback. It grades too generously.
 // Logs name the fallback reason and status. They never include the API key.
 
 import { hasWorkPath } from "./quality.mjs";
@@ -32,7 +34,7 @@ export function heuristicGrade(text) {
   if (body.length > 1800) score += 4;
   if (hasWorkPath(body)) score += 12;
   else flags.push("no file path");
-  if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(body)) score += 10;
+  if (/\bcommit\b[:*\s`]*[0-9a-f]{7,40}\b/i.test(body)) score += 10;
   else flags.push("no commit");
   if (/\b(?:repro|steps to reproduce|reproduction steps)\b/i.test(body)) score += 8;
   if (/\b(?:forge test|npm test|cargo test|pytest)\b/i.test(body) || /\b\d+\s+(?:passed|failed)\b/i.test(body)) score += 8;
@@ -128,20 +130,80 @@ function parseModelGrade(content) {
   return { score, rationale, flags: flagsFrom(parsed.flags), source: "model" };
 }
 
-export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch) {
-  const base = heuristicGrade(text);
-  const key = String(env?.HERMES_API_KEY || "").trim();
-  if (!key || /\s/.test(key)) {
-    logGradeFallback(/\s/.test(key) ? "bad_key" : "missing_key", null);
-    return base;
-  }
-  const messages = [
+const WORKERS_AI_MODEL = "@cf/openai/gpt-oss-120b";
+const WORKERS_AI_TIMEOUT_MS = 15000;
+
+function workersAiText(res) {
+  if (res && typeof res === "object" && res.choices != null) return messageText(res.choices[0]?.message);
+  if (typeof res?.response === "string") return res.response;
+  return "";
+}
+
+function gradeMessages(text) {
+  return [
     {
       role: "system",
       content: "Grade a private Guild write-up. Reply with JSON only: {\"score\":0-100,\"rationale\":\"one short sentence\",\"flags\":[\"short phrases\"]}. Score the evidence. Do not approve a payout.",
     },
     { role: "user", content: String(text || "").slice(0, 6000) },
   ];
+}
+
+// gpt-oss-120b only. Llama grades too generously, so it is not a fallback.
+export async function gradeWithWorkersAI(env, messages) {
+  if (!env?.AI || typeof env.AI.run !== "function") {
+    logGradeFallback("workers_ai_missing", null, "", "Workers AI binding is missing");
+    return null;
+  }
+  let timer;
+  const call = Promise.resolve().then(() => env.AI.run(WORKERS_AI_MODEL, {
+    messages,
+    max_tokens: 1500,
+    temperature: 0,
+  })).then(
+    (value) => ({ ok: true, value }),
+    (error) => ({ ok: false, error }),
+  );
+  try {
+    const result = await Promise.race([
+      call,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, timeout: true }), WORKERS_AI_TIMEOUT_MS);
+      }),
+    ]);
+    if (result.timeout) {
+      logGradeFallback("workers_ai_timeout", null, "", "timeout");
+      return null;
+    }
+    if (!result.ok) {
+      const reason = result.error?.name === "TimeoutError" || result.error?.name === "AbortError" ? "workers_ai_timeout" : "workers_ai_error";
+      logGradeFallback(reason, null, "", result.error?.message || reason);
+      return null;
+    }
+    const content = workersAiText(result.value);
+    const parsed = parseModelGrade(content);
+    if (!parsed) {
+      logGradeFallback(content ? "workers_ai_bad_json" : "workers_ai_empty", null, "", content ? "bad json" : "");
+      return null;
+    }
+    return { ...parsed, source: "model", httpStatus: 200, model: WORKERS_AI_MODEL };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch) {
+  const base = heuristicGrade(text);
+  const messages = gradeMessages(text);
+  const key = String(env?.HERMES_API_KEY || "").trim();
+  if (!key || /\s/.test(key)) {
+    if (!key) {
+      const graded = await gradeWithWorkersAI(env, messages);
+      if (graded) return graded;
+    }
+    logGradeFallback(/\s/.test(key) ? "bad_key" : "missing_key", null);
+    return base;
+  }
   // Same URL as X replies. A 404 from Nous is "model not found", so try the same fallback model compose.mjs uses.
   let lastStatus = null;
   try {
@@ -179,6 +241,8 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
         return { ...parsed, httpStatus: 200, model };
       }
     }
+    const graded = await gradeWithWorkersAI(env, messages);
+    if (graded) return graded;
     return { ...base, httpStatus: lastStatus, model: replyModel(env) };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";

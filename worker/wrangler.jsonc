@@ -21,7 +21,8 @@
   // Magic links need RESEND_API_KEY and GUILD_MAIL_FROM, or JOB_FORWARD_FROM if GUILD_MAIL_FROM is unset. Admin reuses X_REVIEW_TOKEN.
   // The 30 minute cron also closes dead Guild jobs: GitHub issue state for gh-* jobs, and known deadlines.
   // GITHUB_TOKEN is optional. Without it the issue refresh and the dead-job check are unauthenticated and rate limited.
-  // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout. Missing key uses the heuristic.
+  // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout.
+  // A missing key or a refused Nous call uses the Workers AI binding, then the heuristic.
   // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. Missing key is a no-op.
   // PRIVY_APP_ID and PRIVY_APP_SECRET are optional secrets for the magic wallet. If either is missing, email payout stays as it is.
   // Set them with: npx wrangler secret put PRIVY_APP_ID --config worker/wrangler.jsonc
@@ -57,6 +58,10 @@
     "GUILD_ONBOARDING_PAID": "true", // Sends paid Guild visitors to the new onboarding with conversion measurement.
     "X_CLIENT_ID": "c1JNLUNNZ2YwTXhGZlZFTzZ3M2Y6MTpjaQ",
     "REPLY_MODEL": "x-ai/grok-4.3"
+  },
+  // Grades a write-up when the Nous key is missing or Nous refuses the call. Not a payout approval.
+  "ai": {
+    "binding": "AI"
   },
   "assets": {
     "directory": "../site",
