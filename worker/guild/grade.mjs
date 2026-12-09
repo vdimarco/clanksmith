@@ -89,8 +89,20 @@ function messageText(message) {
   return typeof reasoning === "string" ? reasoning.replace(/<think>[\s\S]*?<\/think>/gi, "").trim() : "";
 }
 
-function logGradeFallback(reason, status) {
-  console.log(JSON.stringify({ event: "guild.grade", result: "fallback", reason, status: status ?? null }));
+function requestTarget(url) {
+  try {
+    const parsed = new URL(String(url || ""));
+    return parsed.host + parsed.pathname;
+  } catch {
+    return "";
+  }
+}
+
+function logGradeFallback(reason, status, url) {
+  const line = { event: "guild.grade", result: "fallback", reason, status: status ?? null };
+  const target = requestTarget(url);
+  if (target) line.url = target;
+  console.log(JSON.stringify(line));
 }
 
 function parseModelGrade(content) {
@@ -122,6 +134,7 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
     },
     { role: "user", content: String(text || "").slice(0, 6000) },
   ];
+  // Same URL as X replies. reasoning_effort is low, the same value compose.mjs sends.
   const request = { model, temperature: 0, max_tokens: 800, stream: false, messages };
   try {
     let reasoning = true;
@@ -129,7 +142,7 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
       const response = await fetchImpl(HERMES_URL, {
         method: "POST",
         headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(reasoning ? { ...request, reasoning_effort: "none" } : request),
+        body: JSON.stringify(reasoning ? { ...request, reasoning_effort: "low" } : request),
         signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) {
@@ -140,23 +153,23 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
           reasoning = false;
           continue;
         }
-        logGradeFallback(status === 401 || status === 403 ? "http_auth" : "http", status);
+        logGradeFallback(status === 401 || status === 403 ? "http_auth" : "http", status, HERMES_URL);
         return base;
       }
       const payload = await response.json();
       const content = messageText(payload?.choices?.[0]?.message);
       const parsed = parseModelGrade(content);
       if (!parsed) {
-        logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200);
+        logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200, HERMES_URL);
         return base;
       }
       return parsed;
     }
-    logGradeFallback("http", 400);
+    logGradeFallback("http", 400, HERMES_URL);
     return base;
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
-    logGradeFallback(reason, null);
+    logGradeFallback(reason, null, HERMES_URL);
     return base;
   }
 }

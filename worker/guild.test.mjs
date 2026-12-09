@@ -1350,6 +1350,7 @@ test("admin rework and remove require the review token and a confirm", async () 
   }), env);
   const html = await page.text();
   assert.match(html, /Rework/);
+  assert.match(html, /Reopen/);
   assert.match(html, /Remove/);
   assert.match(html, /Confirm/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
@@ -1375,6 +1376,29 @@ test("admin rework and remove require the review token and a confirm", async () 
     body: JSON.stringify({ claim_id: work.claimId }),
   }), env);
   assert.equal((await repeat.json()).replayed, true);
+  book.state.closedJobs["gh-expensify-106264"] = { reason: "approved", at: Date.now() };
+  const listed = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const queue = await listed.text();
+  assert.match(queue, /gh-expensify-106264/);
+  assert.match(queue, /action="\/guild\/admin\/reopen"/);
+  const reopenDenied = await handleGuild(new Request("https://clanksmith.com/guild/admin/reopen", {
+    method: "POST",
+    headers: { ...auth, authorization: "Bearer wrong" },
+    body: JSON.stringify({ job_id: "gh-expensify-106264" }),
+  }), env);
+  assert.equal(reopenDenied.status, 401);
+  const reopened = await handleGuild(new Request("https://clanksmith.com/guild/admin/reopen", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ job_id: "gh-expensify-106264" }),
+  }), env);
+  const opened = await reopened.json();
+  assert.equal(opened.ok, true);
+  assert.equal(opened.reopened, true);
+  assert.equal(book.state.closedJobs["gh-expensify-106264"], undefined);
+  assert.equal(queue.includes(TOKEN), false);
   const unconfirmed = await handleGuild(new Request("https://clanksmith.com/guild/admin/remove", {
     method: "POST",
     headers: auth,
@@ -1679,6 +1703,24 @@ test("the member dashboard shows rework, accepted pay, and ET due times", () => 
   assert.match(html, /Returned for rework/);
   assert.match(html, /2026-06-01 12:00 ET/);
   assert.doesNotMatch(html, /16:00 UTC/);
+  const desk = renderDashboard({
+    origin: "https://clanksmith.com",
+    dash: {
+      member: { handle: "ada", payout: "ada.near", skills: "", agent: "other" },
+      workLimit: 0,
+      claims: [
+        { id: "c1", status: "submitted", title: "Bill copy", jobId: "gh-expensify-106264", url: "/jobs/gh-expensify-106264", claimedAt: Date.parse("2026-06-01T16:00:00.000Z") },
+      ],
+      jobs: [],
+      ledger: [],
+      earnings: { owed: [], paid: [] },
+      sampleShift: { limit: 0, started: 0, verified: 0, remaining: 0, samples: [] },
+    },
+  });
+  assert.match(desk, /Work history/);
+  assert.match(desk, /2026-06-01 12:00 ET/);
+  assert.doesNotMatch(desk, /16:00 UTC/);
+  assert.doesNotMatch(desk, /2026-06-01 16:00 UTC/);
   assert.match(html, /id="accepted"/);
   assert.match(html, /Paid review/);
   assert.match(html, /1\.6 ETH · paid/);

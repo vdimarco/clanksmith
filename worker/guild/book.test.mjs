@@ -845,6 +845,43 @@ test("placeholder write-ups stay held and only a passing submission is submitted
   assert.equal(claim.workResult, good);
 });
 
+test("a submitted claim is not handed back and a new submission clears the stale rework note", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const now = 80_000_000;
+  await target.setWorkLimit({ memberId, limit: "continuous", now });
+  const stale = "This write-up says the submission tool was unavailable. Add concrete findings and call finish_guild_work again.";
+  const finding = "Bug in src/Bill.tsx line 40. Repro: copy the created line. Expected the actor to stay. Actual: it becomes you. npm test. 3 passed.";
+  const held = {
+    id: "job-held-review", title: "Held review", url: "/jobs/job-held-review", payLine: "1 ETH",
+    amount: "1", currency: "ETH", workBrief: "Read the handler.", validUntil: now + 9e12,
+  };
+  const other = {
+    id: "job-next", title: "Next bounty", url: "/jobs/job-next", payLine: "2 ETH",
+    amount: "2", currency: "ETH", workBrief: "Read the next handler.", validUntil: now + 9e12,
+  };
+  const claimed = await target.claim({ memberId, job: held, now });
+  const claim = target.state.claims.find((row) => row.id === claimed.claim.id);
+  claim.note = stale;
+  assert.equal((await target.finishWork({ memberId, claimId: claim.id, result: finding, now: now + 1 })).ok, true);
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.note, "");
+  const waiting = await target.nextWork({ memberId, jobs: [], now: now + 2, workerId: "mcp", fromConnector: true });
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.claimId, undefined);
+  assert.equal(waiting.reworkNote, undefined);
+  target.state.claims.push({
+    id: "already-review", memberId, jobId: "job-review", status: "submitted", automatic: false,
+    title: "Already in review", note: stale, workResult: finding, submittedAt: now, expiresAt: now + 9e12,
+  });
+  const fresh = await target.nextWork({ memberId, jobs: [held, other], now: now + 3, workerId: "mcp", fromConnector: true });
+  assert.equal(fresh.state, "assigned");
+  assert.notEqual(fresh.claimId, claim.id);
+  assert.notEqual(fresh.claimId, "already-review");
+  assert.equal(fresh.reworkNote, undefined);
+  assert.equal(fresh.job.id, other.id);
+});
+
 test("repair returns failing submissions to held and leaves real ones", async () => {
   const target = book();
   const memberId = (await activeMember(target)).id;
@@ -903,6 +940,7 @@ test("repair returns failing submissions to held and leaves real ones", async ()
   assert.match(handed.job.workBrief, /Rework note/);
   const desk = readFileSync(new URL("./object.mjs", import.meta.url), "utf8");
   assert.match(desk, /repairSubmissions/);
+  assert.match(desk, /reopenDraftCloses/);
 });
 
 test("rework is idempotent and remove releases open claims", async () => {
@@ -957,6 +995,8 @@ test("nudges are rate limited, skip opt-out, and cover expiry plus idle work", a
   assert.equal(expiryOnly[0].kind, "expiring");
   const letter = nudgeLetter(expiryOnly[0]);
   assert.match(letter.text, /next_guild_work/);
+  assert.match(letter.text, / ET/);
+  assert.doesNotMatch(letter.text, /UTC/);
   assert.equal(letter.text.includes("\u2014") || letter.text.includes("\u2013"), false);
   assert.doesNotMatch(letter.text, /gld_/);
   await target.finishNudge({ memberId: expiring.id, sent: true, now });
@@ -1147,4 +1187,68 @@ test("an approved paid job is closed and an unpaid draft is not", async () => {
   assert.equal(reviewed.ledger, undefined);
   assert.equal(target.state.closedJobs["job-draft"], undefined);
   assert.equal(target.annotate([draft], member.id, now + 9)[0].state, "open");
+});
+
+test("a paid private draft does not close the public board job", async () => {
+  const target = book();
+  const member = await activeMember(target, { email: "draftpay@example.com", handle: "draftpay" });
+  const other = await activeMember(target, { email: "board@example.com", handle: "board" });
+  const now = 60_000_000;
+  const finding = "Bug in src/Bill.tsx line 40. Repro: copy the created line. Expected the actor to stay. Actual: it becomes you. npm test. 3 passed.";
+  const job = {
+    id: "gh-expensify-106264", title: "Expensify bill copy", url: "/jobs/gh-expensify-106264",
+    payLine: "$250", amount: "250", currency: "USD", workBrief: "Check the copied bill actor.", validUntil: now + 9e12,
+  };
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const assigned = await target.nextWork({ memberId: member.id, jobs: [job], now, workerId: "mcp", fromConnector: true });
+  assert.equal(assigned.state, "assigned");
+  const draftClaim = target.state.claims.find((row) => row.id === assigned.claimId);
+  assert.equal(draftClaim.jobId, "draft-gh-expensify-106264");
+  assert.equal((await target.finishWork({ memberId: member.id, claimId: draftClaim.id, result: finding, now: now + 1 })).ok, true);
+  const paid = await target.review({
+    claimId: draftClaim.id, decision: "accept", gross: "250", currency: "USD", now: now + 2,
+  });
+  assert.equal(paid.ok, true);
+  assert.equal(paid.ledger.status, "owed");
+  assert.equal(target.state.closedJobs["gh-expensify-106264"], undefined);
+  assert.equal(target.annotate([job], other.id, now + 3)[0].state, "open");
+  const claimed = await target.claim({ memberId: other.id, job, now: now + 4 });
+  assert.equal(claimed.ok, true);
+  assert.equal((await target.finishWork({ memberId: other.id, claimId: claimed.claim.id, result: finding, now: now + 5 })).ok, true);
+  const accepted = await target.review({ claimId: claimed.claim.id, decision: "accept", now: now + 6 });
+  assert.equal(accepted.ok, true);
+  assert.equal(target.state.closedJobs["gh-expensify-106264"].reason, "approved");
+  assert.equal(target.annotate([job], member.id, now + 7)[0].state, "closed");
+});
+
+test("approving a draft that already closed a board job can be reopened", async () => {
+  const target = book();
+  const member = await activeMember(target, { email: "closed@example.com", handle: "closed" });
+  const now = 70_000_000;
+  target.state.claims.push({
+    id: "draft-paid", memberId: member.id, jobId: "draft-gh-expensify-106264", sourceJobId: "gh-expensify-106264",
+    status: "accepted", automatic: true, title: "Proposal draft: Expensify", amount: "250", currency: "USD",
+  });
+  target.state.claims.push({
+    id: "real-paid", memberId: member.id, jobId: "job-real", status: "accepted", title: "Real bounty",
+  });
+  target.state.closedJobs = {
+    "gh-expensify-106264": { reason: "approved", at: now },
+    "job-real": { reason: "approved", at: now },
+    "job-dead": { reason: "github_closed", at: now },
+  };
+  const swept = await target.reopenDraftCloses({ now });
+  assert.equal(swept.ok, true);
+  assert.ok(swept.reopened.includes("gh-expensify-106264"));
+  assert.equal(target.state.closedJobs["gh-expensify-106264"], undefined);
+  assert.equal(target.state.closedJobs["job-real"].reason, "approved");
+  assert.equal(target.state.closedJobs["job-dead"].reason, "github_closed");
+  const again = await target.reopenJob({ jobId: "job-real", now: now + 1 });
+  assert.equal(again.ok, true);
+  assert.equal(again.reopened, true);
+  assert.equal(target.state.closedJobs["job-real"], undefined);
+  const replay = await target.reopenJob({ jobId: "job-real", now: now + 2 });
+  assert.equal(replay.replayed, true);
+  const denied = await target.reopenJob({ jobId: "../secret", now: now + 3 });
+  assert.equal(denied.ok, false);
 });
