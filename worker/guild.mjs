@@ -1015,6 +1015,22 @@ async function adminReview(request, env) {
   }
 }
 
+async function adminReopen(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "reopenJob", { jobId: String(input.job_id || ""), now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.reopen", result: result.ok ? (result.reopened ? "ok" : "replayed") : "no" }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, id: result.id, reopened: result.reopened === true, replayed: result.replayed === true } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    if (!result.ok) return fail(request, result.error || "Unable to reopen that job.", 400);
+    return redirect(new URL("/guild/admin?notice=reopened#closed", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminRework(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1300,6 +1316,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);

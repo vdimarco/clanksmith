@@ -234,9 +234,7 @@ function acceptedCards(rows, ledger) {
 }
 
 function when(ms) {
-  const n = Number(ms);
-  if (!n) return "";
-  return new Date(n).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  return formatDue(ms);
 }
 
 function money(rows) {
@@ -521,6 +519,7 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
+    : notice === "reopened" ? "Board job reopened. It can be claimed again."
     : notice === "removed" ? "Member removed. Open claims went back to the pool."
     : notice === "resent" ? "Sign-in email sent again."
     : notice === "paid" ? "Marked paid. No money was sent."
@@ -554,6 +553,14 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>
 <section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${automaticCount ? `<p class="meta">${automaticCount} private ${automaticCount === 1 ? "draft is" : "drafts are"} in automatic review.</p>` : ""}${queue}</section>
+<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
+<p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
+<form method="post" action="/guild/admin/reopen">
+<label>Board job id<input name="job_id" maxlength="80" required placeholder="gh-expensify-106264" spellcheck="false"></label>
+<button class="btn" type="submit">Reopen</button>
+</form>
+${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <span class="meta">${esc(job.reason || "closed")}</span></span><form method="post" action="/guild/admin/reopen"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn" type="submit">Reopen</button></form></div>`).join("") || `<p class="meta">No closed jobs in this desk.</p>`}
+</section>
 <section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>
 <section class="card" id="members"><h2 class="d">Members</h2>${members}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>`,
   });

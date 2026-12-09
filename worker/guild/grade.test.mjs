@@ -40,7 +40,7 @@ test("the heuristic grades a passing write-up and an LLM grade replaces it witho
   });
   assert.equal(seenBody.model, "x-ai/grok-4.3");
   assert.equal(seenBody.stream, false);
-  assert.equal(seenBody.reasoning_effort, "none");
+  assert.equal(seenBody.reasoning_effort, "low");
   assert.equal(seenBody.messages[0].role, "system");
   assert.equal(seenBody.messages[1].role, "user");
   assert.equal(seenKey, "Bearer grade-test-key");
@@ -145,7 +145,7 @@ test("the grade request retries without reasoning_effort and reads content parts
       }),
     };
   }));
-  assert.equal(calls[0].reasoning_effort, "none");
+  assert.equal(calls[0].reasoning_effort, "low");
   assert.equal(calls[1].reasoning_effort, undefined);
   assert.equal(parts.value.source, "model");
   assert.equal(parts.value.score, 77);
@@ -161,4 +161,40 @@ test("the grade request retries without reasoning_effort and reads content parts
   assert.equal(line.reason, "http_auth");
   assert.equal(line.status, 401);
   assert.equal(denied.lines.join("").includes("grade-test-key"), false);
+});
+
+test("the grade request uses the Nous chat completions URL and a 404 names that path", async () => {
+  const exact = "https://inference-api.nousresearch.com/v1/chat/completions";
+  let seen = "";
+  let body = null;
+  const grade = await gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key", REPLY_MODEL: "x-ai/grok-4.3" }, async (url, init) => {
+    seen = url;
+    body = JSON.parse(init.body);
+    assert.equal(init.headers.authorization, "Bearer grade-test-key");
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: '{"score":88,"rationale":"The note names a file.","flags":[]}' } }] }),
+    };
+  });
+  assert.equal(seen, exact);
+  assert.equal(seen, HERMES_URL);
+  assert.equal(body.model, "x-ai/grok-4.3");
+  assert.equal(body.reasoning_effort, "low");
+  assert.equal(grade.source, "model");
+  assert.equal(grade.score, 88);
+
+  const missed = await captureLogs(() => gradeWriteup(FINDING, { HERMES_API_KEY: "grade-test-key" }, async () => ({
+    ok: false,
+    status: 404,
+    json: async () => ({ error: { message: "no such route" } }),
+  })));
+  assert.equal(missed.value.source, "heuristic");
+  const line = JSON.parse(missed.lines.at(-1));
+  assert.equal(line.event, "guild.grade");
+  assert.equal(line.result, "fallback");
+  assert.equal(line.reason, "http");
+  assert.equal(line.status, 404);
+  assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
+  assert.equal(missed.lines.join("").includes("grade-test-key"), false);
 });

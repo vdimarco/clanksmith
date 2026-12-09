@@ -7,29 +7,15 @@ import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
+import { formatDue } from "./time.mjs";
+
+export { formatDue };
 
 // Guild desk state. One member, one claim, one ledger row.
 // Mutations run on a tail so two claims of the same job cannot both land.
 // The Durable Object persists this document. Nothing here moves money.
 
 export const CLAIM_WINDOW_MS = 48 * 60 * 60 * 1000;
-
-export function formatDue(ms) {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Toronto",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date(n));
-  const get = (type) => parts.find((part) => part.type === type)?.value || "";
-  const hour = get("hour") === "24" ? "00" : get("hour");
-  return get("year") + "-" + get("month") + "-" + get("day") + " " + hour + ":" + get("minute") + " ET";
-}
 export const MAGIC_TTL_MS = 30 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_MEMBER_BPS = 8000;
@@ -411,10 +397,33 @@ function claimResult(claim, replayed) {
 }
 
 function closePaidJob(state, claim, now) {
-  const id = String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
-  if (!id || researchKey(id) || id.startsWith("guild-onboarding")) return;
+  const jobId = String(claim?.jobId || "");
+  // A private draft id starts with draft-. Approving that claim must not close the public board job.
+  if (!jobId || jobId.startsWith("draft-")) return;
+  const id = String(claim?.sourceJobId || jobId);
+  if (!id || id.startsWith("draft-") || researchKey(id) || id.startsWith("guild-onboarding")) return;
   state.closedJobs ??= {};
   if (!state.closedJobs[id]) state.closedJobs[id] = { reason: "approved", at: now };
+}
+
+function isPendingReview(claim) {
+  if (claim?.status !== "submitted") return false;
+  const request = claim.revisionRequest;
+  return !(request && !request.failure);
+}
+
+function boardJobAccepted(state, id) {
+  return state.claims.some((claim) => claim.jobId === id && claim.status === "accepted");
+}
+
+function draftClosedBoard(state, id) {
+  return state.claims.some((claim) => {
+    const jobId = String(claim.jobId || "");
+    if (!jobId.startsWith("draft-")) return false;
+    if (claim.status !== "accepted" && claim.status !== "submitted") return false;
+    const source = String(claim.sourceJobId || jobId.replace(/^draft-/, ""));
+    return source === id;
+  });
 }
 
 function holdWindow(claim) {
@@ -1131,7 +1140,7 @@ export class GuildBook {
         return answer({ ok: true, state: "paused" });
       }
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
-      const open = claims.find(row => row.status === "open");
+      const open = claims.find(row => row.status === "open" && !isPendingReview(row));
       const commissions = this.commissionJobs(memberId, now);
       const list = jobs || [];
       const pool = withResearchGeneration(list, this.state.claims);
@@ -1174,7 +1183,7 @@ export class GuildBook {
         }
       }
       const heldQueue = this.state.claims
-        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !this.isClosedJob(row.jobId))
+        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !isPendingReview(row) && !this.isClosedJob(row.jobId))
         .sort((a, b) => a.expiresAt - b.expiresAt);
       const held = heldQueue[0];
       if (held) {
@@ -1240,8 +1249,10 @@ export class GuildBook {
       }
       const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId);
       // Replay only a submission that already passed. A held claim must be judged again.
-      if (claim?.status === "submitted" && claim.workResult === result && typeof result === "string" && claim.submittedAt)
+      if (claim?.status === "submitted" && claim.workResult === result && typeof result === "string" && claim.submittedAt) {
+        claim.note = "";
         return { ok: true, replayed: true, directive: CONTINUE };
+      }
       if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open.", directive: CONTINUE };
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
@@ -1249,6 +1260,7 @@ export class GuildBook {
       if (!gate.ok) return rejectSubmission(gate);
       // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
       claim.grade = heuristicGrade(result);
+      claim.note = "";
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       if (!claim.automatic) {
         claim.workResult = result;
@@ -1855,6 +1867,35 @@ export class GuildBook {
     });
   }
 
+  reopenJob({ jobId }) {
+    return this.run(() => {
+      const id = String(jobId || "").trim().replace(/^draft-/, "");
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/.test(id)) return { ok: false, error: "Name the board job." };
+      this.state.closedJobs ??= {};
+      if (!this.state.closedJobs[id]) return { ok: true, replayed: true, id };
+      delete this.state.closedJobs[id];
+      return { ok: true, reopened: true, id };
+    });
+  }
+
+  // A paid private draft used to close the public listing. Open those listings again.
+  // A board job that was itself accepted stays closed. GitHub and deadline closes stay closed.
+  // gh-expensify-106264 is reopened when that mistaken approval is the only close on record.
+  reopenDraftCloses() {
+    return this.run(() => {
+      this.state.closedJobs ??= {};
+      const reopened = [];
+      for (const [id, row] of Object.entries(this.state.closedJobs)) {
+        if (!row || row.reason !== "approved") continue;
+        if (boardJobAccepted(this.state, id)) continue;
+        if (!draftClosedBoard(this.state, id) && id !== "gh-expensify-106264") continue;
+        delete this.state.closedJobs[id];
+        reopened.push(id);
+      }
+      return { ok: true, reopened };
+    });
+  }
+
   adminState({ now }) {
     return this.run(() => {
       this.expire(now);
@@ -1868,6 +1909,10 @@ export class GuildBook {
         })),
         ledger: this.state.ledger.map((row) => ({ ...row })),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
+        closedJobs: Object.entries(this.state.closedJobs || {})
+          .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
+          .sort((a, b) => b.at - a.at)
+          .slice(0, 40),
       };
     });
   }

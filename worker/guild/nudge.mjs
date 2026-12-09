@@ -3,6 +3,7 @@
 // A member who turns reminders off is skipped. The letter never includes a token.
 
 import { mailFrom } from "./mail.mjs";
+import { formatDue } from "./time.mjs";
 
 export const NUDGE_GAP_MS = 12 * 60 * 60 * 1000;
 
@@ -16,8 +17,8 @@ export function nudgeLetter({ handle, kind, claims = [] }) {
   } else if (kind === "expiring") {
     lines.push("", "A claim you hold is close to expiry.");
     for (const claim of claims) {
-      const when = new Date(claim.expiresAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-      lines.push((claim.title || "Claim") + " is due " + when + ".");
+      const when = formatDue(claim.expiresAt);
+      lines.push((claim.title || "Claim") + " is due " + (when || "soon") + ".");
     }
   } else {
     lines.push("", "Open work is waiting and this membership has not checked in recently.");
