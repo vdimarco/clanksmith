@@ -1604,6 +1604,7 @@ export class GuildBook {
         currency: job.currency,
         state,
         skills: jobSkillTags(job),
+        openToAll: job.openToAll === true || String(job.id || "").replace(/^draft-/, "").startsWith("lead-"),
         claimId: claim?.id || "",
         handle: claim?.handle || "",
         expiresAt: claim?.status === "open" ? claim.expiresAt : 0,

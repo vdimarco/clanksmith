@@ -24,7 +24,8 @@ export function jobSkillTags(job) {
     tags.add("solidity");
     tags.add("security");
   }
-  if (/\b(bug bounty|vulnerability|security)\b/.test(blob)) tags.add("security");
+  if (/\b(bug bounty|vulnerability|security)\b/.test(blob) || job?.kind === "bug_bounty") tags.add("security");
+  if (job?.kind === "code_bounty") tags.add("code");
   if (/github\.com\/[^/\s]+\/[^/\s]+/.test(repo) && !job?.research && !id.startsWith("math-")) tags.add("code");
   if (/\breviews?\b/.test(title) || /\breviews?\b/.test(task)) tags.add("reviews");
   return [...tags];
@@ -52,12 +53,20 @@ export function rankBySkill(jobs, member) {
   return [...matched, ...rest];
 }
 
+function openToAll(row) {
+  if (row?.openToAll === true) return true;
+  const id = String(row?.id || "").replace(/^draft-/, "");
+  return id.startsWith("lead-");
+}
+
 // The visible pool hides unmatched rows when the member has a matching job.
+// Imported lead jobs stay in the list. Skill tags can still rank them.
 export function filterPool(rows, member) {
   const skills = memberSkillList(member);
-  if (!skills.length) return rows || [];
-  const ranked = rankBySkill(rows, member);
-  const matched = ranked.filter((row) => score(row, skills) > 0);
+  const list = rows || [];
+  if (!skills.length) return list;
+  const ranked = rankBySkill(list, member);
+  const matched = ranked.filter((row) => score(row, skills) > 0 || openToAll(row));
   if (!matched.length) return ranked;
   const available = matched.some((row) => !row.state || row.state === "open");
   return available ? matched : ranked;

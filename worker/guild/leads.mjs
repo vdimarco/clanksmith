@@ -1,5 +1,6 @@
 // Scout leads become open Guild jobs.
-// A lead is stored once. The same program or the same post does not create a second job.
+// A lead is stored once. The same program URL does not create a second job.
+// A shared source post is not a duplicate. One roundup can name many programs.
 // The work brief is the assignment. Deliverables stay inside the Guild.
 
 export const LEAD_KINDS = new Set(["bug_bounty", "code_bounty", "contest"]);
@@ -162,15 +163,12 @@ function validateLead(lead, now) {
 }
 
 export function dedupeKeys(lead) {
-  const keys = [];
-  const urls = [canonicalUrl(lead?.url), canonicalUrl(lead?.sourcePostUrl)];
-  for (const url of urls) {
-    if (!url) continue;
-    keys.push("url:" + url);
-    const program = programKey(url);
-    if (program) keys.push("program:" + program);
-  }
-  return [...new Set(keys)];
+  const url = canonicalUrl(lead?.url);
+  if (!url) return [];
+  const keys = ["url:" + url];
+  const program = programKey(url);
+  if (program) keys.push("program:" + program);
+  return keys;
 }
 
 function githubRepo(value) {
@@ -235,6 +233,7 @@ async function buildJob(lead, verdict, now) {
     kind: verdict.kind,
     title: verdict.title,
     open: true,
+    openToAll: true,
     payLine: pay.payLine,
     amounts: [{ amount: pay.amount, currency: pay.currency, tier: "" }],
     workBrief: workBriefFor(lead),
@@ -301,6 +300,7 @@ export function leadOffer(job) {
     scope: job?.scope || "",
     kind: job?.kind || "",
     open: true,
+    openToAll: true,
   };
 }
 
