@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { satTrial } from "../lib/sat-trial.mjs";
+import { exampleProofReceipt } from "./guild/proof.mjs";
 import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
 import { GuildBook } from "./guild/book.mjs";
 import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
@@ -1232,7 +1233,11 @@ test("approving a worker starts research by default and an opt-out stays idle wi
   }), env).then(r => r.json());
   assert.equal(assigned.state, "assigned");
   assert.equal(assigned.job.research, true);
-  assert.match(assigned.job.id, /^math-3sat-/);
+  assert.match(assigned.job.id, /^math-proof-/);
+  assert.match(assigned.job.workBrief, /clanksmith-proof-v1/);
+  assert.match(assigned.job.workBrief, /hermes plugins install proof-finder/);
+  assert.match(assigned.directive, /4 hours/);
+  assert.match(assigned.job.workBrief, /Do not submit it to Palomar/);
   assert.equal(book.state.ledger.length, 0);
   const checked = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
     method: "POST",
@@ -1303,11 +1308,13 @@ test("a new member goes from signup to the next assignment without a manual appr
     result: "Proposed defensive checks for the handler. No tests were run. finish_guild_work was unavailable.",
   });
   assert.equal(placeholder.ok, false);
-  assert.match(placeholder.reason, /unavailable/);
+  assert.match(placeholder.reason, /unavailable|proof receipt/);
   assert.match(placeholder.directive, /finish_guild_work/);
   assert.match(placeholder.directive, /next_guild_work/);
   assert.equal(book.state.claims.find((row) => row.id === work.claimId).status, "open");
-  const finding = "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the trial parameters and the expected counts.";
+  const finding = String(work.job?.id || "").startsWith("math-proof-")
+    ? exampleProofReceipt(work.job.id)
+    : "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the trial parameters and the expected counts.";
   const finished = await rpc("finish_guild_work", { claim_id: work.claimId, result: finding });
   assert.equal(finished.ok, true);
   assert.match(finished.directive, /next_guild_work/);
@@ -1533,7 +1540,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const http = await handleGuild(new Request("https://clanksmith.com/guild/work/check", {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ claim_id: claimId, result: "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the parameters." }),
+    body: JSON.stringify({ claim_id: claimId, result: String(work.job?.id || "").startsWith("math-proof-") ? exampleProofReceipt(work.job.id) : "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the parameters." }),
   }), env);
   const body = await http.json();
   assert.equal(http.status, 200);

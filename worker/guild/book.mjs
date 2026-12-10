@@ -9,6 +9,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
+import { isCappedResearchId, isProofJobId, PROOF_WINDOW_MS } from "./proof.mjs";
 
 export { formatDue };
 
@@ -225,7 +226,7 @@ function takeTaskMilestones(member) {
 function queueRevision(claim, feedback, source, baseVersion) {
   const version = claim?.versions?.length || 0;
   if (!claim?.automatic || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
-      claim.workAuthor === "sat-trial" || claim.sourceJobId?.startsWith("math-3sat-") || baseVersion !== version)
+      claim.workAuthor === "sat-trial" || claim.sourceJobId?.startsWith("math-3sat-") || isProofJobId(claim.sourceJobId) || baseVersion !== version)
     return { ok: false, error: "This draft is no longer available for revision." };
   if (typeof feedback !== "string" || feedback.trim().length < 10 || feedback.length > 3000)
     return { ok: false, error: "Describe the changes to make in 10 to 3000 characters." };
@@ -265,12 +266,34 @@ function publicClaim(claim) {
   return { ...claim };
 }
 
+function gradeSource(source) {
+  if (source === "model" || source === "verified") return source;
+  return "heuristic";
+}
+
+function storeWriteupGrade(claim, grade) {
+  const score = Math.round(Number(grade?.score));
+  if (!claim?.proof || !Number.isInteger(score) || score < 0 || score > 100) return false;
+  const stored = {
+    score,
+    source: grade.source === "model" ? "model" : "heuristic",
+    rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
+    flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
+  };
+  const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (model) stored.model = model;
+  claim.proof.writeupGrade = stored;
+  return true;
+}
+
 function regradeBrief(claim) {
   return {
     id: claim.id,
     status: claim.status,
     submittedAt: claim.submittedAt || 0,
-    workResult: typeof claim.workResult === "string" ? claim.workResult : "",
+    workResult: claim.proof ? "" : (typeof claim.workResult === "string" ? claim.workResult : ""),
+    writeup: claim.proof?.writeup || "",
+    proof: Boolean(claim.proof),
     grade: claim.grade ? { score: claim.grade.score, source: claim.grade.source } : null,
   };
 }
@@ -390,8 +413,10 @@ function rejectSubmission(gate) {
 
 const WINDOW_48 = "This claim_job window is 48 hours. Submit before it ends.";
 const WINDOW_30 = "This next_guild_work window is 30 minutes. Submit before it ends.";
+const WINDOW_PROOF = "This proof assignment window is 4 hours. Submit before it ends.";
 
 function claimWindowSentence(claim) {
+  if (claim?.researchKind === "proof" || isProofJobId(claim?.sourceJobId)) return WINDOW_PROOF;
   const span = Number(claim?.expiresAt) - Number(claim?.claimedAt || 0);
   if (claim && claim.automatic !== true && span >= 12 * 60 * 60 * 1000) return WINDOW_48;
   return WINDOW_30;
@@ -1272,7 +1297,7 @@ export class GuildBook {
         clearWait(member);
         return answer({ ok: true, state: "daily_limit" });
       }
-      const researchCapped = todaysClaims.filter(row => researchKey(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
+      const researchCapped = todaysClaims.filter(row => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
       const available = rankBySkill(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped)),
         member,
@@ -1288,8 +1313,10 @@ export class GuildBook {
       clearWait(member);
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
-      const { claim } = this.createClaim(member, draft, now, 30 * 60 * 1000, {
-        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, autoRevise: revisions, reviewBrief: job.workBrief
+      const proof = job.researchKind === "proof";
+      const { claim } = this.createClaim(member, draft, now, proof ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
+        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, autoRevise: revisions, reviewBrief: job.workBrief,
+        ...(proof ? { researchKind: "proof" } : {}),
       });
       return answer({ ok: true, state: "assigned", claimId: claim.id, job: presentJob(job), expiresAt: claim.expiresAt });
     });
@@ -1319,18 +1346,27 @@ export class GuildBook {
       if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open.", directive: CONTINUE };
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
-      const gate = submissionQuality(result);
+      const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
       if (!gate.ok) return rejectSubmission(gate);
       // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
-      claim.grade = heuristicGrade(result);
+      // A new result must be written again. hasPrivateResult skips the SQL row once it is set.
+      claim.hasPrivateResult = false;
+      if (gate.proof) {
+        claim.proof = gate.proof.record;
+        claim.grade = gate.proof.grade;
+      } else {
+        delete claim.proof;
+        claim.grade = heuristicGrade(result);
+      }
       claim.note = "";
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
+      const proofFinish = gate.proof ? { proofVerified: true, writeup: gate.proof.record.writeup || "" } : {};
       if (!claim.automatic) {
         claim.workResult = result;
         claim.status = "submitted";
         claim.submittedAt = now;
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
-        return { ok: true, directive: CONTINUE, passedGate: true };
+        return { ok: true, directive: CONTINUE, passedGate: true, ...proofFinish };
       }
       if (["codex", "claude", "sat-trial"].includes(author)) claim.workAuthor = author;
       claim.workResult = result;
@@ -1339,7 +1375,7 @@ export class GuildBook {
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
-      return { ok: true, directive: CONTINUE, passedGate: true };
+      return { ok: true, directive: CONTINUE, passedGate: true, ...proofFinish };
     });
   }
 
@@ -1356,7 +1392,7 @@ export class GuildBook {
         return { ok: false, error: "This assignment is no longer open." };
       }
       touchActivity(member, claimId, now);
-      const gate = submissionQuality(result, { practice: practiceOpen });
+      const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
       if (!gate.ok) return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
       return { ok: true, pass: true, reasons: [], add: "" };
     });
@@ -1382,7 +1418,7 @@ export class GuildBook {
       if (version > 0 && version === claim.versions?.length && claim.workResult === result) return { ok: true, replayed: true };
       if (!request?.startedAt || request.id !== requestId || request.failure || request.round !== version || claim.status !== "submitted")
         return { ok: true, obsolete: true };
-      const revisionGate = submissionQuality(result);
+      const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
       (claim.versions ||= []).push({ result: claim.workResult, feedback: request.feedback, source: request.source,
         review: claim.reviewText || "", revisedAt: now });
@@ -1720,7 +1756,7 @@ export class GuildBook {
         if (claim.status !== "submitted" || claim.reviewedAt || claim.reviewText) continue;
         if (!claim.workResult) continue;
         if (isRoutineSatReceipt(claim)) continue;
-        const gate = submissionQuality(claim.workResult);
+        const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "" });
         if (gate.ok) continue;
         const note = (gate.reason + " Add concrete findings and call finish_guild_work again.").slice(0, 280);
         holdForRework(claim, note, now);
@@ -1854,11 +1890,15 @@ export class GuildBook {
       if (!claim || claim.status !== "submitted" || !grade) return { ok: false };
       const score = Math.round(Number(grade.score));
       if (!Number.isInteger(score) || score < 0 || score > 100) return { ok: false };
+      if (claim.proof && claim.grade?.source === "verified" && grade.source !== "verified") {
+        if (!storeWriteupGrade(claim, grade)) return { ok: false };
+        return { ok: true, grade: claim.grade, status: claim.status, previous: null, attached: "writeup" };
+      }
       let previous = null;
       if (keepHistory === true && Number.isFinite(Number(claim.grade?.score))) {
         previous = {
           score: Math.round(Number(claim.grade.score)),
-          source: claim.grade.source === "model" ? "model" : "heuristic",
+          source: gradeSource(claim.grade.source),
           rationale: String(claim.grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
           flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
           at: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
@@ -1871,11 +1911,99 @@ export class GuildBook {
         score,
         rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
         flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
-        source: grade.source === "model" ? "model" : "heuristic",
+        source: gradeSource(grade.source),
       };
       const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
       if (model) claim.grade.model = model;
       return { ok: true, grade: claim.grade, status: claim.status, previous };
+    });
+  }
+
+  attachWriteupGrade({ claimId, grade }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim || claim.status !== "submitted") return { ok: false };
+      if (!storeWriteupGrade(claim, grade)) return { ok: false };
+      return { ok: true, grade: claim.grade, writeupGrade: claim.proof.writeupGrade };
+    });
+  }
+
+  // An admin record of an external Lean check. This does not fetch anything and does not accept the claim.
+  recordKernel({ claimId, verdict, checker, note, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
+      if (verdict !== "pass" && verdict !== "fail") return { ok: false, error: "Name a pass or a fail." };
+      const tool = String(checker || "").replace(/\s+/g, " ").trim();
+      if (tool.length < 3 || tool.length > 80 || !/^[A-Za-z0-9 .:_+/-]+$/.test(tool)) {
+        return { ok: false, error: "Name the checker in a short phrase, such as lake build." };
+      }
+      const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      if (Number.isFinite(Number(claim.grade?.score))) {
+        claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
+          score: Math.round(Number(claim.grade.score)),
+          source: gradeSource(claim.grade.source),
+          rationale: String(claim.grade.rationale || "").slice(0, 280),
+          flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).slice(0, 6),
+          at,
+        }].slice(-20);
+      }
+      claim.proof.kernel = verdict === "pass" ? "pass" : "fail";
+      claim.proof.kernelChecker = tool;
+      claim.proof.kernelNote = text;
+      claim.proof.kernelAt = at;
+      const pass = verdict === "pass";
+      claim.grade = {
+        score: pass ? 97 : 25,
+        source: "verified",
+        rationale: pass
+          ? "Admin recorded an external kernel pass (" + tool + "). Nothing was sent to a public registry."
+          : "Admin recorded an external kernel failure (" + tool + "). The claim status is unchanged.",
+        flags: [pass ? "kernel pass" : "kernel fail"],
+      };
+      return { ok: true, sent: false, kernel: claim.proof.kernel };
+    });
+  }
+
+  // Public submission stays off. This records the click and does not contact a registry.
+  recordPublishIntent({ claimId, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim?.proof) return { ok: false, error: "This claim has no proof record.", sent: false };
+      claim.proof.publish = {
+        at: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
+        sent: false,
+        state: "off",
+      };
+      return { ok: true, sent: false };
+    });
+  }
+
+  // Stores a read-only registry lookup. A hash match is the only way this marks a kernel pass.
+  recordPalomarLookup({ claimId, lookup, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
+      const id = String(lookup?.id || "").trim().slice(0, 40);
+      const title = String(lookup?.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      const found = lookup?.found === true;
+      const hashMatch = lookup?.hashMatch === true && Boolean(claim.proof.challengeSha256);
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      claim.proof.palomar = { id, title, found, hashMatch, at };
+      if (hashMatch && claim.proof.kernel !== "pass") {
+        claim.proof.kernel = "pass";
+        claim.proof.kernelChecker = "palomar public record";
+        claim.proof.kernelNote = "The public record contains this challenge hash. The Guild did not submit it.";
+        claim.proof.kernelAt = at;
+        claim.grade = {
+          score: 97,
+          source: "verified",
+          rationale: "A public Palomar record contains this challenge hash. The Guild did not submit it.",
+          flags: ["kernel pass", "palomar hash"],
+        };
+      }
+      return { ok: true, found, hashMatch, sent: false };
     });
   }
 

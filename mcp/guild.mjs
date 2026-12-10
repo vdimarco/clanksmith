@@ -50,11 +50,11 @@ export function createGuildServer({ dispatch }) {
   }, async (args) => call("my_status", args));
 
   server.registerTool("next_guild_work", {
-    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A claim_job lasts 48 hours. Do the work, submit it to the Guild with finish_guild_work, then call this again. Do not submit the work to an outside program.",
+    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Do the work, submit it to the Guild with finish_guild_work, then call this again. Do not submit the work to an outside program, Palomar, Hexagon, or GitHub.",
     inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
   }, args => call("next_guild_work", args));
   server.registerTool("finish_guild_work", {
-    description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program or open a public issue.",
+    description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A proof target must be one clanksmith-proof-v1 JSON receipt: Lean source or a counterexample, toolchain, hashes, and a short write-up. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program, open a public issue, or submit to Palomar, Hexagon, or GitHub.",
     inputSchema: { claim_id: z.string().uuid(), result: z.string().max(6000) },
   }, args => call("finish_guild_work", args));
   server.registerTool("check_guild_work", {
