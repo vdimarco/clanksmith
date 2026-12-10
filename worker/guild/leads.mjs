@@ -235,6 +235,7 @@ async function buildJob(lead, verdict, now) {
     kind: verdict.kind,
     title: verdict.title,
     open: true,
+    openToAll: true,
     payLine: pay.payLine,
     amounts: [{ amount: pay.amount, currency: pay.currency, tier: "" }],
     workBrief: workBriefFor(lead),
@@ -301,6 +302,7 @@ export function leadOffer(job) {
     scope: job?.scope || "",
     kind: job?.kind || "",
     open: true,
+    openToAll: true,
   };
 }
 

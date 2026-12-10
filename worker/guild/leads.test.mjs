@@ -12,6 +12,7 @@ import {
   canonicalUrl,
   gateLead,
   importLeads,
+  leadOffer,
   programKey,
   workBriefFor,
 } from "./leads.mjs";
@@ -217,6 +218,71 @@ test("POST /guild/admin/import-leads is admin only, idempotent, and hands the jo
   assert.equal(claim.status, "open");
   for (const rule of LEAD_RULES) assert.ok(assigned.job.workBrief.includes(rule));
   assert.equal(assigned.job.workBrief.includes("\u2014") || assigned.job.workBrief.includes("\u2013"), false);
+});
+
+test("a code-only member and a member with no skills both see bug bounty and contest imports", async () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const imported = await importLeads([], [
+    { url: "https://immunefi.com/bug-bounty/visible/information", title: "Visible bug bounty", reward: "1000", currency: "USD", kind: "bug_bounty", payerScore: 1 },
+    { url: "https://github.com/acme/wallet", title: "Visible code bounty", reward: "500", currency: "USD", kind: "code_bounty", payerScore: 2 },
+    { url: "https://code4rena.com/audits/visible", title: "Visible contest", reward: "2000", currency: "USD", kind: "contest", platform: "Code4rena", payerScore: 1, deadline: "2026-12-31" },
+  ], now);
+  const offers = imported.jobs.map(leadOffer);
+  assert.equal(offers.every((job) => job.openToAll === true), true);
+  const stored = {
+    id: "lead-already",
+    title: "Stored contest",
+    kind: "contest",
+    workBrief: "Contest. Draft the submission for the owner's review only.",
+    validUntil: now + 100000,
+    payLine: "1 USD",
+    amounts: [{ amount: "1", currency: "USD" }],
+  };
+  assert.equal(leadOffer(stored).openToAll, true);
+  const codeJob = {
+    id: "gh-expensify-1",
+    title: "Editor regression",
+    workBrief: "Draft a test plan.",
+    validUntil: now + 100000,
+    repo: "https://github.com/Expensify/App",
+  };
+  const solidityOnly = {
+    id: "x-solidity-only",
+    title: "Token review",
+    task: "Review the solidity contract.",
+    workBrief: "Read the contract.",
+    validUntil: now + 100000,
+  };
+  const jobs = [...offers, stored, codeJob, solidityOnly];
+  const book = new GuildBook();
+  const coder = await book.upsertJoin({ email: "code@example.com", handle: "coder", skills: "code", now: 1 });
+  const none = await book.upsertJoin({ email: "none@example.com", handle: "none", skills: "", now: 1 });
+  const idsFor = (memberId) => book.annotate(jobs, memberId, now).map((row) => row.id);
+  const codeIds = idsFor(coder.member.id);
+  const byKind = Object.fromEntries(imported.created.map((row) => [row.kind, row.id]));
+  assert.equal(codeIds.includes(byKind.bug_bounty), true);
+  assert.equal(codeIds.includes(byKind.contest), true);
+  assert.equal(codeIds.includes(byKind.code_bounty), true);
+  assert.equal(codeIds.includes("lead-already"), true);
+  assert.equal(codeIds.includes(codeJob.id), true);
+  assert.equal(codeIds.includes(solidityOnly.id), false);
+  const openIds = idsFor(none.member.id);
+  assert.equal(openIds.includes(byKind.bug_bounty), true);
+  assert.equal(openIds.includes(byKind.contest), true);
+  assert.equal(openIds.includes("lead-already"), true);
+  book.member(coder.member.id).status = "active";
+  const limit = await book.setWorkLimit({ memberId: coder.member.id, limit: "continuous", research: false, now });
+  assert.equal(limit.ok, true);
+  const bugAndContest = offers.filter((job) => job.kind !== "code_bounty");
+  const assigned = await book.nextWork({
+    memberId: coder.member.id,
+    jobs: bugAndContest,
+    now,
+    workerId: "mcp",
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(bugAndContest.some((job) => job.id === assigned.job.id), true);
+  assert.equal(assigned.job.workBrief.includes("fork-only or local only"), true);
 });
 
 test("the backfill script stays a dry run and refuses production", () => {
