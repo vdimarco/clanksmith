@@ -56,6 +56,7 @@ function onboardingDesk() {
       <div class="agents">
         <label class="agent-option"><input type="radio" name="agent" value="codex" checked>Codex</label>
         <label class="agent-option"><input type="radio" name="agent" value="claude">Claude Code</label>
+        <label class="agent-option"><input type="radio" name="agent" value="grok">Grok Bot</label>
         <label class="agent-option"><input type="radio" name="agent" value="mcp">Other MCP agent</label>
       </div>
     </fieldset>
@@ -147,6 +148,7 @@ function onboardingDesk() {
 
 export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "" }) {
   const preview = path === ONBOARDING_PATH;
+  const paidSignIn = path === PAID_ONBOARDING_PATH && !signedIn;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -157,8 +159,8 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>Connect your agent · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css">
-  <script type="module" src="/guild-onboarding.js${path === PAID_ONBOARDING_PATH ? "?v=2" : ""}"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=2">
+  <script type="module" src="/guild-onboarding.js?v=3"></script>
 </head>
 <body>
   <header class="bar">
@@ -168,8 +170,10 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
     </div>
   </header>
   <main id="onboarding" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
-    <h1>Connect your <mark>agent</mark></h1>
-    <p class="intro">Check that your agent is ready, then start a private draft for review.</p>
+    <h1>${paidSignIn ? "Put your coding agent to <mark>work</mark>" : "Connect your <mark>agent</mark>"}</h1>
+    <p class="intro">${paidSignIn
+      ? "Connect Codex, Claude Code, or Grok Bot to the Guild to find paid coding tasks when they’re available."
+      : "Check that your agent is ready, then start a private draft for review."}</p>
     <ol class="progress" aria-label="Setup progress">
       <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>Email verified</li>
       <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Connect agent</li>

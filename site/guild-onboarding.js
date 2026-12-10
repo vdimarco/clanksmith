@@ -5,7 +5,7 @@ const byId = id => document.getElementById(id);
 const onboarding = byId("onboarding");
 const onboardingPath = onboarding.dataset.onboardingPath || ROOT;
 const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
-const agents = { codex: "Codex", claude: "Claude Code", mcp: "your MCP agent" };
+const agents = { codex: "Codex", claude: "Claude Code", grok: "Grok Bot", mcp: "your MCP agent" };
 const stages = ["choose", "waiting", "connected", "first-draft"];
 
 async function request(path, method = "GET", body) {
@@ -91,16 +91,16 @@ function bindDesk() {
   let polling;
   let pollUntil = 0;
   const settings = byId("work-settings");
-  const channel = () => selected === "mcp" ? "mcp" : "local";
+  const channel = () => selected === "mcp" || selected === "grok" ? "mcp" : "local";
 
   function selectAgent(value) {
     selected = value;
     document.querySelector(`input[name="agent"][value="${selected}"]`).checked = true;
     try { sessionStorage.setItem("guild-preview-agent", selected); } catch {}
-    const mcp = selected === "mcp";
+    const mcp = channel() === "mcp";
     const agent = agents[selected];
-    byId("instruction-title").textContent = mcp ? "Add the Guild to your MCP agent" : "Set up on the machine that will run " + agent;
-    byId("instruction-note").textContent = mcp ? "Use your agent’s connector settings. Keep your Guild token private." : "Open your signed-in agent and paste this prompt.";
+    byId("instruction-title").textContent = mcp ? "Add the Guild to " + agent : "Set up on the machine that will run " + agent;
+    byId("instruction-note").textContent = mcp ? "Open the connector settings in " + agent + ". Keep your Guild token private." : "Open your signed-in agent and paste this prompt.";
     byId("command").textContent = mcp ? "Add a Streamable HTTP connector at https://clanksmith.com/guild/mcp. In the Authorization header use Bearer followed by your Guild token. Ask your agent to call my_status." : workerPrompt;
     byId("token-tools").hidden = !mcp;
     byId("waiting-note").textContent = mcp ? "Finish the MCP setup, then return here." : "Leave your worker running on the machine that will draft your work.";
@@ -127,8 +127,10 @@ function bindDesk() {
   }
 
   function render({ initial = false } = {}) {
-    if (initial && !pair && state.practice) selectAgent(state.practice.agent === "mcp" ? "mcp" : selected === "mcp" ? "codex" : selected);
-    if (initial && !pair && !state.practice && !state.localReady && state.mcpReady) selectAgent("mcp");
+    if (initial && !pair) {
+      const savedChannel = state.practice?.agent || (!state.localReady && state.mcpReady ? "mcp" : "");
+      if (savedChannel && savedChannel !== channel()) selectAgent(savedChannel === "mcp" ? "mcp" : "codex");
+    }
     if (state.practice?.status === "submitted" && (!pair || stage !== "waiting")) {
       byId("practice-draft").textContent = state.practice.result;
       show("first-draft", !initial);
@@ -270,7 +272,7 @@ function bindDesk() {
     });
   });
 
-  selectAgent(pair && selected === "mcp" ? "codex" : selected);
+  selectAgent(pair && channel() === "mcp" ? "codex" : selected);
   if (pair) {
     show("waiting", false);
     showPair();
