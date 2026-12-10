@@ -10,6 +10,7 @@ import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
+import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { replyModel } from "./x/compose.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
@@ -359,9 +360,10 @@ export async function guildJobs(env) {
     const { durableInbox } = await import("./x/object.mjs");
     inbox = durableInbox(env.X_INBOX);
   }
-  const [board, pipeline] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD)]);
+  const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
   const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil, ...listingFacts(job) }));
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...researchJobs];
+  const imported = leads.map(leadOffer);
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...researchJobs];
 }
 
 function listingFacts(job) {
@@ -1035,6 +1037,57 @@ async function adminReopen(request, env) {
 const GRADE_CHECK_SAMPLE = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I read the chat URL. npm test. 1 passed.";
 
 const REGRADE_CAP = 25;
+const LEAD_BODY_MAX = 256 * 1024;
+
+async function readJsonBody(request, max) {
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (Number.isFinite(declared) && declared > max) {
+    const error = new Error("too large");
+    error.status = 413;
+    throw error;
+  }
+  const text = await request.text();
+  if (text.length > max) {
+    const error = new Error("too large");
+    error.status = 413;
+    throw error;
+  }
+  if (!text) return {};
+  try { return JSON.parse(text); } catch { return {}; }
+}
+
+async function adminImportLeads(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readJsonBody(request, LEAD_BODY_MAX); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  if (!Array.isArray(input.leads)) return fail(request, "Name the leads.", 400);
+  const dryRun = input.dryRun === true || input.dryRun === "true";
+  try {
+    const existing = await readLeadJobs(env.GUILD);
+    const result = await importLeads(existing, input.leads, Date.now());
+    if (!dryRun) await writeLeadJobs(env.GUILD, result.jobs);
+    const payload = {
+      ok: true,
+      dryRun,
+      created: result.created,
+      skipped: result.skipped,
+      rejected: result.rejected,
+    };
+    console.log(JSON.stringify({
+      event: "guild.import_leads",
+      result: "ok",
+      dryRun,
+      created: result.created.length,
+      skipped: result.skipped.length,
+      rejected: result.rejected.length,
+    }));
+    return json(payload);
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.import_leads", result: error?.code || "error" }));
+    return fail(request, "The lead store is not ready.", 503);
+  }
+}
 
 async function regradeOne(env, claim, now) {
   const saved = await deskCall(env, "saveGrade", {
@@ -1410,6 +1463,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/regrade") return request.method === "POST" ? adminRegrade(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);

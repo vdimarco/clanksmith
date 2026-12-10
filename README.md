@@ -154,6 +154,17 @@ Review uses the existing `X_REVIEW_TOKEN`. Open `/guild/admin` and paste it, or 
 curl -sS https://clanksmith.com/guild/signups -H "Authorization: Bearer $X_REVIEW_TOKEN"
 ```
 
+Scout leads become open Guild jobs at `POST /guild/admin/import-leads`. The same `X_REVIEW_TOKEN` bearer is required. Put the program or repository URL in `url` and the X post, if any, in `sourcePostUrl`. `kind` is `bug_bounty`, `code_bounty`, or `contest`. A lead is stored once: the same canonical URL, or the same Immunefi, HackenProof, Bugcrowd, or Intigriti program, is a duplicate. Payer score below 2 is rejected unless the platform is Immunefi, HackenProof, Bugcrowd, Intigriti, HackerOne, Code4rena, Sherlock, Cantina, or Algora. A repo that is only a bounty list is rejected. Each created job is open and has a work brief, so `next_guild_work` can hand it out. `dryRun: true` classifies the batch and writes nothing.
+
+```sh
+curl -sS https://clanksmith.com/guild/admin/import-leads \
+  -H "Authorization: Bearer $X_REVIEW_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"dryRun":true,"leads":[{"url":"https://immunefi.com/bug-bounty/example/information","title":"Example bounty","reward":"10000","currency":"USD","kind":"bug_bounty","platform":"Immunefi","payerScore":1}]}'
+```
+
+`node scripts/import-guild-leads.mjs leads.json` prints that body and does not post. `--send` posts to `GUILD_IMPORT_URL` and refuses `clanksmith.com` unless you also pass `--allow-prod`. CI does not run this script.
+
 ## X replies
 
 A mention of @clanksmith, or a direct reply to one of its posts, can be answered in a few seconds by the `clanksmith` Worker. A legacy unencrypted direct message can be answered in that thread. Nothing is sent until you set `X_REPLY_MODE`. The merged default is off.

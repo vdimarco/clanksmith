@@ -1,0 +1,326 @@
+// Scout leads become open Guild jobs.
+// A lead is stored once. The same program or the same post does not create a second job.
+// The work brief is the assignment. Deliverables stay inside the Guild.
+
+export const LEAD_KINDS = new Set(["bug_bounty", "code_bounty", "contest"]);
+export const LEAD_STORE_CAP = 500;
+export const LEAD_BATCH_CAP = 100;
+export const LEAD_OPEN_UNTIL = Date.UTC(2100, 0, 1);
+export const LEADS_KEY = "guild:leads:v1";
+
+export const LEAD_RULES = [
+  "Testing is fork-only or local only. Never test against mainnet, testnets, or any public or live network or production service.",
+  "Deliverables go only to the Guild with finish_guild_work.",
+  "Do not email the program, open a public issue or pull request, or submit anywhere outside the Guild.",
+  "Respect the program's published scope and terms. Flag the write-up if the bounty is assigned to someone else or is proposal-only.",
+];
+
+const ESCROW = [
+  ["immunefi", ["immunefi.com"]],
+  ["hackenproof", ["hackenproof.com"]],
+  ["bugcrowd", ["bugcrowd.com"]],
+  ["intigriti", ["intigriti.com"]],
+  ["hackerone", ["hackerone.com"]],
+  ["code4rena", ["code4rena.com"]],
+  ["sherlock", ["sherlock.xyz", "audits.sherlock.xyz"]],
+  ["cantina", ["cantina.xyz"]],
+  ["algora", ["algora.io"]],
+];
+
+const PROGRAM_HOSTS = new Set(["immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com"]);
+const MILL_REPO = /^(?:awesome-)?(?:bug-?)?bount(?:y|ies)(?:-list|-programs|-board|-repo)?$/;
+
+export function canonicalUrl(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return ""; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+  const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/^app\./, "");
+  if (!host || host.includes("..")) return "";
+  const params = new URLSearchParams(url.search);
+  for (const key of [...params.keys()]) {
+    if (/^(?:utm_[a-z0-9_]+|fbclid|gclid|ref)$/i.test(key)) params.delete(key);
+  }
+  const query = params.toString();
+  let path = url.pathname.replace(/\/+$/, "");
+  if (host === "github.com") path = path.replace(/\.git$/i, "");
+  return "https://" + host + path + (query ? "?" + query : "");
+}
+
+function hostOf(value) {
+  const canonical = canonicalUrl(value);
+  if (!canonical) return "";
+  try { return new URL(canonical).hostname; } catch { return ""; }
+}
+
+function partsOf(value) {
+  const canonical = canonicalUrl(value);
+  if (!canonical) return [];
+  try { return new URL(canonical).pathname.split("/").filter(Boolean).map((part) => part.toLowerCase()); }
+  catch { return []; }
+}
+
+export function programKey(value) {
+  const host = hostOf(value);
+  if (!PROGRAM_HOSTS.has(host)) return "";
+  const parts = partsOf(value);
+  if (host === "immunefi.com") {
+    const index = parts.findIndex((part) => part === "bug-bounty" || part === "bounty");
+    const name = index >= 0 ? parts[index + 1] : "";
+    return name ? "immunefi:" + name : "";
+  }
+  if (host === "hackenproof.com") {
+    const index = parts.lastIndexOf("programs");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name || name === "companies") return "";
+    return "hackenproof:" + name;
+  }
+  if (host === "bugcrowd.com") {
+    const reserved = new Set(["engagements", "hackers", "programs", "login", "dashboard", "user", "assets"]);
+    const index = parts.indexOf("engagements");
+    const name = index >= 0 ? parts[index + 1] : parts[0];
+    if (!name || reserved.has(name)) return "";
+    return "bugcrowd:" + name;
+  }
+  const index = parts.lastIndexOf("programs");
+  const company = index >= 0 ? parts[index + 1] : "";
+  const program = index >= 0 ? parts[index + 2] : "";
+  if (!company || !program || program === "detail") return "";
+  return "intigriti:" + company + "/" + program;
+}
+
+export function escrowPlatform(lead) {
+  const named = String(lead?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const hosts = [hostOf(lead?.url), hostOf(lead?.sourcePostUrl)];
+  for (const [id, list] of ESCROW) {
+    if (named === id) return id;
+    if (hosts.some((host) => list.some((item) => host === item || host.endsWith("." + item)))) return id;
+  }
+  return "";
+}
+
+function githubRepoName(value) {
+  const canonical = canonicalUrl(value);
+  if (!canonical) return "";
+  const match = canonical.match(/^https:\/\/github\.com\/[^/]+\/([^/?#]+)/i);
+  if (!match) return "";
+  return match[1].replace(/\.git$/i, "").toLowerCase();
+}
+
+export function isBountyMill(lead) {
+  for (const value of [lead?.url, lead?.sourcePostUrl, lead?.repo]) {
+    const name = githubRepoName(value);
+    if (name && MILL_REPO.test(name)) return true;
+  }
+  return false;
+}
+
+// Reject a weak payer unless the program sits on a known escrow platform.
+// Reject a repo whose name says it is a bounty list rather than a product.
+export function gateLead(lead) {
+  if (isBountyMill(lead)) return { ok: false, reason: "bounty mill" };
+  const score = Number(lead?.payerScore);
+  if (!escrowPlatform(lead) && !(Number.isFinite(score) && score >= 2)) {
+    return { ok: false, reason: "payer score below 2" };
+  }
+  return { ok: true };
+}
+
+export function deadlineMs(value) {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const ms = Date.parse(text + "T23:59:59Z");
+    return Number.isFinite(ms) ? ms : Number.NaN;
+  }
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+function clean(value, max) {
+  return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function validateLead(lead, now) {
+  const url = canonicalUrl(lead?.url);
+  if (!url) return { ok: false, reason: "missing url" };
+  const title = clean(lead?.title, 160);
+  if (!title) return { ok: false, reason: "missing title" };
+  const reward = clean(lead?.reward, 80);
+  if (!reward) return { ok: false, reason: "missing reward" };
+  const kind = String(lead?.kind || "");
+  if (!LEAD_KINDS.has(kind)) return { ok: false, reason: "unknown kind" };
+  const gate = gateLead(lead);
+  if (!gate.ok) return gate;
+  if (lead?.payerScore != null && lead.payerScore !== "") {
+    const score = Number(lead.payerScore);
+    if (!Number.isFinite(score) || score < 1 || score > 3) return { ok: false, reason: "payer score out of range" };
+  }
+  const deadline = deadlineMs(lead?.deadline);
+  if (Number.isNaN(deadline)) return { ok: false, reason: "bad deadline" };
+  if (deadline != null && deadline <= now) return { ok: false, reason: "deadline passed" };
+  return { ok: true, url, title, reward, kind, deadline };
+}
+
+export function dedupeKeys(lead) {
+  const keys = [];
+  const urls = [canonicalUrl(lead?.url), canonicalUrl(lead?.sourcePostUrl)];
+  for (const url of urls) {
+    if (!url) continue;
+    keys.push("url:" + url);
+    const program = programKey(url);
+    if (program) keys.push("program:" + program);
+  }
+  return [...new Set(keys)];
+}
+
+function githubRepo(value) {
+  const name = githubRepoName(value);
+  const canonical = canonicalUrl(value);
+  if (!name || !canonical) return "";
+  const match = canonical.match(/^https:\/\/github\.com\/([^/]+)\/[^/?#]+/i);
+  if (!match) return "";
+  return "https://github.com/" + match[1] + "/" + name;
+}
+
+export function workBriefFor(lead) {
+  const title = clean(lead?.title, 160) || "Guild assignment";
+  const url = canonicalUrl(lead?.url);
+  const reward = clean(lead?.reward, 80);
+  const currency = clean(lead?.currency, 12).toUpperCase();
+  const pay = currency && !reward.toUpperCase().includes(currency) ? reward + " " + currency : reward;
+  const notes = clean(lead?.notes, 400);
+  const deadline = clean(lead?.deadline, 40);
+  let specific = "";
+  if (lead?.kind === "bug_bounty") {
+    specific = "Bug bounty. Read the published scope at " + url + ". Judge impact. Build a proof of concept on a local fork only. Name the files, the command, and the result in the Guild write-up.";
+  } else if (lead?.kind === "code_bounty") {
+    specific = "Code bounty. Clone the repository locally. Make the fix. Run the tests. Write up the change, the commands, and the results for the Guild.";
+  } else {
+    specific = "Contest. Read the contest rules, the deadline" + (deadline ? " (" + deadline + ")" : "") + ", and the submission requirements at " + url + ". Draft the submission for the owner's review only. Do not file it with the contest.";
+  }
+  const lines = [
+    ...LEAD_RULES,
+    title + ".",
+    pay ? "Reward: " + pay + "." : "",
+    url ? "Program: " + url + "." : "",
+    specific,
+    notes ? "Scout notes: " + notes + "." : "",
+  ];
+  return lines.filter(Boolean).join(" ").slice(0, 3500);
+}
+
+async function leadId(key) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("guild-lead:" + key));
+  const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return "lead-" + hex.slice(0, 16);
+}
+
+function money(reward, currency) {
+  const text = clean(reward, 80);
+  const code = clean(currency, 12).toUpperCase();
+  const amount = (text.match(/[0-9][0-9.,]*/) || [text])[0].replace(/,/g, "").slice(0, 40);
+  const payLine = (code && !text.toUpperCase().includes(code) ? text + " " + code : text).slice(0, 120);
+  return { amount, currency: code, payLine };
+}
+
+async function buildJob(lead, verdict, now) {
+  const keys = dedupeKeys(lead);
+  const id = await leadId(keys.find((key) => key.startsWith("program:")) || keys[0]);
+  const pay = money(verdict.reward, lead?.currency);
+  const repo = githubRepo(lead?.url) || githubRepo(lead?.sourcePostUrl);
+  const program = canonicalUrl(lead?.url);
+  return {
+    id,
+    keys,
+    kind: verdict.kind,
+    title: verdict.title,
+    open: true,
+    payLine: pay.payLine,
+    amounts: [{ amount: pay.amount, currency: pay.currency, tier: "" }],
+    workBrief: workBriefFor(lead),
+    validUntil: verdict.deadline || LEAD_OPEN_UNTIL,
+    repo,
+    programUrl: program,
+    sourceUrl: canonicalUrl(lead?.sourcePostUrl) || program,
+    sourcePostUrl: canonicalUrl(lead?.sourcePostUrl),
+    task: verdict.title,
+    scope: verdict.kind === "bug_bounty" ? "Stay inside the published program scope. Test on a local fork only." : "",
+    platform: escrowPlatform(lead),
+    payerScore: lead?.payerScore == null || lead.payerScore === "" ? null : Number(lead.payerScore),
+    createdAt: now,
+  };
+}
+
+export async function importLeads(existing, leads, now = Date.now()) {
+  const jobs = Array.isArray(existing) ? existing.slice() : [];
+  const known = new Set();
+  for (const job of jobs) for (const key of job.keys || []) known.add(key);
+  const created = [];
+  const skipped = [];
+  const rejected = [];
+  const rows = Array.isArray(leads) ? leads : [];
+  for (const lead of rows.slice(LEAD_BATCH_CAP)) rejected.push({ url: String(lead?.url || ""), reason: "batch limit" });
+  for (const lead of rows.slice(0, LEAD_BATCH_CAP)) {
+    const verdict = validateLead(lead, now);
+    const url = verdict.url || canonicalUrl(lead?.url) || String(lead?.url || "");
+    if (!verdict.ok) {
+      rejected.push({ url, reason: verdict.reason });
+      continue;
+    }
+    const keys = dedupeKeys(lead);
+    if (keys.some((key) => known.has(key))) {
+      skipped.push({ url: verdict.url, reason: "duplicate" });
+      continue;
+    }
+    if (jobs.length >= LEAD_STORE_CAP) {
+      rejected.push({ url: verdict.url, reason: "lead store full" });
+      continue;
+    }
+    const job = await buildJob(lead, verdict, now);
+    jobs.push(job);
+    for (const key of job.keys) known.add(key);
+    created.push({ id: job.id, title: job.title, url: verdict.url, kind: job.kind, open: true });
+  }
+  return { created, skipped, rejected, jobs };
+}
+
+export function leadOffer(job) {
+  return {
+    id: String(job?.id || ""),
+    title: String(job?.title || "Guild assignment").slice(0, 160),
+    url: "/jobs/" + String(job?.id || ""),
+    payLine: String(job?.payLine || "").slice(0, 120),
+    amount: String(job?.amounts?.[0]?.amount || ""),
+    currency: String(job?.amounts?.[0]?.currency || ""),
+    workBrief: String(job?.workBrief || ""),
+    validUntil: Number(job?.validUntil) || 0,
+    repo: job?.repo || "",
+    programUrl: job?.programUrl || "",
+    sourceUrl: job?.sourceUrl || "",
+    task: job?.task || job?.title || "",
+    scope: job?.scope || "",
+    kind: job?.kind || "",
+    open: true,
+  };
+}
+
+export async function readLeadJobs(kv) {
+  if (!kv?.get) return [];
+  try {
+    const raw = await kv.get(LEADS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function writeLeadJobs(kv, jobs) {
+  if (!kv?.put) {
+    const error = new Error("no lead store");
+    error.code = "no-store";
+    throw error;
+  }
+  await kv.put(LEADS_KEY, JSON.stringify({ jobs }));
+}
