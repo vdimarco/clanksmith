@@ -8,6 +8,7 @@ import { presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
+import { buildGuildOverview } from "./overview.mjs";
 
 export { formatDue };
 
@@ -1995,9 +1996,21 @@ export class GuildBook {
     });
   }
 
-  adminState({ now }) {
+  adminState({ now, jobs }) {
     return this.run(() => {
       this.expire(now);
+      const closedJobs = Object.entries(this.state.closedJobs || {})
+        .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 40);
+      const overview = buildGuildOverview({
+        members: this.state.members,
+        claims: this.state.claims,
+        ledger: this.state.ledger,
+        jobs: Array.isArray(jobs) ? jobs : [],
+        closedIds: Object.keys(this.state.closedJobs || {}),
+        now,
+      });
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
@@ -2008,10 +2021,8 @@ export class GuildBook {
         })),
         ledger: this.state.ledger.map((row) => ({ ...row })),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
-        closedJobs: Object.entries(this.state.closedJobs || {})
-          .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
-          .sort((a, b) => b.at - a.at)
-          .slice(0, 40),
+        closedJobs,
+        overview,
       };
     });
   }

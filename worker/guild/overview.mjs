@@ -1,0 +1,176 @@
+// Read-only snapshot for the Guild review page.
+// It does not change claims, grades, or the ledger.
+
+import { formatDue } from "./time.mjs";
+import { isRoutineSatReceipt } from "./review.mjs";
+
+export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SCALE = 100000000n;
+export const RESEARCH_CAP = 8;
+
+const WAITING = {
+  no_jobs: "Waiting. No jobs are open.",
+  no_work_brief: "Waiting. Open jobs have no work brief.",
+  research_opt_out: "Research is off.",
+  research_daily_cap: "Research cap reached.",
+  all_claimed: "Waiting. Eligible jobs are taken.",
+  no_eligible_work: "Waiting. Nothing is eligible.",
+};
+
+function heldLabel(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return "under 1m";
+  if (minutes < 60) return minutes + "m";
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours < 48) return rest ? hours + "h " + rest + "m" : hours + "h";
+  const days = Math.floor(hours / 24);
+  return days + "d " + (hours % 24) + "h";
+}
+
+function researchId(claim) {
+  return String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
+}
+
+function toUnits(amount) {
+  const match = String(amount || "").replace(/,/g, "").match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  const frac = (match[2] || "").padEnd(8, "0").slice(0, 8);
+  return BigInt(match[1]) * SCALE + BigInt(frac);
+}
+
+function fromUnits(units) {
+  const whole = units / SCALE;
+  const frac = (units % SCALE).toString().padStart(8, "0").replace(/0+$/, "");
+  return frac ? whole.toString() + "." + frac : whole.toString();
+}
+
+function sumMoney(rows) {
+  const totals = new Map();
+  for (const row of rows) {
+    const units = toUnits(row?.memberAmount);
+    if (units == null) continue;
+    const currency = String(row?.currency || "").trim() || "unspecified";
+    totals.set(currency, (totals.get(currency) || 0n) + units);
+  }
+  return [...totals.entries()].map(([currency, units]) => ({ currency, amount: fromUnits(units) }));
+}
+
+function offerable(job, closed, now) {
+  if (!job || job.research) return false;
+  const id = String(job.id || "").replace(/^draft-/, "");
+  if (!id || closed.has(id)) return false;
+  if (!job.workBrief) return false;
+  return Number(job.validUntil) > now;
+}
+
+export function buildGuildOverview({ members = [], claims = [], ledger = [], jobs = [], closedIds = [], now = Date.now() } = {}) {
+  const closed = new Set((closedIds || []).map((id) => String(id)));
+  const visible = (claims || []).filter((claim) => !isRoutineSatReceipt(claim));
+  const day = Math.floor(Number(now) / DAY_MS);
+  const memberById = new Map((members || []).map((member) => [member.id, member]));
+
+  const inProgress = visible
+    .filter((claim) => claim.status === "open")
+    .map((claim) => {
+      const heldMs = Math.max(0, Number(now) - Number(claim.claimedAt || now));
+      const rework = Boolean(String(claim.note || "").trim());
+      const stale = !rework && !String(claim.workResult || "").trim() && heldMs >= STALE_HOLD_MS;
+      const busy = Boolean(claim.automatic && claim.workerId);
+      return {
+        id: claim.id,
+        title: claim.title || claim.jobId || "Claim",
+        jobId: claim.sourceJobId || claim.jobId || "",
+        handle: claim.handle || memberById.get(claim.memberId)?.handle || "",
+        worker: claim.workerId || "",
+        claimedLabel: formatDue(claim.claimedAt),
+        heldLabel: heldLabel(heldMs),
+        heldMs,
+        stale,
+        rework,
+        busy,
+      };
+    })
+    .sort((a, b) => b.heldMs - a.heldMs);
+
+  const submitted = visible.filter((claim) => claim.status === "submitted");
+  const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
+  const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
+  const recentLeads = (jobs || [])
+    .filter((job) => String(job?.id || "").startsWith("lead-"))
+    .slice()
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .slice(0, 5)
+    .map((job) => ({
+      id: job.id,
+      title: job.title || job.id,
+      createdLabel: formatDue(job.createdAt),
+    }));
+
+  const recent = visible
+    .filter((claim) => claim.status === "submitted" || claim.status === "accepted" || claim.status === "rejected")
+    .slice()
+    .sort((a, b) => Number(b.submittedAt || b.reviewedAt || b.claimedAt || 0) - Number(a.submittedAt || a.reviewedAt || a.claimedAt || 0))
+    .slice(0, 6)
+    .map((claim) => ({
+      id: claim.id,
+      title: claim.title || claim.jobId || "Claim",
+      handle: claim.handle || "",
+      outcome: claim.status,
+      score: Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : null,
+      source: claim.grade?.source === "model" ? "model" : (claim.grade?.source === "heuristic" ? "heuristic" : ""),
+      atLabel: formatDue(claim.submittedAt || claim.reviewedAt || claim.claimedAt),
+    }));
+
+  const people = (members || [])
+    .filter((member) => member.status === "active" || member.status === "pending")
+    .map((member) => {
+      const last = Math.max(Number(member.lastWorkPoll) || 0, Number(member.lastMcpRequest) || 0, Number(member.lastPairedWorkPoll) || 0);
+      const researchToday = (claims || []).filter((claim) => (
+        claim.memberId === member.id
+        && Math.floor(Number(claim.claimedAt) / DAY_MS) === day
+        && /^math-3sat-/.test(researchId(claim))
+      )).length;
+      const reason = member.lastWait?.reason || "";
+      return {
+        id: member.id,
+        handle: member.handle || "",
+        status: member.status,
+        lastLabel: last ? formatDue(last) : "",
+        researchToday,
+        researchCap: RESEARCH_CAP,
+        paused: member.workLimit === 0,
+        waiting: WAITING[reason] || "",
+        working: member.workLimit === "continuous" || Number(member.workLimit) > 0,
+      };
+    });
+
+  const owed = sumMoney((ledger || []).filter((row) => row.status === "owed"));
+  const paid = sumMoney((ledger || []).filter((row) => row.status === "paid"));
+
+  return {
+    inProgress,
+    counts: {
+      board: openJobs.length,
+      leads: leadOpen.length,
+      other: openJobs.length - leadOpen.length,
+      progress: inProgress.length,
+      submitted: submitted.length,
+      graded: submitted.filter((claim) => Number.isFinite(Number(claim.grade?.score))).length,
+      accepted: visible.filter((claim) => claim.status === "accepted").length,
+      rejected: visible.filter((claim) => claim.status === "rejected").length,
+      rework: inProgress.filter((row) => row.rework).length,
+    },
+    recent,
+    people,
+    recentLeads,
+    action: {
+      review: submitted.length,
+      regrade: submitted.filter((claim) => claim.grade?.source !== "model").length,
+      held: inProgress.length,
+    },
+    money: { owed, paid },
+  };
+}

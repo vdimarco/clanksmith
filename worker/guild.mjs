@@ -966,9 +966,24 @@ async function adminPage(request, env) {
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   try {
     await ensureImported(env);
-    const state = await deskCall(env, "adminState", { now: Date.now() });
+    const now = Date.now();
+    let jobs = [];
+    try {
+      jobs = (await guildJobs(env)).map((job) => ({
+        id: String(job?.id || ""),
+        title: String(job?.title || "").slice(0, 160),
+        workBrief: job?.workBrief ? "yes" : "",
+        validUntil: Number(job?.validUntil) || 0,
+        research: job?.research === true,
+        createdAt: Number(job?.createdAt) || 0,
+      }));
+    } catch {
+      jobs = [];
+    }
+    const state = await deskCall(env, "adminState", { now, jobs });
     if (wantsJson(request)) return json(state);
-    return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "" }));
+    const view = new URL(request.url).searchParams.get("view") || "";
+    return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "", view }));
   } catch (error) {
     return deskDown(request, error);
   }

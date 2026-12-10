@@ -79,6 +79,14 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .foot a{display:inline-flex;align-items:center;min-height:44px}
 .split{display:flex;gap:18px;flex-wrap:wrap}
 .split b{font:900 2.2rem/.9 "Big Shoulders Display","Arial Narrow",Impact,sans-serif}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:8px;margin-top:12px}
+.stat{display:flex;flex-direction:column;justify-content:flex-end;min-height:5.5rem;padding:10px 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none}
+.stat b{font:900 2.4rem/.85 "Big Shoulders Display","Arial Narrow",Impact,sans-serif}
+.stat.on,.flag{background:var(--hot)}
+.flag{display:inline-flex;align-items:center;min-height:32px;margin:8px 8px 0 0;padding:0 8px;border:2px solid var(--ink);font-weight:700;font-size:.85rem}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.chips a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none}
+.chips a.on{background:var(--ink);color:var(--paper)}
 @media (max-width:760px){
 .top nav a:not(.nav-guild){display:none}
 .btn,.inline button{width:100%}
@@ -458,7 +466,91 @@ ${(dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmoun
   });
 }
 
-export function renderAdmin({ state, notice }) {
+function moneyLine(rows, empty) {
+  if (!rows?.length) return empty;
+  return rows.map((row) => esc(row.amount) + " " + esc(row.currency)).join(", ");
+}
+
+function claimView(claim) {
+  if (claim.status === "open" && String(claim.note || "").trim()) return "rework";
+  if (claim.status === "open") return "progress";
+  if (claim.status === "submitted" || claim.status === "accepted" || claim.status === "rejected") return claim.status;
+  return "";
+}
+
+function renderOverview(overview, view) {
+  if (!overview) return "";
+  const counts = overview.counts || {};
+  const stats = [
+    ["progress", counts.progress, "In progress"],
+    ["submitted", counts.submitted, "Awaiting review"],
+    ["", counts.graded, "Graded"],
+    ["accepted", counts.accepted, "Accepted"],
+    ["rejected", counts.rejected, "Rejected"],
+    ["rework", counts.rework, "Rework"],
+  ];
+  const chips = [
+    ["", "All"],
+    ["progress", "In progress"],
+    ["submitted", "Submitted"],
+    ["accepted", "Accepted"],
+    ["rejected", "Rejected"],
+    ["rework", "Rework"],
+  ];
+  const progress = (overview.inProgress || []).map((row) => `<article class="card">
+<h3>${esc(row.title)}</h3>
+<p class="meta">${esc(row.handle || "Unknown member")}${row.worker ? " · worker " + esc(row.worker) : ""}${row.claimedLabel ? " · claimed " + esc(row.claimedLabel) : ""}${row.heldLabel ? " · held " + esc(row.heldLabel) : ""}</p>
+${row.jobId ? `<p class="meta">Job ${esc(row.jobId)}</p>` : ""}
+${row.stale ? `<span class="flag">Stuck</span>` : ""}${row.busy ? `<span class="flag">Busy for other workers</span>` : ""}${row.rework ? `<span class="flag">Rework</span>` : ""}
+${row.busy ? `<p class="meta">Other workers on this membership get busy from next_guild_work while this claim is open.</p>` : ""}
+${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""}
+</article>`).join("") || `<p class="meta">Nothing is held right now. next_guild_work is not blocked by another worker.</p>`;
+  const recent = (overview.recent || []).map((row) => {
+    const score = row.score == null ? "No score yet" : "Score " + row.score + (row.source ? " " + row.source : "");
+    return `<div class="row"><span>${esc(row.title)} <span class="meta">${esc(row.handle)} · ${esc(score)} · ${esc(row.outcome)}${row.atLabel ? " · " + esc(row.atLabel) : ""}</span></span></div>`;
+  }).join("") || `<p class="meta">No finished submissions yet.</p>`;
+  const people = (overview.people || []).map((row) => {
+    const bits = [row.status];
+    if (row.paused) bits.push("Paused");
+    else if (row.working) bits.push("Working");
+    if (row.lastLabel) bits.push("Last seen " + row.lastLabel);
+    else bits.push("Not seen yet");
+    bits.push("Research " + row.researchToday + " of " + row.researchCap);
+    if (row.waiting) bits.push(row.waiting);
+    return `<div class="row"><span>${esc(row.handle || "Member")}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
+  }).join("") || `<p class="meta">No active members yet.</p>`;
+  const leads = (overview.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("") || `<p class="meta">No imported leads yet.</p>`;
+  const action = overview.action || {};
+  const money = overview.money || {};
+  return `<section class="card" id="overview">
+<h2 class="d">Right now</h2>
+<p>Open claims, who holds them, and whether another worker would get busy.</p>
+<div class="stats">
+${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
+</div>
+<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}.</p>
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
+${progress}
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
+<p>${esc(action.review ?? 0)} waiting for review. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
+<p><a class="btn" href="#queue">Open the review queue</a></p>
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
+${recent}
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Members</h3>
+${people}
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Board</h3>
+${leads}
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Ledger</h3>
+<p>Owed: ${moneyLine(money.owed, "Nothing owed.")}</p>
+<p>Paid: ${moneyLine(money.paid, "Nothing marked paid.")}</p>
+<p class="meta">These totals are the ledger. This page does not move money.</p>
+<nav class="chips" aria-label="Filter claims">
+${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}">${esc(label)}</a>`).join("")}
+</nav>
+</section>`;
+}
+
+export function renderAdmin({ state, notice, view = "" }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
@@ -556,10 +648,20 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
   return shell({
     title: "Clanksmith guild review",
     heading: "Guild review",
-    lede: "Accept work, record the split, and mark a row paid by hand. This page does not move money.",
+    lede: "See what is in progress, then accept work and record the split. This page does not move money.",
     current: "admin",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${renderOverview(state.overview, view)}
+${(() => {
+  const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
+  if (!allowed.has(view)) return "";
+  const rows = (state.claims || []).filter((claim) => !isRoutineSatReceipt(claim) && claimView(claim) === view);
+  const shown = rows.slice(0, 40);
+  const body = shown.map((claim) => `<div class="row"><span>${esc(claim.title || claim.jobId || "Claim")} <span class="meta">${esc(claim.handle || "")} · ${esc(claim.status)}${claim.workerId ? " · worker " + esc(claim.workerId) : ""}</span></span></div>`).join("") || `<p class="meta">Nothing in this filter.</p>`;
+  const more = rows.length > shown.length ? `<p class="meta">Showing 40 of ${esc(rows.length)}.</p>` : "";
+  return `<section class="card" id="claims"><h2 class="d">Filtered claims</h2>${body}${more}<p class="meta">Actions stay in the review queue below.</p></section>`;
+})()}
 <section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
 <p>Record a sponsor agreement for the exact deliverable below. The worker sees the brief and fee. The agreement link stays in this desk.</p>
 <form method="post" action="/guild/admin/commission">
