@@ -219,6 +219,8 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.equal(landing.headers.get("location"), null);
   assert.equal(cookieFrom(landing, "guild_onboarding_paid"), "1");
   const markup = await landing.text();
+  assert.match(markup, /Put your coding agent to <mark>work<\/mark>/);
+  assert.match(markup, /Connect Codex, Claude Code, or Grok Bot/);
   assert.match(markup, /action="\/guild\/onboarding\/paid\/join"/);
   assert.match(markup, /name="utm_campaign" value="guild_d"/);
   assert.match(markup, /src="\/oaiq\.js"/);
@@ -240,9 +242,10 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.doesNotMatch(await (await get(root, cookie)).text(), /data-signup-attribution|oaiq/);
   const verified = await (await get(paid, cookie)).text();
   assert.match(verified, /Choose your agent/);
+  assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.match(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=2"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=3"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);
