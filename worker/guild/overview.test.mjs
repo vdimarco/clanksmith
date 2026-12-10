@@ -4,6 +4,7 @@ import { GuildBook, RESEARCH_DAILY_CAP } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
 import { renderAdmin } from "./pages.mjs";
 import { RESEARCH_CAP, buildGuildOverview } from "./overview.mjs";
+import { renderMarkdown } from "./markdown.mjs";
 
 const NOW = Date.parse("2026-12-10T18:00:00Z");
 const TOKEN = "review-secret";
@@ -191,4 +192,108 @@ test("GET /guild/admin includes the held claim that blocks other workers", async
   assert.equal(body.overview.inProgress[0].busy, true);
   assert.equal(body.overview.inProgress[0].stale, true);
   assert.equal(JSON.stringify(body).includes(TOKEN), false);
+});
+
+test("a claim review shows the write-up, grade, split, and next submission", async () => {
+  const unsafe = renderMarkdown("# Title\n\n<script>alert(1)</script>\n\nSee https://github.com/acme/wallet/pull/4");
+  assert.match(unsafe, /<h2>Title<\/h2>/);
+  assert.match(unsafe, /&lt;script&gt;/);
+  assert.doesNotMatch(unsafe, /<script>/);
+  assert.match(unsafe, /href="https:\/\/github.com\/acme\/wallet\/pull\/4"/);
+
+  const book = new GuildBook();
+  const env = {
+    GUILD: memoryKv(),
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: TOKEN,
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+  };
+  book.state.members.push({ id: "m1", email: "ada@example.com", handle: "ada", status: "active", skills: "code" });
+  book.state.settings = { memberBps: 8000 };
+  const writeup = "# Finding\n\nNo issue found after reviewing worker/guild/grade.mjs at commit abc1234.\n\nI ran npm test. 4 passed. Expected the gate to hold. Actual: it held.\n\nSee https://github.com/acme/wallet/pull/4";
+  book.state.claims.push({
+    id: "c-now",
+    status: "submitted",
+    memberId: "m1",
+    handle: "ada",
+    title: "Paraloom write-up",
+    jobId: "draft-lead-paraloom",
+    sourceJobId: "lead-paraloom",
+    amount: "2",
+    currency: "ETH",
+    payLine: "2 ETH",
+    claimedAt: Date.now() - 3600000,
+    submittedAt: Date.now() - 600000,
+    workerId: "hourly",
+    workResult: writeup,
+    reviewBrief: "Test on a local fork only. Submit with finish_guild_work.",
+    grade: { score: 81, source: "model", rationale: "The note names a file, a commit, and test output.", flags: ["no repro"], model: "@cf/openai/gpt-oss-120b" },
+    gradeHistory: [{ score: 40, source: "heuristic", rationale: "Thin notes.", at: Date.now() - 500000 }],
+    versions: [{ result: "First draft was shorter.", feedback: "Add the command output.", source: "Guild owner" }],
+  });
+  book.state.claims.push({
+    id: "c-next",
+    status: "submitted",
+    memberId: "m1",
+    handle: "ada",
+    title: "Next submission",
+    submittedAt: Date.now(),
+    grade: { score: 10, source: "heuristic", rationale: "Short." },
+    workResult: "Reviewed worker/guild/book.mjs at commit abc1234. npm test. 1 passed. Expected x. Actual y.",
+  });
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/claim?id=c-now"), env);
+  const deniedHtml = await denied.text();
+  assert.equal(denied.status, 200);
+  assert.match(deniedHtml, /Review token/);
+  assert.doesNotMatch(deniedHtml, /Paraloom write-up/);
+  const missing = await handleGuild(new Request("https://clanksmith.com/guild/admin/claim?id=missing", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  assert.equal(missing.status, 404);
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/claim?id=c-now", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(html, /Paraloom write-up/);
+  assert.match(html, /local fork only/);
+  assert.match(html, /Score 81 of 100/);
+  assert.match(html, /The note names a file/);
+  assert.match(html, /@cf\/openai\/gpt-oss-120b/);
+  assert.match(html, /40 heuristic to 81 model/);
+  assert.match(html, /Current quality gate: pass/);
+  assert.match(html, /Add the command output/);
+  assert.match(html, /github.com\/acme\/wallet\/pull\/4/);
+  assert.match(html, /member share would be 1\.6/);
+  assert.match(html, /guild share 0\.4/);
+  assert.match(html, /0 accepted/);
+  assert.match(html, /href="\/guild\/admin\/claim\?id=c-next"/);
+  assert.match(html, /name="decision" value="reject"/);
+  assert.match(html, /Return for rework/);
+  assert.match(html, /Regrade/);
+  assert.equal(html.includes(TOKEN), false);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+  const rejected = await handleGuild(new Request("https://clanksmith.com/guild/admin/review", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      claim_id: "c-now",
+      decision: "reject",
+      note: "Add the fork command.",
+      next: "/guild/admin/claim?id=c-next",
+    }).toString(),
+  }), env);
+  assert.equal(rejected.status, 303);
+  assert.match(rejected.headers.get("location"), /\/guild\/admin\/claim\?id=c-next/);
+  assert.match(rejected.headers.get("location"), /notice=rejected/);
+  assert.equal(book.state.claims.find((row) => row.id === "c-now").note, "Add the fork command.");
+  assert.equal(book.state.claims.find((row) => row.id === "c-now").status, "rejected");
+  const saved = await book.saveGrade({
+    claimId: "c-next",
+    grade: { score: 77, rationale: "Workers AI graded the resubmission.", flags: [], source: "model", model: "@cf/openai/gpt-oss-120b" },
+    keepHistory: true,
+    now: Date.now(),
+  });
+  assert.equal(saved.grade.model, "@cf/openai/gpt-oss-120b");
+  assert.equal(saved.previous.source, "heuristic");
 });

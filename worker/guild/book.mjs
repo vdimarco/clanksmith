@@ -1863,6 +1863,8 @@ export class GuildBook {
           flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
           at: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
         };
+        const previousModel = String(claim.grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
+        if (previousModel) previous.model = previousModel;
         claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), previous].slice(-20);
       }
       claim.grade = {
@@ -1871,6 +1873,8 @@ export class GuildBook {
         flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
         source: grade.source === "model" ? "model" : "heuristic",
       };
+      const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
+      if (model) claim.grade.model = model;
       return { ok: true, grade: claim.grade, status: claim.status, previous };
     });
   }
