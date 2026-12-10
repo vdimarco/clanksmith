@@ -301,6 +301,7 @@ export function leadOffer(job) {
     kind: job?.kind || "",
     open: true,
     openToAll: true,
+    createdAt: Number(job?.createdAt) || 0,
   };
 }
 
