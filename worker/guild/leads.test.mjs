@@ -112,6 +112,24 @@ test("program pages and reposts dedupe to one job", async () => {
   assert.notEqual(other.created[0].id, first.created[0].id);
 });
 
+test("one X roundup creates each program, and a resend skips them", async () => {
+  const post = "https://x.com/scout/status/111";
+  const batch = [
+    lead({ url: "https://immunefi.com/bug-bounty/alpha/information", title: "Alpha", sourcePostUrl: post, payerScore: 1, platform: "" }),
+    lead({ url: "https://hackenproof.com/programs/beta", title: "Beta", sourcePostUrl: post, payerScore: 1, platform: "" }),
+    lead({ url: "https://github.com/acme/gamma", title: "Gamma", kind: "code_bounty", sourcePostUrl: post, payerScore: 2 }),
+  ];
+  const first = await importLeads([], batch, NOW);
+  assert.equal(first.created.length, 3);
+  assert.equal(first.skipped.length, 0);
+  assert.equal(new Set(first.created.map((row) => row.id)).size, 3);
+  const second = await importLeads(first.jobs, batch, NOW);
+  assert.equal(second.created.length, 0);
+  assert.equal(second.skipped.length, 3);
+  assert.equal(second.skipped.every((row) => row.reason === "duplicate"), true);
+  assert.equal(second.jobs.length, 3);
+});
+
 test("work briefs keep the Guild rules and a section for each kind", () => {
   const bug = workBriefFor(lead());
   const code = workBriefFor(lead({ kind: "code_bounty", title: "Fix the parser" }));
