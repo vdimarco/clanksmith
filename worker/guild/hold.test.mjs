@@ -61,7 +61,10 @@ test("a check-in does not extend a proposal draft that has no draft progress", a
   const claim = desk.state.claims.find((row) => row.id === assigned.claimId);
   claim.workerSeenAt = now;
   claim.expiresAt = now + 30 * MINUTE + 4 * MINUTE;
-  const again = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 30 * MINUTE, jobs: [JOB] });
+  const beforeExpiry = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 30 * MINUTE, jobs: [JOB] });
+  assert.equal(beforeExpiry.claimId, claim.id);
+  assert.equal(beforeExpiry.expiresAt, claim.expiresAt);
+  const again = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 34 * MINUTE, jobs: [JOB] });
   assert.equal(claim.status, "released");
   assert.equal(claim.extendedOnce, undefined);
   assert.match(claim.note, /No draft progress/);
@@ -176,4 +179,51 @@ test("a reminder only acts on the open lease it was sent for", async () => {
   await desk.returnToRework({ claimId: claim.id, now: now + 51 });
   assert.equal((await apply("extend")).ok, false);
   assert.equal(claim.status, "open");
+});
+
+test("delivery leases isolate workers and allow a fresh attempt to drain after pause", async () => {
+  const desk = new GuildBook();
+  const person = await member(desk);
+  await desk.setWorkLimit({ memberId: person.id, limit: "continuous", research: false });
+  const now = 2_000_000;
+  const brief = { id: "ui-synthetic", title: "Synthetic UI plan", workBrief: "Plan an offline keyboard navigation check.",
+    validUntil: now + 4 * 60 * MINUTE, draftCompatible: true };
+  const scope = { memberId: person.id, jobs: [brief], now, requireWorkerId: true, draftOnly: true };
+  assert.equal((await desk.nextWork(scope)).state, "worker_id_required");
+  const first = await desk.nextWork({ ...scope, workerId: "original" });
+  assert.equal(first.attemptId, first.claimId);
+  const concurrent = await desk.nextWork({ ...scope, workerId: "second", now: now + 1 });
+  assert.equal(concurrent.state, "busy");
+  assert.ok(concurrent.retryAt > now);
+  const text = "The keyboard plan uses a local fixture in src/form.mjs. Tab moves from the search field to the primary button.";
+  const draft = { memberId: person.id, claimId: first.claimId, attemptId: first.attemptId, result: text,
+    requireIdentity: true, now: now + 2 };
+  assert.equal((await desk.checkWork({ ...draft, workerId: "second" })).code, "lease_owned");
+  assert.equal((await desk.finishWork({ ...draft, workerId: "original" })).receipt.revision, 1);
+  await desk.returnToRework({ claimId: first.claimId, note: "Add the exact expected button label.", now: now + 3 });
+  await desk.setWorkLimit({ memberId: person.id, limit: 0 });
+  const second = await desk.nextWork({ ...scope, workerId: "original", catalogAvailable: false, jobs: null, now: now + 4 });
+  assert.equal(second.claimId, first.claimId);
+  assert.notEqual(second.attemptId, first.attemptId);
+  assert.match(second.job.workBrief, /expected button label/);
+  assert.equal((await desk.finishWork({ ...draft, workerId: "original", now: now + 5 })).code, "obsolete_attempt");
+  const revised = { ...draft, attemptId: second.attemptId, workerId: "original", now: now + 5, result: text + " The button is Save." };
+  assert.equal((await desk.finishWork(revised)).receipt.revision, 2);
+  assert.equal((await desk.finishWork(revised)).replayed, true);
+  assert.equal((await desk.nextWork({ ...scope, workerId: "original", now: now + 6 })).state, "paused");
+});
+
+test("brief-only workers skip execution work and preflight agrees with expiry", async () => {
+  const desk = new GuildBook();
+  const person = await member(desk);
+  await desk.setWorkLimit({ memberId: person.id, limit: "continuous" });
+  const now = 2_000_000;
+  const incompatible = { id: "runtime-check", workBrief: "Run the named local tool.", validUntil: now + 4 * 60 * MINUTE };
+  const args = { memberId: person.id, jobs: [incompatible], now, workerId: "local", draftOnly: true };
+  assert.equal((await desk.nextWork(args)).reason, "no_compatible_work");
+  const open = await desk.nextWork({ ...args, draftOnly: false });
+  const result = "Local fixture in src/form.mjs. The test plan reaches the Save button using keyboard navigation.";
+  const delivery = { memberId: person.id, claimId: open.claimId, result, now: open.expiresAt, workerId: "local" };
+  assert.equal((await desk.checkWork(delivery)).code, "lease_closed");
+  assert.equal((await desk.finishWork(delivery)).code, "lease_closed");
 });

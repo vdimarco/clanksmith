@@ -333,7 +333,7 @@ test("automatic assignments consent, compete, resume, expire and settle privatel
   assert.equal((await pull(b, fallback.expiresAt + 1)).state, "daily_limit");
   assert.equal((await pull(b, 86400000)).job.id, research.id);
   await target.setWorkLimit({memberId: b, limit: 0});
-  assert.equal((await pull(b, 86400001)).state, "paused");
+  assert.equal((await pull(b, 86400001)).state, "assigned");
 });
 
 test("restricted sponsor commissions take priority, persist private results and use the existing split", async () => {
@@ -809,8 +809,8 @@ test("an unset connector stays paused and an explicit pause preserves open claim
   const board = { id: "x1", title: "Posted bounty", amount: "1", currency: "ETH", payLine: "1 ETH" };
   await target.claim({ memberId: paused, job: board, now });
   const idle = await target.nextWork({ memberId: paused, workerId: "mcp", now, jobs: [...researchJobs, board] });
-  assert.equal(idle.state, "paused");
-  assert.match(idle.directive, /paused/);
+  assert.equal(idle.state, "assigned");
+  assert.match(idle.directive, /finish_guild_work/);
   assert.equal(target.state.claims.find(row => row.memberId === paused).status, "open");
   assert.equal(member(paused).allowResearch, false);
   assert.equal(target.state.ledger.length, 0);

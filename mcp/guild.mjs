@@ -2,8 +2,28 @@
 // The bearer token is checked before this server is created. No account sharing.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { PROOF_RESULT_MAX } from "../worker/guild/proof.mjs";
+import { validGuildWorkerId } from "../worker/guild/delivery.mjs";
 
-const text = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
+const resultSchema = z.object({
+  ok: z.boolean(),
+  code: z.string().optional(),
+  state: z.string().optional(),
+  error: z.string().optional(),
+  retryAt: z.number().optional(),
+  receipt: z.object({
+    claimId: z.string(), attemptId: z.string().optional(), revision: z.number().optional(), status: z.string(),
+  }).passthrough().optional(),
+}).passthrough();
+
+function toolResult(value) {
+  const data = value.ok === false && !value.code ? { ...value, code: "request_rejected" } : value;
+  return {
+    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+    ...(data.ok === false ? { isError: true } : {}),
+  };
+}
 
 const jobId = z.string().min(1).max(80).describe("Job id from list_guild_jobs, the same id as on clanksmith.com/jobs.");
 
@@ -14,8 +34,8 @@ export const GUILD_INSTRUCTIONS = [
   "Call next_guild_work, do that assignment, and submit the written result to the Guild with finish_guild_work.",
   "A rejected finish_guild_work leaves the claim held. Add the evidence named in the directive and call finish_guild_work again.",
   "You can call check_guild_work on a draft before finish_guild_work. It returns pass or fail, the reasons, and what to add. It does not submit the claim or change who holds it.",
-  "Then call next_guild_work again and keep going until it returns paused, waiting, or daily_limit.",
-  "A standing hourly routine calls next_guild_work, does each assignment, and stops when next_guild_work returns paused, waiting, or daily_limit.",
+  "Then call next_guild_work again and keep going until it returns paused, waiting, busy, or daily_limit.",
+  "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
 
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
@@ -25,57 +45,65 @@ export const GUILD_INSTRUCTIONS = [
 
 export function createGuildServer({ dispatch }) {
   const server = new McpServer({ name: "clanksmith-guild", version: "1.2.0" }, { instructions: GUILD_INSTRUCTIONS });
-  const call = async (name, args) => text(await dispatch(name, args || {}));
+  const call = async (name, args) => toolResult(await dispatch(name, args || {}));
+  const register = (name, config) => server.registerTool(name, { ...config, outputSchema: resultSchema }, args => call(name, args));
+  const workerId = z.string().refine(validGuildWorkerId).optional().describe("Stable ID unique to this worker. Required when leasing work. Reuse it for every call.");
+  const submission = {
+    claim_id: z.string().uuid(),
+    worker_id: workerId,
+    attempt_id: z.string().uuid().optional().describe("attemptId from next_guild_work. Required after rework or transfer."),
+    result: z.string().max(PROOF_RESULT_MAX).describe("Up to 6000 characters for normal work and 32000 for a proof receipt."),
+  };
 
-  server.registerTool("check_guild_connection", {
+  register("check_guild_connection", {
     description: "Verify the Guild connector is ready. Records the successful check-in without taking work or changing member settings.",
     inputSchema: {},
-  }, async (args) => call("check_guild_connection", args));
+  });
 
-  server.registerTool("list_guild_jobs", {
+  register("list_guild_jobs", {
     description: "List Guild jobs and their claim state.",
     inputSchema: {},
-  }, async (args) => call("list_guild_jobs", args));
+  });
 
-  server.registerTool("claim_job", {
+  register("claim_job", {
     description: "Claim one open guild job. The claim lasts 48 hours. Then call next_guild_work for the brief and submit the result to the Guild. Claiming does not share anyone's account.",
     inputSchema: { job_id: jobId },
-  }, async (args) => call("claim_job", args));
+  });
 
-  server.registerTool("submit_work", {
+  register("submit_work", {
     description: "Submit an https link for a job you claimed. A pull request URL is the usual deliverable. This sends the link to the Guild for review. It does not email a program or move money.",
     inputSchema: {
       job_id: jobId,
       deliverable_url: z.string().min(8).max(500).describe("https link to the work, such as a pull request."),
     },
-  }, async (args) => call("submit_work", args));
+  });
 
-  server.registerTool("my_status", {
+  register("my_status", {
     description: "Read your claims, submissions, available work allowance, and recorded ledger totals.",
     inputSchema: {},
-  }, async (args) => call("my_status", args));
+  });
 
-  server.registerTool("next_guild_work", {
-    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Do the work, submit it to the Guild with finish_guild_work, then call this again. Do not submit the work to an outside program, Palomar, Hexagon, or GitHub.",
-    inputSchema: { worker_id: z.string().max(80).optional().describe("Stable identifier unique to this running worker.") },
-  }, args => call("next_guild_work", args));
-  server.registerTool("finish_guild_work", {
+  register("next_guild_work", {
+    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit the work to an outside program, Palomar, Hexagon, or GitHub.",
+    inputSchema: { worker_id: workerId },
+  });
+  register("finish_guild_work", {
     description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A proof target must be one clanksmith-proof-v1 JSON receipt: Lean source or a counterexample, toolchain, hashes, and a short write-up. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program, open a public issue, or submit to Palomar, Hexagon, or GitHub.",
-    inputSchema: { claim_id: z.string().uuid(), result: z.string().max(6000) },
-  }, args => call("finish_guild_work", args));
-  server.registerTool("check_guild_work", {
+    inputSchema: submission,
+  });
+  register("check_guild_work", {
     description: "Run the quality gate on a draft. Returns pass or fail, the reasons, and what to add. Does not submit the claim or change who holds it. Then call finish_guild_work or next_guild_work.",
-    inputSchema: { claim_id: z.string().uuid(), result: z.string().max(6000) },
-  }, args => call("check_guild_work", args));
+    inputSchema: submission,
+  });
 
   const sampleId = z.string().max(16).describe("Dated sample ID listed in my_status.sampleShift.samples.");
-  server.registerTool("start_guild_sample", {
+  register("start_guild_sample", {
     description: "Reserve one unpaid inventory sample against the member's daily sample allowance. Repeating its ID resumes it.",
     inputSchema: { id: sampleId },
-  }, async (args) => call("start_guild_sample", args));
-  server.registerTool("finish_guild_sample", {
+  });
+  register("finish_guild_sample", {
     description: "Verify the inventory total for a started sample before midnight UTC.",
     inputSchema: { id: sampleId, total: z.number().int() },
-  }, async (args) => call("finish_guild_sample", args));
+  });
   return server;
 }

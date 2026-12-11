@@ -1,3 +1,4 @@
+import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
 // The owner accepts work into a ledger. Nothing here moves money.
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
@@ -36,7 +37,7 @@ import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
 
 const MAX_BODY = 8192;
-const PROOF_BODY = 65536;
+const PROOF_BODY = 128 * 1024;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 const ADMIN_TTL_S = 12 * 60 * 60;
@@ -500,7 +501,7 @@ export async function guildJobs(env) {
     inbox = durableInbox(env.X_INBOX);
   }
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
-  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil, ...listingFacts(job) }));
+  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) }));
   const imported = leads.map(leadOffer);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs];
 }
@@ -838,7 +839,6 @@ async function postSubmit(request, env) {
     const result = await performGuildTool({
       desk: bookApi(env),
       member: ready.member,
-      jobs: await guildJobs(env),
       name: "submit_work",
       args: { job_id: ready.input.job_id, deliverable_url: ready.input.url },
     });
@@ -987,15 +987,17 @@ async function capacityRequest(request, env, action) {
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch { return json({ error: "Invalid result." }, 400); }
+  const workerId = validGuildWorkerId(input.worker_id) ? input.worker_id : undefined;
+  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true };
   if (action === "check") {
     const checked = ensureDirective(await deskCall(env, "checkWork", {
-      memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(),
+      memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(), pairedWorker, ...delivery,
     }));
     return json(checked, checked.ok ? 200 : 400);
   }
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
-    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
+    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, ...delivery,
       claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now(), pairedWorker });
     if (action === "finish-revision" && updated.ok && !updated.replayed && !updated.obsolete) {
       await sweepAutoReview(env, { claimId: input.claim_id });
@@ -1019,9 +1021,16 @@ async function capacityRequest(request, env, action) {
     }
     return json(review, review.ok ? 200 : 400);
   }
-  const result = action === "finish"
-    ? await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now(), pairedWorker, workerId: input.worker_id })
-    : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80), pairedWorker });
+  let result;
+  if (action === "finish") {
+    result = await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result,
+      author: input.author, now: Date.now(), pairedWorker, ...delivery });
+  } else {
+    let jobs;
+    try { jobs = await guildJobs(env); } catch { jobs = null; }
+    result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
+      revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true });
+  }
   return json(result, result.ok ? 200 : 400);
 }
 
@@ -1741,7 +1750,8 @@ async function guildMcp(request, env) {
           jobs = await guildJobs(env);
         } catch {
           catalogAvailable = false;
-          if (name !== "my_status") {
+          if (name === "next_guild_work") jobs = null;
+          else if (name !== "my_status") {
             return { ok: false, error: "The job catalog is temporarily unavailable. Try again later.", code: "catalog_unavailable" };
           }
         }

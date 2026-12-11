@@ -359,7 +359,7 @@ test("an authenticated MCP check-in can produce and finish one private preview d
     const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
@@ -757,7 +757,7 @@ test("an MCP check-in leaves settings unchanged and can follow an explicitly cla
     const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
@@ -823,7 +823,7 @@ test("only the member can grant sample starts, and the agent cannot take a third
     const r = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json",
         accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await r.json()).result.content[0].text);
   };
@@ -1006,7 +1006,7 @@ test("a member enables allocation, their worker delivers privately, and the desk
   const claim = await (await api("next",{worker_id:"fixture"})).json();
   assert.equal(claim.job.id,"gh-expensify-70080");
   const result = "Mock proposal: record the first visible item in src/App.tsx and compare after back navigation.";
-  assert.equal((await api("finish",{claim_id:claim.claimId,result})).status,200);
+  assert.equal((await api("finish",{claim_id:claim.claimId,worker_id:claim.workerId,attempt_id:claim.attemptId,result})).status,200);
   assert.equal((await (await api("next",{})).json()).state,"daily_limit");
   const html=await desk();
   assert.ok(html.includes(result));
@@ -1261,11 +1261,9 @@ test("approving a worker requires a separate research opt-in", async () => {
   }), env).then(r => r.json());
   assert.equal(assigned.state, "assigned");
   assert.equal(assigned.job.research, true);
-  assert.match(assigned.job.id, /^math-proof-/);
-  assert.match(assigned.job.workBrief, /clanksmith-proof-v1/);
-  assert.match(assigned.job.workBrief, /hermes plugins install proof-finder/);
-  assert.match(assigned.directive, /4 hours/);
-  assert.match(assigned.job.workBrief, /Do not submit it to Palomar/);
+  assert.match(assigned.job.id, /^math-3sat-/);
+  assert.ok(assigned.job.experiment);
+  assert.match(assigned.directive, /30 minutes/);
   assert.equal(book.state.ledger.length, 0);
   const checked = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
     method: "POST",
@@ -1291,7 +1289,7 @@ test("approving a worker requires a separate research opt-in", async () => {
   const idle = await handleGuild(new Request("https://clanksmith.com/guild/work/next", {
     method: "POST",
     headers: { authorization: "Bearer " + offToken, "content-type": "application/json" },
-    body: "{}",
+    body: JSON.stringify({ worker_id: "idle-fixture-worker" }),
   }), env).then(r => r.json());
   assert.equal(idle.state, "waiting");
   assert.equal(idle.reason, "research_opt_out");
@@ -1319,7 +1317,7 @@ test("a new member goes from signup to explicitly enabling work and submitting a
     const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
@@ -1359,7 +1357,7 @@ test("a new member goes from signup to explicitly enabling work and submitting a
   const http = await handleGuild(new Request("https://clanksmith.com/guild/work/finish", {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ claim_id: again.claimId, result: "The draft is saved elsewhere and finish_guild_work was unavailable." }),
+    body: JSON.stringify({ claim_id: again.claimId, worker_id: again.workerId, attempt_id: again.attemptId, result: "The draft is saved elsewhere and finish_guild_work was unavailable." }),
   }), env);
   const httpBody = await http.json();
   assert.equal(http.status, 400);
@@ -1379,7 +1377,7 @@ test("admin rework and remove require the review token and a confirm", async () 
     const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
@@ -1551,7 +1549,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
     const res = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { worker_id: "fixture-mcp", ...args } } }),
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
@@ -1574,7 +1572,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const http = await handleGuild(new Request("https://clanksmith.com/guild/work/check", {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ claim_id: claimId, result: String(work.job?.id || "").startsWith("math-proof-") ? exampleProofReceipt(work.job.id) : "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the parameters." }),
+    body: JSON.stringify({ claim_id: claimId, worker_id: work.workerId, attempt_id: work.attemptId, result: String(work.job?.id || "").startsWith("math-proof-") ? exampleProofReceipt(work.job.id) : "No issue found after reviewing lib/sat-trial.mjs at commit abc1234. I read the parameters." }),
   }), env);
   const body = await http.json();
   assert.equal(http.status, 200);
@@ -2005,21 +2003,24 @@ test("checking in does not earn a 4 hour extension without draft progress", asyn
   assert.equal(first.state, "assigned");
   const claim = book.state.claims.find((row) => row.id === first.claimId);
   claim.expiresAt = now + 4 * 60 * 1000;
-  const again = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 60 * 1000, jobs: [DRAFT_JOB] });
+  const stillOpen = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 60 * 1000, jobs: [DRAFT_JOB] });
+  assert.equal(stillOpen.claimId, claim.id);
+  assert.equal(stillOpen.expiresAt, claim.expiresAt);
+  const again = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 4 * 60 * 1000, jobs: [DRAFT_JOB] });
   assert.equal(claim.status, "released");
   assert.equal(claim.extendedOnce, undefined);
   assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
   assert.notEqual(again.claimId, claim.id);
   const follow = book.state.claims.find((row) => row.id === again.claimId);
   const attempt = await book.finishWork({
-    memberId: person.id, claimId: follow.id, result: "too short", now: now + 70 * 1000, workerId: follow.workerId,
+    memberId: person.id, claimId: follow.id, result: "too short", now: now + 250 * 1000, workerId: follow.workerId,
   });
   assert.equal(attempt.ok, false);
-  assert.equal(follow.progressAt, now + 70 * 1000);
+  assert.equal(follow.progressAt, now + 250 * 1000);
   await book.finishWork({
-    memberId: person.id, claimId: follow.id, result: "too short", now: now + 80 * 1000, workerId: follow.workerId,
+    memberId: person.id, claimId: follow.id, result: "too short", now: now + 260 * 1000, workerId: follow.workerId,
   });
-  assert.equal(follow.progressAt, now + 70 * 1000);
+  assert.equal(follow.progressAt, now + 250 * 1000);
   person.nudgeOptIn = true;
   assert.equal((await book.claimDueNudges({ now: now + 2 * 60 * 1000, claimable: false })).length, 0);
 });
@@ -2196,4 +2197,27 @@ test("mail previews preserve a login, logout revokes the session, and removal su
   assert.equal(reinstated.status, 200);
   assert.equal(book.state.members[0].status, "pending");
   assert.equal(book.state.sessions.length, 0);
+});
+
+test("MCP advertises structured results and transports long proof inputs to validation", async () => {
+  const { handleMcp } = await import("../mcp/http.mjs");
+  const { createGuildServer } = await import("../mcp/guild.mjs");
+  const { PROOF_RESULT_MAX } = await import("./guild/proof.mjs");
+  const dispatch = (name, args) => ({ ok: false, code: "fixture_check", reason: name, length: args.result.length });
+  const request = (method, params) => handleMcp(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  }), { dispatch, createServer: createGuildServer }).then(response => response.json());
+  const list = await request("tools/list", {});
+  const tools = list.result.tools;
+  assert.ok(tools.every(tool => tool.outputSchema));
+  const result = await request("tools/call", { name: "check_guild_work", arguments: {
+    claim_id: crypto.randomUUID(), worker_id: "fixture", result: "\u03b1".repeat(PROOF_RESULT_MAX),
+  } });
+  const { isError, structuredContent, content } = result.result;
+  assert.equal(isError, true);
+  assert.equal(structuredContent.length, PROOF_RESULT_MAX);
+  assert.equal(structuredContent.code, "fixture_check");
+  assert.deepEqual(JSON.parse(content[0].text), structuredContent);
 });
