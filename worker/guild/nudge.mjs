@@ -8,34 +8,34 @@ import { formatDue } from "./time.mjs";
 export const NUDGE_GAP_MS = 12 * 60 * 60 * 1000;
 
 export function nudgeLetter({ handle, kind, claims = [] }) {
-  const lines = ["Clanksmith Guild work is waiting."];
-  if (handle) lines.push("", "Membership: " + handle);
+  const lines = [];
+  if (handle) lines.push("Membership: " + handle, "");
   if (kind === "released") {
-    lines.push("", "A claim with no progress for 24 hours went back to the pool.");
-    for (const claim of claims) lines.push((claim.title || "Claim") + " is open for someone else.");
-    lines.push("", "Your status lists this release.");
+    lines.push("A job you had claimed is back in the queue.");
+    lines.push("There was no recent activity, so the Guild released it. You do not need to do anything.");
+    for (const claim of claims) lines.push((claim.title || "A job") + " can be taken by someone else.");
   } else if (kind === "expiring") {
-    lines.push("", "A claim you hold is close to expiry.");
+    lines.push("A Guild job you hold is running out of time.");
+    lines.push("You do not need to do anything. If nobody is working on it, the Guild puts it back in the queue.");
+    lines.push("Each link below works once, then it expires.");
     for (const claim of claims) {
       const when = formatDue(claim.expiresAt);
-      lines.push((claim.title || "Claim") + " is due " + (when || "soon") + ".");
+      lines.push("", (claim.title || "A job") + " runs out at " + (when || "soon") + ".");
+      if (claim.extendUrl) lines.push("Keep it for 4 more hours: " + claim.extendUrl);
+      if (claim.releaseUrl) lines.push("Put it back in the queue: " + claim.releaseUrl);
+      if (claim.openUrl) lines.push("See this job: " + claim.openUrl);
     }
   } else {
-    lines.push("", "Open work is waiting and this membership has not checked in recently.");
+    lines.push("Guild work is available and no agent has checked in recently.");
+    lines.push("Sign in when you want to connect an agent: https://clanksmith.com/guild");
   }
-  lines.push(
-    "",
-    "Ask your agent to call next_guild_work now.",
-    "Submit the written result only to the Guild with finish_guild_work.",
-    "Do not email a program or open a public issue.",
-    "",
-    "Open https://clanksmith.com/guild",
-    "To stop these notes, sign in and turn off work reminders.",
-  );
-  return {
-    subject: kind === "expiring" ? "Clanksmith Guild: a claim is near expiry" : "Clanksmith Guild: work is waiting",
-    text: lines.join("\n"),
-  };
+  lines.push("", "To stop these notes, sign in at https://clanksmith.com/guild/dashboard and turn reminders off.");
+  const subject = kind === "expiring"
+    ? "A Guild job is running out of time"
+    : kind === "released"
+      ? "A Guild job went back in the queue"
+      : "Guild work is available";
+  return { subject, text: lines.join("\n") };
 }
 
 async function sendNudgeEmail({ env, item, fetchImpl }) {

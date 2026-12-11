@@ -44,6 +44,7 @@ const METHODS = new Set([
   "repairSubmissions",
   "removeMember",
   "claimDueNudges",
+  "consumeHoldLink",
   "finishNudge",
   "takeAnalytics",
   "saveGrade",
