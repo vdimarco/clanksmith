@@ -115,7 +115,7 @@ if (run.txs.deliverParent) {
   const delivered = await tx(run.txs.deliverParent, run.parent);
   let paidOwner = false;
   for (const o of delivered.receipts_outcome || []) {
-    const rec = await rpc("EXPERIMENTAL_receipt", { receipt_id: o.id });
+    const rec = await rpc("EXPERIMENTAL_receipt", { receipt_id: o.id }, ARCHIVAL);
     const acts = rec.receipt?.Action?.actions || [];
     if (rec.predecessor_id === C && rec.receiver_id === run.owner && acts.some((a) => a.Transfer && a.Transfer.deposit === parentReceipt.price)) paidOwner = true;
   }
@@ -136,7 +136,7 @@ if (run.txs.deliverSub) {
   const delivered = await tx(run.txs.deliverSub, run.sub);
   let paidSub = false;
   for (const o of delivered.receipts_outcome || []) {
-    const rec = await rpc("EXPERIMENTAL_receipt", { receipt_id: o.id });
+    const rec = await rpc("EXPERIMENTAL_receipt", { receipt_id: o.id }, ARCHIVAL);
     const acts = rec.receipt?.Action?.actions || [];
     if (rec.predecessor_id === C && rec.receiver_id === run.sub && acts.some((a) => a.Transfer && a.Transfer.deposit === subReceipt.price)) paidSub = true;
   }

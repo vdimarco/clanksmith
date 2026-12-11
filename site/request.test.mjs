@@ -27,12 +27,12 @@ test("complete buyer brief becomes a short X post", () => {
 });
 
 test("a quality work order names the metric, direction, deadline, and budget", () => {
-  const post = buildRequestPost({ ...brief, mode: "quality", metric: "latency", direction: "lower" });
-  assert.match(post, /Finish: quality, latency lower/);
+  const post = buildRequestPost({ ...brief, mode: "quality", metric: "failed checks", direction: "lower" });
+  assert.match(post, /Finish: quality, failed checks lower/);
   assert.ok(Array.from(post).length <= 240);
   const finish = resolveFinish({ description: post });
   assert.equal(finish.mode, "quality");
-  assert.equal(finish.metric, "latency");
+  assert.equal(finish.metric, "failed checks");
   assert.equal(finish.direction, "lower");
   assert.equal(finish.deadline, "2099-12-01T00:00:00.000Z");
   assert.equal(finish.budget, "50.00");
@@ -91,4 +91,10 @@ test("missing scope, invalid money, and oversized drafts cannot open X", () => {
   assert.throws(() => buildRequestPost({ ...brief, deadline: "2026-02-30" }), /real deadline/);
   assert.throws(() => buildRequestPost({ ...brief, deadline: "2000-01-01" }), /real deadline/);
   assert.throws(() => buildRequestPost({ ...brief, task: "x".repeat(200) }), /Shorten/);
+});
+
+test("speed requires a numeric target and accepts an explicit zero", () => {
+  assert.throws(() => buildRequestPost({ ...brief, metric: "unverified" }), /verified proof metric/);
+  for (const target of ["", "   ", null]) assert.throws(() => buildRequestPost({ ...brief, target }), /target number/);
+  assert.match(buildRequestPost({ ...brief, target: 0 }), /score >= 0/);
 });

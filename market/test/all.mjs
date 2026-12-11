@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { marketConfig } from "../config.mjs";
 import { createMarket } from "../client.mjs";
 import { hireFromMention, pickBid, reviewPlan } from "../hire.mjs";
@@ -8,6 +9,12 @@ import { planWorker } from "../worker.mjs";
 let fails = 0;
 const ok = (name, cond) => { console.log(`${cond ? "ok  " : "FAIL"} ${name}`); if (!cond) fails++; };
 
+const proofVectors = JSON.parse(readFileSync(new URL("../../test/proof-vectors.json", import.meta.url)));
+for (const [i, vector] of proofVectors.entries()) {
+  const checked = checkMarkdown(vector.kind, vector.spec, JSON.stringify(vector.data));
+  ok("shared proof vector " + i, checked.pass === vector.pass);
+}
+ok("bids must fit the posted amount in the job currency", !pickBid([{ amount: "0.504" }, { amount: "0.1", currency: "NEAR" }], "0.50"));
 ok("dry run defaults on", marketConfig({}).dryRun === true);
 ok("dry run turns off only when set false", marketConfig({ AGENT_MARKET_DRY_RUN: "false" }).dryRun === false);
 ok("budget cap defaults to 0.50", marketConfig({}).budgetCap === "0.50");
@@ -30,12 +37,20 @@ ok("a pass accepts", reviewPlan(passPaint, 1).action === "accept");
 let called = false;
 const dry = createMarket({ dryRun: true, fetchImpl: () => { called = true; throw new Error("network"); } });
 const over = await hireFromMention("@clanksmith make me a logo, 5 NEAR", {
+  marketBudgetUsdc: "1.00",
   client: dry,
   cfg: marketConfig({ AGENT_MARKET_BUDGET_CAP: "0.50" }),
 });
 ok("a mention above the cap does not call the network", over.phase === "over-cap" && called === false);
 
+for (const [cap, budget] of [["abc", "0.25"], ["", "0.25"], ["0.50", undefined], ["0.50", "0.005"]]) {
+  const result = await hireFromMention("@clanksmith logo, 5 NEAR", {
+    client: dry, cfg: marketConfig({ AGENT_MARKET_BUDGET_CAP: cap }), marketBudgetUsdc: budget,
+  });
+  ok("invalid USDC input stops before posting", result.phase === "invalid-budget" && dry.planned.length === 0);
+}
 const planned = await hireFromMention("@clanksmith make me a logo, 0.2 NEAR", {
+  marketBudgetUsdc: "0.25",
   client: dry,
   cfg: marketConfig({}),
   bids: [{ bidId: "bid-1", amount: "0.20", status: "pending" }],
@@ -43,6 +58,7 @@ const planned = await hireFromMention("@clanksmith make me a logo, 0.2 NEAR", {
 });
 ok("dry run plans post, award, and accept", planned.phase === "accept" && planned.dryRun === true && dry.planned.map((p) => p.path).join(" ") === "/v1/jobs /v1/jobs/dry-run/award /v1/assignments/dry-run/accept");
 ok("the planned job names the on-chain contract", planned.job.description.includes("ee4994a509efa3cc516411e75f2633b2d8eac2d05fc30cc558bfd43329cde827"));
+ok("USDC budget is independent of NEAR", planned.job.budgetAmount === "0.25" && planned.mention.budgetNear === 0.2);
 ok("the planned job names the site", planned.job.description.includes("https://clanksmith.com"));
 ok("the planned job calls the request an intent and the bidders solvers", planned.job.description.includes("Intent:") && planned.job.description.includes("Solvers compete"));
 
@@ -65,6 +81,7 @@ const live = createMarket({
   fetchImpl: (url, init) => mockFetch(url, { ...init, headers: init.headers }),
 });
 const failed = await hireFromMention("@clanksmith make me a logo, 0.2 NEAR", {
+  marketBudgetUsdc: "0.25",
   client: live,
   cfg: marketConfig({ AGENT_MARKET_DRY_RUN: "false", AGENT_MARKET_BUDGET_CAP: "0.50" }),
   bids: [{ bidId: "bid-9", amount: "0.20", status: "pending" }],
@@ -79,6 +96,22 @@ ok("the buyer key is the bearer", calls[0].auth === "Bearer buyer-test");
 ok("a failed proof prepares an appeal hash and does not accept", failed.phase === "request-changes" && failed.appeal.ready === true && /^[0-9a-f]{64}$/.test(failed.appeal.evidenceHash));
 ok("the on-chain title the ledger shows includes the market job", failed.onChain.args.title.includes("mkt:job-9") && failed.onChain.signs === false);
 
+for (const [responses, bid, count] of [
+  [[{}], { id: "b", amount: "0.01" }, 1],
+  [[{ id: "j" }], { amount: "0.01" }, 1],
+  [[{ id: "j" }, {}], { id: "b", amount: "0.01" }, 2],
+]) {
+  let posts = 0;
+  try {
+    await hireFromMention("@clanksmith logo, 1 NEAR", {
+      cfg: marketConfig({}), marketBudgetUsdc: "0.25", bids: [bid], deliverable: "work",
+      client: { post: async () => responses[posts++] },
+    });
+    ok("missing market identifier rejected", false);
+  } catch (error) {
+    ok("missing market identifier stops subsequent writes", posts === count && /usable/.test(error.message));
+  }
+}
 const actions = planWorker([
   { assignment: { assignmentId: "a1", status: "in_progress", startedAt: null, submittedAt: null } },
   { assignment: { assignmentId: "a2", status: "in_progress", startedAt: "t", submittedAt: "t" }, latestMessage: { senderSide: "buyer", body: "redo the contrast" } },

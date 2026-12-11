@@ -64,8 +64,8 @@ fn vectors_match_the_formula() {
 fn a_second_pull_does_not_double() {
     let mut c = setup();
     let row = receipt("crew.testnet", true, "sent", BASE_BUDGET);
-    c.apply_hire(0, vec![row]);
-    c.apply_hire(0, vec![receipt("crew.testnet", true, "sent", BASE_BUDGET)]);
+    pull(&mut c, HIRE_SOURCE, 0, vec![row]);
+    pull(&mut c, HIRE_SOURCE, 0, vec![receipt("crew.testnet", true, "sent", BASE_BUDGET)]);
     let view = c.get_limits("crew.testnet".parse().unwrap());
     assert_eq!(view["passes"], 1);
     assert_eq!(view["score"], 10);
@@ -76,13 +76,15 @@ fn a_second_pull_does_not_double() {
 #[test]
 fn jury_win_and_loss_share_one_worker() {
     let mut c = setup();
-    c.apply_appeals(0, vec![
+    pull(&mut c, APPEAL_SOURCE, 0, vec![
         receipt("worker.testnet", false, "sent", DEPOSIT_ZERO),
         receipt("worker.testnet", false, "refunded", DEPOSIT_ZERO),
     ]);
-    c.disputes.push(StoredDispute { id: 0, worker: "worker.testnet".parse().unwrap(), price: DEPOSIT_ZERO, status: "paid".into() });
-    c.disputes.push(StoredDispute { id: 1, worker: "worker.testnet".parse().unwrap(), price: DEPOSIT_ZERO, status: "refunded".into() });
-    c.recompute_jury();
+    c.begin_disputes();
+    for (i, status) in ["paid", "refunded"].iter().enumerate() {
+        c.on_dispute(i as u32, 1, Ok(Some(InDispute { worker: "worker.testnet".parse().unwrap(), price: U128(DEPOSIT_ZERO), status: status.to_string() })));
+    }
+    c.on_dispute(2, 1, Ok(None));
     let view = c.get_limits("worker.testnet".parse().unwrap());
     assert_eq!(view["passes"], 0);
     assert_eq!(view["fails"], 2);
@@ -125,14 +127,32 @@ fn a_short_deposit_is_refused() {
 #[test]
 fn a_pass_can_probe_a_larger_budget() {
     let mut c = setup();
-    c.apply_hire(0, vec![receipt("crew.testnet", true, "sent", 1)]);
+    pull(&mut c, HIRE_SOURCE, 0, vec![receipt("crew.testnet", true, "sent", 1)]);
     c.probe("crew.testnet".parse().unwrap(), U128(BASE_BUDGET + 10 * STEP_BUDGET), U128(DEPOSIT_ZERO - 10 * DEPOSIT_STEP));
     assert_eq!(c.probes, 1);
 }
 
 #[test]
-#[should_panic(expected = "pull hire pages in order")]
+#[should_panic(expected = "pull pages in order")]
 fn a_skipped_page_is_refused() {
     let mut c = setup();
-    c.apply_hire(50, vec![receipt("crew.testnet", true, "sent", 1)]);
+    let _ = c.pull_hire(50);
+}
+
+fn pull(c: &mut Contract, source: usize, from: u32, rows: Vec<InReceipt>) {
+    if from == 0 { c.snapshots[source].start(); }
+    c.on_receipts(source, c.snapshots[source].generation, from, Ok(rows));
+}
+
+#[test]
+fn partial_and_stale_pages_leave_published_scores_intact() {
+    let mut c = setup();
+    let agent: AccountId = "crew.testnet".parse().unwrap();
+    pull(&mut c, HIRE_SOURCE, 0, vec![receipt(agent.as_str(), true, "sent", 10)]);
+    pull(&mut c, HIRE_SOURCE, 0, (0..50).map(|_| receipt(agent.as_str(), true, "sent", 2)).collect());
+    assert_eq!(c.get_limits(agent.clone())["passes"], 1);
+    c.on_receipts(HIRE_SOURCE, 1, 50, Ok(vec![]));
+    assert_eq!(c.get_limits(agent.clone())["passes"], 1);
+    pull(&mut c, HIRE_SOURCE, 50, vec![]);
+    assert_eq!(c.get_limits(agent)["passes"], 50);
 }

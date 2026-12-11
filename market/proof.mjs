@@ -11,6 +11,7 @@ export function extractDelivery(markdown) {
   try {
     const data = JSON.parse(raw);
     if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, reason: "deliverable JSON must be an object" };
+    if (Buffer.byteLength(raw.trim()) > 4096) return { ok: false, reason: "delivery over 4 KB" };
     return { ok: true, data };
   } catch {
     return { ok: false, reason: "deliverable has no JSON object" };
@@ -48,10 +49,10 @@ function mapCheck(spec, d) {
     const a = cell(l[0]);
     const b = cell(l[1]);
     if (!a || !b) return fail("bad link");
-    if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) !== 1) return fail("link between rooms that do not touch");
     const i = idx(a);
     const j = idx(b);
     if (i < 0 || j < 0) return fail("link to a missing room");
+    if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) !== 1) return fail("link between rooms that do not touch");
     adj[i].push(j);
     adj[j].push(i);
   }
@@ -82,9 +83,9 @@ function rosterCheck(spec, d) {
   let sum = 0;
   for (const c of d.critters) {
     const t = c?.threat;
-    if (!(t >= 1 && t <= 5)) return fail("threat must be 1 to 5");
+    if (!Number.isInteger(t) || t < 1 || t > 5) return fail("threat must be 1 to 5");
     const name = c?.name;
-    if (typeof name !== "string" || name.length < 1 || name.length > 40) return fail("bad critter name");
+    if (typeof name !== "string" || name.length < 1 || Buffer.byteLength(name) > 40) return fail("bad critter name");
     sum += t;
   }
   if (sum < lo) return fail(`threat ${sum}, too tame (${lo} to ${hi})`);
@@ -152,6 +153,7 @@ export function checkDelivery(kind, spec, data) {
 export function checkMarkdown(kind, spec, markdown) {
   const got = extractDelivery(markdown);
   if (!got.ok) return { pass: false, reason: got.reason, data: null };
+  if (Buffer.byteLength(JSON.stringify(got.data)) > 4096) return { pass: false, reason: "delivery over 4 KB", data: null };
   const verdict = checkDelivery(kind, spec, got.data);
   return { ...verdict, data: got.data };
 }

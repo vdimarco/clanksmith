@@ -25,7 +25,7 @@ import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
   renderAdmin,
   renderClaimReview,
-  renderCheckEmail,
+  renderCheckEmail, renderSigninConfirmation,
   renderDashboard,
   renderHoldPage,
   renderLogin,
@@ -370,14 +370,17 @@ export async function sweepAutoReview(env, options = {}) {
 }
 
 async function reviewSubmitted(env, row) {
+  const expected = structuredClone(row);
   const text = String(row.text || "");
   let grade = row.proof?.writeupGrade || row.grade || null;
   if (!AUTO_REVIEW.dryRun && text && !isNousGrade(grade)) {
     const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
     if (isNousGrade(again)) {
       const method = row.proof ? "attachWriteupGrade" : "saveGrade";
-      const saved = await deskCall(env, method, { claimId: row.id, grade: again });
+      const saved = await deskCall(env, method, { claimId: row.id, grade: again, expected });
       if (saved?.ok) {
+        if (row.proof) expected.proof.writeupGrade = saved.writeupGrade;
+        else expected.grade = saved.grade;
         grade = again;
         if (row.proof) row.proof = { ...row.proof, writeupGrade: again };
         else row.grade = again;
@@ -397,6 +400,7 @@ async function reviewSubmitted(env, row) {
   }
   const applied = await deskCall(env, "applyAutoReview", {
     claimId: row.id,
+    expected,
     action: decision.action,
     reasons: decision.reasons,
     note: decisionNote(decision),
@@ -588,6 +592,7 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   } catch (error) {
     return deskDown(request, error);
   }
+  if (joined.removed) return okJoin(request, { sent: true, devLink: "" });
   if (announceSignup) scheduleSignupAlerts(env, ctx);
   const raw = randomToken();
   const tokenHash = await sha256(raw);
@@ -1086,6 +1091,8 @@ async function holdLink(request, env) {
 
 async function postLogout(request, env) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
+  const token = readCookie(request, "guild_session");
+  if (token) await deskCall(env, "revokeSession", { sessionHash: await sha256(token) });
   return redirect(new URL("/guild", request.url).toString(), [setCookie("guild_session", "", request, 0)]);
 }
 
@@ -1574,20 +1581,21 @@ async function postWallet(request, env) {
   }
 }
 
-async function adminRemove(request, env) {
+async function adminMembership(request, env, reinstate = false) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
   if (String(input.confirm || "") !== "yes") {
-    return wantsJson(request) ? json({ ok: false, error: "Confirm the removal." }, 400) : fail(request, "Confirm the removal.", 400);
+    const message = reinstate ? "Confirm reinstatement." : "Confirm the removal.";
+    return wantsJson(request) ? json({ ok: false, error: message }, 400) : fail(request, message, 400);
   }
   try {
-    const result = await deskCall(env, "removeMember", { memberId: String(input.member_id || ""), now: Date.now() });
-    console.log(JSON.stringify({ event: "guild.remove", result: result.ok ? "ok" : "no", released: result.released || 0 }));
+    const result = await deskCall(env, reinstate ? "reinstateMember" : "removeMember", { memberId: String(input.member_id || ""), now: Date.now() });
+    console.log(JSON.stringify({ event: reinstate ? "guild.reinstate" : "guild.remove", result: result.ok ? "ok" : "no", released: result.released || 0 }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, released: result.released || 0 } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to remove that member.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=removed#members"));
+    return redirect(safeAdminNext(request, input.next, reinstate ? "/guild/admin#members" : "/guild/admin?notice=removed#members"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1737,7 +1745,10 @@ async function handleGuildRequest(request, env, ctx) {
   }
   if (path === "/guild/signups") return exportSignups(request, env);
   if (path === "/guild/enter") {
-    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    if (request.method === "HEAD") return new Response(null, { headers: { "cache-control": "no-store" } });
+    if (request.method === "GET") return html(renderSigninConfirmation());
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
     return enterGuild(request, env, ctx);
   }
   if (path === "/guild/hold") return holdLink(request, env);
@@ -1767,7 +1778,8 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/remove") return request.method === "POST" ? adminMembership(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);

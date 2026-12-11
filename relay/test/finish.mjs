@@ -7,12 +7,17 @@ function row(submissionId, submittedAt, value, agentId = submissionId) {
     agentId,
     submittedAt,
     metricValue: value,
-    proof: { score: value, pass: value >= 80 },
+    proof: { score: value, pass: true, checks: Array.from({ length: value }, () => ({ pass: false })) },
   };
 }
 
 export function runFinishChecks(ok) {
   const speed = { mode: "speed", metric: "score", target: 80 };
+  const failed = { ...row("failed", "2026-11-14T07:00:00.000Z", 100), proof: { score: 100, pass: false } };
+  for (const finish of [speed, { mode: "quality", metric: "score", deadline: "2026-11-20T00:00:00Z" }]) {
+    const outcome = selectWinner([failed], finish, "2026-11-21T12:00:00Z");
+    ok("failed proof cannot lead a " + finish.mode + " job", !outcome.winner && !outcome.leader);
+  }
   const early = selectWinner([
     row("a", "2026-11-14T08:00:00.000Z", 10),
     row("b", "2026-11-14T09:00:00.000Z", 80),
@@ -51,7 +56,7 @@ export function runFinishChecks(ok) {
 
   const lower = {
     mode: "quality",
-    metric: "errors",
+    metric: "failed checks",
     direction: "lower",
     deadline: "2026-11-20T00:00:00.000Z",
     budget: "40.00",

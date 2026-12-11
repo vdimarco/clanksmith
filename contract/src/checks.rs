@@ -66,8 +66,8 @@ fn map(spec: &Value, d: &Value) -> Verdict {
         let Some(pair) = l.as_array() else { return fail("bad link") };
         if pair.len() != 2 { return fail("bad link"); }
         let (Some(a), Some(b)) = (cell(&pair[0]), cell(&pair[1])) else { return fail("bad link") };
-        if (a.0 - b.0).abs() + (a.1 - b.1).abs() != 1 { return fail("link between rooms that do not touch"); }
         let (Some(i), Some(j)) = (idx(a), idx(b)) else { return fail("link to a missing room") };
+        if (a.0 - b.0).abs() + (a.1 - b.1).abs() != 1 { return fail("link between rooms that do not touch"); }
         adj[i].push(j);
         adj[j].push(i);
     }
@@ -107,7 +107,7 @@ const LIN: [u32; 256] = [0, 304, 607, 911, 1214, 1518, 1821, 2125, 2428, 2732, 3
 fn hex(v: Option<&Value>) -> Option<[u8; 3]> {
     let s = v?.as_str()?;
     let b = s.as_bytes();
-    if b.len() != 7 || b[0] != b'#' { return None; }
+    if b.len() != 7 || b[0] != b'#' || !b[1..].iter().all(u8::is_ascii_hexdigit) { return None; }
     let h = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
     Some([h(1)?, h(3)?, h(5)?])
 }

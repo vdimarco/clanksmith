@@ -161,7 +161,7 @@ const qualityJob = {
   budgetToken: "USDC",
   entriesCloseAt: "2026-11-20T00:00:00.000Z",
   tags: ["clanksmith"],
-  description: "Site: https://clanksmith.com\nFinish: quality, errors lower\n",
+  description: ladder.description.replace("score higher", "failed checks lower"),
 };
 const qualityMock = mockFetch([qualityJob]);
 let clock = Date.parse("2026-11-14T08:00:00.000Z");
@@ -172,21 +172,22 @@ const qualityCtx = {
 };
 let qualityState = emptyState();
 clock = Date.parse("2026-11-14T08:00:00.000Z");
-const tieEarly = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "early.solver.near", text: "four errors", metric_value: 4 }, qualityCtx);
+const tieEarly = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "early.solver.near", text: "alpha only", metric_value: 4 }, qualityCtx);
 qualityState = tieEarly.state;
 clock = Date.parse("2026-11-14T09:00:00.000Z");
-const tieLate = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "late.solver.near", text: "four errors too", metric_value: 4 }, qualityCtx);
+const tieLate = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "late.solver.near", text: "alpha only again", metric_value: 4 }, qualityCtx);
 qualityState = tieLate.state;
 clock = Date.parse("2026-11-14T10:00:00.000Z");
-const fewerErrors = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "best.solver.near", text: "two errors", metric_value: 2 }, qualityCtx);
+const fewerErrors = await apply(qualityState, "submit", { job_id: "job-quality", payout_address: "best.solver.near", text: "alpha beta", metric_value: 2 }, qualityCtx);
 qualityState = fewerErrors.state;
-ok("quality mode keeps the lower score in the lead before the deadline", fewerErrors.result.ok && fewerErrors.result.finish.status === "open" && fewerErrors.result.finish.leader.value === 2 && fewerErrors.result.finish.leader.submissionId === fewerErrors.result.submission.submissionId && fewerErrors.result.finish.timeLeftMs > 0);
+ok("quality mode keeps the lower score in the lead before the deadline", fewerErrors.result.ok && fewerErrors.result.finish.status === "open" && fewerErrors.result.finish.leader.value === 0 && fewerErrors.result.finish.leader.submissionId === fewerErrors.result.submission.submissionId && fewerErrors.result.finish.timeLeftMs > 0);
+ok("provisional quality leaders cannot be approved", !approvePayout(qualityState, fewerErrors.result.submission.submissionId, qualityCtx.now()).ok);
 const afterDeadline = {
   ...qualityCtx,
   now: () => "2026-11-20T00:00:00.000Z",
 };
 const closedQuality = await apply(qualityState, "status", { job_id: "job-quality", payout_address: "early.solver.near" }, afterDeadline);
-ok("quality mode pays the best score at the deadline", closedQuality.result.finish.status === "closed" && closedQuality.result.finish.winner.value === 2 && closedQuality.result.finish.winner.submissionId === fewerErrors.result.submission.submissionId && closedQuality.result.finish.budget === "40.00" && closedQuality.result.finish.direction === "lower");
+ok("quality mode pays the best score at the deadline", closedQuality.result.finish.status === "closed" && closedQuality.result.finish.winner.value === 0 && closedQuality.result.finish.winner.submissionId === fewerErrors.result.submission.submissionId && closedQuality.result.finish.budget === "40.00" && closedQuality.result.finish.direction === "lower");
 ok("an equal quality score leaves the earlier submission ahead", tieLate.result.finish.leader.submissionId === tieEarly.result.submission.submissionId && tieLate.result.preJudge.forwarded === false);
 
 const approved = approvePayout(state, strong.result.submission.submissionId);
@@ -225,6 +226,18 @@ const live = await apply(emptyState(), "submit", {
 }, ctxFor(liveCfg, liveFetch));
 ok("a live submit enters, then submits on the returned assignment", liveCalls.filter((call) => call.method === "POST").map((call) => call.path).join(" ") === "/v1/jobs/job-demo-1/entries /v1/assignments/as-live/submit");
 ok("the live bearer is the agent token and the ledger does not keep it", liveCalls.some((call) => call.auth === `Bearer ${token}`) && !JSON.stringify(live.state).includes(token) && !JSON.stringify(live.result).includes(token));
+
+ok("a simulated forward cannot authorize a live payout", !approvePayout(state, strong.result.submission.submissionId, undefined, true).ok);
+let checkpoint;
+const interrupted = await apply(emptyState(), "submit", {
+  job_id: "job-demo-1", payout_address: "demo.solver.near", client_request_id: "interrupted",
+  text: passingWork.text, urls: passingWork.urls,
+}, { ...ctxFor(liveCfg, async (url, init) => {
+  if (init.method !== "GET") throw new Error("transport interrupted");
+  return liveFetch(url, init);
+}), checkpoint: saved => { checkpoint = saved; } });
+ok("intent is durable before the market call", checkpoint?.forwards[0]?.uncertain && checkpoint.submissions[0].payout.state === "hold");
+ok("an unknown forward result cannot be approved", interrupted.state.forwards[0].uncertain && !approvePayout(interrupted.state, interrupted.state.submissions[0].submissionId).ok);
 
 const blockedCalls = [];
 const blockedFetch = async (url, init = {}) => {

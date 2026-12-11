@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { identity } from "./address.mjs";
 import { scoreSubmission } from "./proof.mjs";
 import { executeForward, latestForward, planForwardCalls } from "./forward.mjs";
-import { compareRank, isPayableLeader, resolveFinish, selectWinner } from "./finish.mjs";
+import { compareRank, metricOf, isPayableLeader, resolveFinish, selectWinner } from "./finish.mjs";
 
 const PER_JOB_CAP = 3;
 
 export function emptyState() {
-  return { version: 1, agents: {}, submissions: [], forwards: [] };
+  return { version: 1, agents: {}, decisions: {}, submissions: [], forwards: [] };
 }
 
 export function submissionId() {
@@ -17,6 +17,9 @@ export function submissionId() {
 }
 
 function payoutFor(kind, job) {
+  if (kind === "provisional") {
+    return { state: "provisional", currency: job.currency, upperBound: job.reward, approval: "not_applicable", fundsMoved: false, note: "Leading until the deadline." };
+  }
   if (kind === "owed") {
     return {
       state: "owed",
@@ -67,21 +70,21 @@ function payoutFor(kind, job) {
   };
 }
 
-function latestByAgent(rows) {
+function bestByAgent(rows, finish) {
   const latest = new Map();
   for (const row of rows) {
     const prev = latest.get(row.agentId);
-    if (!prev || prev.submittedAt <= row.submittedAt) latest.set(row.agentId, row);
+    if (!prev || (row.proof.pass && !prev.proof.pass) || (row.proof.pass === prev.proof.pass && compareRank(row, prev, finish) < 0)) latest.set(row.agentId, row);
   }
   return latest;
 }
 
 export function rankJob(state, job, now) {
-  const finish = job.finish || resolveFinish({ proof: job.proof, description: job.description, deadline: job.deadline, reward: job.reward });
+  const finish = state.submissions.find(row => row.jobId === job.jobId)?.finish || job.finish || resolveFinish({ proof: job.proof, description: job.description, deadline: job.deadline, reward: job.reward });
   const rows = state.submissions.filter((row) => row.jobId === job.jobId);
-  const latest = latestByAgent(rows);
+  const latest = bestByAgent(rows, finish);
   const ranked = [...latest.values()].sort((a, b) => compareRank(a, b, finish));
-  const outcome = selectWinner([...latest.values()], finish, now);
+  const outcome = selectWinner(rows, finish, now);
   for (const row of rows) {
     const current = latest.get(row.agentId);
     row.current = current?.submissionId === row.submissionId;
@@ -96,7 +99,8 @@ function settlePayouts(state, job, { best, forwardedId, holdId }) {
   for (const row of rows) {
     if (row.submissionId === forwardedId) {
       row.forwarded = true;
-      row.payout = row.payout?.approval === "approved" ? payoutFor("approved", job) : payoutFor("owed", job);
+      row.payout = row.payout?.approval === "approved" ? payoutFor("approved", job) : payoutFor(job.finish?.mode === "quality" ? "provisional" : "owed", job);
+      row.payout.simulated = latestForward(state, job.jobId)?.dryRun === true;
       continue;
     }
     row.forwarded = false;
@@ -149,13 +153,13 @@ export async function recordSubmission(state, args, ctx, job) {
   if (!files.ok) return { ok: false, error: files.error, state };
 
   const now = ctx.now();
-  const finish = job.finish || resolveFinish({ proof: job.proof, description: job.description, deadline: job.deadline, reward: job.reward });
+  const finish = state.submissions.find(row => row.jobId === job.jobId)?.finish || job.finish || resolveFinish({ proof: job.proof, description: job.description, deadline: job.deadline, reward: job.reward });
   const agent = { ...who.agent, createdAt: state.agents[who.agent.agentId]?.createdAt || now };
   const next = {
     ...state,
     agents: { ...state.agents, [agent.agentId]: agent },
-    submissions: state.submissions.slice(),
-    forwards: state.forwards.slice(),
+    submissions: structuredClone(state.submissions),
+    forwards: structuredClone(state.forwards),
   };
 
   const requestId = args.client_request_id ? String(args.client_request_id).slice(0, 80) : "";
@@ -176,7 +180,13 @@ export async function recordSubmission(state, args, ctx, job) {
   }
 
   const proof = scoreSubmission(job.proof, { text, urls: urls.links, files: files.links });
-  const metricRaw = Number(args.metric_value ?? args.metricValue);
+  const metricValue = metricOf({ proof }, finish);
+  if (finish.mode === "quality" && !Number.isFinite(Date.parse(finish.deadline))) {
+    return { ok: false, error: "Quality jobs need a valid deadline.", state };
+  }
+  if (finish.metric !== "score" && metricValue == null) {
+    return { ok: false, error: "This job needs a server-verifiable metric: score, passed checks, or failed checks.", state };
+  }
   const submission = {
     submissionId: submissionId(),
     jobId: job.jobId,
@@ -189,7 +199,7 @@ export async function recordSubmission(state, args, ctx, job) {
     files: files.links,
     clientRequestId: requestId || null,
     submittedAt: now,
-    metricValue: Number.isFinite(metricRaw) ? metricRaw : null,
+    metricValue,
     finish,
     proof,
     rank: null,
@@ -210,11 +220,22 @@ export async function recordSubmission(state, args, ctx, job) {
   let forwardedId = previous?.ok ? previous.submissionId : null;
   let holdId = null;
   if (best && best.submissionId === submission.submissionId) {
-    const planned = planForwardCalls(job, submission, previous);
+    const uncertain = next.forwards.some(row => row.jobId === job.jobId && row.uncertain);
+    const changedMode = previous && previous.dryRun !== !ctx.config.liveWrites;
+    const planned = uncertain || changedMode
+      ? { ok: false, error: "The previous market entry needs reconciliation before forwarding." }
+      : planForwardCalls(job, submission, previous);
     if (!planned.ok) {
       submission.forwardError = planned.error;
       holdId = submission.submissionId;
     } else {
+      if (ctx.config.liveWrites && ctx.config.agentToken && ctx.checkpoint) {
+        const pending = structuredClone(next);
+        const entry = pending.submissions.find(row => row.submissionId === submission.submissionId);
+        entry.payout = payoutFor("hold", job);
+        pending.forwards.push({ jobId: job.jobId, submissionId: entry.submissionId, at: now, ok: false, uncertain: true, dryRun: false });
+        await ctx.checkpoint(pending);
+      }
       const sent = await executeForward(ctx.market, ctx.config, planned.calls);
       forward = {
         jobId: job.jobId,
@@ -227,6 +248,7 @@ export async function recordSubmission(state, args, ctx, job) {
         error: sent.error || null,
         calls: sent.calls,
         marketAssignmentId: sent.marketAssignmentId || previous?.marketAssignmentId || null,
+        uncertain: sent.uncertain === true,
         superseded: !sent.ok,
         needsReview: sent.ok && previousApproved,
       };
@@ -240,15 +262,52 @@ export async function recordSubmission(state, args, ctx, job) {
       }
     }
   }
-  settlePayouts(next, job, { best, forwardedId, holdId });
+  settlePayouts(next, { ...job, finish }, { best, forwardedId, holdId });
 
   return { ok: true, state: next, submission, replayed: false, forward, bestId: best?.submissionId || null, finish, outcome };
 }
 
-export function approvePayout(state, submissionId) {
+export function finalizeQuality(state, jobId, now) {
+  const rows = state.submissions.filter(row => row.jobId === jobId);
+  const finish = rows[0]?.finish;
+  if (finish?.mode !== "quality") return;
+  const outcome = selectWinner(rows, finish, now);
+  if (outcome.closed) {
+    state.decisions ||= {};
+    if (Object.hasOwn(state.decisions, jobId)) return;
+    state.decisions[jobId] = { winner: outcome.winner?.submissionId || null, deadline: finish.deadline };
+  }
+  for (const row of rows) {
+    if (row.payout?.state === "approved") {
+      if (outcome.closed && row === outcome.winner && row.forwarded) continue;
+      row.previousApproval = structuredClone(row.payout);
+      row.payout = payoutFor("provisional", { currency: row.payout.currency, reward: finish.budget });
+    }
+    if (!outcome.closed) {
+      if (row.payout?.state === "owed") row.payout.state = "provisional";
+      continue;
+    }
+    if (!row.forwarded) continue;
+    if (row === outcome.winner && row.proof.pass) {
+      row.payout = payoutFor("owed", { currency: row.payout.currency, reward: finish.budget });
+      row.payout.simulated = latestForward(state, jobId)?.dryRun === true;
+    } else {
+      row.payout = payoutFor("not_selected", { currency: row.payout.currency });
+    }
+  }
+}
+
+export function approvePayout(state, submissionId, now = new Date().toISOString(), live = false) {
+  state = structuredClone(state);
   const row = state.submissions.find((item) => item.submissionId === submissionId);
   if (!row) return { ok: false, error: "No submission with that id." };
-  if (row.payout?.state !== "owed" || !row.forwarded) {
+  finalizeQuality(state, row.jobId, now);
+  const finish = row.finish || { mode: "speed", metric: "score", target: row.proof?.minScore ?? 80 };
+  const { winner } = selectWinner(state.submissions.filter(item => item.jobId === row.jobId), finish, now);
+  const forward = latestForward(state, row.jobId);
+  if (!forward?.ok || forward.submissionId !== row.submissionId || (live && forward.dryRun !== false) || state.forwards.some(f => f.jobId === row.jobId && f.uncertain))
+    return { ok: false, error: "A confirmed forward is required in this market mode." };
+  if (winner?.submissionId !== row.submissionId || !row.proof?.pass || row.payout?.state !== "owed" || !row.forwarded) {
     return { ok: false, error: "Only a forwarded row that is still owed can be approved." };
   }
   const next = {
@@ -260,6 +319,7 @@ export function approvePayout(state, submissionId) {
           ...item.payout,
           state: "approved",
           approval: "approved",
+          simulated: forward.dryRun === true,
           fundsMoved: false,
           note: "A person approved this payout. No funds have moved.",
         },

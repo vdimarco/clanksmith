@@ -15,4 +15,4 @@ if (!out.ok) {
   process.exit(1);
 }
 writeFileSync(file, JSON.stringify(out.state, null, 2) + "\n");
-console.log(`Approved ${submissionId}. No funds moved.`);
+console.log(`${out.submission.payout.simulated ? "Simulated approval for" : "Approved"} ${submissionId}. No funds moved.`);

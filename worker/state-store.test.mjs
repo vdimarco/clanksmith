@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { emptyBook, GuildBook, loadBook, saveBook } from "./guild/book.mjs";
+import { StateStore } from "./state-store.mjs";
+
+function storage() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try { fn(); db.exec("COMMIT"); }
+      catch (err) { db.exec("ROLLBACK"); throw err; }
+    },
+  };
+}
+
+test("Guild migration preserves private work and a failed write rolls back across restart", async () => {
+  const disk = storage();
+  const old = emptyBook();
+  old.members.push({ id: "m1", status: "active" });
+  old.claims.push({ id: "c1", workResult: "draft content", versions: [{ result: "earlier" }] });
+  saveBook(disk.sql, old);
+  const store = new StateStore(disk, emptyBook, () => loadBook(disk.sql));
+  const expected = structuredClone(store.state);
+  assert.equal(expected.claims[0].versions[0].result, "earlier");
+  const book = new GuildBook(store.state, { persist: state => store.save(state) });
+  disk.sql.exec("CREATE TRIGGER refuse BEFORE INSERT ON state_rows WHEN NEW.section = 'members' BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+  await assert.rejects(book.run(() => {
+    book.state.ledger.push({ id: "owed" });
+    book.state.members[0].status = "removed";
+  }), /write failed/);
+  assert.equal(book.state.members[0].status, "active");
+  const restart = () => new StateStore(disk, emptyBook, () => { throw Error("unexpected legacy read"); });
+  assert.deepEqual(restart().state, expected);
+  assert.equal(loadBook(disk.sql).claims[0].workResult, "draft content");
+  disk.sql.exec("DELETE FROM state_rows WHERE section = 'claims'");
+  assert.throws(restart, /Incomplete storage section/);
+});
+
+test("invalid legacy JSON stops migration before the first write", () => {
+  const disk = storage();
+  loadBook(disk.sql);
+  disk.sql.exec("INSERT INTO book VALUES (1, ?)", "{");
+  assert.throws(() => new StateStore(disk, emptyBook, () => loadBook(disk.sql)), SyntaxError);
+  assert.deepEqual(disk.sql.exec("SELECT doc FROM book").toArray().map(row => row.doc), ["{"]);
+});
+
+test("large multilingual drafts survive chunking, replacement, and removal", () => {
+  const disk = storage();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = store.state;
+  book.claims.push({ id: "large", versions: ["a".repeat(65500) + "🌲".repeat(120000)] });
+  store.save(book);
+  const restart = () => new StateStore(disk, emptyBook, emptyBook).state;
+  assert.deepEqual(restart(), book);
+  assert.ok(disk.sql.exec("SELECT part FROM state_chunks").toArray().length > 1);
+  disk.sql.exec("UPDATE state_chunks SET part = 99 WHERE part = 0");
+  assert.throws(restart, /Incomplete storage record/);
+  disk.sql.exec("UPDATE state_chunks SET part = 0 WHERE part = 99");
+  book.claims[0].versions = ["short"];
+  store.save(book);
+  assert.equal(disk.sql.exec("SELECT part FROM state_chunks").toArray().length, 0);
+  assert.deepEqual(restart(), book);
+});

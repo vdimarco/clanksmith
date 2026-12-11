@@ -1,0 +1,92 @@
+annotated-doc==0.0.7
+    # via typer
+annotated-types==0.8.0
+    # via pydantic
+bitarray==3.12.5
+    # via eth-account
+bittensor==11.3.8
+    # via -r subnet/requirements.txt
+bittensor-core==0.1.18
+    # via bittensor
+ckzg==2.1.8
+    # via eth-account
+cytoolz==1.2.0
+    # via eth-utils
+eth-abi==6.0.0
+    # via eth-account
+eth-account==0.13.7
+    # via bittensor
+eth-hash==0.8.0
+    # via eth-utils
+eth-keyfile==0.8.1
+    # via eth-account
+eth-keys==0.8.0
+    # via
+    #   eth-account
+    #   eth-keyfile
+eth-rlp==3.0.0
+    # via eth-account
+eth-typing==6.0.0
+    # via
+    #   eth-abi
+    #   eth-keys
+    #   eth-utils
+eth-utils==6.0.0
+    # via
+    #   eth-abi
+    #   eth-account
+    #   eth-keyfile
+    #   eth-keys
+    #   eth-rlp
+    #   rlp
+hexbytes==2.0.0
+    # via
+    #   eth-account
+    #   eth-rlp
+markdown-it-py==4.3.0
+    # via rich
+mdurl==0.1.2
+    # via markdown-it-py
+parsimonious==0.10.0
+    # via eth-abi
+pycryptodome==3.24.1
+    # via eth-keyfile
+pydantic==2.14.4
+    # via
+    #   eth-account
+    #   eth-utils
+    #   typer
+pydantic-core==2.50.5
+    # via pydantic
+pygments==2.21.0
+    # via rich
+pyyaml==6.0.4
+    # via bittensor
+qrcode==8.2
+    # via bittensor
+regex==2026.12.10
+    # via parsimonious
+rich==15.0.0
+    # via
+    #   bittensor
+    #   typer
+rlp==5.0.0
+    # via
+    #   eth-account
+    #   eth-rlp
+shellingham==1.5.4
+    # via typer
+toolz==1.2.0
+    # via cytoolz
+typer==0.29.3
+    # via bittensor
+typing-extensions==4.16.0
+    # via
+    #   eth-typing
+    #   pydantic
+    #   pydantic-core
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via pydantic
+websockets==16.1.1
+    # via bittensor

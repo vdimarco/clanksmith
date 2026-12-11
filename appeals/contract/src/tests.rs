@@ -129,6 +129,10 @@ fn worker_ruling_pays_the_worker_and_keeps_the_books() {
     ctx(&me(), 61);
     let pay = c.on_ruling(id, Ok(jury_case("Decided", Some(0), &hash)));
     assert!(pay.is_some());
+    assert!(c.on_ruling(id, Ok(jury_case("Decided", Some(0), &hash))).is_none());
+    c.on_appeal_paid(id, false, Ok(()));
+    assert_eq!(c.spent, 0);
+    c.on_appeal_paid(id, true, Ok(()));
     c.on_appeal_paid(id, true, Ok(()));
     assert_eq!(c.spent, PRICE);
     assert_eq!(c.refunded, 0);
@@ -218,4 +222,33 @@ fn second_settle_while_the_first_is_in_flight_fails() {
     ctx(&buyer(), 60);
     let _ = c.settle(id);
     let _ = c.settle(id);
+}
+
+#[test]
+fn abandoned_hire_releases_the_budget_once() {
+    let mut c = setup();
+    let job = hire_worker(&mut c);
+    assert!(!c.expire(job));
+    ctx(&worker(), 31 * 60_000);
+    assert!(c.expire(job));
+    assert!(!c.expire(job));
+    assert_eq!(c.reserved, 0);
+}
+
+#[test]
+fn failed_direct_payment_retries_once() {
+    let mut c = setup();
+    let id = hire_worker(&mut c);
+    ctx(&worker(), 40);
+    assert!(c.deliver(id, GOOD.into()));
+    ctx(&me(), 50);
+    c.on_pass_paid(0, Err(PromiseError::Failed));
+    assert_eq!(c.outstanding, PRICE);
+    let _ = c.retry_payout(0);
+    assert_eq!(c.get_receipt(0).unwrap().payout, Payout::Pending);
+    c.on_pass_paid(0, Ok(()));
+    c.on_pass_paid(0, Err(PromiseError::Failed));
+    assert_eq!(c.outstanding, 0);
+    assert_eq!(c.spent, PRICE);
+    assert_eq!(c.get_receipt(0).unwrap().payout, Payout::Sent);
 }

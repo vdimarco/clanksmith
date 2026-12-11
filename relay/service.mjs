@@ -2,7 +2,7 @@
 import { identity } from "./address.mjs";
 import { describeFinish } from "./finish.mjs";
 import { isClanksmith, isOpen, loadBoard, loadJob, publicJob } from "./jobs.mjs";
-import { approvePayout, emptyState, publicSubmission, recordSubmission } from "./ledger.mjs";
+import { approvePayout, emptyState, finalizeQuality, publicSubmission, recordSubmission } from "./ledger.mjs";
 
 export { emptyState, approvePayout };
 
@@ -24,7 +24,7 @@ export async function apply(state, op, args = {}, ctx) {
   if (op === "submit") return submit(state, args, ctx);
   if (op === "status") return status(state, args, ctx);
   if (op === "approve_payout") {
-    const out = approvePayout(state, args.submission_id || args.submissionId);
+    const out = approvePayout(state, args.submission_id || args.submissionId, now, ctx.config.liveWrites);
     if (!out.ok) return { state, result: { ok: false, error: out.error, fundsMoved: false } };
     return { state: out.state, result: { ok: true, fundsMoved: false, submission: publicSubmission(out.submission) } };
   }
@@ -80,7 +80,10 @@ async function submit(state, args, ctx) {
   const loaded = await loadJob(ctx.market, jobId);
   if (!loaded.ok) return { state, result: { ok: false, error: loaded.error, ...meta(ctx) } };
   if (!isClanksmith(loaded.job)) return { state, result: { ok: false, error: "That job is not a Clanksmith bounty.", ...meta(ctx) } };
-  if (!isOpen(loaded.job, ctx.now())) return { state, result: { ok: false, error: "This bounty is closed.", ...meta(ctx) } };
+  const requestId = String(args.client_request_id || "").slice(0, 80);
+  const id = identity(args.payout_address).agent?.agentId;
+  const replay = requestId && state.submissions.some(row => row.jobId === jobId && row.agentId === id && row.clientRequestId === requestId);
+  if (!replay && !isOpen(loaded.job, ctx.now())) return { state, result: { ok: false, error: "This bounty is closed.", ...meta(ctx) } };
   const saved = await recordSubmission(state, args, ctx, loaded.job);
   if (!saved.ok) return { state, result: { ok: false, error: saved.error, ...meta(ctx) } };
   const row = saved.state.submissions.find((item) => item.submissionId === saved.submission.submissionId) || saved.submission;
@@ -116,7 +119,7 @@ async function submit(state, args, ctx) {
 function jobFinish(job, state, now) {
   if (!job?.finish) return null;
   const rows = (state.submissions || []).filter((row) => row.jobId === job.jobId);
-  return describeFinish(job.finish, rows, now);
+  return describeFinish(rows[0]?.finish || job.finish, rows, now);
 }
 
 async function status(state, args, ctx) {
@@ -127,6 +130,7 @@ async function status(state, args, ctx) {
   if (!jobId) {
     return { state, result: { ok: false, error: "job_id is required.", agent: { agentId: who.agent.agentId, payoutKind: who.agent.payoutKind } } };
   }
+  finalizeQuality(state, jobId, ctx.now());
   let rows = state.submissions.filter((row) => row.agentId === who.agent.agentId);
   if (jobId) rows = rows.filter((row) => row.jobId === jobId);
   if (submissionId) rows = rows.filter((row) => row.submissionId === submissionId);

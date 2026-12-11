@@ -310,17 +310,27 @@ function regradeBrief(claim) {
 export function loadBook(sql) {
   sql.exec("CREATE TABLE IF NOT EXISTS book (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
   const rows = sql.exec("SELECT doc FROM book WHERE id = 1").toArray();
-  if (!rows.length || !rows[0].doc) return emptyBook();
-  let state;
-  try { state = normalize(JSON.parse(rows[0].doc)); } catch { return emptyBook(); }
+  if (!rows.length) return emptyBook();
+  const parsed = JSON.parse(rows[0].doc);
+  if (!parsed || !["members", "claims", "ledger"].every(key => Array.isArray(parsed[key]))) throw new Error("Invalid Guild book");
+  for (const key of ["links", "sessions", "commissions"]) {
+    if (key in parsed && !Array.isArray(parsed[key])) throw new Error("Invalid Guild collection: " + key);
+  }
+  const state = normalize(parsed);
   const drafts = state.claims.filter(claim => claim.hasPrivateResult);
   if (drafts.length) {
     const results = new Map(sql.exec("SELECT claim_id, result FROM guild_results").toArray().map(row => [row.claim_id, row.result]));
-    for (const claim of drafts) claim.workResult = results.get(claim.id);
+    for (const claim of drafts) {
+      if (!results.has(claim.id)) throw new Error("Missing saved Guild draft");
+      claim.workResult = results.get(claim.id);
+    }
   }
   if (state.claims.some(c => c.hasDraftReview)) {
     const notes = new Map(sql.exec("SELECT claim_id, note FROM guild_draft_reviews").toArray().map(row => [row.claim_id, row.note]));
-    for (const claim of state.claims) if (claim.hasDraftReview) claim.reviewText = notes.get(claim.id);
+    for (const claim of state.claims) if (claim.hasDraftReview) {
+      if (!notes.has(claim.id)) throw new Error("Missing saved Guild review");
+      claim.reviewText = notes.get(claim.id);
+    }
   }
   if (state.claims.some(c => c.versionCount)) {
     const rows = sql.exec("SELECT claim_id, round, snapshot FROM guild_draft_history ORDER BY round").toArray();
@@ -328,6 +338,9 @@ export function loadBook(sql) {
     for (const row of rows) {
       const claim = claims.get(row.claim_id);
       if (claim) (claim.versions ||= []).push(JSON.parse(row.snapshot));
+    }
+    for (const claim of state.claims) {
+      if (claim.versionCount && claim.versions?.length !== claim.versionCount) throw new Error("Missing saved Guild history");
     }
   }
   return state;
@@ -901,9 +914,15 @@ export class GuildBook {
   run(fn) {
     const exec = async () => {
       if (this.gap) await this.gap();
-      const result = fn();
-      if (this.persist) this.persist(this.state);
-      return result;
+      const previous = this.persist ? structuredClone(this.state) : null;
+      try {
+        const result = fn();
+        if (this.persist) await this.persist(this.state);
+        return result;
+      } catch (error) {
+        if (previous) this.state = previous;
+        throw error;
+      }
     };
     const next = this.tail.then(exec, exec);
     this.tail = next.then(() => undefined, () => undefined);
@@ -968,6 +987,7 @@ export class GuildBook {
       const nowIso = new Date(now).toISOString();
       let member = this.memberByEmail(cleanEmail);
       const created = !member;
+      if (member?.status === "removed") return { removed: true };
       const wasInvited = member?.status === "invited";
       if (!member) {
         const id = crypto.randomUUID();
@@ -1011,7 +1031,8 @@ export class GuildBook {
   saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
-      if (!member) return { ok: false, error: "Join the guild first." };
+      if (!member || member.status === "removed") return { ok: false, error: "Join the guild first." };
+      this.state.links = this.state.links.filter(link => link.expiresAt > now || now - link.createdAt < HOUR_MS);
       const recent = this.state.links.filter((link) => link.memberId === memberId && now - link.createdAt < HOUR_MS);
       if (recent.length >= LINK_LIMIT) return { ok: false, error: "Too many sign-in emails. Wait an hour." };
       this.state.links.push({
@@ -1038,7 +1059,7 @@ export class GuildBook {
         return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       }
       const member = this.member(link.memberId);
-      if (!member) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
+      if (!member || member.status === "removed") return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       const wasActive = member.status === "active";
       link.usedAt = now;
       const nowIso = new Date(now).toISOString();
@@ -1066,6 +1087,7 @@ export class GuildBook {
         ...(link.onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(link.onboardingPaid ? { onboardingPaid: true } : {}),
       };
+      this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
       return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", ...onboarding };
     });
@@ -1113,6 +1135,13 @@ export class GuildBook {
         alert[channel] = outcome;
       }
       alert.sendingUntil = 0;
+      return { ok: true };
+    });
+  }
+
+  revokeSession({ sessionHash }) {
+    return this.run(() => {
+      this.state.sessions = this.state.sessions.filter(row => row.tokenHash !== sessionHash);
       return { ok: true };
     });
   }
@@ -1756,78 +1785,80 @@ export class GuildBook {
     });
   }
 
-  review({ claimId, decision, gross, currency, note, version, now }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim) return { ok: false, error: "That submission was not found." };
-      if (version != null && version !== (claim.versions?.length || 0)) return { ok: false, error: "Reload the latest draft before reviewing." };
-      if (decision === "revise") return queueRevision(claim, note, "Guild owner", version);
-      if (decision === "reject") {
-        if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
-        claim.status = "rejected";
-        claim.reviewedAt = now;
-        claim.note = String(note || "").slice(0, 280);
-        return { ok: true, claim: publicClaim(claim) };
-      }
-      if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
-      const existing = this.state.ledger.find((row) => row.claimId === claim.id);
-      if (existing) {
-        closePaidJob(this.state, claim, now);
-        return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
-      }
-      if (claim.status !== "submitted" && claim.status !== "accepted") {
-        return { ok: false, error: "That claim has no submission yet." };
-      }
-      const typedGross = String(gross ?? "").trim();
-      const typedCurrency = String(currency ?? "").trim();
-      const amount = typedGross || String(claim.amount || "");
-      const payCurrency = typedCurrency || String(claim.currency || "");
-      if (claim.workResult && !claim.commissioned && !amount && !payCurrency) {
-        recordTaskMilestone(this.member(claim.memberId), "guild_work_reviewed", now, claim.sourceJobId);
-        claim.status = "accepted";
-        claim.reviewedAt ||= now;
-        claim.note = String(note || "").slice(0, 280);
-        queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
-        return { ok: true, claim: publicClaim(claim) };
-      }
-      const parts = splitAmount(amount, this.state.settings.memberBps);
-      if (!parts) return { ok: false, error: "Enter a numeric amount before accepting." };
-      const memberBps = this.state.settings.memberBps;
-      const ledger = {
-        id: crypto.randomUUID(),
-        claimId: claim.id,
-        jobId: claim.jobId,
-        memberId: claim.memberId,
-        handle: claim.handle,
-        gross: amount,
-        currency: payCurrency,
-        memberBps,
-        guildBps: 10000 - memberBps,
-        memberAmount: parts.memberAmount,
-        guildAmount: parts.guildAmount,
-        status: "owed",
-        createdAt: new Date(now).toISOString(),
-        paidAt: "",
-      };
-      claim.status = "accepted";
+  review(args) {
+    return this.run(() => this.reviewClaim(args));
+  }
+
+  reviewClaim({ claimId, decision, gross, currency, note, version, now }) {
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim) return { ok: false, error: "That submission was not found." };
+    if (version != null && version !== (claim.versions?.length || 0)) return { ok: false, error: "Reload the latest draft before reviewing." };
+    if (decision === "revise") return queueRevision(claim, note, "Guild owner", version);
+    if (decision === "reject") {
+      if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
+      claim.status = "rejected";
       claim.reviewedAt = now;
       claim.note = String(note || "").slice(0, 280);
-      this.state.ledger.push(ledger);
+      return { ok: true, claim: publicClaim(claim) };
+    }
+    if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
+    const existing = this.state.ledger.find((row) => row.claimId === claim.id);
+    if (existing) {
       closePaidJob(this.state, claim, now);
-      recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
+      return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
+    }
+    if (claim.status !== "submitted" && claim.status !== "accepted") {
+      return { ok: false, error: "That claim has no submission yet." };
+    }
+    const typedGross = String(gross ?? "").trim();
+    const typedCurrency = String(currency ?? "").trim();
+    const amount = typedGross || String(claim.amount || "");
+    const payCurrency = typedCurrency || String(claim.currency || "");
+    if (claim.workResult && !claim.commissioned && !amount && !payCurrency) {
+      recordTaskMilestone(this.member(claim.memberId), "guild_work_reviewed", now, claim.sourceJobId);
+      claim.status = "accepted";
+      claim.reviewedAt ||= now;
+      claim.note = String(note || "").slice(0, 280);
       queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
-      const payee = this.member(claim.memberId);
-      const payoutMail = payee?.email ? {
-        email: payee.email,
-        handle: payee.handle || "",
-        kind: "approved",
-        memberAmount: parts.memberAmount,
-        guildAmount: parts.guildAmount,
-        currency: payCurrency,
-        ledgerId: ledger.id,
-      } : null;
-      return { ok: true, claim: publicClaim(claim), ledger, payoutMail };
-    });
+      return { ok: true, claim: publicClaim(claim) };
+    }
+    const parts = splitAmount(amount, this.state.settings.memberBps);
+    if (!parts) return { ok: false, error: "Enter a numeric amount before accepting." };
+    const memberBps = this.state.settings.memberBps;
+    const ledger = {
+      id: crypto.randomUUID(),
+      claimId: claim.id,
+      jobId: claim.jobId,
+      memberId: claim.memberId,
+      handle: claim.handle,
+      gross: amount,
+      currency: payCurrency,
+      memberBps,
+      guildBps: 10000 - memberBps,
+      memberAmount: parts.memberAmount,
+      guildAmount: parts.guildAmount,
+      status: "owed",
+      createdAt: new Date(now).toISOString(),
+      paidAt: "",
+    };
+    claim.status = "accepted";
+    claim.reviewedAt = now;
+    claim.note = String(note || "").slice(0, 280);
+    this.state.ledger.push(ledger);
+    closePaidJob(this.state, claim, now);
+    recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
+    queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
+    const payee = this.member(claim.memberId);
+    const payoutMail = payee?.email ? {
+      email: payee.email,
+      handle: payee.handle || "",
+      kind: "approved",
+      memberAmount: parts.memberAmount,
+      guildAmount: parts.guildAmount,
+      currency: payCurrency,
+      ledgerId: ledger.id,
+    } : null;
+    return { ok: true, claim: publicClaim(claim), ledger, payoutMail };
   }
 
   markPaid({ ledgerId, reference, now }) {
@@ -1986,18 +2017,20 @@ export class GuildBook {
     });
   }
 
-  returnToRework({ claimId, note, now }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim) return { ok: false, error: "That submission was not found." };
-      if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
-      if (claim.status === "open") return { ok: true, replayed: true, claim: publicClaim(claim) };
-      if (claim.status !== "submitted") return { ok: false, error: "That claim is not waiting for review." };
-      const text = String(note || "").trim().slice(0, 280)
-        || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
-      holdForRework(claim, text, now);
-      return { ok: true, claim: publicClaim(claim) };
-    });
+  returnToRework(args) {
+    return this.run(() => this.reworkClaim(args));
+  }
+
+  reworkClaim({ claimId, note, now }) {
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim) return { ok: false, error: "That submission was not found." };
+    if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
+    if (claim.status === "open") return { ok: true, replayed: true, claim: publicClaim(claim) };
+    if (claim.status !== "submitted") return { ok: false, error: "That claim is not waiting for review." };
+    const text = String(note || "").trim().slice(0, 280)
+      || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
+    holdForRework(claim, text, now);
+    return { ok: true, claim: publicClaim(claim) };
   }
 
   // Startup-safe. Submitted, unreviewed write-ups that fail the gate go back to held.
@@ -2016,6 +2049,16 @@ export class GuildBook {
         ids.push(claim.id);
       }
       return { ok: true, returned: ids.length, ids };
+    });
+  }
+
+  reinstateMember({ memberId, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "removed") return { ok: false, error: "That member is not removed." };
+      member.status = "pending";
+      member.updatedAt = new Date(now).toISOString();
+      return { ok: true };
     });
   }
 
@@ -2181,8 +2224,9 @@ export class GuildBook {
     });
   }
 
-  saveGrade({ claimId, grade, keepHistory, now }) {
+  saveGrade({ claimId, grade, keepHistory, now, expected }) {
     return this.run(() => {
+      if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (!claim || claim.status !== "submitted" || !grade) return { ok: false };
       const score = Math.round(Number(grade.score));
@@ -2216,55 +2260,65 @@ export class GuildBook {
     });
   }
 
-  autoReviewQueue({ limit = 8, claimId = "" } = {}) {
-    return this.run(() => {
-      const id = String(claimId || "");
-      const rows = [];
-      for (const claim of this.state.claims) {
-        if (claim.status !== "submitted") continue;
-        if (id && claim.id !== id) continue;
-        if (claim.autoReview && !claim.autoReview.undone) continue;
-        if (isRoutineSatReceipt(claim)) continue;
-        const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
-        rows.push({
-          id: claim.id,
-          memberId: claim.memberId,
-          submittedAt: claim.submittedAt || 0,
-          sourceJobId: claim.sourceJobId || "",
-          jobId: claim.jobId || "",
-          amount: claim.amount || "",
-          currency: claim.currency || "",
-          deliverableUrl: claim.deliverableUrl || "",
-          reviewQueued: claim.reviewQueued === true,
-          text: claim.proof?.writeup || (typeof claim.workResult === "string" ? claim.workResult : ""),
-          grade: claim.grade || null,
-          proof: claim.proof ? {
-            kernel: claim.proof.kernel || "",
-            static: claim.proof.static || "",
-            writeupGrade: claim.proof.writeupGrade || null,
-          } : null,
-          priorRejected: others.some((row) => row.status === "rejected"),
-          priorFinished: others.some((row) => row.status === "submitted" || row.status === "accepted" || row.status === "rejected"),
-        });
-      }
-      rows.sort((a, b) => Number(a.submittedAt) - Number(b.submittedAt));
-      return rows.slice(0, Math.max(1, Math.min(25, Number(limit) || 8)));
-    });
+  autoReviewQueue(args) {
+    return this.run(() => this.reviewCandidates(args));
   }
 
-  async applyAutoReview({ claimId, action, reasons, note, dryRun, second, now }) {
-    const prior = await this.readAutoPrior({ claimId });
+  reviewCandidates({ limit = 8, claimId = "" } = {}) {
+    const id = String(claimId || "");
+    const rows = [];
+    for (const claim of this.state.claims) {
+      if (claim.status !== "submitted") continue;
+      if (id && claim.id !== id) continue;
+      if (claim.autoReview && !claim.autoReview.undone) continue;
+      if (isRoutineSatReceipt(claim)) continue;
+      const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
+      rows.push({
+        id: claim.id,
+        memberId: claim.memberId,
+        version: claim.versions?.length || 0,
+        submittedAt: claim.submittedAt || 0,
+        sourceJobId: claim.sourceJobId || "",
+        jobId: claim.jobId || "",
+        amount: claim.amount || "",
+        currency: claim.currency || "",
+        deliverableUrl: claim.deliverableUrl || "",
+        reviewQueued: claim.reviewQueued === true,
+        text: claim.proof?.writeup || (typeof claim.workResult === "string" ? claim.workResult : ""),
+        grade: claim.grade || null,
+        proof: claim.proof ? {
+          kernel: claim.proof.kernel || "",
+          static: claim.proof.static || "",
+          writeupGrade: claim.proof.writeupGrade || null,
+        } : null,
+        priorRejected: others.some((row) => row.status === "rejected"),
+        priorFinished: others.some((row) => row.status === "submitted" || row.status === "accepted" || row.status === "rejected"),
+      });
+    }
+    rows.sort((a, b) => Number(a.submittedAt) - Number(b.submittedAt));
+    return rows.slice(0, Math.max(1, Math.min(25, Number(limit) || 8)));
+  }
+
+  applyAutoReview(args) {
+    return this.run(() => this.commitAutoReview(args));
+  }
+
+  commitAutoReview({ expected, claimId, action, reasons, note, dryRun, second, now }) {
+    const [candidate] = this.reviewCandidates({ claimId, limit: 1 });
+    if (!expected || !candidate || JSON.stringify(expected) !== JSON.stringify(candidate))
+      return { ok: false, error: "The submission changed during review." };
+    const prior = this.readAutoPrior({ claimId });
     if (!prior.ok) return prior;
     if (dryRun || action === "hold") {
       return this.writeAutoReview({ claimId, action, reasons, note, dryRun: dryRun === true, second, prior, now, applied: false });
     }
     if (action === "rework") {
-      const result = await this.returnToRework({ claimId, note, now });
+      const result = this.reworkClaim({ claimId, note, now });
       if (!result.ok) return result;
       return this.writeAutoReview({ claimId, action, reasons, note, dryRun: false, second, prior, now, applied: true });
     }
     if (action !== "accept") return { ok: false, error: "Unknown auto review action." };
-    const result = await this.review({ claimId, decision: "accept", note, now });
+    const result = this.reviewClaim({ claimId, decision: "accept", note, now });
     if (!result.ok) return result;
     return this.writeAutoReview({
       claimId, action, reasons, note, dryRun: false, second, prior, now, applied: true,
@@ -2273,42 +2327,40 @@ export class GuildBook {
   }
 
   readAutoPrior({ claimId }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim || claim.status !== "submitted") return { ok: false, error: "That claim is not awaiting review." };
-      if (claim.autoReview && !claim.autoReview.undone) return { ok: false, error: "Already reviewed automatically." };
-      return {
-        ok: true,
-        status: claim.status,
-        note: claim.note || "",
-        submittedAt: claim.submittedAt || 0,
-        reviewedAt: claim.reviewedAt || 0,
-      };
-    });
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim || claim.status !== "submitted") return { ok: false, error: "That claim is not awaiting review." };
+    if (claim.autoReview && !claim.autoReview.undone) return { ok: false, error: "Already reviewed automatically." };
+    return {
+      ok: true,
+      status: claim.status,
+      version: claim.versions?.length || 0,
+      closed: Boolean(this.state.closedJobs?.[claim.sourceJobId || claim.jobId]),
+      note: claim.note || "",
+      submittedAt: claim.submittedAt || 0,
+      reviewedAt: claim.reviewedAt || 0,
+    };
   }
 
   writeAutoReview({ claimId, action, reasons, note, dryRun, second, prior, now, applied, ledgerId }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim) return { ok: false, error: "That claim was not found." };
-      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
-      claim.autoReview = {
-        action,
-        reasons: (Array.isArray(reasons) ? reasons : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 180)).slice(0, 8),
-        note: String(note || "").slice(0, 280),
-        at,
-        dryRun: dryRun === true,
-        applied: applied === true,
-        undone: false,
-        second: second && Number.isFinite(Number(second.score)) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
-        prior,
-      };
-      if (ledgerId) {
-        const row = this.state.ledger.find((item) => item.id === ledgerId);
-        if (row) row.auto = true;
-      }
-      return { ok: true, action, dryRun: claim.autoReview.dryRun, status: claim.status };
-    });
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim) return { ok: false, error: "That claim was not found." };
+    const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    claim.autoReview = {
+      action,
+      reasons: (Array.isArray(reasons) ? reasons : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 180)).slice(0, 8),
+      note: String(note || "").slice(0, 280),
+      at,
+      dryRun: dryRun === true,
+      applied: applied === true,
+      undone: false,
+      second: second && Number.isFinite(Number(second.score)) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
+      prior,
+    };
+    if (ledgerId) {
+      const row = this.state.ledger.find((item) => item.id === ledgerId);
+      if (row) row.auto = true;
+    }
+    return { ok: true, action, dryRun: claim.autoReview.dryRun, status: claim.status };
   }
 
   undoAutoReview({ claimId, now }) {
@@ -2321,12 +2373,18 @@ export class GuildBook {
         const row = this.state.ledger.find((item) => item.claimId === claim.id && item.auto === true);
         if (row?.status === "paid") return { ok: false, error: "That payout is already marked paid." };
         if (row) this.state.ledger = this.state.ledger.filter((item) => item !== row);
+        const id = claim.sourceJobId || claim.jobId;
+        const closed = this.state.closedJobs?.[id];
+        if (decision.prior?.closed === false && closed?.reason === "approved" && closed.at === decision.at &&
+            !this.state.claims.some(other => other !== claim && other.status === "accepted" && !other.jobId?.startsWith("draft-") && (other.sourceJobId || other.jobId) === id)) delete this.state.closedJobs[id];
         claim.status = "submitted";
         claim.note = decision.prior?.note || "";
         claim.submittedAt = decision.prior?.submittedAt || claim.submittedAt;
         claim.reviewedAt = decision.prior?.reviewedAt || 0;
       }
       if (decision.applied && decision.action === "rework") {
+        if (claim.status !== "open" || (claim.versions?.length || 0) !== (decision.prior?.version || 0))
+          return { ok: false, error: "The member has already revised or released this work." };
         claim.status = "submitted";
         claim.note = decision.prior?.note || "";
         claim.submittedAt = decision.prior?.submittedAt || claim.submittedAt;
@@ -2338,8 +2396,9 @@ export class GuildBook {
     });
   }
 
-  attachWriteupGrade({ claimId, grade }) {
+  attachWriteupGrade({ claimId, grade, expected }) {
     return this.run(() => {
+      if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (!claim || claim.status !== "submitted") return { ok: false };
       if (!storeWriteupGrade(claim, grade)) return { ok: false };

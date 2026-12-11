@@ -1,0 +1,8 @@
+[
+  {"kind": "roster", "spec": {"size": 1, "lo": 1, "hi": 5}, "data": {"critters": [{"name": "éééééééééééééééééééé", "threat": 3}]}, "pass": true},
+  {"kind": "roster", "spec": {"size": 1, "lo": 1, "hi": 5}, "data": {"critters": [{"name": "ééééééééééééééééééééé", "threat": 3}]}, "pass": false},
+  {"kind": "roster", "spec": {"size": 1, "lo": 1, "hi": 5}, "data": {"critters": [{"name": "Owl", "threat": "3"}]}, "pass": false},
+  {"kind": "roster", "spec": {"size": 1, "lo": 1, "hi": 5}, "data": {"critters": [{"name": "Owl", "threat": 2.5}]}, "pass": false},
+  {"kind": "paint", "spec": {"contrast_x100": 300}, "data": {"floor": "#000000", "wall": "#ffffff", "accent": "#aa6600"}, "pass": true},
+  {"kind": "paint", "spec": {"contrast_x100": 300}, "data": {"floor": "#000000", "wall": "#ffffff", "accent": "#blue"}, "pass": false}
+]

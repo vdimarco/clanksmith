@@ -117,3 +117,12 @@ mod tests {
         assert_eq!(check("map", &spec, &cut).reason, "room cut off");
     }
 }
+
+#[test]
+fn market_and_escrow_accept_the_same_proof_vectors() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../test/proof-vectors.json")).unwrap();
+    for c in cases {
+        let verdict = checks::check(c["kind"].as_str().unwrap(), &c["spec"], &c["data"]);
+        assert_eq!(verdict.pass, c["pass"].as_bool().unwrap(), "{c}");
+    }
+}

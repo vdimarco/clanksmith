@@ -8,7 +8,7 @@
 use near_sdk::json_types::U128;
 use near_sdk::serde_json::{json, Value};
 use near_sdk::store::Vector;
-use near_sdk::{env, near, require, AccountId, Gas, NearToken, PanicOnDefault, Promise};
+use near_sdk::{env, near, require, AccountId, Gas, NearToken, PanicOnDefault, Promise, PromiseError};
 
 const MAX_BIDS: usize = 8;
 const MAX_FAILS: u8 = 3;
@@ -93,6 +93,7 @@ pub struct Contract {
     cap: u128,
     spent: u128,
     reserved: u128,
+    outstanding: u128,
     outlayer: AccountId,
     wasm_hash: String,
     wasm_url: String,
@@ -128,14 +129,14 @@ fn hex_byte(s: &str) -> Option<u8> {
 }
 
 fn hex_32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 { return None; }
+    if s.len() != 64 || !s.is_ascii() { return None; }
     let mut out = [0u8; 32];
     for i in 0..32 { out[i] = hex_byte(&s[i * 2..i * 2 + 2])?; }
     Some(out)
 }
 
 fn hex_64(s: &str) -> Option<[u8; 64]> {
-    if s.len() != 128 { return None; }
+    if s.len() != 128 || !s.is_ascii() { return None; }
     let mut out = [0u8; 64];
     for i in 0..64 { out[i] = hex_byte(&s[i * 2..i * 2 + 2])?; }
     Some(out)
@@ -216,7 +217,7 @@ impl Contract {
         require!(hex_32(&wasm_hash).is_some(), "wasm hash");
         require!(wasm_url.starts_with("https://") && wasm_url.len() <= 300, "wasm url");
         Self {
-            beneficiary, cap: cap.0, spent: 0, reserved: 0, outlayer, wasm_hash, wasm_url,
+            beneficiary, cap: cap.0, spent: 0, reserved: 0, outstanding: 0, outlayer, wasm_hash, wasm_url,
             sign_pk: String::new(), box_pk: String::new(), sealed: String::new(), ready: false,
             inflight: None, tee_error: String::new(), hired_n: 0, jobs: Vector::new(b"j"), receipts: Vector::new(b"r"),
         }
@@ -254,7 +255,7 @@ impl Contract {
         require!((5..=1440).contains(&window_mins), "window must be 5 to 1440 minutes");
         require!(self.spent + self.reserved + budget.0 <= self.cap, "over the cap");
         let storage = env::storage_byte_cost().as_yoctonear() * env::storage_usage() as u128;
-        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
+        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + self.outstanding + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
         self.reserved += budget.0;
         let id = self.jobs.len();
         self.jobs.push(Job {
@@ -347,6 +348,7 @@ impl Contract {
     pub fn close(&mut self) -> Promise {
         require!(env::predecessor_account_id() == self.beneficiary, "beneficiary only");
         require!(self.hired_n == 0 && self.inflight.is_none(), "a seller is hired");
+        require!(self.outstanding == 0, "outstanding payout");
         Promise::new(env::current_account_id()).delete_account(self.beneficiary.clone())
     }
 
@@ -357,16 +359,36 @@ impl Contract {
         if which == "init" { self.settle_init(bytes); None } else { self.settle_check(bytes) }
     }
 
+    fn pay_receipt(&self, receipt_id: u32) -> Promise {
+        let receipt = self.receipts.get(receipt_id).unwrap();
+        Promise::new(receipt.seller.clone()).transfer(NearToken::from_yoctonear(receipt.price.0)).then(
+            Self::ext(env::current_account_id()).with_static_gas(GAS_PAID).on_paid(receipt_id),
+        )
+    }
+
+    pub fn retry_payout(&mut self, receipt_id: u32) -> Promise {
+        let receipt = self.receipts.get_mut(receipt_id).unwrap_or_else(|| env::panic_str("no such receipt"));
+        require!(receipt.pass && receipt.payout == Payout::Failed, "no failed payout");
+        receipt.payout = Payout::Pending;
+        self.pay_receipt(receipt_id)
+    }
+
     #[private]
-    pub fn on_paid(&mut self, rid: u32) {
-        let rc = self.receipts.get_mut(rid).unwrap();
-        rc.payout = if last_result().is_some() { Payout::Sent } else { Payout::Failed };
-        env::log_str(&format!("payout receipt {rid}: {:?}", rc.payout));
+    pub fn on_paid(&mut self, rid: u32, #[callback_result] transfer: Result<(), PromiseError>) {
+        let Some(receipt) = self.receipts.get_mut(rid) else { return };
+        if !receipt.pass || receipt.payout != Payout::Pending { return; }
+        if transfer.is_ok() {
+            self.outstanding -= receipt.price.0;
+            receipt.payout = Payout::Sent;
+        } else {
+            receipt.payout = Payout::Failed;
+        }
+        env::log_str(&format!("payout receipt {rid}: {:?}", receipt.payout));
     }
 
     pub fn get_config(&self) -> Value {
         json!({
-            "beneficiary": self.beneficiary, "cap": U128(self.cap), "spent": U128(self.spent), "reserved": U128(self.reserved),
+            "beneficiary": self.beneficiary, "cap": U128(self.cap), "spent": U128(self.spent), "reserved": U128(self.reserved), "outstanding": U128(self.outstanding),
             "outlayer": self.outlayer, "ready": self.ready, "inflight": self.inflight.is_some(), "tee_error": self.tee_error,
             "jobs": self.jobs.len(), "receipts": self.receipts.len(), "hired": self.hired_n,
             "balance": U128(env::account_balance().as_yoctonear()),
@@ -481,9 +503,9 @@ impl Contract {
             j.state = JobState::Done;
             self.reserved -= j.budget.0;
             self.spent += price.0;
+            self.outstanding += price.0;
             env::log_str(&format!("tee pass job {job_id} receipt {rid}: {reason}"));
-            let me = Self::ext(env::current_account_id()).with_static_gas(GAS_PAID);
-            Some(Promise::new(seller).transfer(NearToken::from_yoctonear(price.0)).then(me.on_paid(rid)))
+            Some(self.pay_receipt(rid))
         } else {
             j.bids[bi].state = BidState::Failed;
             j.fails += 1;

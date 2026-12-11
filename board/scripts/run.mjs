@@ -132,20 +132,20 @@ async function main() {
   const hireCfg = await view("testnet", HIRE, "get_config");
   const appealCfg = await view("testnet", APPEALS, "get_config");
   run.txs.pullHire = [];
-  for (let from = 0; from < Math.max(Number(hireCfg.receipts), 1); from += 50) {
+  for (let from = 0; from <= Number(hireCfg.receipts); from += 50) {
     const out = must(await call(signer(novice), credit.accountId, "pull_hire", { from }, { gas: 250n * TGAS }), "pull_hire");
     run.txs.pullHire.push(out.tx);
     if (Number(hireCfg.receipts) === 0) break;
   }
   run.txs.pullAppeals = [];
-  for (let from = 0; from < Math.max(Number(appealCfg.receipts), 1); from += 50) {
+  for (let from = 0; from <= Number(appealCfg.receipts); from += 50) {
     const out = must(await call(signer(novice), credit.accountId, "pull_appeals", { from }, { gas: 250n * TGAS }), "pull_appeals");
     run.txs.pullAppeals.push(out.tx);
     if (Number(appealCfg.receipts) === 0) break;
   }
   run.txs.beginDisputes = must(await call(signer(novice), credit.accountId, "begin_disputes", {}, { gas: 50n * TGAS }), "begin_disputes").tx;
   run.txs.pullDispute = [];
-  for (let id = 0; id < Number(appealCfg.disputes); id++) {
+  for (let id = 0; id <= Number(appealCfg.disputes); id++) {
     const out = must(await call(signer(novice), credit.accountId, "pull_dispute", { id }, { gas: 200n * TGAS }), "pull_dispute");
     run.txs.pullDispute.push(out.tx);
   }

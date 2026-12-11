@@ -68,11 +68,14 @@ export async function executeForward(market, config, calls) {
       const row = await market.post(path, call.body, "agent");
       const found = row?.assignmentId || row?.assignment_id;
       if (found) assignmentId = found;
+      if (path.endsWith("/entries") && !assignmentId)
+        return { ok: false, dryRun: false, uncertain: true, calls: recorded, error: "Market entry needs reconciliation." };
       recorded.push({ method: "POST", path, body: call.body, auth: "agent", dryRun: false });
     } catch (err) {
       return {
         ok: false,
         dryRun: false,
+        uncertain: true,
         error: `Market write refused (${err.status || "error"}). Nothing further was sent.`,
         calls: recorded,
         marketAssignmentId: assignmentId,

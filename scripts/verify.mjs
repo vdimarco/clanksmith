@@ -7,6 +7,7 @@
 //
 // Each line starts with "ok" or "FAIL". The script exits 1 if any check fails.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 
 const NETS = {
   mainnet: {
@@ -60,6 +61,16 @@ const all = async (method) => { const out = []; for (let from = 0; ; from += 50)
 
 console.log(`Clanksmith on ${net}: ${C}\n${N.explorer}/address/${C}\n`);
 
+// 2. Compare the deployed bytes with the recorded release digest.
+const code = await rpc("query", { request_type: "view_code", finality: "final", account_id: C });
+const digest = createHash("sha256").update(Buffer.from(code.code_base64, "base64")).digest("hex");
+const expected = C === N.contract
+  ? "bd2d76b7e0c90783b716c7aed0bb06deb851c3f638fb6f55be32f06f262aa756"
+  : process.env.POP_WASM_SHA256;
+if (expected) ok("deployed Wasm matches the recorded SHA-256", digest === expected, digest);
+else ok("expected artifact digest supplied via POP_WASM_SHA256", false, digest);
+if (process.argv.includes("--wasm-only")) process.exit(fails ? 1 : 0);
+
 // 1. Who can act for the contract
 const keys = (await rpc("query", { request_type: "view_access_key_list", finality: "final", account_id: C })).keys;
 const full = keys.filter((k) => k.access_key.permission === "FullAccess").length;
@@ -78,15 +89,6 @@ if (N.lockTx) {
   ok("the lock transaction deleted a key on this account", tx.transaction.receiver_id === C && acts.includes("DeleteKey") && "SuccessValue" in tx.status, `${N.explorer}/txns/${N.lockTx}`);
 }
 
-// 2. The deployed code is this source
-const code = await rpc("query", { request_type: "view_code", finality: "final", account_id: C });
-const exportsOnChain = WebAssembly.Module.exports(new WebAssembly.Module(Buffer.from(code.code_base64, "base64"))).map((e) => e.name).filter((n) => n !== "memory" && n !== "contract_source_metadata").sort();
-const libPath = new URL("../contract/src/lib.rs", import.meta.url);
-if (fs.existsSync(libPath)) {
-  const src = fs.readFileSync(libPath, "utf8");
-  const pub = [...src.matchAll(/^\s*pub fn (\w+)\s*\(/gm)].map((m) => m[1]).sort();
-  ok("the deployed methods are exactly the public methods in contract/src/lib.rs", JSON.stringify(pub) === JSON.stringify(exportsOnChain), `${exportsOnChain.length} methods`);
-}
 const meta = await view(C, "contract_source_metadata").catch(() => null);
 ok("deployed NEP-330 link is still the rouge-warden source", !!meta && meta.link === "https://github.com/vdimarco/rouge-warden", meta ? `${meta.link} v${meta.version}` : "none");
 

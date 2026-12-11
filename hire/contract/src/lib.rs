@@ -12,6 +12,8 @@ use serde_json::Value;
 
 #[path = "../../../contract/src/checks.rs"]
 mod checks;
+#[path = "../../../contract/src/settlement.rs"]
+mod settlement;
 
 const MAX_BIDS: usize = 8;
 const MAX_SUBS: u8 = 8;
@@ -105,7 +107,7 @@ pub enum Role { Parent, Sub }
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
-pub enum Payout { None, Pending, Sent, Failed, FailedWrapped }
+pub enum Payout { None, Pending, Sent, Failed, FailedWrapped, Review }
 
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Debug)]
@@ -132,6 +134,8 @@ pub struct Contract {
     cap: u128,
     spent: u128,
     reserved: u128,
+    outstanding: u128,
+    outstanding_intents: u128,
     wrap: AccountId,
     intents: AccountId,
     hired: u32,
@@ -140,9 +144,7 @@ pub struct Contract {
     receipts: Vector<Receipt>,
 }
 
-fn last_result() -> Option<Vec<u8>> {
-    env::promise_result_checked(0, 256).ok()
-}
+
 
 fn warden_only() { require!(env::predecessor_account_id() == env::current_account_id(), "Warden only"); }
 
@@ -167,7 +169,7 @@ impl Contract {
         warden_only();
         require!(cap.0 > 0, "cap must be above zero");
         Self {
-            beneficiary, cap: cap.0, spent: 0, reserved: 0, wrap, intents, hired: 0,
+            beneficiary, cap: cap.0, spent: 0, reserved: 0, outstanding: 0, outstanding_intents: 0, wrap, intents, hired: 0,
             jobs: Vector::new(b"j"), subs: Vector::new(b"s"), receipts: Vector::new(b"r"),
         }
     }
@@ -192,7 +194,7 @@ impl Contract {
         require!((5..=1440).contains(&window_mins), "window must be 5 to 1440 minutes");
         require!(self.spent + self.reserved + budget.0 <= self.cap, "over the cap");
         let storage = env::storage_byte_cost().as_yoctonear() * env::storage_usage() as u128;
-        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
+        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + self.outstanding + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
         self.reserved += budget.0;
         let id = self.jobs.len();
         self.jobs.push(Job {
@@ -240,11 +242,15 @@ impl Contract {
         let r = self.receipts.get(receipt).cloned().unwrap_or_else(|| env::panic_str("no such receipt"));
         require!(r.payout == Payout::Failed || r.payout == Payout::FailedWrapped, "payout not failed");
         self.receipts.get_mut(receipt).unwrap().payout = Payout::Pending;
-        self.pay(receipt, &r.seller, r.price.0, r.rail, r.payout == Payout::FailedWrapped)
+        let amount = if r.payout == Payout::FailedWrapped {
+            settlement::remaining(receipt).expect("unknown historical wrapped refund")
+        } else { r.price.0 };
+        self.pay(receipt, &r.seller, amount, r.rail, r.payout == Payout::FailedWrapped)
     }
 
     pub fn unwrap_near(&mut self, amount: U128) -> Promise {
         warden_only();
+        require!(self.outstanding_intents == 0, "outstanding Intents payout");
         Promise::new(self.wrap.clone()).function_call("near_withdraw", json!({ "amount": amount }).to_string().into_bytes(), NearToken::from_yoctonear(1), Gas::from_tgas(10))
     }
 
@@ -276,6 +282,7 @@ impl Contract {
         require!((5..=1440).contains(&window_mins), "window must be 5 to 1440 minutes");
         let job = self.jobs.get(job_id).cloned().unwrap_or_else(|| env::panic_str("no such job"));
         require!(job.state == JobState::Hired, "parent job not hired");
+        require!(env::block_timestamp_ms() <= job.due_ms, "parent window closed");
         require!(job.parent.as_ref() == Some(&parent), "not the hired parent");
         require!(job.sub_count < MAX_SUBS, "too many sub-jobs");
         require!(job.paid_out.0 <= job.price.0 && job.sub_reserved.0 <= job.price.0 - job.paid_out.0, "books");
@@ -300,6 +307,7 @@ impl Contract {
         let sub = self.subs.get(sub_id).cloned().unwrap_or_else(|| env::panic_str("no such sub-job"));
         let job = self.jobs.get(sub.parent_job).cloned().unwrap_or_else(|| env::panic_str("no such job"));
         require!(job.state == JobState::Hired && job.parent.as_ref() == Some(&parent), "not the hired parent");
+        require!(env::block_timestamp_ms() <= job.due_ms, "parent window closed");
         require!(sub.state == JobState::Open, "sub-job not open");
         let b = sub.bids.get(bid as usize).cloned().unwrap_or_else(|| env::panic_str("no such bid"));
         require!(b.state == BidState::Open, "bid cannot be hired");
@@ -381,6 +389,7 @@ impl Contract {
         let job = self.jobs.get(sub.parent_job).cloned().unwrap_or_else(|| env::panic_str("no such job"));
         let parent = job.parent.unwrap_or_else(|| env::panic_str("parent job not hired"));
         require!(job.state == JobState::Hired, "parent job not hired");
+        require!(env::block_timestamp_ms() <= job.due_ms, "parent window closed");
         require!(seller != parent, "the parent cannot take its own sub-job");
         require!(is_subaccount(&parent, &seller), "worker must be a sub-account of the parent");
         require!(sub.state == JobState::Open, "sub-job not open");
@@ -435,9 +444,35 @@ impl Contract {
         verdict.pass
     }
 
+    pub fn expire_sub(&mut self, sub_id: u32) -> bool {
+        let sub = self.subs.get(sub_id).cloned().expect("no such sub-job");
+        let job = self.job_mut(sub.parent_job);
+        let now = env::block_timestamp_ms();
+        match sub.state {
+            JobState::Open if now > job.due_ms => (),
+            JobState::Hired if now > sub.due_ms => (),
+            _ => return false,
+        }
+        job.sub_reserved.0 -= sub.budget.0;
+        self.sub_mut(sub_id).state = JobState::Closed;
+        if sub.state == JobState::Hired { self.hired -= 1; }
+        true
+    }
+
+    pub fn expire(&mut self, job_id: u32) -> bool {
+        let job = self.job_mut(job_id);
+        if job.state != JobState::Hired || env::block_timestamp_ms() <= job.due_ms || job.sub_reserved.0 != 0 { return false; }
+        job.state = JobState::Closed;
+        let release = job.budget.0 - job.paid_out.0;
+        self.reserved -= release;
+        self.hired -= 1;
+        true
+    }
+
     pub fn close(&mut self) -> Promise {
         require!(env::predecessor_account_id() == self.beneficiary, "beneficiary only");
         require!(self.hired == 0, "a seller is hired");
+        require!(self.outstanding == 0, "outstanding payout");
         Promise::new(env::current_account_id()).delete_account(self.beneficiary.clone())
     }
 
@@ -473,8 +508,10 @@ impl Contract {
 
     #[private]
     pub fn on_wrapped(&mut self, rid: u32) -> Option<Promise> {
-        if last_result().is_none() {
-            self.receipts.get_mut(rid).unwrap().payout = Payout::Failed;
+        let rc = self.receipts.get_mut(rid).unwrap();
+        require!(rc.payout == Payout::Pending, "payout not pending");
+        if let Err(error) = env::promise_result_checked(0, 256) {
+            rc.payout = if error == near_sdk::PromiseError::Failed { Payout::Failed } else { Payout::Review };
             return None;
         }
         let rc = self.receipts.get(rid).cloned().unwrap();
@@ -484,14 +521,17 @@ impl Contract {
 
     #[private]
     pub fn on_paid(&mut self, rid: u32, ft: bool) {
-        let r = last_result();
         let rc = self.receipts.get_mut(rid).unwrap();
-        rc.payout = match (ft, r) {
-            (false, Some(_)) => Payout::Sent,
-            (false, None) => Payout::Failed,
-            (true, Some(bytes)) if serde_json::from_slice::<U128>(&bytes).map_or(false, |u| u.0 == rc.price.0) => Payout::Sent,
-            (true, _) => Payout::FailedWrapped,
+        require!(rc.payout == Payout::Pending, "payout not pending");
+        let due = settlement::remaining(rid).unwrap_or(rc.price.0);
+        rc.payout = settlement::outcome(rid, due, ft, env::promise_result_checked(0, 256));
+        let paid = match rc.payout {
+            Payout::Sent => due,
+            Payout::FailedWrapped => due - settlement::remaining(rid).expect("missing refund"),
+            _ => 0,
         };
+        self.outstanding -= paid;
+        if rc.rail == Rail::Intents { self.outstanding_intents -= paid; }
         env::log_str(&format!("payout receipt {}: {:?}", rid, rc.payout));
     }
 
@@ -502,10 +542,26 @@ impl Contract {
 
     /* ------------------------------------------------------------ views */
 
+    /// The payee may confirm receipt after independently reconciling an ambiguous callback.
+    pub fn acknowledge_payout(&mut self, receipt: u32) {
+        let rc = self.receipts.get_mut(receipt).expect("no such receipt");
+        require!(rc.seller == env::predecessor_account_id() && rc.payout == Payout::Review, "payee review only");
+        let due = settlement::remaining(receipt).unwrap_or(rc.price.0);
+        self.outstanding -= due;
+        if rc.rail == Rail::Intents { self.outstanding_intents -= due; }
+        rc.payout = Payout::Sent;
+    }
+
+    /// Maximum still owed. A receipt in review needs independent confirmation.
+    pub fn get_payout_due(&self, receipt: u32) -> Option<U128> {
+        self.receipts.get(receipt).map(|r| U128(if !r.pass || r.payout == Payout::Sent { 0 } else {
+            settlement::remaining(receipt).unwrap_or(r.price.0)
+        }))
+    }
     pub fn get_config(&self) -> Value {
         json!({
             "warden": env::current_account_id(), "beneficiary": self.beneficiary, "cap": U128(self.cap), "spent": U128(self.spent),
-            "reserved": U128(self.reserved), "hired": self.hired, "jobs": self.jobs.len(), "subs": self.subs.len(),
+            "reserved": U128(self.reserved), "outstanding": U128(self.outstanding), "hired": self.hired, "jobs": self.jobs.len(), "subs": self.subs.len(),
             "receipts": self.receipts.len(), "wrap": self.wrap, "intents": self.intents,
             "balance": U128(env::account_balance().as_yoctonear()),
         })
@@ -558,6 +614,10 @@ impl Contract {
 
     fn push_receipt(&mut self, job: u32, sub: Option<u32>, role: Role, kind: &str, seller: &AccountId, price: u128, rail: Rail, verdict: &checks::Verdict, now: u64) -> u32 {
         let rid = self.receipts.len();
+        if verdict.pass {
+            self.outstanding += price;
+            if rail == Rail::Intents { self.outstanding_intents += price; }
+        }
         self.receipts.push(Receipt {
             id: rid, job, sub, role, kind: kind.to_string(), seller: seller.clone(), price: U128(price), rail,
             pass: verdict.pass, reason: verdict.reason.clone(), at_ms: now, block: env::block_height(),

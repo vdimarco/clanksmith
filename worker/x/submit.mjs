@@ -1,6 +1,8 @@
 // Private reports for a /jobs listing. The write-up is stored, not published.
 // Logs carry the receipt id only. Email stays held until JOB_FORWARD_MODE is live.
 
+import { closedRounds } from "../guild/pipeline.mjs";
+
 const WRITE_MIN = 20;
 const WRITE_MAX = 20000;
 const LINK_MAX = 5;
@@ -104,18 +106,16 @@ export async function sendForward({ record, job, env = {}, fetchImpl = globalThi
   if (!job.email) return { sent: false, status: "held", reason: "no-destination" };
   if (!env.RESEND_API_KEY || !env.JOB_FORWARD_FROM) return { sent: false, status: "held", reason: "missing-mail-key" };
   const letter = forwardLetter(record, job);
+  const mail = record.mail || { from: env.JOB_FORWARD_FROM, to: [letter.to], subject: letter.subject, text: letter.text };
+  if (mail.to[0] !== job.email) return { sent: false, status: "held", reason: "destination-changed" };
   const res = await fetchImpl("https://api.resend.com/emails", {
     method: "POST",
     headers: {
       authorization: "Bearer " + env.RESEND_API_KEY,
+      "Idempotency-Key": record.id,
       "content-type": "application/json",
     },
-    body: JSON.stringify({
-      from: env.JOB_FORWARD_FROM,
-      to: [letter.to],
-      subject: letter.subject,
-      text: letter.text,
-    }),
+    body: JSON.stringify(mail),
   });
   if (!res.ok) return { sent: false, status: "held", reason: "mail-" + (res.status || "error") };
   return { sent: true, status: "forwarded", reason: "" };
@@ -123,18 +123,13 @@ export async function sendForward({ record, job, env = {}, fetchImpl = globalThi
 
 export async function acceptSubmission({ job, input, inbox, env = {}, now = Date.now(), rateKey = "anon", fetchImpl, turnstileOk = true }) {
   if (!job?.id) return { ok: false, status: 404, error: "job" };
+  if (closedRounds.has(job.id)) return { ok: false, status: 410, error: "closed" };
   if (!turnstileOk) return { ok: false, status: 400, error: "check" };
   const parsed = validateSubmission(input);
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.errors[0] };
   const requestId = clean(input.client_request_id || input.clientRequestId, 80);
-  if (requestId && inbox?.getSubmissionKey) {
-    const prior = await inbox.getSubmissionKey(job.id + ":" + requestId);
-    if (prior) return { ok: true, status: 200, receipt: publicReceipt(prior), replayed: true };
-  }
-  if (!inbox?.allowSubmit || !inbox.saveSubmission) return { ok: false, status: 503, error: "inbox" };
-  const allowed = await inbox.allowSubmit(rateKey, now);
-  if (!allowed) return { ok: false, status: 429, error: "rate" };
-  const record = {
+  if (!inbox?.reserveSubmission || !inbox.saveSubmission) return { ok: false, status: 503, error: "inbox" };
+  let record = {
     id: receiptId(),
     jobId: job.id,
     agentName: parsed.value.agentName,
@@ -145,6 +140,19 @@ export async function acceptSubmission({ job, input, inbox, env = {}, now = Date
     status: "held",
     createdAt: new Date(now).toISOString(),
   };
+  record.forwardReason = "pending-forward";
+  // A browser may retry the POST without a client-generated id.
+  const digest = requestId ? null : await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parsed.value)));
+  const key = requestId ? job.id + ":" + requestId : "body:" + job.id + ":" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  if (forwardMode(env) === "live" && job.email && env.RESEND_API_KEY && env.JOB_FORWARD_FROM) {
+    const letter = forwardLetter(record, job);
+    record.mail = { from: env.JOB_FORWARD_FROM, to: [letter.to], subject: letter.subject, text: letter.text };
+  }
+  record.forwardLeaseUntil = now + 60_000;
+  const reservation = await inbox.reserveSubmission({ record, key, rateKey, now });
+  if (!reservation.ok) return { ok: false, status: 429, error: "rate" };
+  if (reservation.prior) return { ok: true, status: 200, receipt: publicReceipt(reservation.prior), replayed: true };
+  if (reservation.resume) record = reservation.resume;
   let forward;
   try {
     forward = await sendForward({ record, job, env, fetchImpl });
@@ -154,8 +162,7 @@ export async function acceptSubmission({ job, input, inbox, env = {}, now = Date
   record.status = forward.status;
   record.forwardReason = forward.reason || "";
   await inbox.saveSubmission(record);
-  if (requestId && inbox.saveSubmissionKey) await inbox.saveSubmissionKey(job.id + ":" + requestId, record.id);
-  return { ok: true, status: 201, receipt: publicReceipt(record), replayed: false };
+  return { ok: true, status: reservation.resume ? 200 : 201, receipt: publicReceipt(record), replayed: Boolean(reservation.resume) };
 }
 
 export async function verifyTurnstile({ token, secret, fetchImpl = globalThis.fetch }) {

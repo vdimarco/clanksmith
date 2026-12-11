@@ -1,4 +1,4 @@
-import { isOnboardingPath, PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.mjs";
+import { PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.mjs";
 
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
 // Its sha256 is in the CSP in site.mjs. debug stays true until events are checked in Ads Manager.
@@ -52,9 +52,22 @@ function campaignPageConfig(path, env) {
   return postHogConfig(env);
 }
 
-export async function withMeasurement(response, path = "", env = {}) {
+export async function withMeasurement(response, path = "", env = {}, request) {
   const pagePath = path.replace(/\/+$/, "");
-  if (isOnboardingPath(pagePath) && !(pagePath === PAID_ONBOARDING_PATH && paidOnboardingEnabled(env))) return response;
+  const publicPage = pagePath === "" || /^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)$/.test(pagePath)
+    || (pagePath === PAID_ONBOARDING_PATH && paidOnboardingEnabled(env));
+  const privateRequest = request && (!["GET", "HEAD"].includes(request.method) ||
+    request.headers.has("authorization") || /(?:^|;\s*)guild_(?:admin|session)=/.test(request.headers.get("cookie") || ""));
+  if (!publicPage || privateRequest || response?.status !== 200) {
+    const policy = response?.headers.get("content-security-policy");
+    if (policy) {
+      const headers = new Headers(response.headers);
+      headers.set("content-security-policy", policy.replace(/ https:\/\/(?:bzrcdn|bzr)\.openai\.com/g, "")
+        .replace(/ 'sha256-b\/4t8mzVJtbwR4lsOdF\+wNMx9N5ePlUatFWdF5hGwMk='/g, ""));
+      return new Response(response.body, { headers, status: response.status, statusText: response.statusText });
+    }
+    return response;
+  }
   if (!response || (response.status >= 300 && response.status < 400)) return response;
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;

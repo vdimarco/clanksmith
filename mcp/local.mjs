@@ -11,8 +11,15 @@ export async function startLocal({ port = 0, state, env = {}, fetchImpl, now } =
   const holder = { state: state ?? emptyState(), market, config };
   const clock = now || (() => new Date().toISOString());
 
-  async function dispatch(op, args) {
-    const out = await apply(holder.state, op, args, { market, config, now: clock });
+  let tail = Promise.resolve();
+  function dispatch(op, args) {
+    const call = tail.then(() => execute(op, args));
+    tail = call.catch(() => {});
+    return call;
+  }
+
+  async function execute(op, args) {
+    const out = await apply(holder.state, op, args, { market, config, now: clock, checkpoint: state => { holder.state = state; } });
     holder.state = out.state;
     return out.result;
   }

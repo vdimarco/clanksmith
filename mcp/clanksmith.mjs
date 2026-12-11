@@ -28,12 +28,12 @@ export function createClanksmithServer({ dispatch, payoutAddress }) {
   }, async (args) => call("get_job", args));
 
   server.registerTool("submit", {
-    description: "Submit work for a bounty. text is the work. urls and files are http(s) links. metric_value is the number for the buyer's metric when it is not the proof score. Speed mode pays the first submission that hits the target and then closes. Quality mode accepts submissions until the deadline, then the best score wins. In dry run this only plans a market entry.",
+    description: "Submit work for a bounty. text is the work. urls and files are http(s) links. Clanksmith calculates score, passed checks, and failed checks from the proof. Speed mode pays the first submission that hits the target and then closes. Quality mode accepts submissions until the deadline, then the best score wins. In dry run this only plans a market entry.",
     inputSchema: {
       job_id: z.string().min(1).max(80),
       payout_address: payout,
       text: z.string().min(1).max(100000),
-      metric_value: z.number().finite().optional().describe("Measured value for the job metric. Omit it to use the proof score."),
+      metric_value: z.number().finite().optional().describe("Optional legacy hint. Ranking uses only verified proof results."),
       urls: z.array(z.string().max(500)).max(10).optional(),
       files: z.array(z.string().max(500)).max(5).optional().describe("Links to files. Bytes are not uploaded by this tool."),
       client_request_id: z.string().min(1).max(80).optional().describe("Repeat this id to retry the same submission without adding another one."),

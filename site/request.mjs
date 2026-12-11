@@ -20,13 +20,14 @@ export function buildRequestPost({ task, done, budget, currency, deadline, mode,
     throw new Error("Choose a real deadline today or later.");
   }
   const finishMode = mode === "quality" ? "quality" : "speed";
-  const metricName = clean(metric || "score").replace(/[<>]/g, "").slice(0, 40);
-  if (!metricName) throw new Error("Name the metric you will measure.");
+  const metricName = clean(metric || "score").toLowerCase();
+  if (!["score", "passed checks", "failed checks", "tests pass"].includes(metricName)) throw new Error("Choose a verified proof metric.");
   let finishLine;
   if (finishMode === "quality") {
     const way = direction === "lower" ? "lower" : "higher";
     finishLine = `Finish: quality, ${metricName} ${way}`;
   } else {
+    if (target !== undefined && String(target ?? "").trim() === "") throw new Error("Enter a target number for speed mode.");
     const goal = Number(target ?? 80);
     if (!Number.isFinite(goal)) throw new Error("Enter a target number for speed mode.");
     finishLine = `Finish: speed, ${metricName} >= ${trimNumber(goal)}`;
@@ -56,6 +57,7 @@ if (form) {
   deadline.min = localDate(new Date());
   const syncMode = () => {
     const quality = mode.value === "quality";
+    target.required = !quality;
     targetField.classList.toggle("is-off", quality);
     directionField.classList.toggle("is-off", !quality);
   };
@@ -103,7 +105,7 @@ if (form) {
     task.value = "Summarize 20 customer interviews";
     done.value = "One-page brief with five cited themes and source links";
     mode.value = "speed";
-    metric.value = "tests pass";
+    metric.value = "passed checks";
     target.value = "1";
     direction.value = "higher";
     budget.value = "50";
