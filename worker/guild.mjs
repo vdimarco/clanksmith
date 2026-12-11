@@ -343,7 +343,7 @@ async function finishAndGrade(env, args) {
     const grade = await gradeWriteup(text, env, env?.GUILD_FETCH);
     if (grade && Number.isFinite(Number(grade.score))) {
       const method = result.proofVerified ? "attachWriteupGrade" : "saveGrade";
-      await deskCall(env, method, { claimId: args?.claimId, grade });
+      await deskCall(env, method, { claimId: args?.claimId, grade, submissionRevision: result.submissionRevision });
     }
     await sweepAutoReview(env, { claimId: args?.claimId });
   } catch {
@@ -1294,6 +1294,7 @@ async function regradeOne(env, claim, now) {
   const saved = await deskCall(env, "saveGrade", {
     claimId: claim.id,
     grade: claim.graded,
+    submissionRevision: claim.submissionRevision,
     keepHistory: true,
     now,
   });
@@ -1335,7 +1336,7 @@ async function adminRegrade(request, env) {
     const now = Date.now();
     const results = [];
     for (const claim of loaded.claims) {
-      if (!String(claim.workResult || "").trim()) {
+      if (!String(claim.proof ? claim.writeup || "" : claim.workResult || "").trim()) {
         results.push({ ok: false, claimId: claim.id, error: "no write-up" });
         continue;
       }
@@ -1347,7 +1348,7 @@ async function adminRegrade(request, env) {
           results.push({ ok: false, claimId: claim.id, error: "grade failed" });
           continue;
         }
-        const saved = await deskCall(env, "attachWriteupGrade", { claimId: claim.id, grade: graded });
+        const saved = await deskCall(env, "attachWriteupGrade", { claimId: claim.id, grade: graded, submissionRevision: claim.submissionRevision });
         results.push(saved?.ok
           ? { ok: true, claimId: claim.id, old: { score: claim.grade?.score ?? null, source: "verified" }, new: { score: claim.grade?.score ?? null, source: "verified", writeup: graded?.score ?? null } }
           : { ok: false, claimId: claim.id, error: "not saved" });
@@ -1360,7 +1361,7 @@ async function adminRegrade(request, env) {
         results.push({ ok: false, claimId: claim.id, error: "grade failed" });
         continue;
       }
-      results.push(await regradeOne(env, { id: claim.id, graded, model: graded?.model }, now));
+      results.push(await regradeOne(env, { id: claim.id, graded, model: graded?.model, submissionRevision: claim.submissionRevision }, now));
     }
     const payload = all ? { ok: true, capped: loaded.capped === true, results } : (results[0] || { ok: false, claimId, error: "not saved" });
     console.log(JSON.stringify({ event: "guild.regrade", result: results.some((row) => row.ok) ? "ok" : "no", count: results.length }));

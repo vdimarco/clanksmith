@@ -33,8 +33,9 @@ function reject(reason, directive, add = ADD) {
 }
 
 function saysUnavailable(text) {
+  text = text.replace(/’/g, "'");
   const tool = /finish_guild_work|submit_work|\bthe tool\b|\bsubmission tool\b|\bguild tool\b/i;
-  const down = /unavailable|not available|could not be called|couldn't be called|cannot be called|can't be called/i;
+  const down = /unavailable|not available|isn't available|could not be called|couldn't be called|cannot be called|can't be called/i;
   if (tool.test(text) && down.test(text)) return true;
   if (/\b(?:could not|couldn't|cannot|can't|unable to)\s+submit\b/i.test(text) && tool.test(text)) return true;
   return false;
