@@ -31,6 +31,11 @@ const NEAR_EXPIRY_MS = 6 * 60 * 60 * 1000;
 const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
 export const STALE_HOLDER_MS = 10 * 60 * 1000;
 export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
+export const DRAFT_IDLE_MS = 45 * 60 * 1000;
+export const DRAFT_MISS_LIMIT = 3;
+export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 
@@ -366,6 +371,7 @@ const WAITING_COPY = {
   research_daily_cap: "The daily research cap of " + RESEARCH_DAILY_CAP + " is reached. New research starts at midnight UTC.",
   all_claimed: "Every eligible job is already taken or already submitted.",
   no_eligible_work: "Nothing is eligible right now.",
+  draft_cooldown: "This worker let several drafts go back to the queue without submitting. It will not take a new draft until the cooldown ends. Call next_guild_work again later.",
 };
 
 function researchKey(id) {
@@ -569,19 +575,100 @@ function hasDraftProgress(claim) {
   return typeof claim?.workResult === "string" && claim.workResult.trim().length > 0;
 }
 
+function isProposalDraft(claim) {
+  if (!claim?.automatic || claim.commissioned) return false;
+  if (claim.researchKind === "proof") return false;
+  const id = String(claim.sourceJobId || claim.jobId || "");
+  if (!id || id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
+  return true;
+}
+
+function isProposalJob(job) {
+  if (!job || job.commissioned || job.research || job.researchKind === "proof") return false;
+  const id = String(job.id || "");
+  if (!id || id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
+  return true;
+}
+
+function textMark(text) {
+  const body = String(text || "").trim();
+  let hash = 0;
+  for (let i = 0; i < body.length; i += 1) hash = (hash * 33 + body.charCodeAt(i)) >>> 0;
+  return body.length + ":" + hash.toString(16);
+}
+
+// A check counts only when the draft text changes or grows. The first finish attempt counts.
+// A later identical finish does not. A check-in does not.
+function noteDraftProgress(claim, text, now, kind) {
+  if (!isProposalDraft(claim)) return false;
+  const body = String(text || "").trim();
+  if (!body) return false;
+  const mark = textMark(body);
+  const changed = mark !== String(claim.progressMark || "");
+  const grew = body.length > Number(claim.progressBytes || 0);
+  if (kind === "finish") {
+    claim.finishAttempts = Number(claim.finishAttempts || 0) + 1;
+    if (claim.finishAttempts > 1 && !changed && !grew) return false;
+  } else if (!changed && !grew) {
+    return false;
+  }
+  claim.progressMark = mark;
+  claim.progressBytes = body.length;
+  claim.progressAt = now;
+  return true;
+}
+
+function draftAnchor(claim) {
+  return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0);
+}
+
+function draftIsIdle(claim, now) {
+  return isProposalDraft(claim) && now - draftAnchor(claim) >= DRAFT_IDLE_MS;
+}
+
 function shouldExtend(claim, member, now) {
   if (claim.extendedOnce) return false;
+  if (isProposalDraft(claim)) return Number(claim.progressAt) > 0;
   if (holderIsFresh(claim, member, now)) return true;
   if (!hasDraftProgress(claim)) return false;
   return now - holderTouch(claim, member) < holdWindow(claim);
 }
 
-function releaseToQueue(state, claim, now, message) {
+function noteDraftMiss(state, claim, now) {
+  if (!isProposalDraft(claim) || claim.draftMissed || claim.submittedAt) return;
+  claim.draftMissed = true;
+  const member = state.members.find((row) => row.id === claim.memberId);
+  const workerId = String(claim.workerId || "");
+  if (!member || !workerId) return;
+  member.draftStrikes ??= {};
+  const strike = member.draftStrikes[workerId] || { count: 0, at: 0 };
+  if (!strike.at || now - strike.at > DRAFT_MISS_WINDOW_MS) strike.count = 0;
+  strike.count += 1;
+  strike.at = now;
+  member.draftStrikes[workerId] = strike;
+  if (strike.count >= DRAFT_MISS_LIMIT) {
+    member.draftCooldown ??= {};
+    member.draftCooldown[workerId] = { until: now + DRAFT_COOLDOWN_MS };
+    strike.count = 0;
+  }
+}
+
+function clearDraftStrikes(member, workerId) {
+  if (member?.draftStrikes?.[workerId]) member.draftStrikes[workerId].count = 0;
+}
+
+function workerOnDraftCooldown(member, workerId, now) {
+  const until = Number(member?.draftCooldown?.[workerId]?.until) || 0;
+  return until > now;
+}
+
+function releaseToQueue(state, claim, now, message, options = {}) {
   const text = String(message || "Released back to the queue.").slice(0, 280);
   claim.status = "released";
   claim.releasedAt = now;
   claim.note = text;
   recordClaimEvent(claim, text, now);
+  if (options.miss) noteDraftMiss(state, claim, now);
   const member = state.members.find((row) => row.id === claim.memberId);
   if (!member) return;
   const note = {
@@ -592,7 +679,7 @@ function releaseToQueue(state, claim, now, message) {
     message: text,
   };
   member.releaseLog = [...(member.releaseLog || []), note].slice(-10);
-  member.pendingReleases = [...(member.pendingReleases || []), note].slice(-10);
+  if (options.email !== false) member.pendingReleases = [...(member.pendingReleases || []), note].slice(-10);
 }
 
 function extendClaim(claim, now, label) {
@@ -608,18 +695,39 @@ function settleExpiringClaims(state, now) {
   const extended = [];
   for (const claim of state.claims) {
     if (claim.status !== "open") continue;
+    if (draftIsIdle(claim, now)) {
+      releaseToQueue(state, claim, now, NO_PROGRESS_NOTE, { miss: true, email: false });
+      released.push(claim.id);
+      continue;
+    }
     const left = Number(claim.expiresAt) - now;
     if (!Number.isFinite(left) || left > RELEASE_LEAD_MS) continue;
     const member = state.members.find((row) => row.id === claim.memberId);
     if (shouldExtend(claim, member, now)) {
-      extendClaim(claim, now);
+      extendClaim(claim, now, isProposalDraft(claim) ? "Extended 4 hours because the draft changed." : "");
       extended.push(claim.id);
       continue;
     }
-    releaseToQueue(state, claim, now, "Released back to the queue. No recent check-in, so nobody has to act.");
+    const note = isProposalDraft(claim)
+      ? NO_PROGRESS_NOTE
+      : "Released back to the queue. No recent check-in, so nobody has to act.";
+    releaseToQueue(state, claim, now, note, { miss: isProposalDraft(claim), email: !isProposalDraft(claim) });
     released.push(claim.id);
   }
   return { released, extended };
+}
+
+function takeIdleDraft(state, memberId, workerId, now) {
+  if (!workerId) return;
+  for (const claim of state.claims) {
+    if (claim.memberId !== memberId || claim.status !== "open" || claim.workerId === workerId) continue;
+    if (!draftIsIdle(claim, now)) continue;
+    recordClaimEvent(claim, "Took over. The previous worker made no draft progress.", now);
+    claim.workerId = workerId;
+    claim.workerSeenAt = now;
+    claim.takenOverAt = now;
+    if (Number(claim.expiresAt) < now + 30 * 60 * 1000) claim.expiresAt = now + 30 * 60 * 1000;
+  }
 }
 
 function noteHolder(state, memberId, workerId, now) {
@@ -1324,6 +1432,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
       noteHolder(this.state, memberId, workerId, now);
+      takeIdleDraft(this.state, memberId, workerId, now);
       settleExpiringClaims(this.state, now);
       this.expire(now);
       applyStaleHoldFix(this.state, now);
@@ -1386,7 +1495,10 @@ export class GuildBook {
           }),
         });
       }
-      if (open) open.status = "expired";
+      if (open) {
+        if (isProposalDraft(open) && !open.submittedAt) noteDraftMiss(this.state, open, now);
+        open.status = "expired";
+      }
       const day = Math.floor(now / 86400000);
       if (revisions) {
         const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" && c.revisionRequest && !c.revisionRequest.failure);
@@ -1436,11 +1548,14 @@ export class GuildBook {
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped)),
         member,
       );
-      job = available.find(row => this.canStartJob(row.id, now, todaysClaims));
+      const cooled = workerOnDraftCooldown(member, workerId, now);
+      const canStart = row => this.canStartJob(row.id, now, todaysClaims);
+      job = available.find(row => canStart(row) && !(cooled && isProposalJob(row)));
       if (!job) {
-        const reason = explainWait({
+        const skippedDraft = cooled && available.some(row => isProposalJob(row) && canStart(row));
+        const reason = skippedDraft ? "draft_cooldown" : explainWait({
           commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,
-          canStart: row => this.canStartJob(row.id, now, todaysClaims),
+          canStart,
         });
         return answer(waiting(member, reason));
       }
@@ -1478,6 +1593,7 @@ export class GuildBook {
         return { ok: true, replayed: true, directive: CONTINUE };
       }
       if (!claim || claim.status !== "open") return { ok: false, error: "This assignment is no longer open.", directive: CONTINUE };
+      noteDraftProgress(claim, result, now, "finish");
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
       const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
@@ -1507,6 +1623,7 @@ export class GuildBook {
       claim.status = "submitted";
       claim.submittedAt = now;
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
+      clearDraftStrikes(member, claim.workerId);
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
       return { ok: true, directive: CONTINUE, passedGate: true, ...proofFinish };
@@ -1525,6 +1642,7 @@ export class GuildBook {
       if (!practiceOpen && (!claim || claim.status !== "open")) {
         return { ok: false, error: "This assignment is no longer open." };
       }
+      if (claim) noteDraftProgress(claim, result, now, "check");
       touchActivity(member, claimId, now);
       const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
       if (!gate.ok) return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
