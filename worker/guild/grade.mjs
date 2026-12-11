@@ -192,12 +192,14 @@ export async function gradeWithWorkersAI(env, messages) {
   }
 }
 
-export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch) {
+export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch, options = {}) {
+  const forced = String(options.model || "").trim();
+  const nousOnly = options.nousOnly === true || Boolean(forced);
   const base = heuristicGrade(text);
   const messages = gradeMessages(text);
   const key = String(env?.HERMES_API_KEY || "").trim();
   if (!key || /\s/.test(key)) {
-    if (!key) {
+    if (!key && !nousOnly) {
       const graded = await gradeWithWorkersAI(env, messages);
       if (graded) return graded;
     }
@@ -207,7 +209,8 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
   // Same URL as X replies. A 404 from Nous is "model not found", so try the same fallback model compose.mjs uses.
   let lastStatus = null;
   try {
-    for (const model of replyModels(env)) {
+    const models = forced ? [forced.slice(0, 80)] : replyModels(env);
+    for (const model of models) {
       const request = { model: model.slice(0, 80), temperature: 0, max_tokens: 800, stream: false, messages };
       let reasoning = true;
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -241,9 +244,11 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch)
         return { ...parsed, httpStatus: 200, model };
       }
     }
-    const graded = await gradeWithWorkersAI(env, messages);
-    if (graded) return graded;
-    return { ...base, httpStatus: lastStatus, model: replyModel(env) };
+    if (!nousOnly) {
+      const graded = await gradeWithWorkersAI(env, messages);
+      if (graded) return graded;
+    }
+    return { ...base, httpStatus: lastStatus, model: forced || replyModel(env) };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
     logGradeFallback(reason, null, HERMES_URL, error?.message || reason, key);

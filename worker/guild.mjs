@@ -12,7 +12,8 @@ import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs"
 import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
-import { replyModel } from "./x/compose.mjs";
+import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
+import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
@@ -343,10 +344,88 @@ async function finishAndGrade(env, args) {
       const method = result.proofVerified ? "attachWriteupGrade" : "saveGrade";
       await deskCall(env, method, { claimId: args?.claimId, grade });
     }
+    await sweepAutoReview(env, { claimId: args?.claimId });
   } catch {
     console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
   }
   return result;
+}
+
+export async function sweepAutoReview(env, options = {}) {
+  if (!AUTO_REVIEW.enabled) return { ok: true, skipped: "off" };
+  const queue = await deskCall(env, "autoReviewQueue", {
+    limit: options.claimId ? 1 : AUTO_REVIEW.maxPerSweep,
+    claimId: options.claimId || "",
+  });
+  const results = [];
+  for (const row of queue || []) {
+    try {
+      results.push(await reviewSubmitted(env, row));
+    } catch {
+      console.log(JSON.stringify({ event: "guild.auto_review", result: "error", claimId: row?.id || "" }));
+    }
+  }
+  return { ok: true, dryRun: AUTO_REVIEW.dryRun === true, results };
+}
+
+async function reviewSubmitted(env, row) {
+  const text = String(row.text || "");
+  let grade = row.proof?.writeupGrade || row.grade || null;
+  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(grade)) {
+    const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
+    if (isNousGrade(again)) {
+      const method = row.proof ? "attachWriteupGrade" : "saveGrade";
+      const saved = await deskCall(env, method, { claimId: row.id, grade: again });
+      if (saved?.ok) {
+        grade = again;
+        if (row.proof) row.proof = { ...row.proof, writeupGrade: again };
+        else row.grade = again;
+      }
+    }
+  }
+  let facts = reviewFacts(row);
+  let decision = decideReview(facts);
+  let second = null;
+  if (!AUTO_REVIEW.dryRun && text && wantsSecondOpinion(facts, decision)) {
+    const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true });
+    if (Number.isFinite(Number(opinion?.score))) {
+      second = { score: Number(opinion.score), model: String(opinion.model || FALLBACK_REPLY_MODEL) };
+      facts = { ...facts, secondScore: second.score };
+      decision = decideReview(facts);
+    }
+  }
+  const applied = await deskCall(env, "applyAutoReview", {
+    claimId: row.id,
+    action: decision.action,
+    reasons: decision.reasons,
+    note: decisionNote(decision),
+    dryRun: AUTO_REVIEW.dryRun === true,
+    second,
+    now: Date.now(),
+  });
+  console.log(JSON.stringify({
+    event: "guild.auto_review",
+    result: applied?.ok ? decision.action : "no",
+    dryRun: AUTO_REVIEW.dryRun === true,
+    claimId: row.id,
+  }));
+  return { claimId: row.id, action: decision.action, ok: applied?.ok === true };
+}
+
+async function adminUndoAutoReview(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "undoAutoReview", { claimId: String(input.claim_id || input.claimId || ""), now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.auto_review_undo", result: result.ok ? "ok" : "no" }));
+    if (wantsJson(request)) return json(result.ok ? { ok: true, status: result.status } : { ok: false, error: result.error }, result.ok ? 200 : 400);
+    if (!result.ok) return fail(request, result.error || "Nothing to undo.", 400);
+    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=undone#overview"));
+  } catch (error) {
+    return deskDown(request, error);
+  }
 }
 
 function walletOptions(env, member) {
@@ -1621,6 +1700,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/regrade") return request.method === "POST" ? adminRegrade(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/auto-review/undo") return request.method === "POST" ? adminUndoAutoReview(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-kernel") return request.method === "POST" ? adminProofKernel(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
