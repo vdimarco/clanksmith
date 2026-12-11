@@ -11,6 +11,7 @@ import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
 import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
+import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 
 export { formatDue };
@@ -755,6 +756,38 @@ function clearDraftStrikes(member, workerId) {
 function workerOnDraftCooldown(member, workerId, now) {
   const until = Number(member?.draftCooldown?.[workerId]?.until) || 0;
   return until > now;
+}
+
+function ensureTestMode(job) {
+  if (!job || job.testMode === "local" || job.testMode === "live" || job.testMode === "unknown") return job;
+  return { ...job, testMode: classifyTestMode(job) };
+}
+
+function liveTargetIds(state, catalog) {
+  const live = new Set();
+  for (const job of catalog || []) {
+    if (job?.testMode !== "live" || !job.id) continue;
+    live.add(job.id);
+    live.add(String(job.id).replace(/^draft-/, ""));
+  }
+  for (const id of Object.keys(state.liveTargets || {})) {
+    live.add(id);
+    live.add(String(id).replace(/^draft-/, ""));
+  }
+  return live;
+}
+
+function claimMatchesLive(claim, live) {
+  const ids = [claim.sourceJobId, claim.jobId, String(claim.jobId || "").replace(/^draft-/, ""), String(claim.sourceJobId || "").replace(/^draft-/, "")];
+  return ids.some((id) => id && live.has(id));
+}
+
+function releaseLiveHolds(state, live, now) {
+  if (!live.size) return;
+  for (const claim of state.claims) {
+    if (claim.status !== "open" || !claimMatchesLive(claim, live)) continue;
+    releaseToQueue(state, claim, now, "Released back to the queue. This target is live-only, so nobody has to act.", { email: false });
+  }
 }
 
 function releaseToQueue(state, claim, now, message, options = {}) {
@@ -1565,7 +1598,7 @@ export class GuildBook {
       };
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
-      const list = jobs || [];
+      const list = (jobs || []).map(ensureTestMode);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims);
       const catalog = [...commissions, ...pool, ...list];
@@ -1608,9 +1641,11 @@ export class GuildBook {
         ok: true, state: "waiting", reason: "practice_pending",
         directive: "A practice draft is pending. Check the practice task in the Guild desk before starting other work.",
       });
+      const liveIds = liveTargetIds(this.state, catalog);
+      releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
-      const eligible = job => job.workBrief && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
+      const eligible = job => job.workBrief && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
       let job;
       if (open) {
         if (missingWorkerId) return needsWorker();
@@ -1758,6 +1793,20 @@ export class GuildBook {
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
       const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
+      if (gate.scopeReview) {
+        const jobId = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
+        this.state.liveTargets ??= {};
+        const mark = { at: now, reason: "scope-review" };
+        if (jobId) this.state.liveTargets[jobId] = mark;
+        if (claim.sourceJobId) this.state.liveTargets[claim.sourceJobId] = mark;
+        releaseToQueue(this.state, claim, now, "Released. Scope review: this target is live-only and has no public source.", { email: false });
+        return {
+          ok: true,
+          released: true,
+          testMode: "live",
+          directive: "This target is live-only and has no public source. The claim was released and is not a miss. Call next_guild_work again.",
+        };
+      }
       if (!gate.ok) return rejectSubmission(gate);
       // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
       // A new result must be written again. hasPrivateResult skips the SQL row once it is set.
@@ -2115,9 +2164,16 @@ export class GuildBook {
     };
   }
 
+  isLiveTarget(id) {
+    const key = String(id || "").replace(/^draft-/, "");
+    if (!key) return false;
+    const map = this.state.liveTargets || {};
+    return Boolean(map[id] || map[key]);
+  }
+
   annotate(jobs, memberId, now) {
     const member = this.member(memberId);
-    const rows = (jobs || []).filter(job => !job.research).map((job) => {
+    const rows = (jobs || []).map(ensureTestMode).filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id)).map((job) => {
       const closed = this.isClosedJob(job.id);
       const claim = closed ? null : this.blocker(job.id, now);
       let state = "open";

@@ -90,6 +90,16 @@ function placeholderMain(text) {
   return without.length < MIN_CHARS || !hasEvidence(without);
 }
 
+export function isLiveScopeReview(text) {
+  const body = String(text || "");
+  if (body.trim().length < MIN_CHARS) return false;
+  const liveOnly = /\blive[-\s]?only\b/i.test(body);
+  const noSource = /\bno public source\b/i.test(body)
+    || /\bwithout (?:a )?public (?:source|repo(?:sitory)?)\b/i.test(body)
+    || /\bno (?:public )?(?:repository|repo|source code)\b/i.test(body);
+  return liveOnly && noSource;
+}
+
 function hasEvidence(text) {
   if (/no issue found/i.test(text) && /review/i.test(text) && (hasPath(text) || /\bcommit\s+[0-9a-f]{7,40}\b/i.test(text))) return true;
   if (hasPath(text)) return true;
@@ -156,6 +166,9 @@ export function submissionQuality(result, { practice = false, jobId = "" } = {})
       retry("The claim is still held. Paste the findings in the result. A draft that lives somewhere else is not a submission."),
       "Paste the findings into the result.",
     );
+  }
+  if (!practice && !isProofJobId(jobId) && isLiveScopeReview(text)) {
+    return { ok: true, scopeReview: true };
   }
   if (!practice && placeholderMain(text)) {
     return reject(

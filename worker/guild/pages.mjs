@@ -580,7 +580,8 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
 <div class="stats">
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
-<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}.</p>
+<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}

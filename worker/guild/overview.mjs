@@ -4,6 +4,7 @@
 import { formatDue } from "./time.mjs";
 import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
+import { classifyTestMode } from "./test-mode.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -59,8 +60,13 @@ function sumMoney(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: fromUnits(units) }));
 }
 
+function modeOf(job) {
+  if (job?.testMode === "local" || job?.testMode === "live" || job?.testMode === "unknown") return job.testMode;
+  return classifyTestMode(job);
+}
+
 function offerable(job, closed, now) {
-  if (!job || job.research) return false;
+  if (!job || job.research || modeOf(job) === "live") return false;
   const id = String(job.id || "").replace(/^draft-/, "");
   if (!id || closed.has(id)) return false;
   if (!job.workBrief) return false;
@@ -106,6 +112,9 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     (claim.reviewStatus || submissionReviewStatus(claim, memberById.get(claim.memberId), now))?.owner === "owner").length;
   const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
+  const liveTargets = (jobs || [])
+    .filter((job) => modeOf(job) === "live" && job.workBrief && !closed.has(String(job.id || "").replace(/^draft-/, "")))
+    .map((job) => ({ id: job.id, title: job.title || job.id, testMode: "live" }));
   const recentLeads = (jobs || [])
     .filter((job) => String(job?.id || "").startsWith("lead-"))
     .slice()
@@ -167,6 +176,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       board: openJobs.length,
       leads: leadOpen.length,
       other: openJobs.length - leadOpen.length,
+      live: liveTargets.length,
       progress: inProgress.length,
       submitted: submitted.length,
       graded: submitted.filter((claim) => Number.isFinite(Number(claim.grade?.score))).length,
@@ -180,6 +190,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     recent,
     people,
     recentLeads,
+    liveTargets,
     action: {
       review: ownerCount,
       regrade: submitted.filter((claim) => claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,

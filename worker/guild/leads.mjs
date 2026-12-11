@@ -1,3 +1,5 @@
+import { classifyTestMode } from "./test-mode.mjs";
+
 // Scout leads become open Guild jobs.
 // A lead is stored once. The same program URL does not create a second job.
 // A shared source post is not a duplicate. One roundup can name many programs.
@@ -250,6 +252,10 @@ async function buildJob(lead, verdict, now) {
   };
 }
 
+function stampMode(job) {
+  return { ...job, testMode: classifyTestMode(job) };
+}
+
 export async function importLeads(existing, leads, now = Date.now()) {
   const jobs = Array.isArray(existing) ? existing.slice() : [];
   const known = new Set();
@@ -275,7 +281,7 @@ export async function importLeads(existing, leads, now = Date.now()) {
       rejected.push({ url: verdict.url, reason: "lead store full" });
       continue;
     }
-    const job = await buildJob(lead, verdict, now);
+    const job = stampMode(await buildJob(lead, verdict, now));
     jobs.push(job);
     for (const key of job.keys) known.add(key);
     created.push({ id: job.id, title: job.title, url: verdict.url, kind: job.kind, open: true });
@@ -299,6 +305,7 @@ export function leadOffer(job) {
     task: job?.task || job?.title || "",
     scope: job?.scope || "",
     kind: job?.kind || "",
+    testMode: classifyTestMode(job),
     open: true,
     openToAll: true,
     createdAt: Number(job?.createdAt) || 0,
