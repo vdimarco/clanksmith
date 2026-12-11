@@ -208,6 +208,7 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch,
   }
   // Same URL as X replies. A 404 from Nous is "model not found", so try the same fallback model compose.mjs uses.
   let lastStatus = null;
+  let retryable = false;
   try {
     const models = forced ? [forced.slice(0, 80)] : replyModels(env);
     for (const model of models) {
@@ -223,6 +224,7 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch,
         if (!response.ok) {
           const status = Number(response.status) || 0;
           lastStatus = status;
+          retryable ||= status === 408 || status === 429 || status >= 500;
           let detail = "";
           try { detail = JSON.stringify(await response.json()); } catch { detail = ""; }
           if (reasoning && status === 400 && /reasoning/i.test(detail)) {
@@ -239,19 +241,19 @@ export async function gradeWriteup(text, env = {}, fetchImpl = globalThis.fetch,
         const parsed = parseModelGrade(content);
         if (!parsed) {
           logGradeFallback(content ? "bad_json" : "empty", Number(response.status) || 200, HERMES_URL, content ? "bad json" : "", key);
-          return { ...base, httpStatus: Number(response.status) || 200, model };
+          return { ...base, httpStatus: Number(response.status) || 200, model, retryable: true };
         }
         return { ...parsed, httpStatus: 200, model };
       }
     }
     if (!nousOnly) {
       const graded = await gradeWithWorkersAI(env, messages);
-      if (graded) return graded;
+      if (graded) return retryable ? { ...graded, retryable } : graded;
     }
-    return { ...base, httpStatus: lastStatus, model: forced || replyModel(env) };
+    return { ...base, httpStatus: lastStatus, model: forced || replyModel(env), retryable };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
     logGradeFallback(reason, null, HERMES_URL, error?.message || reason, key);
-    return { ...base, httpStatus: null, model: replyModel(env) };
+    return { ...base, httpStatus: null, model: replyModel(env), retryable: true };
   }
 }

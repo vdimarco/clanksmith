@@ -358,6 +358,7 @@ export async function sweepAutoReview(env, options = {}) {
     limit: options.claimId ? 1 : AUTO_REVIEW.maxPerSweep,
     resubmissionsOnly: options.resubmissionsOnly === true,
     claimId: options.claimId || "",
+    recoverGradeHolds: Boolean(env?.HERMES_API_KEY),
   });
   const results = [];
   for (const row of queue || []) {
@@ -370,12 +371,22 @@ export async function sweepAutoReview(env, options = {}) {
   return { ok: true, dryRun: AUTO_REVIEW.dryRun === true, results };
 }
 
+function retryAutomaticReview(env, row, expected) {
+  return deskCall(env, "applyAutoReview", {
+    claimId: row.id, expected, action: "retry", now: Date.now(),
+  });
+}
+
 async function reviewSubmitted(env, row) {
   const expected = structuredClone(row);
   const text = String(row.text || "");
   let grade = row.proof?.writeupGrade || row.grade || null;
   if (!AUTO_REVIEW.dryRun && text && !isNousGrade(grade)) {
     const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
+    if (again?.retryable && !isNousGrade(again)) {
+      const deferred = await retryAutomaticReview(env, row, expected);
+      return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
+    }
     if (isNousGrade(again)) {
       const method = row.proof ? "attachWriteupGrade" : "saveGrade";
       const saved = await deskCall(env, method, { claimId: row.id, grade: again, expected });
@@ -393,7 +404,11 @@ async function reviewSubmitted(env, row) {
   let second = null;
   if (!AUTO_REVIEW.dryRun && text && wantsSecondOpinion(facts, decision)) {
     const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true });
-    if (Number.isFinite(Number(opinion?.score))) {
+    if (opinion?.retryable && !isNousGrade(opinion)) {
+      const deferred = await retryAutomaticReview(env, row, expected);
+      return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
+    }
+    if (isNousGrade(opinion)) {
       second = { score: Number(opinion.score), model: String(opinion.model || FALLBACK_REPLY_MODEL) };
       facts = { ...facts, secondScore: second.score };
       decision = decideReview(facts);
@@ -982,6 +997,13 @@ async function capacityRequest(request, env, action) {
       ? await deskCall(env, "nextDraftReview", { ...args, reserve: input.reserve === true,
           legacyIds: Array.isArray(input.legacy_ids) ? input.legacy_ids.slice(0, 2) : [] })
       : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure, version: input.version });
+    if (action === "save-review" && review.ok && !review.obsolete && !input.failure) {
+      try {
+        await sweepAutoReview(env, { claimId: input.claim_id });
+      } catch {
+        // The scheduled sweep can resume grading this stored review.
+      }
+    }
     return json(review, review.ok ? 200 : 400);
   }
   const result = action === "finish"

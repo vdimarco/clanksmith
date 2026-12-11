@@ -1,4 +1,4 @@
-import { isRoutineSatReceipt } from "./review.mjs";
+import { independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 import { submissionQuality } from "./quality.mjs";
@@ -38,6 +38,7 @@ export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
+const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 
 export function emptyBook() {
   return {
@@ -232,7 +233,7 @@ function takeTaskMilestones(member) {
   return events.length ? { events, acquisition: member.acquisition || {} } : null;
 }
 
-function queueRevision(claim, feedback, source, baseVersion) {
+function queueRevision(claim, feedback, source, baseVersion, now) {
   const version = claim?.versions?.length || 0;
   if (!claim?.automatic || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
       claim.workAuthor === "sat-trial" || claim.sourceJobId?.startsWith("math-3sat-") || isProofJobId(claim.sourceJobId) || baseVersion !== version)
@@ -244,15 +245,8 @@ function queueRevision(claim, feedback, source, baseVersion) {
     return { ok: false, error: "A revision is already queued." };
   }
   if (version >= 2) return { ok: false, error: "Two revision rounds are complete. Owner review is required." };
-  claim.revisionRequest = { id: crypto.randomUUID(), feedback: feedback.trim(), source, round: version + 1 };
+  claim.revisionRequest = { id: crypto.randomUUID(), feedback: feedback.trim(), source, round: version + 1, queuedAt: now };
   return { ok: true };
-}
-
-// Only privately drafted jobs from a worker enrolled in automatic review can close here.
-function usesAutomaticReview(claim, member) {
-  return member?.workLimit && member.reviewAll && claim.automatic && claim.autoRevise &&
-    claim.workAuthor === "codex" && !claim.commissioned && !claim.amount && !claim.currency &&
-    claim.sourceJobId?.startsWith("gh-expensify-") && claim.status === "submitted";
 }
 
 function independentVersion(claim) {
@@ -264,7 +258,7 @@ function fileReviewedWork(claim, member, now) {
   if (isRoutineSatReceipt(claim)) {
     claim.status = "accepted";
     claim.note = "Benchmark receipt filed automatically.";
-  } else if (usesAutomaticReview(claim, member) && !claim.revisionRequest &&
+  } else if (usesAutomaticReview(claim, member) && !claim.revisionRequest && now < independentReviewDeadline(claim, now) &&
       claim.reviewAttemptVersion === independentVersion(claim) && /^READY\r?\n/.test(claim.reviewText || "")) {
     claim.status = "accepted";
     claim.note = "Private draft accepted after independent review.";
@@ -275,8 +269,9 @@ function fileReviewedWork(claim, member, now) {
   claim.reviewedAt = now;
 }
 
-function publicClaim(claim) {
-  return { ...claim };
+function publicClaim(claim, member, now) {
+  return { ...claim, receiptUrl: "/guild/dashboard#claim-" + encodeURIComponent(claim.id),
+    reviewStatus: submissionReviewStatus(claim, member, now) };
 }
 
 function gradeSource(source) {
@@ -498,11 +493,23 @@ function holdWindow(claim) {
 
 // Only a new submission retires its previous decision. Replays and failed attempts
 // keep the current decision, including an owner's undo, attached to that submission.
+function archiveAutoReview(claim, supersededBy) {
+  if (!claim.autoReview) return;
+  const review = supersededBy ? { ...claim.autoReview, supersededBy } : claim.autoReview;
+  (claim.autoReviewHistory ||= []).push(review);
+  delete claim.autoReview;
+}
+
+function retireIndependentHold(claim) {
+  const review = claim.autoReview;
+  if (review?.action !== "hold" || review.undone ||
+      !review.reasons?.includes("independent review is already queued")) return;
+  archiveAutoReview(claim, "independent review");
+}
+
 function startSubmission(claim, now) {
-  if (claim.autoReview) {
-    (claim.autoReviewHistory ||= []).push(claim.autoReview);
-    delete claim.autoReview;
-  }
+  archiveAutoReview(claim);
+  delete claim.autoReviewRetry;
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
@@ -523,9 +530,11 @@ function holdForRework(claim, note, now) {
   claim.status = "open";
   claim.note = String(note || "Returned for rework. Submit a concrete write-up with finish_guild_work.").slice(0, 280);
   claim.submittedAt = 0;
+  delete claim.autoReviewRetry;
   delete claim.reviewQueued;
   delete claim.revisionRequest;
   delete claim.reviewFailure;
+  delete claim.reviewRetryAt;
   delete claim.servedAt;
   claim.expiresAt = now + holdWindow(claim);
 }
@@ -800,13 +809,23 @@ function holdToken() {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
+function holdLease(claim) {
+  return {
+    memberId: claim.memberId,
+    workerId: claim.workerId || "",
+    attemptId: claim.attemptId || "",
+    dueAt: claim.expiresAt || 0,
+    revision: claim.submissionRevision || 0,
+  };
+}
+
 function holdLinksFor(claim, now) {
   const expiresAt = now + HOLD_LINK_MS;
   const actions = {};
   const urls = {};
   for (const action of ["extend", "release", "open"]) {
     const token = holdToken();
-    actions[action] = { token, expiresAt, usedAt: 0 };
+    actions[action] = { token, expiresAt, usedAt: 0, lease: holdLease(claim) };
     urls[action] = "https://clanksmith.com/guild/hold?action=" + action + "&token=" + encodeURIComponent(token);
   }
   claim.holdActions = actions;
@@ -1716,7 +1735,7 @@ export class GuildBook {
       }
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (!claim) return { ok: false, error: "Unknown worker assignment." };
-      if (action === "request-revision") return queueRevision(claim, feedback, "Worker operator", version);
+      if (action === "request-revision") return queueRevision(claim, feedback, "Worker operator", version, now);
       const request = claim.revisionRequest;
       if (action === "failed") {
         if (!["model_failed", "interrupted"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
@@ -1742,6 +1761,7 @@ export class GuildBook {
       claim.reviewQueued = true;
       delete claim.reviewText;
       delete claim.reviewFailure;
+      delete claim.reviewRetryAt;
       delete claim.revisionRequest;
       return { ok: true };
     });
@@ -1762,13 +1782,15 @@ export class GuildBook {
       const attemptedToday = c => c.reviewAttemptAt != null && Math.floor(c.reviewAttemptAt / 86400000) === today;
       if (!member.reviewAll && this.state.claims.filter(c => c.memberId === memberId && attemptedToday(c)).length >= 2)
         return { ok: true, state: "daily_limit" };
-      const claim = pending.filter(c => (member.reviewAll && (c.reviewAttemptVersion || 0) !== independentVersion(c)) ||
-        (!attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000)))
+      const available = c => (c.reviewRetryAt || 0) <= now && now < independentReviewDeadline(c, now);
+      const claim = pending.filter(c => available(c) && ((member.reviewAll && (c.reviewAttemptVersion || 0) !== independentVersion(c)) ||
+        (!attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000))))
         .sort((a,b) => (a.reviewAttemptAt || 0) - (b.reviewAttemptAt || 0))[0];
       if (!claim) return { ok: true, state: "waiting" };
       claim.reviewAttemptAt = now;
       claim.reviewAttemptVersion = independentVersion(claim);
       delete claim.reviewFailure;
+      delete claim.reviewRetryAt;
       const legacyBrief = !claim.reviewBrief && commissionBriefs.find(b => b.id === claim.sourceJobId?.replace("gh-expensify-", "ui-"));
       return { ok: true, state: "assigned", id: claim.id, version: claim.reviewAttemptVersion, title: claim.title, draft: claim.workResult, brief: claim.reviewBrief || legacyBrief?.workBrief || "" };
     });
@@ -1781,7 +1803,11 @@ export class GuildBook {
       if (claim.status !== "submitted" || version !== independentVersion(claim) || version !== (claim.reviewAttemptVersion || 0))
         return { ok: true, obsolete: true };
       if (failure === "quota_limited" || failure === "review_failed") {
-        if (!claim.reviewText) claim.reviewFailure = failure;
+        if (!claim.reviewText) {
+          claim.reviewFailure = failure;
+          if (failure === "quota_limited") claim.reviewRetryAt = now + 24 * HOUR_MS;
+          else delete claim.reviewRetryAt;
+        }
         return { ok: true };
       }
       if (typeof model !== "string" || !/^claude-sonnet-[a-z0-9.-]{1,60}$/.test(model) ||
@@ -1789,10 +1815,13 @@ export class GuildBook {
         return { ok: false, error: "Invalid draft review." };
       if (claim.reviewText) return { ok: claim.reviewText === text && claim.reviewModel === model };
       delete claim.reviewFailure;
+      delete claim.reviewRetryAt;
+      delete claim.reviewQueued;
+      retireIndependentHold(claim);
       claim.reviewText = text;
       claim.reviewModel = model;
       claim.reviewedByModelAt = now;
-      if (claim.autoRevise && /^REVISE\r?\n/.test(text)) queueRevision(claim, text, model, claim.versions?.length || 0);
+      if (claim.autoRevise && /^REVISE\r?\n/.test(text)) queueRevision(claim, text, model, claim.versions?.length || 0, now);
       fileReviewedWork(claim, this.member(memberId), now);
       return { ok: true };
     });
@@ -1829,9 +1858,11 @@ export class GuildBook {
       return { ok: false, error: "Reload the latest submission before reviewing." };
     if (!claim) return { ok: false, error: "That submission was not found." };
     if (version != null && version !== (claim.versions?.length || 0)) return { ok: false, error: "Reload the latest draft before reviewing." };
-    if (decision === "revise") return queueRevision(claim, note, "Guild owner", version);
+    if (decision === "revise") return queueRevision(claim, note, "Guild owner", version, now);
     if (decision === "reject") {
       if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
+      if (claim.status === "rejected") return { ok: true, claim: publicClaim(claim), replayed: true };
+      if (claim.status !== "submitted") return { ok: false, error: "That claim is no longer awaiting review." };
       claim.status = "rejected";
       claim.reviewedAt = now;
       claim.note = String(note || "").slice(0, 280);
@@ -2009,7 +2040,7 @@ export class GuildBook {
         waitReason: member.lastWait?.reason || "",
         waitMessage: member.lastWait?.message || "",
         reveal,
-        claims: this.state.claims.filter((row) => row.memberId === memberId).map(publicClaim),
+        claims: this.state.claims.filter((row) => row.memberId === memberId).map((claim) => publicClaim(claim, member, now)),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId),
         earnings: this.earningsFor(memberId),
         jobs: this.annotate(jobs, memberId, now),
@@ -2041,7 +2072,7 @@ export class GuildBook {
         allowResearch: Boolean(member.allowResearch),
         directive,
         jobs: this.annotate(jobs, memberId, now),
-        claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map(publicClaim),
+        claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
         earnings: this.earningsFor(memberId),
         payouts: this.state.ledger.filter((row) => row.memberId === memberId).map((row) => ({
           status: row.status,
@@ -2213,19 +2244,23 @@ export class GuildBook {
         const slot = claim.holdActions?.[key];
         if (!slot || slot.token !== secret) continue;
         if (slot.usedAt || now >= Number(slot.expiresAt)) return { ok: false, error: "That link was already used or it expired." };
+        if (claim.status !== "open" || now >= Number(claim.expiresAt) || this.member(claim.memberId)?.status !== "active" ||
+            JSON.stringify(slot.lease) !== JSON.stringify(holdLease(claim))) {
+          return { ok: false, error: "This claim changed after the reminder was sent. Check the Guild dashboard for the current assignment." };
+        }
         const title = claim.title || "This job";
         if (apply === false) {
           return { ok: true, action: key, title, status: claim.status, expiresAt: claim.expiresAt || 0, dueLabel: formatDue(claim.expiresAt) };
         }
+        if (key === "extend" && claim.extendedOnce)
+          return { ok: false, error: "The claim was already extended. Check the Guild dashboard." };
         slot.usedAt = now;
         if (key === "extend") {
           extendClaim(claim, now, "Extended 4 hours from the email link.");
           return { ok: true, action: key, title, expiresAt: claim.expiresAt, dueLabel: formatDue(claim.expiresAt) };
         }
         if (key === "release") {
-          if (claim.status !== "released") {
-            releaseToQueue(this.state, claim, now, "Put back in the queue from the email link.");
-          }
+          releaseToQueue(this.state, claim, now, "Put back in the queue from the email link.");
           return { ok: true, action: key, title, status: claim.status };
         }
         recordClaimEvent(claim, "Opened from the email link.", now);
@@ -2304,19 +2339,32 @@ export class GuildBook {
     });
   }
 
-  autoReviewQueue(args) {
-    return this.run(() => this.reviewCandidates(args));
+  autoReviewQueue(args = {}) {
+    return this.run(() => {
+      for (const claim of this.state.claims) {
+        if (claim.status !== "submitted" || (args.claimId && args.claimId !== claim.id)) continue;
+        if (args.resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
+        const independent = independentReviewStatus(claim, this.member(claim.memberId), args.now);
+        if (!independent) retireIndependentHold(claim);
+        // Earlier Workers treated a temporary provider outage as a permanent hold.
+        // Retry old grade-only holds once when automatic grading is configured.
+        const hold = claim.autoReview;
+        if (args.recoverGradeHolds && hold?.action === "hold" && !hold.undone && !hold.dryRun && !hold.retryPolicy &&
+            hold.reasons?.length === 1 && hold.reasons[0] === "grade is not a Nous model grade") archiveAutoReview(claim, "grader retry");
+      }
+      return this.reviewCandidates(args);
+    });
   }
 
-  reviewCandidates({ limit = 8, claimId = "", resubmissionsOnly = false } = {}) {
+  reviewCandidates({ limit = 8, claimId = "", resubmissionsOnly = false, now = Date.now() } = {}) {
     const id = String(claimId || "");
     const rows = [];
     for (const claim of this.state.claims) {
       if (claim.status !== "submitted") continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
-      if (claim.autoReview) continue;
-      if (isRoutineSatReceipt(claim)) continue;
+      if (claim.autoReview || claim.autoReviewRetry?.retryAt > now) continue;
+      if (isRoutineSatReceipt(claim) || independentReviewStatus(claim, this.member(claim.memberId), now)) continue;
       const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
       rows.push({
         id: claim.id,
@@ -2329,7 +2377,7 @@ export class GuildBook {
         amount: claim.amount || "",
         currency: claim.currency || "",
         deliverableUrl: claim.deliverableUrl || "",
-        reviewQueued: claim.reviewQueued === true,
+        retryAttempts: claim.autoReviewRetry?.attempts || 0,
         text: claim.proof?.writeup || (typeof claim.workResult === "string" ? claim.workResult : ""),
         grade: claim.grade || null,
         proof: claim.proof ? {
@@ -2355,6 +2403,16 @@ export class GuildBook {
       return { ok: false, error: "The submission changed during review." };
     const prior = this.readAutoPrior({ claimId });
     if (!prior.ok) return prior;
+    if (action === "retry") {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      const attempts = claim.autoReviewRetry?.attempts || 0;
+      if (attempts < GRADE_RETRY_DELAYS.length) {
+        const retryAt = now + GRADE_RETRY_DELAYS[attempts];
+        claim.autoReviewRetry = { attempts: attempts + 1, retryAt };
+        return { ok: true, action, status: claim.status, retryAt };
+      }
+      return this.writeAutoReview({ claimId, action: "hold", reasons: ["The grader remains unavailable after retries."], prior, now });
+    }
     if (dryRun || action === "hold") {
       return this.writeAutoReview({ claimId, action, reasons, note, dryRun: dryRun === true, second, prior, now, applied: false });
     }
@@ -2391,12 +2449,14 @@ export class GuildBook {
     const claim = this.state.claims.find((row) => row.id === claimId);
     if (!claim) return { ok: false, error: "That claim was not found." };
     const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    delete claim.autoReviewRetry;
     claim.autoReview = {
       action,
       reasons: (Array.isArray(reasons) ? reasons : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 180)).slice(0, 8),
       note: String(note || "").slice(0, 280),
       at,
       dryRun: dryRun === true,
+      retryPolicy: true,
       applied: applied === true,
       undone: false,
       second: second && Number.isFinite(Number(second.score)) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
@@ -2662,9 +2722,13 @@ export class GuildBook {
         .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
+      const claims = this.state.claims.map((claim) => {
+        const view = publicClaim(claim, this.member(claim.memberId), now);
+        return { ...view, inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)) };
+      });
       const overview = buildGuildOverview({
         members: this.state.members,
-        claims: this.state.claims,
+        claims,
         ledger: this.state.ledger,
         jobs: Array.isArray(jobs) ? jobs : [],
         closedIds: Object.keys(this.state.closedJobs || {}),
@@ -2673,11 +2737,7 @@ export class GuildBook {
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
-        claims: this.state.claims.map(claim => ({
-          ...publicClaim(claim),
-          inAutomaticReview: Boolean(usesAutomaticReview(claim, this.member(claim.memberId)) &&
-            (claim.revisionRequest ? !claim.revisionRequest.failure : claim.reviewQueued && !claim.reviewText && claim.reviewFailure !== "review_failed")),
-        })),
+        claims,
         ledger: this.state.ledger.map((row) => ({ ...row })),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,

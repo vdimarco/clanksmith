@@ -550,7 +550,7 @@ ${renderProofOverview(overview.proof)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
-<p>${esc(action.review ?? 0)} waiting for Vaughn. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
+<p>${esc(action.review ?? 0)} waiting for the Guild owner. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
 <p><a class="btn" href="#queue">Open the review queue</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
 ${recent}
@@ -568,14 +568,26 @@ ${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${ke
 </section>`;
 }
 
+function ownerReview(claim) {
+  return (claim.reviewStatus?.owner || (claim.inAutomaticReview ? "independent" : "owner")) === "owner";
+}
+
+function renderReviewStatus(claim) {
+  const review = claim.reviewStatus;
+  if (!review) return "";
+  const retry = review.retryAt ? " Retry after " + formatDue(review.retryAt) + "." : "";
+  const cutoff = review.escalateAt ? " The Guild owner can step in after " + formatDue(review.escalateAt) + "." : "";
+  return `<p class="meta">${esc(review.reason + retry + cutoff)}</p>`;
+}
+
 export function renderAdmin({ state, notice, view = "" }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
   const payoutFor = (memberId) => (state.members || []).find((member) => member.id === memberId) || {};
   const gradeScore = (claim) => Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : -1;
-  const pending = submitted.filter(claim => !claim.inAutomaticReview).slice().sort((a, b) => gradeScore(b) - gradeScore(a));
-  const automaticCount = submitted.length - pending.length;
+  const pending = submitted.filter(ownerReview).sort((a, b) => gradeScore(b) - gradeScore(a));
+  const automatic = submitted.filter(claim => !ownerReview(claim));
   const payoutText = (memberId) => {
     const member = payoutFor(memberId);
     if (!member.payout) return "Payout wallet: none yet.";
@@ -705,7 +717,7 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>
-<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automaticCount ? `<p class="meta">${automaticCount} private ${automaticCount === 1 ? "draft is" : "drafts are"} in automatic review.</p>` : ""}${queue}</section>
+<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>
 <section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
@@ -726,7 +738,7 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
 function reviewOrder(claims) {
   const score = (claim) => Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : -1;
   return (claims || [])
-    .filter((claim) => claim.status === "submitted" && !claim.inAutomaticReview && !isRoutineSatReceipt(claim))
+    .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim))
     .slice()
     .sort((a, b) => score(b) - score(a) || Number(a.submittedAt || 0) - Number(b.submittedAt || 0));
 }
@@ -863,8 +875,9 @@ ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
 <p class="meta">${gate ? (gate.ok ? "Current quality gate: pass." : "Current quality gate: " + gate.reason) : "No write-up to check."} The gate is evaluated now. A stored pass or fail from the original submission is not kept.</p>
 </section>
 <section class="card" id="timeline"><h2 class="d">Timeline</h2>
+${renderReviewStatus(claim)}
 ${timeline.length ? timeline.map((row) => `<div class="row"><span>${esc(row.label)}</span><span class="meta">${esc(formatDue(row.at))}</span></div>`).join("") : `<p class="meta">No timestamps are stored.</p>`}
-${(claim.autoReviewHistory || []).map(review => `<p class="meta">Earlier submission · ${review.dryRun ? "Dry run" : "Automatic"} ${esc(review.action)}${review.undone ? " (undone)" : ""} · ${esc(formatDue(review.at))}</p>`).join("")}
+${(claim.autoReviewHistory || []).map(review => `<p class="meta">${review.supersededBy ? "Superseded review" : "Earlier submission"} · ${review.dryRun ? "Dry run" : "Automatic"} ${esc(review.action)}${review.undone ? " (undone)" : ""} · ${esc(formatDue(review.at))}</p>`).join("")}
 ${claim.autoReview ? `<div class="row"><span>${claim.autoReview.dryRun ? "Dry run" : "Automatic"} ${esc(claim.autoReview.action)}${claim.autoReview.undone ? " undone" : ""}</span><span class="meta">${esc(formatDue(claim.autoReview.at))}</span></div><p class="meta">${esc((claim.autoReview.reasons || []).join(". "))}</p>` : ""}
 ${claim.note ? `<p>Note: ${esc(claim.note)}</p>` : ""}
 ${claim.revisionRequest ? `<p>Revision requested${claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}

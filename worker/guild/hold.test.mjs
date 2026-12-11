@@ -151,3 +151,29 @@ test("an email link extends once without a sign-in and then stops working", asyn
   assert.equal(again.status, 400);
   assert.match(await again.text(), /already used or it expired/);
 });
+
+test("a reminder only acts on the open lease it was sent for", async () => {
+  const desk = new GuildBook();
+  const person = await member(desk);
+  const now = Date.now();
+  await desk.setWorkLimit({ memberId: person.id, limit: 1, nudges: true, now });
+  const claim = {
+    id: "sample", memberId: person.id, jobId: "example-layout", status: "open", title: "Layout check",
+    claimedAt: now - 40 * MINUTE, expiresAt: now + 20 * MINUTE, workerId: "first-worker",
+  };
+  desk.state.claims.push(claim);
+  const [notice] = await desk.claimDueNudges({ now });
+  const tokenFor = (action) => new URL(notice.claims[0][action + "Url"]).searchParams.get("token");
+  const apply = action => desk.consumeHoldLink({ action, token: tokenFor(action), now: now + 100 });
+  assert.equal((await apply("open")).ok, true);
+  claim.workerId = "different-worker";
+  assert.equal((await apply("extend")).ok, false);
+  claim.workerId = "first-worker";
+  const submitted = await desk.submit({ memberId: person.id, jobId: claim.jobId, url: "https://example.test/layout", now: now + 50 });
+  assert.equal(submitted.ok, true);
+  assert.equal((await apply("release")).ok, false);
+  assert.equal(claim.status, "submitted");
+  await desk.returnToRework({ claimId: claim.id, now: now + 51 });
+  assert.equal((await apply("extend")).ok, false);
+  assert.equal(claim.status, "open");
+});
