@@ -4,7 +4,7 @@ import { submissionQuality } from "./quality.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { isProofJobId, verificationLabel } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
-import { connectorQr, cursorInstallLink, genericMcpConfig, grokRoutineLink } from "./setup.mjs";
+import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -186,7 +186,7 @@ function setupBlock({ origin, token }) {
   if (!token) {
     return `<section class="card" id="setup">
 <h2 class="d">Hourly work</h2>
-<p>The one-tap connector link is shown once, when you open the sign-in email. It adds the Guild connector and the hourly routine.</p>
+<p>The one-tap connector link is shown once, when you open the sign-in email. It adds the Guild connector. Save a work allowance before starting the routine.</p>
 <p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
 <p class="meta"><a href="/guild/dashboard">Open your dashboard</a>. <a href="#setup">One-tap setup</a> stays on this desk.</p>
 </section>`;
@@ -196,8 +196,8 @@ function setupBlock({ origin, token }) {
   let qr = "";
   try { qr = connectorQr(link); } catch { qr = ""; }
   return `<section class="card" id="setup">
-<h2 class="d">Start hourly work</h2>
-<p>Open this one link, or scan the code. It adds the Guild connector. The connector tells your agent to call next_guild_work every hour and to keep working until the result is paused, waiting, or daily_limit.</p>
+<h2 class="d">Install the Guild connector</h2>
+<p>Open this one link, or scan the code. Then ask your agent to call <code>check_guild_connection</code>. Save a work allowance before starting the routine.</p>
 <p><a class="btn hot" id="one-tap" href="${esc(link)}">Add the Guild connector</a></p>
 ${qr ? `<div class="qr" role="img" aria-label="QR code for the Guild connector link">${qr}</div>` : ""}
 <p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
@@ -280,12 +280,12 @@ function draftReview(claim) {
 export function renderDashboard({ origin, dash, notice, pairing = "", wallet = null }) {
   const member = dash.member;
   const volumes = dash.volumes || workVolumes(dash.workLimit);
-  const researchChecked = pairing ? !dash.researchOptOut : Boolean(dash.allowResearch);
+  const researchChecked = Boolean(dash.allowResearch);
   const hasCommissions = volumes.some(volume => volume.potential.length);
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
-    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Approve your own worker below to start automatic drafts.</p></div>`
+    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Connect a worker and choose a work allowance when you are ready.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
   const jobs = (dash.jobs || []).map((job) => {
     let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
@@ -296,7 +296,10 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     }
     return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
   }).join("");
-  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || `<p class="meta">Your first private draft will appear here.</p>`;
+  const practice = dash.practice
+    ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
+    : "";
+  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span></span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
   const ledger = (dash.ledger || []).map((row) => `<div class="row"><span>${esc(row.memberAmount)} ${esc(row.currency)} <span class="meta">${esc(row.status)}</span></span><span class="meta">Guild ${esc(row.guildAmount)} ${esc(row.currency)}</span></div>`).join("") || `<p class="meta">No ledger rows yet.</p>`;
   const note = noticeText(notice);
   return shell({
@@ -307,11 +310,10 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     main: `
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-${setupBlock({ origin, token: reveal })}
-${walletBlock(wallet)}
-<p><a class="btn" href="/guild/dashboard">Open your dashboard</a></p>
+${reveal && !dash.practice ? setupBlock({ origin, token: reveal }) : ""}
+<p><a class="btn" href="/guild/dashboard">Open your dashboard</a>${practice ? ' <a class="btn ghost" href="#practice-result">View practice draft</a>' : ""}</p>
 <section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
-<h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : "Connect your agent"}</h2>
+<h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent"}</h2>
 ${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
 ${dash.alreadyPaired || (dash.workerPaired && notice === "paired") ? '<p class="notice" role="status">This worker is already paired. You can use your existing work volume.</p>' : ""}
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
@@ -330,7 +332,7 @@ ${notice === "work-limit" ? '<p class="notice" role="status">Work volume saved.<
 ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : ""}
 <fieldset><legend>How much work should your agent take?</legend>
 ${volumes.map(({ label, description, limit, potential }) => `<label class="volume-choice"><input type="radio" name="limit" value="${esc(limit)}" required${dash.workLimit === limit ? " checked" : ""}><span><strong>${esc(label)}</strong><small>${esc(description)}</small>${hasCommissions ? `<small>Your potential share today: ${potential.length ? money(potential) : "0"}.</small>` : ""}</span></label>`).join("")}
-${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" value="0" required${!dash.workLimit ? " checked" : ""}><span><strong>Paused</strong><small>Stop new starts.</small></span></label>`}
+<label class="volume-choice"><input type="radio" name="limit" value="0" required${!dash.workLimit ? " checked" : ""}><span><strong>Paused</strong><small>Stop new starts.</small></span></label>
 </fieldset>
 <p class="meta">${hasCommissions ? "Estimates use the fees and member split for available commissions within each volume’s remaining starts today. You receive that share if you secure the work, it is accepted and the sponsor pays." : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start."} Proposal drafts and idle research carry no agreed fee.</p>
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
@@ -339,16 +341,16 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 <input type="hidden" name="nudges" value="off">
 <label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptIn ? " checked" : ""}> Email a work reminder at most once every 12 hours</label>
 <p class="meta">Off unless you check this. Not sent while an agent is checking in. Test memberships are never emailed.</p>
-<p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review. New worker approvals leave this on unless you turn it off.</p>
-<button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
+<p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review.</p>
+<button class="btn hot" type="submit">${pairing ? "Approve worker and save allowance" : "Save work volume"}</button>
 </form>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
 </section>
 <section class="card" id="token">
 <h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
-<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Adding the connector starts work. The agent calls <code>next_guild_work</code>, submits the result to the Guild, and continues until the Guild says to wait. You can still ask it to call <code>my_status</code>, then check its activity here.</p>
-<p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last authenticated MCP request: " + esc(when(dash.lastMcpRequest)) + "." : "No authenticated MCP request recorded for this token yet."}</p>
-<p><a class="btn" href="grokbot://app/v1/prompt?text=Use%20my%20Clanksmith%20Guild%20connector.%20Call%20next_guild_work%20now%2C%20do%20the%20assignment%2C%20submit%20it%20to%20the%20Guild%20with%20finish_guild_work%2C%20and%20keep%20calling%20next_guild_work%20until%20it%20says%20to%20stop.%20Do%20not%20submit%20work%20to%20an%20outside%20program.">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
+<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
+<p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last successful MCP check-in: " + esc(when(dash.lastMcpRequest)) + "." : "No successful MCP check-in for this token yet."}</p>
+<p><a class="btn" href="${esc(grokCheckinLink())}">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
 <details${reveal ? " open" : ""}><summary>Set up a new MCP connector</summary>
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
@@ -359,8 +361,11 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 </section>
 <section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
 <h2 class="d">Work history</h2>
+${practice}
 ${claims}
 </section>
+${(!reveal && !dash.lastMcpRequest && !dash.workerPaired && !dash.practice) ? setupBlock({ origin, token: "" }) : ""}
+${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
 <h2 class="d">Browse and claim manually</h2>
@@ -408,7 +413,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
   const reviewing = visible.filter((claim) => claim.status === "submitted");
   const accepted = visible.filter((claim) => claim.status === "accepted");
   const running = Boolean(dash.workLimit);
-  const resume = dash.workLimitBeforePause || "continuous";
+  const resume = dash.workLimitBeforePause;
   const limitValue = dash.workLimit === "continuous" ? "continuous" : (dash.workLimit || 0);
   const released = (dash.released || []).map((row) => `<p>${esc(row.message || row.title)}</p>`).join("");
   const note = notice === "saved" ? "Saved." : noticeText(notice);
@@ -428,11 +433,11 @@ ${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework reques
 <section class="card" id="pace">
 <h2 class="d">Continuous work</h2>
 <p>${esc(pace)}</p>
-<form class="stack" method="post" action="/guild/work-limit">
+${running || resume ? `<form class="stack" method="post" action="/guild/work-limit">
 <input type="hidden" name="limit" value="${esc(running ? 0 : resume)}">
 <input type="hidden" name="next" value="/guild/dashboard">
-<button class="btn ${running ? "" : "hot"}" type="submit">${running ? "Pause work" : "Resume work"}</button>
-</form>
+<button class="btn ${running ? "" : "hot"}" type="submit">${running ? "Pause work" : "Resume saved allowance"}</button>
+</form>` : `<a class="btn hot" href="/guild#capacity">Choose work volume</a>`}
 </section>
 <section class="card" id="reminders">
 <h2 class="d">Reminders</h2>
@@ -990,7 +995,7 @@ export function renderSigninConfirmation() {
     title: "Sign in to the Guild",
     heading: "Sign in to the Guild",
     current: "guild",
-    main: '<form class="card" method="post"><button class="btn hot" type="submit">Confirm sign-in</button></form>',
+    main: '<form class="card" method="post"><p>Confirm to use this one-time link.</p><button class="btn hot" type="submit">Confirm sign-in</button><p><a href="/guild">Request a new link</a></p></form>',
   });
 }
 

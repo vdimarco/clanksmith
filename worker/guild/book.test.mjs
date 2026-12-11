@@ -566,7 +566,7 @@ test("benchmark receipts file on arrival and older submitted receipts reconcile"
   assert.equal(target.state.ledger.length, 0);
 });
 
-test("a new pairing gets research by default, an opt-out sticks, and waiting says why", async () => {
+test("pairing keeps research off until opt-in and waiting says why", async () => {
   const target = book();
   const fresh = (await activeMember(target)).id;
   const opted = (await activeMember(target, { email: "off@example.com", handle: "optout" })).id;
@@ -574,7 +574,9 @@ test("a new pairing gets research by default, an opt-out sticks, and waiting say
   const now = 10_000_000;
   const member = id => target.state.members.find(row => row.id === id);
   await target.setWorkLimit({ memberId: fresh, limit: "continuous", connection: "gwc_" + "a".repeat(64) });
-  assert.equal(member(fresh).allowResearch, true);
+  assert.equal(member(fresh).allowResearch, undefined);
+  assert.equal((await target.nextWork({ memberId: fresh, workerId: "paired", now, jobs: researchJobs })).reason, "research_opt_out");
+  await target.setWorkLimit({ memberId: fresh, limit: "continuous", research: true });
   const started = await target.nextWork({ memberId: fresh, workerId: "paired", now, jobs: researchJobs });
   assert.equal(started.state, "assigned");
   assert.equal(started.job.research, true);
@@ -735,7 +737,7 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   assert.equal(target.state.ledger.length, 1);
 });
 
-test("an unset connector starts work, and an explicit pause still holds open claims", async () => {
+test("an unset connector stays paused and an explicit pause preserves open claims", async () => {
   const target = book();
   const fresh = (await activeMember(target)).id;
   const paused = (await activeMember(target, { email: "pause@example.com", handle: "paused" })).id;
@@ -743,12 +745,10 @@ test("an unset connector starts work, and an explicit pause still holds open cla
   const now = 10_000_000;
   const member = id => target.state.members.find(row => row.id === id);
   const started = await target.nextWork({ memberId: fresh, workerId: "mcp", now, jobs: researchJobs, fromConnector: true });
-  assert.equal(member(fresh).workLimit, "continuous");
-  assert.equal(member(fresh).allowResearch, true);
-  assert.equal(started.state, "assigned");
-  assert.equal(started.job.research, true);
-  assert.match(started.directive, /finish_guild_work/);
-  assert.equal(target.state.ledger.length, 0);
+  assert.equal(member(fresh).workLimit, undefined);
+  assert.equal(member(fresh).allowResearch, undefined);
+  assert.equal(started.state, "paused");
+  assert.equal(target.state.claims.length, 0);
   const view = await target.agentView({ memberId: fresh, jobs: researchJobs, now });
   assert.match(view.directive, /next_guild_work/);
 
@@ -931,6 +931,7 @@ test("repair returns failing submissions to held and leaves real ones", async ()
   assert.equal(target.state.claims.find((row) => row.id === "good-claim").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "link-claim").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "reviewed-claim").status, "submitted");
+  await target.setWorkLimit({ memberId, limit: 1 });
   const handed = await target.nextWork({ memberId, workerId: "mcp", now: now + 20, jobs: [], fromConnector: true });
   assert.equal(handed.state, "waiting");
   assert.equal(handed.claimId, undefined);

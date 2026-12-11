@@ -223,6 +223,7 @@ test("POST /guild/admin/import-leads is admin only, idempotent, and hands the jo
   const member = await book.upsertJoin({ email: "lead@example.com", handle: "lead", now: 1 });
   await book.saveLink({ memberId: member.member.id, tokenHash: "g", expiresAt: 50, now: 1 });
   await book.consumeLink({ tokenHash: "g", sessionHash: "s", sessionExpires: 100, agentTokenHash: "a", agentToken: "gld_test", now: 2 });
+  await book.setWorkLimit({ memberId: member.member.id, limit: 1 });
   const assigned = await book.nextWork({
     memberId: member.member.id,
     jobs: [offer],

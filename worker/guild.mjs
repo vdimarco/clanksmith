@@ -656,7 +656,7 @@ function okJoin(request, { sent, devLink }) {
 async function enterGuild(request, env, ctx) {
   const token = new URL(request.url).searchParams.get("token") || "";
   if (!token || token.length > 200) {
-    return html(renderMessage({ title: "Try again.", message: "That sign-in link is not valid. Ask for a new one." }), 400);
+    return html(renderMessage({ title: "Sign-in link unavailable", message: "That sign-in link is invalid. Request a fresh link to continue.", link: "/guild", linkLabel: "Request a new link" }), 400);
   }
   const now = Date.now();
   const session = randomToken("ses_");
@@ -671,7 +671,7 @@ async function enterGuild(request, env, ctx) {
       origin: new URL(request.url).origin,
       now,
     });
-    if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
+    if (!result.ok) return html(renderMessage({ title: "Sign-in link unavailable", message: result.error, link: "/guild", linkLabel: "Request a new link" }), 400);
     if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
@@ -1691,19 +1691,36 @@ async function guildMcp(request, env) {
     return handleMcp(request, { dispatch() { return { ok: false }; }, createServer: createGuildServer });
   }
   let member = null;
-  try { member = await memberFromAgent(request, env, request.method === "POST"); } catch (error) { return deskDown(request, error); }
+  try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
   if (!member) return json({ error: "Connect with your guild agent token." }, 401);
-  let jobs = [];
-  try {
-    await ensureImported(env);
-    jobs = await guildJobs(env);
-  } catch (error) {
-    return deskDown(request, error);
-  }
   return handleMcp(request, {
     createServer: createGuildServer,
-    dispatch(name, args) {
-      return performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
+    async dispatch(name, args) {
+      if (name === "check_guild_connection") {
+        const checked = await memberFromAgent(request, env, true);
+        return checked
+          ? { ok: true, connected: true, workLimit: checked.workLimit ?? 0 }
+          : { ok: false, error: "Connect with your Guild agent token." };
+      }
+      let jobs = [];
+      let catalogAvailable = true;
+      if (["list_guild_jobs", "claim_job", "next_guild_work", "my_status"].includes(name)) {
+        try {
+          await ensureImported(env);
+          jobs = await guildJobs(env);
+        } catch {
+          catalogAvailable = false;
+          if (name !== "my_status") {
+            return { ok: false, error: "The job catalog is temporarily unavailable. Try again later.", code: "catalog_unavailable" };
+          }
+        }
+      }
+      const result = await performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
+      if (result?.ok && name === "my_status") {
+        await memberFromAgent(request, env, true);
+        return { ...result, catalogAvailable };
+      }
+      return result;
     },
   });
 }

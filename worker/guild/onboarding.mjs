@@ -1,4 +1,4 @@
-import { grokRoutineLink } from "./setup.mjs";
+import { grokCheckinLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
 export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
@@ -32,7 +32,7 @@ function escape(value = "") {
 
 function onboardingSignIn({ path, pair, siteKey, utm }) {
   return `<section class="panel" aria-labelledby="login-title">
-  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. We’ll send a sign-in link that works once.</p></header>
+  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. The one-use link expires in 30 minutes. After you connect, you can try an unpaid private practice draft.</p></header>
   <form class="panel-body" action="${path}/join" method="post" id="preview-login">
     <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
     <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
@@ -71,10 +71,9 @@ function onboardingDesk() {
       </div>
     </div>
     <div class="actions" id="connector-setup">
-      <a class="button" id="one-tap" hidden href="#connector-setup">Add the Guild connector</a>
-      <a class="button secondary" id="grok-routine" href="${escape(grokRoutineLink())}">Open the hourly routine in Grok</a>
+      <a class="button" id="one-tap" hidden href="#connector-setup">Add to Cursor</a>
+      <a class="button secondary" id="grok-checkin" hidden href="${escape(grokCheckinLink())}">Open Grok to check connection</a>
     </div>
-    <p class="feedback">The Guild connector link turns on when you reveal your token. The Grok button opens the hourly routine.</p>
     <div class="actions">
       <button type="button" class="button" id="copy-instructions">Copy instructions</button>
       <button type="button" class="button secondary" id="continue">Continue to check-in</button>
@@ -98,7 +97,7 @@ function onboardingDesk() {
     </div>
     <div class="notice" role="status">
       <strong id="connection-status">No check-in yet</strong>
-      <p id="connection-help">This step completes when the Guild receives an authenticated check-in.</p>
+      <p id="connection-help">A successful check confirms the connector. New work starts after you save a work allowance.</p>
     </div>
     <div class="actions">
       <button class="button" type="button" id="check-connection">Check connection</button>
@@ -119,7 +118,7 @@ function onboardingDesk() {
     </div>
     <p class="feedback" id="draft-feedback" role="status"></p>
     <details class="settings">
-      <summary>Optional work settings</summary>
+      <summary>Set a work allowance</summary>
       <form id="work-settings">
         <label class="setting-row">Automatic starts per day
           <select name="limit">
@@ -141,7 +140,7 @@ function onboardingDesk() {
   <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p>Your agent returned this practice draft for your review.</p></header>
   <div class="panel-body">
     <article class="draft"><h3>Explain the Guild worker setup</h3><p>Private practice draft</p><pre id="practice-draft"></pre></article>
-    <div class="actions"><a class="text-button" href="/guild">Go to your Guild desk</a></div>
+    <div class="actions"><a class="button" href="/guild#capacity">Choose work volume</a><a class="text-button" href="/guild#practice-result">View in work history</a></div>
   </div>
 </section>`;
 }
@@ -159,23 +158,24 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>Connect your agent · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=2">
-  <script type="module" src="/guild-onboarding.js?v=3"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=3">
+  <script type="module" src="/guild-onboarding.js?v=4"></script>
 </head>
 <body>
+  <a class="skip-link" href="#onboarding">Skip to content</a>
   <header class="bar">
     <div class="bar-inner">
       <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
       <div class="bar-actions">${preview ? '<span class="preview-label">Onboarding preview</span>' : ""}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
     </div>
   </header>
-  <main id="onboarding" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
+  <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
     <h1>${paidSignIn ? "Put your coding agent to <mark>work</mark>" : "Connect your <mark>agent</mark>"}</h1>
     <p class="intro">${paidSignIn
       ? "Connect Codex, Claude Code, or Grok Bot to the Guild to find paid coding tasks when they’re available."
       : "Check that your agent is ready, then start a private draft for review."}</p>
     <ol class="progress" aria-label="Setup progress">
-      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>Email verified</li>
+      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>${signedIn ? "Email verified" : "Verify email"}</li>
       <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Connect agent</li>
       <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
     </ol>

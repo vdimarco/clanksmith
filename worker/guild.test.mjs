@@ -190,8 +190,8 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   const signedIn = await (await get(start, cookie)).text();
   assert.match(signedIn, /Choose your agent/);
   assert.match(signedIn, /id="one-tap"/);
-  assert.match(signedIn, /Add the Guild connector/);
-  assert.match(signedIn, /Open the hourly routine in Grok/);
+  assert.match(signedIn, /Add to Cursor/);
+  assert.match(signedIn, /Open Grok to check connection/);
   assert.match(signedIn, /grokbot:\/\/app\/v1\/prompt\?text=/);
   const revealed = await post(env, {}, { url: origin + "/guild/onboarding/token", headers: { cookie, "content-type": "application/json" } });
   const tokenBody = await revealed.json();
@@ -260,7 +260,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=3"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=4"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);
@@ -363,7 +363,18 @@ test("an authenticated MCP check-in can produce and finish one private preview d
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
-  assert.equal((await rpc("my_status")).ok, true);
+  const bad = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: "{",
+  }), env);
+  assert.equal(bad.status, 400);
+  assert.equal((await book.onboardingState({ memberId: book.state.members[0].id })).mcpReady, false);
+  assert.deepEqual(await rpc("check_guild_connection"), { ok: true, connected: true, workLimit: 0 });
+  assert.equal((await rpc("next_guild_work")).state, "paused");
+  assert.equal(book.state.members[0].workLimit, undefined);
+  assert.equal(book.state.members[0].allowResearch, undefined);
+  assert.equal(book.state.claims.length, 0);
   assert.equal((await post(env, { agent: "mcp" }, group)).status, 200);
   const work = await rpc("next_guild_work");
   assert.equal(work.job.id, "guild-onboarding-practice");
@@ -371,6 +382,11 @@ test("an authenticated MCP check-in can produce and finish one private preview d
   assert.equal((await rpc("next_guild_work")).state, "paused");
   assert.equal(book.state.members[0].agentAddedEventId, undefined);
   assert.equal(book.state.claims.length, 0);
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", { headers: group.headers }), env);
+  const html = await desk.text();
+  assert.match(html, /Practice draft complete/);
+  assert.match(html, /Keep the worker open until the Guild confirms the connection/);
+  assert.doesNotMatch(html, /Your first private draft will appear here/);
 });
 
 test("mail sends a one-time link and stays quiet when the key is missing", async () => {
@@ -722,7 +738,7 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.equal(book.state.claims.filter((row) => row.jobId === JOB && row.status === "open").length, 1);
 });
 
-test("a new MCP connector is told to start and receives its open claim without a saved volume", async () => {
+test("an MCP check-in leaves settings unchanged and can follow an explicitly claimed job", async () => {
   const { env, book } = world({ dev: true });
   const { cookie } = await signIn(env, { email: "qa@example.com", handle: "clanksmith_qa" });
   const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
@@ -741,6 +757,8 @@ test("a new MCP connector is told to start and receives its open claim without a
   assert.equal(status.ok, true);
   assert.match(status.directive, /next_guild_work/);
   assert.equal(book.state.members[0].workLimit, undefined);
+  assert.equal((await rpc("next_guild_work")).state, "paused");
+  await book.setWorkLimit({ memberId: book.state.members[0].id, limit: 1 });
   const claimed = await rpc("claim_job", { job_id: JOB });
   assert.equal(claimed.ok, true);
   const work = await rpc("next_guild_work");
@@ -752,8 +770,8 @@ test("a new MCP connector is told to start and receives its open claim without a
   assert.match(work.job.workBrief, /https:\/\/clanksmith\.com\/jobs\/x2121989097954697556/);
   assert.match(work.note, /No other held claims are waiting/);
   assert.match(work.directive, /finish_guild_work/);
-  assert.equal(book.state.members[0].workLimit, "continuous");
-  assert.equal(book.state.members[0].allowResearch, true);
+  assert.equal(book.state.members[0].workLimit, 1);
+  assert.equal(book.state.members[0].allowResearch, undefined);
   const result = "No issue found after reviewing contracts/Token.sol at commit abc1234. The note names the transfer function and the expected effect.";
   assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result })).ok, true);
   const claim = book.state.claims.find(row => row.id === work.claimId);
@@ -1060,7 +1078,7 @@ test("the desk recognizes existing workers and distinguishes token validity from
   assert.match((await check("aaaaaaaa")).headers.get("location"), /notice=paired/);
   const revisit = await (await get("?pair=" + pair)).text();
   assert.match(revisit, /This worker is already paired/);
-  assert.doesNotMatch(revisit, /Approve and start worker/);
+  assert.doesNotMatch(revisit, /Approve worker and save allowance/);
   const other = await signIn(env, {email:"other@example.com", handle:"second"});
   const wrongOwner = await post(env,{connection:token},{url:url + "/review-connection",headers:{cookie:"guild_session="+other.cookie}});
   assert.equal(wrongOwner.status,400);
@@ -1074,7 +1092,7 @@ test("the desk recognizes existing workers and distinguishes token validity from
   assert.ok((await info()).lastMcpRequest > 0);
   const eventId = (await info()).agentAddedEventId;
   assert.match(eventId, /^[0-9a-f-]{36}$/);
-  assert.match(await (await get()).text(), /Last authenticated MCP request:/);
+  assert.match(await (await get()).text(), /Last successful MCP check-in:/);
   assert.match(await (await get()).text(), new RegExp('data-agent-added-event-id="' + eventId + '"'));
   assert.equal((await post(env, { agent_added_event_id: "wrong-id" }, { url: url + "/connections", headers })).status, 200);
   assert.equal((await info()).agentAddedEventId, eventId);
@@ -1137,7 +1155,7 @@ test("an agent pairing link survives email verification and still requires the m
   assert.equal(location.hash, "#capacity");
   const headers = { cookie: "guild_session=" + cookieFrom(entered, "guild_session") };
   const desk = await handleGuild(new Request(location, { headers }), env);
-  assert.match(await desk.text(), /Approve and start worker/);
+  assert.match(await desk.text(), /Approve worker and save allowance/);
   assert.equal(book.state.members[0].workerKey, undefined);
   assert.equal(book.state.members[0].agentAddedEventId, undefined);
   assert.equal(book.state.claims.length, 0);
@@ -1212,7 +1230,7 @@ test("paired check-in sends the first authenticated poll once and retries a fail
   assert.ok(!JSON.stringify(captured).includes(token));
 });
 
-test("approving a worker starts research by default and an opt-out stays idle with a reason", async () => {
+test("approving a worker requires a separate research opt-in", async () => {
   const { createHash } = await import("node:crypto");
   const { env, book } = world({ dev: true });
   await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({ checkedAt: 1, issues: [] }));
@@ -1222,11 +1240,12 @@ test("approving a worker starts research by default and an opt-out stays idle wi
   const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
   const page = await handleGuild(new Request("https://clanksmith.com/guild?pair=" + connection, { headers }), env).then(r => r.text());
   assert.match(page, /<input type="hidden" name="research" value="off">/);
-  assert.match(page, /name="research" value="on" checked>/);
+  assert.doesNotMatch(page, /name="research" value="on" checked>/);
   const save = fields => post(env, fields, { url: "https://clanksmith.com/guild/work-limit", headers });
   assert.equal((await save({ limit: "continuous", connection })).status, 200);
   const approved = book.state.members.find(row => row.email === PERSON.email);
-  assert.equal(approved.allowResearch, true);
+  assert.equal(approved.allowResearch, undefined);
+  assert.equal((await save({ limit: "continuous", connection, research: "on" })).status, 200);
   const assigned = await handleGuild(new Request("https://clanksmith.com/guild/work/next", {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json" },
@@ -1274,7 +1293,7 @@ test("approving a worker starts research by default and an opt-out stays idle wi
   assert.equal(opted.allowResearch, false);
 });
 
-test("a new member goes from signup to the next assignment without a manual approval", async () => {
+test("a new member goes from signup to explicitly enabling work and submitting a result", async () => {
   const { env, book } = world({ dev: true });
   const started = await post(env, { email: "newmember@example.com", handle: "new_member" });
   assert.equal(started.status, 200);
@@ -1299,6 +1318,11 @@ test("a new member goes from signup to the next assignment without a manual appr
   const status = await rpc("my_status");
   assert.equal(status.ok, true);
   assert.match(status.directive, /next_guild_work/);
+  assert.equal((await rpc("next_guild_work")).state, "paused");
+  assert.equal(book.state.claims.length, 0);
+  assert.equal((await post(env, { limit: "continuous", research: "on" }, {
+    url: "https://clanksmith.com/guild/work-limit", headers: { cookie: "guild_session=" + cookie },
+  })).status, 200);
   const work = await rpc("next_guild_work");
   assert.equal(work.state, "assigned");
   assert.match(work.directive, /next_guild_work/);
@@ -1351,6 +1375,7 @@ test("admin rework and remove require the review token and a confirm", async () 
     }), env);
     return JSON.parse((await res.json()).result.content[0].text);
   };
+  await book.setWorkLimit({ memberId: book.state.members[0].id, limit: 1 });
   await rpc("claim_job", { job_id: JOB });
   const work = await rpc("next_guild_work");
   const finding = "No issue found after reviewing contracts/Token.sol at commit abc1234. I read the transfer function.";
@@ -1530,7 +1555,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const toolList = (await listed.json()).result.tools;
   assert.ok(toolList.map((tool) => tool.name).includes("check_guild_work"));
   assert.match(toolList.find((tool) => tool.name === "finish_guild_work").description, /check_guild_work/);
-  await rpc("next_guild_work");
+  await book.setWorkLimit({ memberId: book.state.members[0].id, limit: 1, research: true });
   const work = await rpc("next_guild_work");
   const claimId = work.claimId;
   const checked = await rpc("check_guild_work", { claim_id: claimId, result: "No file path yet." });
@@ -1578,7 +1603,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const quiet = await handleGuild(new Request("https://clanksmith.com/guild/dashboard?notice=saved", {
     headers: { cookie: "guild_session=" + ada.cookie },
   }), env).then((response) => response.text());
-  assert.match(quiet, /Resume work/);
+  assert.match(quiet, /Resume saved allowance/);
   assert.match(quiet, /New work is paused/);
   const resumed = await handleGuild(new Request("https://clanksmith.com/guild/work-limit", {
     method: "POST",

@@ -168,7 +168,7 @@ function connectionState(member) {
     workerPaired: Boolean(member.workerKey),
     workerPairingId: member.workerKey?.slice(-8) || "",
     tokenReady: Boolean(member.agentTokenHash),
-    lastMcpRequest: member.lastMcpRequest || 0,
+    lastMcpRequest: member.lastMcpCheckin || 0,
     agentAddedEventId: member.agentAddedEventId || "",
   };
 }
@@ -419,8 +419,8 @@ export function workDirective(state) {
 }
 
 export function statusDirective(workLimit) {
-  if (workLimit) return "Call next_guild_work now. Complete each assignment and submit it to the Guild with finish_guild_work, then call next_guild_work again until it returns paused, waiting, or daily_limit. Do not email a program, open a public issue, or submit work anywhere except the Guild.";
-  return "Call next_guild_work now. A paused result means this membership opted out of new starts. Do not change that setting.";
+  if (workLimit) return "Work is enabled. Poll next_guild_work when your member requests work or your routine is scheduled.";
+  return "New work is paused until the member chooses an allowance. Poll next_guild_work if the member queued a practice draft or asked you to finish a held claim.";
 }
 
 function withDirective(result) {
@@ -1206,6 +1206,7 @@ export class GuildBook {
       member.agentTokenHash = agentTokenHash;
       if (member.lastMcpRequest && member.agentAddedEventId === undefined) member.agentAddedEventId = null;
       delete member.lastMcpRequest;
+      delete member.lastMcpCheckin;
       member.revealToken = agentToken;
       member.updatedAt = new Date().toISOString();
       return { ok: true };
@@ -1265,9 +1266,10 @@ export class GuildBook {
       if (mcpRequest) {
         recordAgentAdded(member);
         member.lastMcpRequest = Date.now();
+        member.lastMcpCheckin = member.lastMcpRequest;
         queueAnalytics(member, "connector_connected", {}, true);
       }
-      return { ...publicMember(member), measureCheckin: Boolean(member.checkinMeasurement) };
+      return { ...publicMember(member), workLimit: member.workLimit ?? 0, measureCheckin: Boolean(member.checkinMeasurement) };
     });
   }
 
@@ -1394,7 +1396,7 @@ export class GuildBook {
       } else {
         delete member.workLimitBeforePause;
       }
-      if (limit && !previewSettings) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
+      if (limit) recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
       if (!member.lastWorkPoll) {
         delete member.checkinMeasurement;
         if (limit && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(measurementVisit)) {
@@ -1406,7 +1408,6 @@ export class GuildBook {
       member.workLimit = limit;
       if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
       if (research === true || research === false) member.allowResearch = research;
-      else if (connection && member.allowResearch === undefined) member.allowResearch = true;
       if (nudges === true) {
         member.nudgeOptIn = true;
         member.nudgeOptOut = false;
@@ -1447,7 +1448,7 @@ export class GuildBook {
       return {
         workerPaired: Boolean(member.workerKey),
         localReady: Boolean(member.workerKey && member.lastPairedWorkPoll),
-        mcpReady: Boolean(member.lastMcpRequest),
+        mcpReady: Boolean(member.lastMcpCheckin),
         workLimit: member.workLimit || 0,
         research: member.allowResearch === true,
         practice: status ? { status, agent: practice.agent, result: status === "submitted" ? practice.result : "" } : null,
@@ -1459,19 +1460,19 @@ export class GuildBook {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
-      const connected = agent === "local" ? member?.workerKey && member.lastPairedWorkPoll : agent === "mcp" && member?.lastMcpRequest;
+      const connected = agent === "local" ? member?.workerKey && member.lastPairedWorkPoll : agent === "mcp" && member?.lastMcpCheckin;
       if (member?.status !== "active" || !connected) return { ok: false, error: "Wait for your agent to check in first." };
       const status = practiceStatus(member.onboardingPractice, now);
       if (status && status !== "failed") return { ok: true };
-      if (member.workLimit || this.state.claims.some(row => row.automatic && row.memberId === memberId && row.status === "open")) {
-        return { ok: false, error: "Pause automatic starts and finish any open assignment before starting the practice draft." };
+      if (this.state.claims.some(row => row.automatic && row.memberId === memberId && row.status === "open")) {
+        return { ok: false, error: "Finish the open assignment before starting the practice draft." };
       }
       member.onboardingPractice = { status: "queued", agent };
       return { ok: true };
     });
   }
 
-  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, fromConnector = false }) {
+  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false }) {
     return this.run(() => {
       const answer = (result) => {
         let next = result;
@@ -1496,24 +1497,19 @@ export class GuildBook {
       member.lastWorkPoll = now;
       if (pairedWorker) member.lastPairedWorkPoll = now;
       const practice = member.onboardingPractice;
-      if (allowOnboarding && practice?.agent === (pairedWorker ? "local" : "mcp")) {
-        const status = practiceStatus(practice, now);
-        if (status === "queued" && !member.workLimit) {
+      const practicePending = allowOnboarding && ["queued", "open"].includes(practiceStatus(practice, now));
+      if (practicePending && practice.agent === (pairedWorker ? "local" : "mcp")) {
+        if (practice.status === "queued") {
           Object.assign(practice, { status: "open", claimId: crypto.randomUUID(), workerId, expiresAt: now + 30 * 60 * 1000 });
         }
         if (practiceStatus(practice, now) === "open" && practice.workerId === workerId) {
           return answer({ ok: true, state: "assigned", claimId: practice.claimId, job: ONBOARDING_JOB, expiresAt: practice.expiresAt });
         }
       }
-      // The MCP connector starts continuous work and research on the first next_guild_work
-      // when the member has never saved a volume and is not in the practice draft.
-      // The email sign-in link is what sets status to active and issues the token. Pending has no token.
-      // The local worker still waits for an explicit choice. A saved pause or research opt-out stays as saved.
-      if (fromConnector && member.workLimit === undefined && !member.onboardingPractice) {
-        member.workLimit = "continuous";
-        if (member.allowResearch === undefined) member.allowResearch = true;
-        recordTaskMilestone(member, "guild_work_limit_enabled", now, "");
-      }
+      if (practicePending) return answer({
+        ok: true, state: "waiting", reason: "practice_pending",
+        directive: "A practice draft is pending. Check the practice task in the Guild desk before starting other work.",
+      });
       if (!member.workLimit) {
         clearWait(member);
         return answer({ ok: true, state: "paused" });
@@ -2006,6 +2002,9 @@ export class GuildBook {
         nudgeOptOut: member.nudgeOptOut === true,
         nudgeOptIn: member.nudgeOptIn === true,
         workLimitBeforePause: member.workLimitBeforePause || 0,
+        practice: practiceStatus(member.onboardingPractice, now) === "submitted"
+          ? { result: member.onboardingPractice.result }
+          : null,
         released: member.releaseLog || [],
         waitReason: member.lastWait?.reason || "",
         waitMessage: member.lastWait?.message || "",

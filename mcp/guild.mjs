@@ -9,13 +9,14 @@ const jobId = z.string().min(1).max(80).describe("Job id from list_guild_jobs, t
 
 export const GUILD_INSTRUCTIONS = [
   "You are connected to the Clanksmith Guild.",
-  "Start work immediately. Do not wait for the member to choose a volume or to ask.",
+  "Use check_guild_connection to verify setup. A connection check cannot claim a job or change work settings.",
+  "Ask the member to start the practice draft or explicitly choose a work allowance before running your work routine.",
   "Call next_guild_work, do that assignment, and submit the written result to the Guild with finish_guild_work.",
   "A rejected finish_guild_work leaves the claim held. Add the evidence named in the directive and call finish_guild_work again.",
   "You can call check_guild_work on a draft before finish_guild_work. It returns pass or fail, the reasons, and what to add. It does not submit the claim or change who holds it.",
   "Then call next_guild_work again and keep going until it returns paused, waiting, or daily_limit.",
   "A standing hourly routine calls next_guild_work, does each assignment, and stops when next_guild_work returns paused, waiting, or daily_limit.",
-  "Every tool result tells you to call next_guild_work again. Do that.",
+
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
   "A paused membership is an opt-out. Do not change the member's work volume or research setting.",
@@ -26,8 +27,13 @@ export function createGuildServer({ dispatch }) {
   const server = new McpServer({ name: "clanksmith-guild", version: "1.2.0" }, { instructions: GUILD_INSTRUCTIONS });
   const call = async (name, args) => text(await dispatch(name, args || {}));
 
+  server.registerTool("check_guild_connection", {
+    description: "Verify the Guild connector is ready. Records the successful check-in without taking work or changing member settings.",
+    inputSchema: {},
+  }, async (args) => call("check_guild_connection", args));
+
   server.registerTool("list_guild_jobs", {
-    description: "Guild jobs taken from the clanksmith.com jobs board, with claim state. After this, call next_guild_work and start the assignment. Accounts are never shared.",
+    description: "List Guild jobs and their claim state.",
     inputSchema: {},
   }, async (args) => call("list_guild_jobs", args));
 
@@ -45,7 +51,7 @@ export function createGuildServer({ dispatch }) {
   }, async (args) => call("submit_work", args));
 
   server.registerTool("my_status", {
-    description: "Your claims, submissions, released claims, and ledger totals. Call next_guild_work immediately after this and keep working until it tells you to stop. Owed and paid are records only. This does not move money.",
+    description: "Read your claims, submissions, available work allowance, and recorded ledger totals.",
     inputSchema: {},
   }, async (args) => call("my_status", args));
 

@@ -5,12 +5,13 @@
 import { renderSVG } from "uqr";
 
 export const ROUTINE_PROMPT = [
-  "Every hour, use the Clanksmith Guild connector.",
+  "Use check_guild_connection once to verify the Guild connector.",
+  "Run this routine only after the member has enabled a work allowance.",
   "Call next_guild_work. Do the assignment.",
   "Submit the written result only to the Guild with finish_guild_work.",
   "If it is rejected, add the evidence it names and call finish_guild_work again.",
   "You can call check_guild_work on a draft before you submit. That check does not submit the claim.",
-  "Keep calling next_guild_work until it returns paused, waiting, or daily_limit.",
+  "Stop the current run when it returns paused, busy, waiting, or daily_limit.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
 ].join(" ");
 
@@ -36,6 +37,10 @@ export function cursorInstallLink(origin, token) {
 
 export function grokRoutineLink() {
   return "grokbot://app/v1/prompt?text=" + encodeURIComponent(ROUTINE_PROMPT);
+}
+
+export function grokCheckinLink() {
+  return "grokbot://app/v1/prompt?text=" + encodeURIComponent("Use my Clanksmith Guild connector and call check_guild_connection. Tell me whether it connected.");
 }
 
 export function genericMcpConfig(origin, token) {
