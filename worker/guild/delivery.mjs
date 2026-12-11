@@ -5,7 +5,7 @@ export function deliveryAttemptId(claim) {
 
 export function validGuildWorkerId(value) {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value)
-    && !["__proto__", "prototype", "constructor", "mcp"].includes(value);
+    && value !== "mcp" && value !== "prototype" && !Object.hasOwn(Object.prototype, value);
 }
 
 export function deliveryIssue(claim, { workerId, attemptId, requireIdentity }) {

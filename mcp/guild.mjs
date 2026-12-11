@@ -2,6 +2,7 @@
 // The bearer token is checked before this server is created. No account sharing.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { WRITEUP_RESULT_MAX } from "../worker/guild/quality.mjs";
 import { PROOF_RESULT_MAX } from "../worker/guild/proof.mjs";
 import { validGuildWorkerId } from "../worker/guild/delivery.mjs";
 
@@ -52,7 +53,7 @@ export function createGuildServer({ dispatch }) {
     claim_id: z.string().uuid(),
     worker_id: workerId,
     attempt_id: z.string().uuid().optional().describe("attemptId from next_guild_work. Required after rework or transfer."),
-    result: z.string().max(PROOF_RESULT_MAX).describe("Up to 6000 characters for normal work and 32000 for a proof receipt."),
+    result: z.string().max(PROOF_RESULT_MAX).describe("Up to " + WRITEUP_RESULT_MAX + " characters for normal work and " + PROOF_RESULT_MAX + " for a proof receipt."),
   };
 
   register("check_guild_connection", {

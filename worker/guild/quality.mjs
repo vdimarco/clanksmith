@@ -24,7 +24,7 @@ import { isProofJobId, looksLikeProofReceipt, verifyProofReceipt } from "./proof
 
 const MIN_CHARS = 40;
 const PRACTICE_MIN_CHARS = 20;
-const MAX_CHARS = 6000;
+export const WRITEUP_RESULT_MAX = 6000;
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
 
@@ -128,7 +128,7 @@ export function submissionQuality(result, { practice = false, jobId = "" } = {})
     return reject("Submit the written result as text.", retry("The claim is still held."));
   }
   const text = result.trim();
-  if (text.length > MAX_CHARS) {
+  if (text.length > WRITEUP_RESULT_MAX) {
     return reject(
       "This write-up is longer than 6000 characters.",
       "Shorten the write-up and call finish_guild_work again with the same claim. Then call next_guild_work again.",

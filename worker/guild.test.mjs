@@ -2097,11 +2097,13 @@ test("another worker takes a draft once it has had no progress past the cutoff",
   assert.equal(blocked.state, "busy");
   assert.equal(blocked.reason, "other_worker");
   claim.workerSeenAt = now + DRAFT_IDLE_MS;
+  claim.expiresAt = now + DRAFT_IDLE_MS + 10 * 60 * 1000;
   const taken = await book.nextWork({
     memberId: person.id, workerId: hourly, now: now + DRAFT_IDLE_MS, jobs: [DRAFT_JOB],
   });
   assert.equal(taken.state, "assigned");
   assert.equal(taken.claimId, first.claimId);
+  assert.notEqual(taken.attemptId, first.attemptId);
   assert.equal(claim.workerId, hourly);
   assert.match(claim.events.map((row) => row.label).join(" "), /no draft progress/);
 });

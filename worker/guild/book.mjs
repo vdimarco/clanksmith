@@ -2,7 +2,7 @@ import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
 import { independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
-import { submissionQuality } from "./quality.mjs";
+import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { presentJob } from "./repo-brief.mjs";
@@ -10,7 +10,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
-import { isCappedResearchId, isProofJobId, PROOF_WINDOW_MS } from "./proof.mjs";
+import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 
 export { formatDue };
@@ -1517,7 +1517,9 @@ export class GuildBook {
         let next = result;
         if (next?.state === "assigned") {
           const claim = this.state.claims.find((row) => row.id === next.claimId);
-          next = { ...next, claimWindow: claimWindowSentence(claim), attemptId: claim ? deliveryAttemptId(claim) : next.claimId };
+          const proof = claim?.researchKind === "proof" || isProofJobId(claim?.sourceJobId || claim?.jobId);
+          next = { ...next, claimWindow: claimWindowSentence(claim), attemptId: claim ? deliveryAttemptId(claim) : next.claimId,
+            maxResultChars: proof ? PROOF_RESULT_MAX : WRITEUP_RESULT_MAX };
           if (claim?.workerId && claim.workerId !== "mcp") next.workerId = claim.workerId;
         }
         const out = withDirective(next);
