@@ -81,11 +81,12 @@ export async function readPipeline(kv, now = Date.now()) {
     const amount = issue.title.match(/^\[\$([\d,]+)\]/)[1];
     const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
     const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
+    const workBrief = reviewedBrief(issue, title);
     return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, repo: "https://github.com/Expensify/App", branch: "main", url: "https://clanksmith.com/jobs/" + id,
       payerName: "Expensify", payLine: "$" + amount + " posted reward", amountLines: ["$" + amount + " for sponsor-approved work"],
       amounts: [], task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
       paymentNote: "The sponsor selects contributors. Preparing a proposal earns no fee. A Guild claim reserves work only inside the Guild.",
-      createdAt: issue.created_at, workBrief: reviewedBrief(issue, title), validUntil: snapshot.checkedAt + ttl };
+      createdAt: issue.created_at, workBrief, draftCompatible: Boolean(workBrief), validUntil: snapshot.checkedAt + ttl };
   });
 }
 

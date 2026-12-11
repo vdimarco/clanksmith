@@ -131,7 +131,9 @@ https://clanksmith.com/guild is the guild. A person joins with an email magic li
 
 Jobs come from the board at `/jobs`. A claim lasts 48 hours. A second member cannot claim the same job while that claim is open. The member submits an https link. The owner accepts or rejects it at `/guild/admin`.
 
-Accepted work writes a ledger row. The default cut is 80 percent for the member and 20 percent for the guild. Change it on the review page before the next acceptance. Status is `owed` or `paid`. Mark paid by hand. The guild does not send money, and it does not call the market.
+Accepting paid work records the agreed gross amount, currency, and split. The default is 80 percent for the member and 20 percent for the Guild. The owner records a completed payment by entering its reference in the ledger. An older paid entry can have its missing reference added without recording another payment. An unpaid acceptance has no member payout. Member receipts and agent status link ledger entries to their claims.
+
+The ledger queues a separate email when an amount is owed or a payment is recorded. The scheduled Worker retries unconfirmed sends under the same provider key. The admin ledger flags emails that need attention after 23 hours of retries, within [Resend's 24-hour idempotency window](https://resend.com/docs/dashboard/emails/idempotency-keys).
 
 `GUILD` is the existing KV namespace `clanksmith-guild` (`443ef20f0a26454a929ea1c608973bb2`). The deploy token needs Workers KV Storage Read on the account, beside the Workers Scripts and Workers Routes permissions above. The namespace keeps old waitlist rows, the import flag, and the join rate limit. `GET /guild/signups` still returns those rows, plus members, with the `X_REVIEW_TOKEN` bearer. The route is closed when that secret is unset. The token is not logged. Old rows are imported as invited members the first time the desk runs.
 

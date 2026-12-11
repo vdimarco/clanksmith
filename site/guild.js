@@ -114,8 +114,8 @@ if (activityLink) {
       if (!response.ok) throw new Error("Connection status unavailable");
       const state = await response.json();
       output.textContent = state.lastMcpRequest
-        ? "Last authenticated MCP request: " + new Date(state.lastMcpRequest).toLocaleString() + "."
-        : "No authenticated MCP request recorded for this token yet. Ask your agent to call my_status, then check again.";
+        ? "Last successful MCP check-in: " + new Date(state.lastMcpRequest).toLocaleString() + "."
+        : "No successful MCP check-in for this token yet. Ask your agent to call check_guild_connection, then check again.";
       if (state.agentAddedEventId) {
         document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
       }

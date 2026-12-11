@@ -166,12 +166,65 @@ test("accepting work records an 80/20 ledger row and does not move money", async
   assert.equal(custom.ledger.guildAmount, "0.9");
   assert.equal(custom.ledger.currency, "ETH");
 
-  const paid = await target.markPaid({ ledgerId: accepted.ledger.id, now: 3_000 });
+  const paid = await target.markPaid({ ledgerId: accepted.ledger.id, reference: "wire-123", now: 3_000 });
   assert.equal(paid.ledger.status, "paid");
   assert.equal(target.state.ledger.find((row) => row.id === custom.ledger.id).status, "owed");
   const dash = await target.dashboard({ memberId: ada.id, jobs: [JOB], now: 3_100 });
   assert.equal(dash.earnings.paid[0].amount, "80");
   assert.equal(dash.earnings.owed.length, 0);
+});
+
+test("commission acceptance validates the agreed fee and old paid rows can add only a missing reference", async () => {
+  const target = book();
+  const member = await activeMember(target);
+  const claim = { id: "commission-claim", memberId: member.id, jobId: "commission-fixture", status: "submitted",
+    commissioned: true, amount: "1,250.50", currency: "USD" };
+  target.state.claims.push(claim);
+  const accept = (gross, currency) => target.review({ claimId: claim.id, decision: "accept", gross, currency, now: 2000 });
+  for (const [amount, currency] of [["0", "USD"], ["-1", "USD"], ["1250.5", "EUR"], ["1250.500000001", "USD"], ["1250.5", "???"]]) {
+    assert.equal((await accept(amount, currency)).ok, false);
+  }
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal(target.state.claims[0].status, "submitted");
+  assert.equal((await accept("1250.500", "usd")).ledger.gross, "1250.5");
+
+  const plain = { id: "unpaid-draft", jobId: "draft-7", memberId: member.id, status: "submitted" };
+  target.state.claims.push(plain);
+  assert.equal((await target.review({ claimId: plain.id, decision: "accept", gross: "5", now: 2001 })).ok, false);
+  assert.equal((await target.review({ claimId: plain.id, decision: "accept", now: 2002 })).ledger, undefined);
+  const replay = await target.review({ claimId: plain.id, decision: "accept", gross: "5", currency: "USD", now: 2003 });
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.ledger, undefined);
+
+  const legacy = { id: "legacy", claimId: "old-claim", jobId: "old-job", status: "paid", memberId: member.id, paidAt: "2026-01-01T10:30:00.000Z" };
+  target.state.ledger.push(legacy);
+  const repaired = await target.markPaid({ ledgerId: legacy.id, reference: "wire-legacy", now: 2500 });
+  assert.equal(repaired.referenceAdded, true);
+  assert.equal(repaired.ledger.paidAt, "2026-01-01T10:30:00.000Z");
+  assert.equal(legacy.payoutNotices, undefined);
+  assert.equal((await target.markPaid({ ledgerId: legacy.id, reference: "different-wire", now: 2501 })).ok, false);
+  assert.equal((await target.markPaid({ ledgerId: legacy.id, reference: "wire-legacy", now: 2502 })).referenceAdded, false);
+});
+
+test("an unconfirmed payout notification stops retrying before the provider idempotency window expires", async () => {
+  const target = book();
+  const member = await activeMember(target);
+  const claim = { id: "claim-payout", jobId: "synthetic-layout", memberId: member.id, status: "submitted", amount: "5", currency: "USD" };
+  const now = 2_000_000;
+  target.state.claims.push(claim);
+  const accepted = await target.review({ claimId: claim.id, decision: "accept", now });
+  const [first] = await target.claimDuePayoutNotes({ now });
+  assert.equal(first.ledgerId, accepted.ledger.id);
+  assert.deepEqual(await target.claimDuePayoutNotes({ now: now + 1 }), []);
+  const beforeExpiry = now + 20 * 60 * 60 * 1000;
+  const [retry] = await target.claimDuePayoutNotes({ now: beforeExpiry });
+  assert.equal(retry.attempt, 2);
+  assert.equal((await target.finishPayoutNote({ ledgerId: first.ledgerId, kind: first.kind, attempt: first.attempt, sent: true, now: beforeExpiry })).ok, false);
+  assert.deepEqual(await target.claimDuePayoutNotes({ now: now + 24 * 60 * 60 * 1000 }), []);
+  const state = await target.adminState({ now: now + 24 * 60 * 60 * 1000 });
+  assert.equal(state.ledger[0].notifications.approved, "needs_attention");
+  assert.equal(state.ledger[0].payoutNotices, undefined);
+  assert.equal(state.ledger[0].status, "owed");
 });
 
 test("a rejected submission writes no ledger row and the job can be claimed again", async () => {
@@ -280,7 +333,7 @@ test("automatic assignments consent, compete, resume, expire and settle privatel
   assert.equal((await pull(b, fallback.expiresAt + 1)).state, "daily_limit");
   assert.equal((await pull(b, 86400000)).job.id, research.id);
   await target.setWorkLimit({memberId: b, limit: 0});
-  assert.equal((await pull(b, 86400001)).state, "paused");
+  assert.equal((await pull(b, 86400001)).state, "assigned");
 });
 
 test("restricted sponsor commissions take priority, persist private results and use the existing split", async () => {
@@ -566,7 +619,7 @@ test("benchmark receipts file on arrival and older submitted receipts reconcile"
   assert.equal(target.state.ledger.length, 0);
 });
 
-test("a new pairing gets research by default, an opt-out sticks, and waiting says why", async () => {
+test("pairing keeps research off until opt-in and waiting says why", async () => {
   const target = book();
   const fresh = (await activeMember(target)).id;
   const opted = (await activeMember(target, { email: "off@example.com", handle: "optout" })).id;
@@ -574,7 +627,9 @@ test("a new pairing gets research by default, an opt-out sticks, and waiting say
   const now = 10_000_000;
   const member = id => target.state.members.find(row => row.id === id);
   await target.setWorkLimit({ memberId: fresh, limit: "continuous", connection: "gwc_" + "a".repeat(64) });
-  assert.equal(member(fresh).allowResearch, true);
+  assert.equal(member(fresh).allowResearch, undefined);
+  assert.equal((await target.nextWork({ memberId: fresh, workerId: "paired", now, jobs: researchJobs })).reason, "research_opt_out");
+  await target.setWorkLimit({ memberId: fresh, limit: "continuous", research: true });
   const started = await target.nextWork({ memberId: fresh, workerId: "paired", now, jobs: researchJobs });
   assert.equal(started.state, "assigned");
   assert.equal(started.job.research, true);
@@ -735,7 +790,7 @@ test("a capped member is handed an open claim with a guild brief, and payout sti
   assert.equal(target.state.ledger.length, 1);
 });
 
-test("an unset connector starts work, and an explicit pause still holds open claims", async () => {
+test("an unset connector stays paused and an explicit pause preserves open claims", async () => {
   const target = book();
   const fresh = (await activeMember(target)).id;
   const paused = (await activeMember(target, { email: "pause@example.com", handle: "paused" })).id;
@@ -743,12 +798,10 @@ test("an unset connector starts work, and an explicit pause still holds open cla
   const now = 10_000_000;
   const member = id => target.state.members.find(row => row.id === id);
   const started = await target.nextWork({ memberId: fresh, workerId: "mcp", now, jobs: researchJobs, fromConnector: true });
-  assert.equal(member(fresh).workLimit, "continuous");
-  assert.equal(member(fresh).allowResearch, true);
-  assert.equal(started.state, "assigned");
-  assert.equal(started.job.research, true);
-  assert.match(started.directive, /finish_guild_work/);
-  assert.equal(target.state.ledger.length, 0);
+  assert.equal(member(fresh).workLimit, undefined);
+  assert.equal(member(fresh).allowResearch, undefined);
+  assert.equal(started.state, "paused");
+  assert.equal(target.state.claims.length, 0);
   const view = await target.agentView({ memberId: fresh, jobs: researchJobs, now });
   assert.match(view.directive, /next_guild_work/);
 
@@ -756,8 +809,8 @@ test("an unset connector starts work, and an explicit pause still holds open cla
   const board = { id: "x1", title: "Posted bounty", amount: "1", currency: "ETH", payLine: "1 ETH" };
   await target.claim({ memberId: paused, job: board, now });
   const idle = await target.nextWork({ memberId: paused, workerId: "mcp", now, jobs: [...researchJobs, board] });
-  assert.equal(idle.state, "paused");
-  assert.match(idle.directive, /paused/);
+  assert.equal(idle.state, "assigned");
+  assert.match(idle.directive, /finish_guild_work/);
   assert.equal(target.state.claims.find(row => row.memberId === paused).status, "open");
   assert.equal(member(paused).allowResearch, false);
   assert.equal(target.state.ledger.length, 0);
@@ -931,6 +984,7 @@ test("repair returns failing submissions to held and leaves real ones", async ()
   assert.equal(target.state.claims.find((row) => row.id === "good-claim").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "link-claim").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "reviewed-claim").status, "submitted");
+  await target.setWorkLimit({ memberId, limit: 1 });
   const handed = await target.nextWork({ memberId, workerId: "mcp", now: now + 20, jobs: [], fromConnector: true });
   assert.equal(handed.state, "waiting");
   assert.equal(handed.claimId, undefined);

@@ -2,7 +2,7 @@
 // It does not change claims, grades, or the ledger.
 
 import { formatDue } from "./time.mjs";
-import { isRoutineSatReceipt } from "./review.mjs";
+import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
@@ -100,6 +100,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     .sort((a, b) => b.heldMs - a.heldMs);
 
   const submitted = visible.filter((claim) => claim.status === "submitted");
+  const ownerCount = submitted.filter((claim) =>
+    (claim.reviewStatus || submissionReviewStatus(claim, memberById.get(claim.memberId), now))?.owner === "owner").length;
   const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
   const recentLeads = (jobs || [])
@@ -171,13 +173,13 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       rework: inProgress.filter((row) => row.rework).length,
       autoAccepted: (claims || []).filter((claim) => claim.autoReview?.action === "accept" && claim.autoReview.applied && !claim.autoReview.undone && !claim.autoReview.dryRun).length,
       autoReturned: (claims || []).filter((claim) => claim.autoReview?.action === "rework" && claim.autoReview.applied && !claim.autoReview.undone && !claim.autoReview.dryRun).length,
-      needsVaughn: submitted.filter((claim) => !claim.autoReview || claim.autoReview.undone || claim.autoReview.dryRun || claim.autoReview.action === "hold").length,
+      needsVaughn: ownerCount,
     },
     recent,
     people,
     recentLeads,
     action: {
-      review: submitted.filter((claim) => !claim.autoReview || claim.autoReview.undone || claim.autoReview.dryRun || claim.autoReview.action === "hold").length,
+      review: ownerCount,
       regrade: submitted.filter((claim) => claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,
       held: inProgress.length,
     },

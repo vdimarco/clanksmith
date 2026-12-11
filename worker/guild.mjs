@@ -1,3 +1,4 @@
+import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
 // The owner accepts work into a ledger. Nothing here moves money.
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
@@ -9,11 +10,11 @@ import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
-import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
+import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
-import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
+import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
@@ -36,7 +37,7 @@ import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
 
 const MAX_BODY = 8192;
-const PROOF_BODY = 65536;
+const PROOF_BODY = 128 * 1024;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 const ADMIN_TTL_S = 12 * 60 * 60;
@@ -299,6 +300,19 @@ export function retryGuildNudges(env) {
   });
 }
 
+export function retryPayoutNotes(env, ledgerId, now) {
+  return deliverPayoutNotes(env, { ledgerId, now, call: (method, args) => deskCall(env, method, args) }).catch(() => {
+    console.log(JSON.stringify({ event: "guild.payout_mail", result: "queue_error" }));
+  });
+}
+
+async function sendQueuedPayout(env, ctx, ledger) {
+  if (!Object.values(ledger?.notifications || {}).includes("queued")) return;
+  const send = retryPayoutNotes(env, ledger.id);
+  if (ctx?.waitUntil) ctx.waitUntil(send);
+  else await send;
+}
+
 function scheduleSignupAlerts(env, ctx) {
   if (!ctx || typeof ctx.waitUntil !== "function") return;
   try {
@@ -358,6 +372,7 @@ export async function sweepAutoReview(env, options = {}) {
     limit: options.claimId ? 1 : AUTO_REVIEW.maxPerSweep,
     resubmissionsOnly: options.resubmissionsOnly === true,
     claimId: options.claimId || "",
+    recoverGradeHolds: Boolean(env?.HERMES_API_KEY),
   });
   const results = [];
   for (const row of queue || []) {
@@ -370,30 +385,42 @@ export async function sweepAutoReview(env, options = {}) {
   return { ok: true, dryRun: AUTO_REVIEW.dryRun === true, results };
 }
 
+function retryAutomaticReview(env, row, expected) {
+  return deskCall(env, "applyAutoReview", {
+    claimId: row.id, expected, action: "retry", now: Date.now(),
+  });
+}
+
 async function reviewSubmitted(env, row) {
   const expected = structuredClone(row);
   const text = String(row.text || "");
-  let grade = row.proof?.writeupGrade || row.grade || null;
-  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(grade)) {
+  let facts = reviewFacts(row);
+  const ownerRequired = ownerReviewReasons(facts).length > 0;
+  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(facts.grade)) {
     const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
+    if (!ownerRequired && again?.retryable && !isNousGrade(again)) {
+      const deferred = await retryAutomaticReview(env, row, expected);
+      return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
+    }
     if (isNousGrade(again)) {
       const method = row.proof ? "attachWriteupGrade" : "saveGrade";
       const saved = await deskCall(env, method, { claimId: row.id, grade: again, expected });
       if (saved?.ok) {
         if (row.proof) expected.proof.writeupGrade = saved.writeupGrade;
         else expected.grade = saved.grade;
-        grade = again;
-        if (row.proof) row.proof = { ...row.proof, writeupGrade: again };
-        else row.grade = again;
+        facts = { ...facts, grade: again };
       }
     }
   }
-  let facts = reviewFacts(row);
   let decision = decideReview(facts);
   let second = null;
-  if (!AUTO_REVIEW.dryRun && text && wantsSecondOpinion(facts, decision)) {
+  if (!AUTO_REVIEW.dryRun && text && isNousGrade(facts.grade) && wantsSecondOpinion(facts, decision)) {
     const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true });
-    if (Number.isFinite(Number(opinion?.score))) {
+    if (!ownerRequired && opinion?.retryable && !isNousGrade(opinion)) {
+      const deferred = await retryAutomaticReview(env, row, expected);
+      return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
+    }
+    if (isNousGrade(opinion)) {
       second = { score: Number(opinion.score), model: String(opinion.model || FALLBACK_REPLY_MODEL) };
       facts = { ...facts, secondScore: second.score };
       decision = decideReview(facts);
@@ -472,7 +499,7 @@ export async function guildJobs(env) {
     inbox = durableInbox(env.X_INBOX);
   }
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
-  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil, ...listingFacts(job) }));
+  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) }));
   const imported = leads.map(leadOffer);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs];
 }
@@ -656,7 +683,7 @@ function okJoin(request, { sent, devLink }) {
 async function enterGuild(request, env, ctx) {
   const token = new URL(request.url).searchParams.get("token") || "";
   if (!token || token.length > 200) {
-    return html(renderMessage({ title: "Try again.", message: "That sign-in link is not valid. Ask for a new one." }), 400);
+    return html(renderMessage({ title: "Sign-in link unavailable", message: "That sign-in link is invalid. Request a fresh link to continue.", link: "/guild", linkLabel: "Request a new link" }), 400);
   }
   const now = Date.now();
   const session = randomToken("ses_");
@@ -671,7 +698,7 @@ async function enterGuild(request, env, ctx) {
       origin: new URL(request.url).origin,
       now,
     });
-    if (!result.ok) return html(renderMessage({ title: "Try again.", message: result.error }), 400);
+    if (!result.ok) return html(renderMessage({ title: "Sign-in link unavailable", message: result.error, link: "/guild", linkLabel: "Request a new link" }), 400);
     if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
@@ -810,7 +837,6 @@ async function postSubmit(request, env) {
     const result = await performGuildTool({
       desk: bookApi(env),
       member: ready.member,
-      jobs: await guildJobs(env),
       name: "submit_work",
       args: { job_id: ready.input.job_id, deliverable_url: ready.input.url },
     });
@@ -959,15 +985,17 @@ async function capacityRequest(request, env, action) {
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
   try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch { return json({ error: "Invalid result." }, 400); }
+  const workerId = validGuildWorkerId(input.worker_id) ? input.worker_id : undefined;
+  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true };
   if (action === "check") {
     const checked = ensureDirective(await deskCall(env, "checkWork", {
-      memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(),
+      memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(), pairedWorker, ...delivery,
     }));
     return json(checked, checked.ok ? 200 : 400);
   }
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
-    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
+    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, ...delivery,
       claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now(), pairedWorker });
     if (action === "finish-revision" && updated.ok && !updated.replayed && !updated.obsolete) {
       await sweepAutoReview(env, { claimId: input.claim_id });
@@ -982,11 +1010,25 @@ async function capacityRequest(request, env, action) {
       ? await deskCall(env, "nextDraftReview", { ...args, reserve: input.reserve === true,
           legacyIds: Array.isArray(input.legacy_ids) ? input.legacy_ids.slice(0, 2) : [] })
       : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure, version: input.version });
+    if (action === "save-review" && review.ok && !review.obsolete && !input.failure) {
+      try {
+        await sweepAutoReview(env, { claimId: input.claim_id });
+      } catch {
+        // The scheduled sweep can resume grading this stored review.
+      }
+    }
     return json(review, review.ok ? 200 : 400);
   }
-  const result = action === "finish"
-    ? await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result, author: input.author, now: Date.now(), pairedWorker, workerId: input.worker_id })
-    : await nextAuthenticatedWork(env, member, { memberId: member.id, jobs: await guildJobs(env), revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId: String(input.worker_id || "mcp").slice(0, 80), pairedWorker });
+  let result;
+  if (action === "finish") {
+    result = await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result,
+      author: input.author, now: Date.now(), pairedWorker, ...delivery });
+  } else {
+    let jobs;
+    try { jobs = await guildJobs(env); } catch { jobs = null; }
+    result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
+      revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true });
+  }
   return json(result, result.ok ? 200 : 400);
 }
 
@@ -1199,7 +1241,7 @@ async function adminLogin(request, env) {
   return redirect(new URL("/guild/admin", request.url).toString(), [cookie]);
 }
 
-async function adminReview(request, env) {
+async function adminReview(request, env, ctx) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
@@ -1217,10 +1259,7 @@ async function adminReview(request, env) {
       now: Date.now(),
     });
     console.log(JSON.stringify({ event: "guild.review", result: result.ok ? decision : "no" }));
-    if (result.payoutMail) {
-      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
-      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "approved" })); }
-    }
+    if (result.ok) await sendQueuedPayout(env, ctx, result.ledger);
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
     const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
@@ -1614,7 +1653,7 @@ async function adminMembership(request, env, reinstate = false) {
   }
 }
 
-async function adminPaid(request, env) {
+async function adminPaid(request, env, ctx) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
@@ -1626,12 +1665,11 @@ async function adminPaid(request, env) {
       now: Date.now(),
     });
     console.log(JSON.stringify({ event: "guild.paid", result: result.ok ? "paid" : "no" }));
-    if (result.payoutMail) {
-      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
-      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "paid" })); }
-    }
-    if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger } : { ok: false, error: result.error }, result.ok ? 200 : 400);
-    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "paid" : "missing"), request.url).toString());
+    if (!result.ok) return fail(request, result.error || "Unable to record payment.", 400);
+    await sendQueuedPayout(env, ctx, result.ledger);
+    if (wantsJson(request)) return json({ ok: true, ledger: result.ledger });
+    const notice = result.referenceAdded ? "payment-reference" : "paid";
+    return redirect(new URL("/guild/admin?notice=" + notice + "#ledger", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1691,19 +1729,37 @@ async function guildMcp(request, env) {
     return handleMcp(request, { dispatch() { return { ok: false }; }, createServer: createGuildServer });
   }
   let member = null;
-  try { member = await memberFromAgent(request, env, request.method === "POST"); } catch (error) { return deskDown(request, error); }
+  try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
   if (!member) return json({ error: "Connect with your guild agent token." }, 401);
-  let jobs = [];
-  try {
-    await ensureImported(env);
-    jobs = await guildJobs(env);
-  } catch (error) {
-    return deskDown(request, error);
-  }
   return handleMcp(request, {
     createServer: createGuildServer,
-    dispatch(name, args) {
-      return performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
+    async dispatch(name, args) {
+      if (name === "check_guild_connection") {
+        const checked = await memberFromAgent(request, env, true);
+        return checked
+          ? { ok: true, connected: true, workLimit: checked.workLimit ?? 0 }
+          : { ok: false, error: "Connect with your Guild agent token." };
+      }
+      let jobs = [];
+      let catalogAvailable = true;
+      if (["list_guild_jobs", "claim_job", "next_guild_work", "my_status"].includes(name)) {
+        try {
+          await ensureImported(env);
+          jobs = await guildJobs(env);
+        } catch {
+          catalogAvailable = false;
+          if (name === "next_guild_work") jobs = null;
+          else if (name !== "my_status") {
+            return { ok: false, error: "The job catalog is temporarily unavailable. Try again later.", code: "catalog_unavailable" };
+          }
+        }
+      }
+      const result = await performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
+      if (result?.ok && name === "my_status") {
+        await memberFromAgent(request, env, true);
+        return { ...result, catalogAvailable };
+      }
+      return result;
     },
   });
 }
@@ -1778,8 +1834,8 @@ async function handleGuildRequest(request, env, ctx) {
     return json({ error: "method" }, 405);
   }
   if (path === "/guild/admin/login") return request.method === "POST" ? adminLogin(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);

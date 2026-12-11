@@ -44,6 +44,7 @@ function bindSignIn(form) {
       }
       const data = await request(form.getAttribute("action"), "POST", fields);
       status.textContent = "Check your email. The link works once and expires in 30 minutes.";
+      button.textContent = "Resend sign-in link";
       if (data.sent) document.dispatchEvent(new Event("guild-signin-link-sent"));
       if (data.devLink) {
         const link = byId("local-signin");
@@ -90,6 +91,8 @@ function bindDesk() {
   let pending = false;
   let polling;
   let pollUntil = 0;
+  let refreshVersion = 0;
+  let pollPending = false;
   const settings = byId("work-settings");
   const channel = () => selected === "mcp" || selected === "grok" ? "mcp" : "local";
 
@@ -101,11 +104,14 @@ function bindDesk() {
     const agent = agents[selected];
     byId("instruction-title").textContent = mcp ? "Add the Guild to " + agent : "Set up on the machine that will run " + agent;
     byId("instruction-note").textContent = mcp ? "Open the connector settings in " + agent + ". Keep your Guild token private." : "Open your signed-in agent and paste this prompt.";
-    byId("command").textContent = mcp ? "Add a Streamable HTTP connector at https://clanksmith.com/guild/mcp. In the Authorization header use Bearer followed by your Guild token. Ask your agent to call my_status." : workerPrompt;
+    byId("command").textContent = mcp ? "Add a Streamable HTTP connector at " + location.origin + "/guild/mcp. In the Authorization header use Bearer followed by your Guild token. Ask your agent to call check_guild_connection." : workerPrompt;
+    byId("grok-checkin").hidden = selected !== "grok";
+    if (!mcp) byId("one-tap").hidden = true;
+    else if (byId("one-tap").getAttribute("href")?.startsWith("cursor:")) byId("one-tap").hidden = false;
     byId("token-tools").hidden = !mcp;
     byId("waiting-note").textContent = mcp ? "Finish the MCP setup, then return here." : "Leave your worker running on the machine that will draft your work.";
     byId("wait-first").textContent = mcp ? "Save the Guild connector in your agent." : "Open the approval link from your agent or paste it below.";
-    byId("wait-second").textContent = mcp ? "Ask your agent to call my_status." : "Compare the pairing ID, approve the worker, and keep it running.";
+    byId("wait-second").textContent = mcp ? "Ask your agent to call check_guild_connection." : "Compare the pairing ID, approve the worker, and keep it running.";
     byId("copy-feedback").textContent = "";
   }
 
@@ -153,7 +159,7 @@ function bindDesk() {
     const feedback = byId("draft-feedback");
     if (practice?.status === "queued") {
       feedback.textContent = practice.agent === "mcp"
-        ? "Ask your agent to call next_guild_work, write the practice draft, and call finish_guild_work."
+        ? "Ask your agent to call next_guild_work with its stable worker ID. It can then write and submit this practice draft."
         : "Queued. Your worker will pick it up on its next poll.";
     } else if (practice?.status === "open") {
       feedback.textContent = "Your agent is writing the draft.";
@@ -171,7 +177,10 @@ function bindDesk() {
   }
 
   async function refresh(options = {}) {
-    state = await request("status");
+    const version = ++refreshVersion;
+    const next = await request("status");
+    if (version !== refreshVersion) return;
+    state = next;
     if (state.agentAddedEventId && onboarding.dataset.agentAddedEventId !== state.agentAddedEventId) {
       onboarding.dataset.agentAddedEventId = state.agentAddedEventId;
       document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
@@ -188,8 +197,19 @@ function bindDesk() {
       if (!waiting || Date.now() >= pollUntil) {
         clearInterval(polling);
         polling = undefined;
-      } else if (!document.hidden && !pending) {
-        try { await refresh(); } catch { /* Manual refresh shows errors without interrupting the flow. */ }
+        if (waiting) byId(stage === "waiting" ? "wait-feedback" : "draft-feedback").textContent =
+          "Automatic checking stopped. Use the check button to try again.";
+      } else if (!document.hidden && !pending && !pollPending) {
+        pollPending = true;
+        try {
+          await refresh();
+          if (stage === "waiting") byId("wait-feedback").textContent = "";
+        } catch {
+          byId(stage === "waiting" ? "wait-feedback" : "draft-feedback").textContent =
+            "The Guild could not check for updates. Use the check button to retry.";
+        } finally {
+          pollPending = false;
+        }
       }
     }, 6500);
   }
@@ -214,7 +234,7 @@ function bindDesk() {
   byId("reveal-token").addEventListener("click", event => run(event.target, byId("token-feedback"), async () => {
     const data = await request("token", "POST", {});
     if (!data.token) {
-      byId("token-feedback").textContent = "This token was already shown. Use your saved token or manage it in the Guild desk.";
+      byId("token-feedback").textContent = "This token was already shown. Use your saved token or create a new one in the Guild desk.";
       return;
     }
     byId("token-value").textContent = data.token;
@@ -254,6 +274,7 @@ function bindDesk() {
   byId("start-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
     await request("practice", "POST", { agent: channel() });
     await refresh();
+    if (!byId("check-draft").hidden) byId("check-draft").focus();
     startPolling();
   }));
   byId("check-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
