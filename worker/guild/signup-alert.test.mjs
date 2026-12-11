@@ -62,7 +62,7 @@ function post(env, fields, ctx) {
 }
 
 function enter(env, link, ctx) {
-  return handleRequest(new Request(link), env, { ctx });
+  return handleRequest(new Request(link, { method: "POST" }), env, { ctx });
 }
 
 function signupCalls(calls) {

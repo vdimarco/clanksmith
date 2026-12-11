@@ -20,12 +20,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup show active-toolchain
           rustc --version
       - name: cargo test
-        run: cargo test --manifest-path contract/Cargo.toml
+        run: cargo test --locked --manifest-path contract/Cargo.toml
       - name: hire contract tests
-        run: cargo test --manifest-path hire/contract/Cargo.toml
+        run: cargo test --locked --manifest-path hire/contract/Cargo.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: escrow-wasm
+          path: contract/target/near/clanksmith.wasm*
 
   mainnet:
     name: Read the live mainnet contract
@@ -51,13 +59,13 @@ jobs:
         with:
           node-version: 22
       - name: Rust
-        run: rustup toolchain install stable --profile minimal
+        run: rustup show active-toolchain
       - name: score and event tests
         run: node --test board/test/*.test.mjs
       - name: credit and pool contracts
         run: |
-          cargo test --manifest-path board/credit/contract/Cargo.toml
-          cargo test --manifest-path board/pool/contract/Cargo.toml
+          cargo test --locked --manifest-path board/credit/contract/Cargo.toml
+          cargo test --locked --manifest-path board/pool/contract/Cargo.toml
       - name: read the board sources, no key
         run: node board/scripts/verify.mjs
       - name: site/board is a copy of board/public
@@ -71,10 +79,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup show active-toolchain
           rustc --version
       - name: cargo test
-        run: cargo test --manifest-path appeals/contract/Cargo.toml
+        run: cargo test --locked --manifest-path appeals/contract/Cargo.toml
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -109,6 +117,26 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: request draft and Worker tests
-        run: node --test site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/guild/signup-alert.test.mjs worker/guild/agent-copy.test.mjs worker/guild/grade.test.mjs worker/guild/leads.test.mjs worker/guild/overview.test.mjs worker/guild/proof.test.mjs worker/guild/auto-review.test.mjs worker/guild/hold.test.mjs worker/guild/deadjobs.test.mjs worker/guild/privy.test.mjs worker/guild/analytics.test.mjs
+        run: npm run test:site
       - name: bundle the Worker and its assets, no upload
         run: npx wrangler deploy --dry-run --config worker/wrangler.jsonc
+
+  subnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r subnet/requirements.lock
+      - run: python -m unittest discover -s subnet
+
+  historical:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node hire/scripts/verify.mjs
+      - run: node tee/scripts/verify.mjs

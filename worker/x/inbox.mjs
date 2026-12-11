@@ -109,11 +109,43 @@ export async function readSubmission(storage, id) {
   return row ? { ...row } : null;
 }
 
-export async function storeSubmission(storage, record) {
-  return transact(storage, async (tx) => {
-    await tx.put("submission:" + record.id, record);
-    const index = (await tx.get("submission-index")) || [];
-    if (!index.includes(record.id)) await tx.put("submission-index", [record.id, ...index].slice(0, 200));
+async function writeSubmission(tx, record) {
+  await tx.put("submission:" + record.id, record);
+  const index = (await tx.get("submission-index")) || [];
+  if (!index.includes(record.id)) await tx.put("submission-index", [record.id, ...index].slice(0, 200));
+}
+
+export function reserveSubmission(storage, { record, key, rateKey, now }) {
+  return transact(storage, async tx => {
+    if (key) {
+      const prior = await readSubmissionKey(tx, key);
+      if (prior) {
+        // The provider keeps idempotency keys for 24 hours. Retain a margin for a slow request.
+        const age = now - Date.parse(prior.createdAt);
+        const retryable = /^(pending-forward|mail-error|mail-429|mail-5[0-9]{2})$/.test(prior.forwardReason);
+        if (!prior.mail || !retryable || age < 0 || age >= 23 * 3_600_000 || now < prior.forwardLeaseUntil)
+          return { ok: true, prior };
+        prior.forwardLeaseUntil = now + 60_000;
+        await tx.put("submission:" + prior.id, prior);
+        return { ok: true, resume: prior };
+      }
+    }
+    const bucket = "rate:" + Math.floor(Number(now) / 3_600_000) + ":" + rateKey;
+    const count = Number(await tx.get(bucket) || 0);
+    if (count >= 5) return { ok: false };
+    await tx.put(bucket, count + 1);
+    await writeSubmission(tx, record);
+    if (key) await storeSubmissionKey(tx, key, record.id);
+    return { ok: true };
+  });
+}
+
+export function storeSubmission(storage, record) {
+  return transact(storage, async tx => {
+    const previous = await readSubmission(tx, record.id);
+    if (previous?.status === "forwarded") return;
+    if (previous?.forwardLeaseUntil > record.forwardLeaseUntil && record.status !== "forwarded") return;
+    await writeSubmission(tx, record);
   });
 }
 
@@ -198,9 +230,10 @@ export async function releaseOutbound(storage, { key }) {
 
 function memoryStorage() {
   const map = new Map();
+  let tail = Promise.resolve();
   const storage = {
-    async get(key) { return map.has(key) ? map.get(key) : undefined; },
-    async put(key, value) { map.set(key, value); },
+    async get(key) { return map.has(key) ? structuredClone(map.get(key)) : undefined; },
+    async put(key, value) { map.set(key, structuredClone(value)); },
     async delete(key) { map.delete(key); },
     async list(options = {}) {
       const prefix = options.prefix || "";
@@ -210,7 +243,11 @@ function memoryStorage() {
       }
       return out;
     },
-    async transaction(run) { return run(storage); },
+    transaction(run) {
+      const next = tail.then(() => run(storage));
+      tail = next.catch(() => {});
+      return next;
+    },
   };
   return storage;
 }
@@ -228,6 +265,7 @@ export function createMemoryInbox() {
     getBoardJob: (sourcePostId) => readBoardJob(storage, sourcePostId),
     listBoardJobs: () => listBoardJobs(storage),
     saveBoardJob: (job) => storeBoardJob(storage, job),
+    reserveSubmission: opts => reserveSubmission(storage, opts),
     allowSubmit: (key, now) => allowSubmit(storage, key, now),
     saveSubmission: (record) => storeSubmission(storage, record),
     getSubmission: (id) => readSubmission(storage, id),

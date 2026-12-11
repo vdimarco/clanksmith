@@ -190,3 +190,25 @@ fn cancel_subjob_returns_the_earmark() {
     assert_eq!(c.reserved, N / 2);
     assert_eq!(c.spent, 0);
 }
+
+#[test]
+fn expiry_after_sub_payment_releases_only_the_unused_parent_budget() {
+    let mut c = setup();
+    let id = post_and_hire(&mut c, N / 2);
+    ctx(&parent(), 40);
+    let paid = c.post_subjob(id, "roster".into(), "A".into(), ROSTER_SPEC.into(), U128(N / 5), 30);
+    let abandoned = c.post_subjob(id, "roster".into(), "B".into(), ROSTER_SPEC.into(), U128(N / 5), 30);
+    ctx(&crew(), 50);
+    let bid = c.bid_sub(paid, U128(N / 5), Rail::Near, None);
+    ctx(&parent(), 60);
+    c.hire_sub(paid, bid);
+    ctx(&crew(), 70);
+    assert!(c.deliver_sub(paid, GOOD_ROSTER.into()));
+    ctx(&crew(), 31 * 60_000);
+    assert!(!c.expire(id));
+    assert!(c.expire_sub(abandoned));
+    assert!(!c.expire_sub(abandoned));
+    assert!(c.expire(id));
+    assert!(!c.expire(id));
+    assert_eq!((c.reserved, c.hired, c.spent, c.outstanding), (0, 0, N / 5, N / 5));
+}

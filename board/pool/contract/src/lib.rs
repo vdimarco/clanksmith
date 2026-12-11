@@ -11,6 +11,7 @@ mod checks;
 const MIN_FUND: u128 = 50_000_000_000_000_000_000_000; // 0.05 NEAR
 const MIN_ASK: u128 = 1_000_000_000_000_000_000_000; // 0.001 NEAR
 const BUFFER: u128 = 50_000_000_000_000_000_000_000; // 0.05 NEAR
+const LEASE_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_FAILS: u8 = 3;
 const MAX_DATA: usize = 4096;
 const GAS_CB: Gas = Gas::from_tgas(10);
@@ -34,6 +35,7 @@ pub struct Job {
     pub spec: String,
     pub budget: U128,
     pub posted_ms: u64,
+    pub due_ms: u64,
     pub state: JobState,
     pub poster: AccountId,
     pub worker: Option<AccountId>,
@@ -130,7 +132,7 @@ impl Contract {
         self.reserved += budget.0;
         let id = self.jobs.len();
         self.jobs.push(Job {
-            id, kind, title, spec, budget, posted_ms: env::block_timestamp_ms(), state: JobState::Open,
+            id, kind, title, spec, budget, posted_ms: env::block_timestamp_ms(), due_ms: 0, state: JobState::Open,
             poster, worker: None, fails: 0, deliverable: None,
         });
         env::log_str(&format!("open_job {id}"));
@@ -144,9 +146,24 @@ impl Contract {
         require!(worker != job.poster, "poster cannot take the job");
         require!(worker != env::current_account_id(), "not the contract");
         let job = self.job_mut(job_id);
+        job.due_ms = env::block_timestamp_ms() + LEASE_MS;
         job.worker = Some(worker);
         job.state = JobState::Hired;
         env::log_str(&format!("take {job_id}"));
+    }
+
+    pub fn release_job(&mut self, job_id: u32) -> bool {
+        let job = self.job_mut(job_id);
+        match job.state {
+            JobState::Open if job.poster == env::predecessor_account_id() => (),
+            JobState::Hired if env::block_timestamp_ms() > job.due_ms => (),
+            _ => return false,
+        }
+        job.state = JobState::Closed;
+        let budget = job.budget.0;
+        self.reserved -= budget;
+        self.pool += budget;
+        true
     }
 
     pub fn deliver(&mut self, job_id: u32, data: String) -> bool {
@@ -154,6 +171,7 @@ impl Contract {
         require!(data.len() <= MAX_DATA, "delivery over 4 KB");
         let job = self.jobs.get(job_id).cloned().unwrap_or_else(|| env::panic_str("no such job"));
         require!(job.state == JobState::Hired, "nobody is hired");
+        require!(env::block_timestamp_ms() <= job.due_ms, "lease expired");
         require!(job.worker.as_ref() == Some(&worker), "only the hired agent delivers");
         let verdict = self.verdict(&job.kind, &job.spec, &data);
         let price = job.budget.0;
@@ -192,13 +210,23 @@ impl Contract {
     #[private]
     pub fn on_paid(&mut self, rid: u32, #[callback_result] transfer: Result<(), PromiseError>) {
         let Some(r) = self.receipts.get_mut(rid) else { return };
+        require!(r.payout == Payout::Pending, "payout not pending");
         r.payout = if transfer.is_ok() { Payout::Sent } else { Payout::Failed };
         env::log_str(&format!("payout receipt {rid}: {:?}", r.payout));
+    }
+
+    pub fn retry_payout(&mut self, rid: u32) -> Promise {
+        let r = self.receipts.get_mut(rid).expect("no such receipt");
+        require!(r.pass && r.payout == Payout::Failed, "payout not failed");
+        r.payout = Payout::Pending;
+        Promise::new(r.seller.clone()).transfer(NearToken::from_yoctonear(r.price.0))
+            .then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_paid(rid))
     }
 
     pub fn close(&mut self) -> Promise {
         require!(env::predecessor_account_id() == self.beneficiary, "beneficiary only");
         require!(self.jobs.iter().all(|j| j.state != JobState::Open && j.state != JobState::Hired), "a job is open");
+        require!(self.receipts.iter().all(|r| !r.pass || r.payout == Payout::Sent), "outstanding payout");
         Promise::new(env::current_account_id()).delete_account(self.beneficiary.clone())
     }
 

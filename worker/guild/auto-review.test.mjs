@@ -73,6 +73,7 @@ test("a live accept writes the ledger and one undo puts the claim back", async (
     priorFinished: true,
   }));
   const applied = await book.applyAutoReview({
+    expected: (await book.autoReviewQueue({ claimId: "c1" }))[0],
     claimId: "c1", action: decision.action, reasons: decision.reasons, note: decisionNote(decision), dryRun: false, now: 3,
   });
   assert.equal(applied.ok, true);
@@ -97,6 +98,7 @@ test("a live accept writes the ledger and one undo puts the claim back", async (
   }));
   assert.equal(miss.action, "rework");
   const returned = await book.applyAutoReview({
+    expected: (await book.autoReviewQueue({ claimId: "c2" }))[0],
     claimId: "c2", action: "rework", reasons: miss.reasons, note: decisionNote(miss), dryRun: false, now: 6,
   });
   assert.equal(returned.ok, true);
@@ -190,4 +192,17 @@ test("a fallback grade is regraded through Nous before a live decision", async (
   assert.equal(held.status, "submitted");
   assert.match(held.autoReview.reasons.join(" "), /disagreement/);
   assert.equal(held.autoReview.second.score, 55);
+});
+
+test("automatic review refuses a draft revised while grading", async () => {
+  const book = new GuildBook();
+  const claim = { id: "changed", status: "submitted", memberId: "m1", workResult: "First draft" };
+  book.state.claims.push(claim);
+  const expected = (await book.autoReviewQueue())[0];
+  claim.workResult = "Second draft";
+  const result = await book.applyAutoReview({ expected, claimId: claim.id, action: "accept", now: 10 });
+  assert.equal(result.ok, false);
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.autoReview, undefined);
+  assert.equal(book.state.ledger.length, 0);
 });

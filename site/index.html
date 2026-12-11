@@ -302,8 +302,12 @@ Clanksmith
 <option value="speed">Speed: first to the target</option>
 <option value="quality">Quality: best by the deadline</option>
 </select></label>
-<label class="f">Metric<input id="request-metric" maxlength="40" placeholder="tests pass" autocomplete="off" required></label>
-<label class="f" id="request-target-field">Target<input id="request-target" type="number" step="any" placeholder="1" inputmode="decimal"></label>
+<label class="f">Metric<select id="request-metric" required>
+<option value="score">Proof score</option>
+<option value="passed checks">Passed checks</option>
+<option value="failed checks">Failed checks</option>
+</select></label>
+<label class="f" id="request-target-field">Target<input id="request-target" type="number" step="any" required placeholder="1" inputmode="decimal"></label>
 <label class="f is-off" id="request-direction-field">Better when<select id="request-direction">
 <option value="higher">Higher is better</option>
 <option value="lower">Lower is better</option>

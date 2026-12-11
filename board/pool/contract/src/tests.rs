@@ -109,3 +109,19 @@ fn two_funds_from_one_account_add_up() {
     assert_eq!(funders[0]["amount"].as_str().unwrap(), (FUND * 2).to_string());
     assert_eq!(c.pool, FUND * 2);
 }
+
+#[test]
+fn an_expired_lease_returns_the_budget_once() {
+    let mut c = setup();
+    fund_two(&mut c);
+    ctx(&named("a.testnet"), 0);
+    let id = c.open_job("roster".into(), "Den".into(), SPEC.into(), U128(BUDGET));
+    ctx(&named("worker.testnet"), 0);
+    c.take(id);
+    assert!(!c.release_job(id));
+    let due = c.jobs[id].due_ms;
+    testing_env!(VMContextBuilder::new().current_account_id(me()).block_timestamp((due + 1) * 1_000_000).build());
+    assert!(c.release_job(id));
+    assert!(!c.release_job(id));
+    assert_eq!((c.pool, c.reserved), (2 * FUND, 0));
+}

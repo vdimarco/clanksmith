@@ -81,7 +81,7 @@ async function signIn(env, fields = {}) {
   assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
   const body = await response.json();
   assert.ok(body.devLink);
-  const entered = await handleGuild(new Request(body.devLink), env);
+  const entered = await handleGuild(new Request(body.devLink, { method: "POST" }), env);
   assert.equal(entered.status, 303);
   assert.match(entered.headers.get("location"), /\/guild\?joined=1$/);
   const cookie = cookieFrom(entered, "guild_session");
@@ -131,7 +131,7 @@ test("a magic link signs a member in and the desk shows the token once", async (
   assert.match(html, /Your guild desk/);
   assert.match(html, /id="guild-success"/);
   assert.equal(html.includes('id="guild-success" hidden'), false);
-  assert.match(html, /src="\/oaiq\.js"/);
+  assert.doesNotMatch(html, /src="\/oaiq\.js"/);
   assert.match(html, /list_guild_jobs, claim_job, submit_work, my_status/);
   assert.match(html, /Your agent picks up eligible jobs/);
   assert.equal(html.includes("\u2014"), false);
@@ -184,7 +184,7 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   assert.match(await (await get("/guild", "guild_session=" + standardSession.cookie)).text(), /data-signup-attribution/);
 
   const signup = await post(env, { email: "organic@example.com", utm_source: "newsletter", utm_medium: "email" }, { url: origin + start + "/join" });
-  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  const entered = await handleGuild(new Request((await signup.json()).devLink, { method: "POST" }), env);
   assert.equal(entered.headers.get("location"), origin + start);
   const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
   const signedIn = await (await get(start, cookie)).text();
@@ -246,7 +246,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   const signup = await post(env, { email: "paid-new-flow@example.com", utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d" }, { url: origin + paid + "/join" });
   assert.equal(signup.status, 200);
   const magic = new URL((await signup.json()).devLink);
-  const entered = await get(magic.pathname + magic.search);
+  const entered = await handleGuild(new Request(magic, { method: "POST" }), env);
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get("location"), origin + paid);
   const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
@@ -259,7 +259,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /Choose your agent/);
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
-  assert.match(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
+  assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
   assert.match(verified, /src="\/guild-onboarding\.js\?v=3"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
@@ -292,11 +292,11 @@ test("the opt-in onboarding link isolates preview signups and worker practice fr
   assert.equal((await get(preview + "/status", ordinaryCookie)).status, 401);
   const regularDesk = await (await get(origin + "/guild", ordinaryCookie)).text();
   assert.match(regularDesk, /data-signup-attribution/);
-  assert.match(regularDesk, /src="\/oaiq\.js"/);
+  assert.doesNotMatch(regularDesk, /src="\/oaiq\.js"/);
 
   const signup = await post(env, { email: "preview@example.com", utm_source: "chatgpt" }, { url: preview + "/join?utm_campaign=guild_d" });
   assert.equal(signup.status, 200);
-  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  const entered = await handleGuild(new Request((await signup.json()).devLink, { method: "POST" }), env);
   assert.equal(entered.headers.get("location"), preview);
   const cookie = "guild_session=" + cookieFrom(entered, "guild_session");
   const headers = { cookie };
@@ -350,7 +350,7 @@ test("an authenticated MCP check-in can produce and finish one private preview d
   env.GUILD_ONBOARDING_PREVIEW = "true";
   const url = "https://clanksmith.com/guild/onboarding";
   const signup = await post(env, { email: "mcp-preview@example.com" }, { url: url + "/join" });
-  const entered = await handleGuild(new Request((await signup.json()).devLink), env);
+  const entered = await handleGuild(new Request((await signup.json()).devLink, { method: "POST" }), env);
   const group = { url: url + "/practice", headers: { cookie: "guild_session=" + cookieFrom(entered, "guild_session") } };
   const token = (await (await post(env, {}, { ...group, url: url + "/token" })).json()).token;
   assert.match(token, /^gld_/);
@@ -394,9 +394,9 @@ test("mail sends a one-time link and stays quiet when the key is missing", async
   assert.match(letter.text, /https:\/\/clanksmith\.com\/guild\/enter\?token=/);
   assert.equal(letter.text.includes("\u2014"), false);
   const link = letter.text.match(/https:\/\/clanksmith\.com\/guild\/enter\?token=\S+/)[0];
-  const entered = await handleGuild(new Request(link), sent.env);
+  const entered = await handleGuild(new Request(link, { method: "POST" }), sent.env);
   assert.equal(entered.status, 303);
-  const again = await handleGuild(new Request(link), sent.env);
+  const again = await handleGuild(new Request(link, { method: "POST" }), sent.env);
   assert.equal(again.status, 400);
   assert.match(await again.text(), /not valid/);
 
@@ -767,7 +767,7 @@ test("an email-only signup credits the confirmed email link once, including in a
   const fields = { email: "fresh@example.com", utm_campaign: "guild_d", utm_source: "chatgpt" };
   const started = await post(env, fields);
   assert.equal(started.status, 200);
-  const entered = await handleGuild(new Request((await started.json()).devLink), env);
+  const entered = await handleGuild(new Request((await started.json()).devLink, { method: "POST" }), env);
   const deskRequest = () => new Request(entered.headers.get("location"), {
     headers: { cookie: "guild_session=" + cookieFrom(entered, "guild_session") },
   });
@@ -775,7 +775,7 @@ test("an email-only signup credits the confirmed email link once, including in a
   assert.match(first, /data-signup-attribution="[^"]*guild_d/);
   assert.doesNotMatch(await (await handleGuild(deskRequest(), env)).text(), /data-signup-attribution=/);
   const secondLink = await post(env, {email: fields.email});
-  const verified = await handleGuild(new Request((await secondLink.json()).devLink), env);
+  const verified = await handleGuild(new Request((await secondLink.json()).devLink, { method: "POST" }), env);
   assert.equal(verified.status, 303);
   const returning = { cookie: cookieFrom(verified, "guild_session") };
   const desk = await handleGuild(new Request("https://clanksmith.com/guild?joined=1", {
@@ -869,7 +869,7 @@ test("choosing a board task before sign-in returns to its desk card without clai
   const landing = await handleGuild(new Request("https://clanksmith.com/guild?task=" + JOB), env);
   assert.ok((await landing.text()).includes('name="task" value="' + JOB + '"'));
   const join = await post(env, { ...PERSON, task: JOB, utm_campaign: "guild_d", utm_content: "capped_shift" });
-  const entered = await handleGuild(new Request((await join.json()).devLink), env);
+  const entered = await handleGuild(new Request((await join.json()).devLink, { method: "POST" }), env);
   assert.equal(new URL(entered.headers.get("location")).hash, "#task-" + JOB);
   const desk = await handleGuild(new Request(entered.headers.get("location"), {
     headers: { cookie: "guild_session=" + cookieFrom(entered, "guild_session") },
@@ -1131,7 +1131,7 @@ test("an agent pairing link survives email verification and still requires the m
   const landing = await handleGuild(new Request(url), env);
   assert.ok((await landing.text()).includes('name="pair" value="' + pair + '"'));
   const join = await post(env, { email: PERSON.email, pair });
-  const entered = await handleGuild(new Request((await join.json()).devLink), env);
+  const entered = await handleGuild(new Request((await join.json()).devLink, { method: "POST" }), env);
   const location = new URL(entered.headers.get("location"));
   assert.equal(location.searchParams.get("pair"), pair);
   assert.equal(location.hash, "#capacity");
@@ -1280,7 +1280,7 @@ test("a new member goes from signup to the next assignment without a manual appr
   assert.equal(started.status, 200);
   assert.equal(book.state.members[0].status, "pending");
   assert.equal(book.state.members[0].agentTokenHash, "");
-  const entered = await handleGuild(new Request((await started.json()).devLink), env);
+  const entered = await handleGuild(new Request((await started.json()).devLink, { method: "POST" }), env);
   assert.equal(entered.status, 303);
   assert.equal(book.state.members[0].status, "active");
   const cookie = cookieFrom(entered, "guild_session");
@@ -1698,7 +1698,7 @@ test("admin can resend a sign-in link to a pending member and the magic wallet s
   assert.match(body.devLink, /\/guild\/enter\?token=/);
   assert.equal(JSON.stringify(body).includes("re_test"), false);
   assert.equal(book.state.members[0].status, "pending");
-  const active = await handleGuild(new Request(body.devLink), env);
+  const active = await handleGuild(new Request(body.devLink, { method: "POST" }), env);
   assert.equal(active.status, 303);
   const cookie = cookieFrom(active, "guild_session");
   const desk = await handleGuild(new Request("https://clanksmith.com/guild", { headers: { cookie: "guild_session=" + cookie } }), env);
@@ -2080,4 +2080,37 @@ test("proof research and 48 hour claims are not released by the draft idle cutof
   await book.nextWork({ memberId: person.id, workerId: "proof-worker", now: now + DRAFT_IDLE_MS + 2000, jobs: [proof] });
   assert.equal(held.status, "open");
   assert.equal(held.extendedOnce, undefined);
+});
+
+test("mail previews preserve a login, logout revokes the session, and removal survives public join", async () => {
+  const { book, env } = world({ dev: true });
+  const join = await post(env, PERSON);
+  const { devLink } = await join.json();
+  for (const method of ["HEAD", "GET"]) {
+    const preview = await handleRequest(new Request(devLink, { method }), env);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("set-cookie"), null);
+    assert.equal(book.state.sessions.length, 0);
+  }
+  const entered = await handleGuild(new Request(devLink, { method: "POST" }), env);
+  const cookie = cookieFrom(entered, "guild_session");
+  assert.ok(cookie);
+  const active = await signIn(env);
+  await post(env, {}, { url: "https://clanksmith.com/guild/logout", headers: { cookie: "guild_session=" + cookie } });
+  assert.equal(book.state.sessions.length, 1);
+  for (const [token, valid] of [[cookie, false], [active.cookie, true]]) {
+    const page = await handleRequest(new Request("https://clanksmith.com/guild", { headers: { cookie: "guild_session=" + token } }), env);
+    assert.equal((await page.text()).includes("Your guild desk"), valid);
+  }
+  const id = book.state.members[0].id;
+  await book.removeMember({ memberId: id, now: Date.now() });
+  const retry = await (await post(env, PERSON)).json();
+  assert.equal(retry.devLink, undefined);
+  assert.equal(book.state.members[0].status, "removed");
+  assert.equal(book.state.sessions.length, 0);
+  const headers = { authorization: "Bearer " + TOKEN };
+  const reinstated = await post(env, { member_id: id, confirm: "yes" }, { url: "https://clanksmith.com/guild/admin/reinstate", headers });
+  assert.equal(reinstated.status, 200);
+  assert.equal(book.state.members[0].status, "pending");
+  assert.equal(book.state.sessions.length, 0);
 });

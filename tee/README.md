@@ -34,18 +34,18 @@ The operator of this contract cannot swap the checker after `init_tee`. The wasm
 | Open [the init](https://testnet.nearblocks.io/txns/63L2iNKpftkynUP6KAasqqHJF5kTyDGdZeH8fFk3zLFA) | `tee ready` and the signing key `13f8eaab…c59e`. |
 | Open [the lock](https://testnet.nearblocks.io/txns/4TJDKjAAC9SeqvhbNBb1C8kKjuBpsokbubCHSoZTy89m) | The full-access key deleted. |
 
-The three Intel TDX quotes are at `https://testnet-api.outlayer.ai/attestations/by-tx/` plus the init, pass, and fail transaction hashes. Each quote is version 4 with TEE type `0x81` (TDX). Its report data is the SHA-256 of this run's task id, wasm hash, input hash, output hash, caller, block, and timestamp. `worker.outlayer.testnet` `is_measurements_approved` returns true for the five measurements in the quote. That contract checked Intel's signature when the worker registered. This script recomputes the report data and checks that approval. It does not repeat Intel's certificate check itself.
+The three Intel TDX quotes are at `https://testnet-api.outlayer.ai/attestations/by-tx/` plus the init, pass, and fail transaction hashes. Each quote is version 4 with TEE type `0x81` (TDX). Its report data is the SHA-256 of this run's task id, wasm hash, input hash, output hash, caller, block, and timestamp. `worker.outlayer.testnet` `is_measurements_approved` approved the five measurements at each attestation block. The verifier reports current approval separately. That contract checked Intel's signature when the worker registered. This script recomputes the report data and checks that approval. It does not repeat Intel's certificate check itself.
 
 The checker wasm sha256 is `b3ad2ebd4b314b278b60af0bf9bdb8799d17c4f76abb305103ec05b7a42ae594`.
 
 `node tee/scripts/run.mjs testnet` is how this deployment was made. It creates faucet accounts, deploys, inits the TEE key, runs both jobs, and deletes the full-access key. Keys go to `tee/.keys/`, which git ignores.
 
-Build the guest before publishing a new binary:
+Build the guest before publishing a new binary.
 
 ```sh
-cargo +1.90.0 build --manifest-path tee/checker/Cargo.toml --target wasm32-wasip2 --release --features guest
+cargo +1.90.0 build --locked --manifest-path tee/checker/Cargo.toml --target wasm32-wasip2 --release --features guest
 wasm-tools strip --delete '^(\.debug_.*|producers|target_features|linking|reloc\..*|sourceMappingURL|external_debug_info|component-name)$' \
-  tee/checker/target/wasm32-wasip2/release/pop-tee-checker.wasm -o tee/checker/pop-tee-checker.wasm
+  tee/checker/target/wasm32-wasip2/release/pop-tee-checker.wasm -o tee/checker/target/pop-tee-checker.stripped.wasm
 ```
 
-Rust 1.90 emits WASI 0.2.3 imports. OutLayer's worker is wasmtime 36, which provides WASI 0.2.6, and a newer import does not instantiate. The contract pins the sha256 of the committed file. The worker fetches those bytes from the URL stored at init.
+Rust 1.90 emits WASI 0.2.3 imports. OutLayer's worker is wasmtime 36, which provides WASI 0.2.6, and a newer import does not instantiate. The recorded testnet run pins the committed historical guest. For a new deployment, set `POP_TEE_GUEST_PATH` to the built artifact and `POP_TEE_WASM_URL` to its published URL. The deployment script checks that the bytes match before creating accounts.

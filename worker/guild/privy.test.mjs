@@ -116,7 +116,7 @@ test("a Privy users API 401 is a server misconfiguration, not a bad code", async
     body: new URLSearchParams({ email: "member@example.com", handle: "member" }).toString(),
   }), env);
   const devLink = (await joined.json()).devLink;
-  const entered = await handleGuild(new Request(devLink), env);
+  const entered = await handleGuild(new Request(devLink, { method: "POST" }), env);
   const cookie = decodeURIComponent((entered.headers.get("set-cookie") || "").match(/guild_session=([^;]+)/)[1]);
   const saved = await handleGuild(new Request("https://clanksmith.com/guild/wallet", {
     method: "POST",

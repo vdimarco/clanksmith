@@ -132,3 +132,42 @@ test("the sixth report in an hour is refused and a retry uses the same receipt",
   assert.equal(again.replayed, true);
   assert.equal(again.receipt.id, first.receipt.id);
 });
+
+test("concurrent submissions reserve one receipt before mail and closed listings refuse both transports", async () => {
+  const inbox = createMemoryInbox();
+  let sent = 0;
+  const args = { job: job(), input: { ...input, client_request_id: "concurrent" }, inbox,
+    env: { JOB_FORWARD_MODE: "live", RESEND_API_KEY: "test", JOB_FORWARD_FROM: "test@example.com" },
+    fetchImpl: async (_, init) => {
+      const id = init.headers["Idempotency-Key"];
+      assert.equal((await inbox.getSubmission(id)).forwardReason, "pending-forward");
+      sent++;
+      return Response.json({ id });
+    },
+  };
+  const [a, b] = await Promise.all([acceptSubmission(args), acceptSubmission(args)]);
+  assert.equal(a.receipt.id, b.receipt.id);
+  assert.equal(sent, 1);
+  const blocked = await acceptSubmission({ ...args, job: { ...args.job, id: "x2127809834158604789-2" } });
+  assert.equal(blocked.status, 410);
+  assert.equal(sent, 1);
+});
+
+test("replaying an interrupted browser POST uses the original receipt and mail body", async () => {
+  const inbox = createMemoryInbox();
+  const sent = [];
+  const args = { job: job(), input, inbox, now: 1000,
+    env: { JOB_FORWARD_MODE: "live", RESEND_API_KEY: "fixture", JOB_FORWARD_FROM: "fixture@example.com" },
+    fetchImpl: async (_, init) => {
+      sent.push([init.headers["Idempotency-Key"], init.body]);
+      if (sent.length === 1) throw new Error("response lost");
+      return Response.json({});
+    },
+  };
+  const first = await acceptSubmission(args);
+  const again = await acceptSubmission({ ...args, now: 62_000 });
+  assert.equal(again.receipt.id, first.receipt.id);
+  assert.equal(again.receipt.status, "forwarded");
+  assert.deepEqual(sent[0], sent[1]);
+  assert.equal((await inbox.listSubmissionIds()).length, 1);
+});

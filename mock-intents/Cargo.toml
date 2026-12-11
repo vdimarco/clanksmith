@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-near-sdk = "5.30"
+near-sdk = { version = "5.30", default-features = false }
 
 [profile.release]
 codegen-units = 1

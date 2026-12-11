@@ -43,39 +43,35 @@ pub struct InDispute {
     status: String,
 }
 
+const HIRE_SOURCE: usize = 0;
+const APPEAL_SOURCE: usize = 1;
+const JURY_SOURCE: usize = 2;
+
 #[near(serializers = [borsh])]
-#[derive(Clone)]
-struct Agent {
-    agent: AccountId,
-    hire_pass: u32,
-    hire_fail: u32,
-    hire_earned: u128,
-    appeal_pass: u32,
-    appeal_fail: u32,
-    appeal_earned: u128,
-    jury_wins: u32,
-    jury_losses: u32,
-    jury_earned: u128,
+#[derive(Clone, Default)]
+struct Snapshot {
+    generation: u64,
+    published: u64,
+    slot: bool,
+    next: u32,
+    count: u32,
+    height: u64,
 }
 
-impl Agent {
-    fn blank(agent: AccountId) -> Self {
-        Self {
-            agent,
-            hire_pass: 0, hire_fail: 0, hire_earned: 0,
-            appeal_pass: 0, appeal_fail: 0, appeal_earned: 0,
-            jury_wins: 0, jury_losses: 0, jury_earned: 0,
-        }
+impl Snapshot {
+    fn start(&mut self) {
+        self.generation += 1;
+        self.next = 0;
     }
-}
-
-#[near(serializers = [borsh])]
-#[derive(Clone)]
-struct StoredDispute {
-    id: u32,
-    worker: AccountId,
-    price: u128,
-    status: String,
+    fn finish(&mut self) {
+        self.published = self.generation;
+        self.slot = !self.slot;
+        self.count = self.next;
+        self.height = env::block_height();
+    }
+    fn accepts(&self, generation: u64, from: u32) -> bool {
+        generation == self.generation && generation != self.published && from == self.next
+    }
 }
 
 #[near(serializers = [borsh])]
@@ -87,22 +83,14 @@ struct Stake {
     refunded: bool,
 }
 
+#[near(serializers = [borsh])]
+#[derive(Default, Clone)]
 pub struct Totals {
     passes: u32,
     fails: u32,
     jury_wins: u32,
     jury_losses: u32,
     earned: u128,
-}
-
-fn totals(a: &Agent) -> Totals {
-    Totals {
-        passes: a.hire_pass + a.appeal_pass,
-        fails: a.hire_fail + a.appeal_fail,
-        jury_wins: a.jury_wins,
-        jury_losses: a.jury_losses,
-        earned: a.hire_earned + a.appeal_earned + a.jury_earned,
-    }
 }
 
 pub fn score_of(t: &Totals) -> i64 {
@@ -129,14 +117,11 @@ fn appeals_id() -> AccountId { APPEALS.parse().unwrap() }
 #[near(contract_state)]
 #[derive(PanicOnDefault)]
 pub struct Contract {
-    rows: Vector<Agent>,
+    agents: Vector<AccountId>,
     index: LookupMap<AccountId, u32>,
-    disputes: Vector<StoredDispute>,
+    snapshots: [Snapshot; 3],
+    scores: LookupMap<(u8, bool, u32), (u64, Totals)>,
     stakes: Vector<Stake>,
-    hire_next: u32,
-    appeals_next: u32,
-    hire_height: u64,
-    appeals_height: u64,
     probes: u32,
 }
 
@@ -146,52 +131,54 @@ impl Contract {
     pub fn new() -> Self {
         require!(env::predecessor_account_id() == env::current_account_id(), "contract only");
         Self {
-            rows: Vector::new(b"a"),
+            agents: Vector::new(b"a"),
             index: LookupMap::new(b"i"),
-            disputes: Vector::new(b"d"),
+            scores: LookupMap::new(b"v"),
+            snapshots: Default::default(),
             stakes: Vector::new(b"s"),
-            hire_next: 0,
-            appeals_next: 0,
-            hire_height: 0,
-            appeals_height: 0,
             probes: 0,
         }
     }
 
-    /// Replaces hire counts when `from` is 0, then appends this page. Pages must be pulled in order.
+    /// Start at zero, then request pages in order. A short page publishes the completed snapshot.
     pub fn pull_hire(&mut self, from: u32) -> Promise {
+        let snapshot = &mut self.snapshots[HIRE_SOURCE];
+        if from == 0 { snapshot.start(); }
+        require!(snapshot.accepts(snapshot.generation, from), "pull pages in order");
         Promise::new(hire_id()).function_call(
             "get_receipts",
             json!({ "from": from, "limit": 50 }).to_string().into_bytes(),
             NearToken::from_yoctonear(0),
             GAS_VIEW,
-        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_hire(from))
+        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_hire(from, snapshot.generation))
     }
 
     pub fn pull_appeals(&mut self, from: u32) -> Promise {
+        let snapshot = &mut self.snapshots[APPEAL_SOURCE];
+        if from == 0 { snapshot.start(); }
+        require!(snapshot.accepts(snapshot.generation, from), "pull pages in order");
         Promise::new(appeals_id()).function_call(
             "get_receipts",
             json!({ "from": from, "limit": 50 }).to_string().into_bytes(),
             NearToken::from_yoctonear(0),
             GAS_VIEW,
-        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_appeals(from))
+        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_appeals(from, snapshot.generation))
     }
 
     pub fn begin_disputes(&mut self) {
-        self.disputes.clear();
-        self.recompute_jury();
-        env::log_str("disputes cleared");
+        self.snapshots[JURY_SOURCE].start();
     }
 
     /// Reads one appeals dispute. Ids must be pulled from 0 upward after `begin_disputes`.
     pub fn pull_dispute(&mut self, id: u32) -> Promise {
-        require!(id == self.disputes.len(), "pull disputes in order");
+        let snapshot = &self.snapshots[JURY_SOURCE];
+        require!(snapshot.accepts(snapshot.generation, id), "pull disputes in order");
         Promise::new(appeals_id()).function_call(
             "get_dispute",
             json!({ "dispute_id": id }).to_string().into_bytes(),
             NearToken::from_yoctonear(0),
             GAS_VIEW,
-        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_dispute(id))
+        ).then(Self::ext(env::current_account_id()).with_static_gas(GAS_CB).on_dispute(id, snapshot.generation))
     }
 
     /// Records that `agent` could take this budget with this deposit. Panics when the score says no.
@@ -227,25 +214,26 @@ impl Contract {
     }
 
     #[private]
-    pub fn on_hire(&mut self, from: u32, #[callback_result] rows: Result<Vec<InReceipt>, PromiseError>) {
-        self.on_receipts(true, from, rows);
+    pub fn on_hire(&mut self, from: u32, generation: u64, #[callback_result] rows: Result<Vec<InReceipt>, PromiseError>) {
+        self.on_receipts(HIRE_SOURCE, generation, from, rows);
     }
 
     #[private]
-    pub fn on_appeals(&mut self, from: u32, #[callback_result] rows: Result<Vec<InReceipt>, PromiseError>) {
-        self.on_receipts(false, from, rows);
+    pub fn on_appeals(&mut self, from: u32, generation: u64, #[callback_result] rows: Result<Vec<InReceipt>, PromiseError>) {
+        self.on_receipts(APPEAL_SOURCE, generation, from, rows);
     }
 
     #[private]
-    pub fn on_dispute(&mut self, id: u32, #[callback_result] row: Result<Option<InDispute>, PromiseError>) {
-        require!(id == self.disputes.len(), "pull disputes in order");
+    pub fn on_dispute(&mut self, id: u32, generation: u64, #[callback_result] row: Result<Option<InDispute>, PromiseError>) {
+        if !self.snapshots[JURY_SOURCE].accepts(generation, id) { return; }
         match row {
             Ok(Some(d)) => {
-                self.disputes.push(StoredDispute { id, worker: d.worker, price: d.price.0, status: d.status });
-                self.recompute_jury();
-                env::log_str(&format!("pull dispute {id}"));
+                let t = self.staged_score(JURY_SOURCE, &d.worker);
+                if d.status == "paid" { t.jury_wins += 1; t.earned += d.price.0; }
+                if d.status == "refunded" { t.jury_losses += 1; }
+                self.snapshots[JURY_SOURCE].next += 1;
             }
-            Ok(None) => env::log_str("no dispute"),
+            Ok(None) => self.snapshots[JURY_SOURCE].finish(),
             Err(_) => env::log_str("pull dispute failed"),
         }
     }
@@ -265,14 +253,14 @@ impl Contract {
             "contract": env::current_account_id(),
             "hire": HIRE,
             "appeals": APPEALS,
-            "agents": self.rows.len(),
-            "disputes": self.disputes.len(),
+            "agents": self.agents.len(),
+            "disputes": self.snapshots[JURY_SOURCE].count,
             "stakes": self.stakes.len(),
             "probes": self.probes,
-            "hire_next": self.hire_next,
-            "appeals_next": self.appeals_next,
-            "hire_height": self.hire_height,
-            "appeals_height": self.appeals_height,
+            "hire_next": self.snapshots[HIRE_SOURCE].count,
+            "appeals_next": self.snapshots[APPEAL_SOURCE].count,
+            "hire_height": self.snapshots[HIRE_SOURCE].height,
+            "appeals_height": self.snapshots[APPEAL_SOURCE].height,
             "formula": {
                 "pass": PASS_W, "fail": FAIL_W, "jury_win": WIN_W, "jury_loss": LOSS_W,
                 "base_budget": U128(BASE_BUDGET), "step_budget": U128(STEP_BUDGET), "neg_budget": U128(NEG_BUDGET),
@@ -282,7 +270,7 @@ impl Contract {
     }
 
     pub fn get_agents(&self) -> Vec<Value> {
-        (0..self.rows.len()).map(|i| self.agent_json(&self.rows[i])).collect()
+        (0..self.agents.len()).map(|i| self.agent_json(&self.agents[i])).collect()
     }
 
     pub fn get_stakes(&self) -> Vec<Value> {
@@ -292,112 +280,57 @@ impl Contract {
     }
 
     pub fn get_limits(&self, agent: AccountId) -> Value {
-        if let Some(i) = self.index.get(&agent).copied() {
-            return self.agent_json(&self.rows[i]);
-        }
-        self.agent_json(&Agent::blank(agent))
+        self.agent_json(&agent)
     }
 }
 
 impl Contract {
-    fn on_receipts(&mut self, hire: bool, from: u32, rows: Result<Vec<InReceipt>, PromiseError>) {
-        let rows = match rows {
-            Ok(v) => v,
-            Err(_) => {
-                env::log_str(if hire { "pull hire failed" } else { "pull appeals failed" });
-                return;
-            }
-        };
-        let n = rows.len();
-        if hire { self.apply_hire(from, rows); } else { self.apply_appeals(from, rows); }
-        env::log_str(&format!("pull {} from {from} count {n}", if hire { "hire" } else { "appeals" }));
-    }
-
-    fn apply_hire(&mut self, from: u32, rows: Vec<InReceipt>) {
-        if from == 0 {
-            self.zero_hire();
-            self.hire_next = 0;
-        }
-        require!(from == self.hire_next, "pull hire pages in order");
-        let n = rows.len() as u32;
+    fn on_receipts(&mut self, source: usize, generation: u64, from: u32, rows: Result<Vec<InReceipt>, PromiseError>) {
+        if !self.snapshots[source].accepts(generation, from) { return; }
+        let Ok(rows) = rows else { return };
+        let count = rows.len() as u32;
+        require!(count <= 50, "invalid page");
         for r in rows {
-            let i = self.touch(&r.seller);
-            let row = self.rows.get_mut(i).unwrap();
-            if r.pass { row.hire_pass += 1; } else { row.hire_fail += 1; }
-            if r.pass && r.payout == "sent" { row.hire_earned += r.price.0; }
+            let t = self.staged_score(source, &r.seller);
+            if r.pass { t.passes += 1; } else { t.fails += 1; }
+            if r.pass && r.payout == "sent" { t.earned += r.price.0; }
         }
-        self.hire_next = from + n;
-        self.hire_height = env::block_height();
+        self.snapshots[source].next += count;
+        if count < 50 { self.snapshots[source].finish(); }
     }
 
-    fn apply_appeals(&mut self, from: u32, rows: Vec<InReceipt>) {
-        if from == 0 {
-            self.zero_appeals();
-            self.appeals_next = 0;
-        }
-        require!(from == self.appeals_next, "pull appeals pages in order");
-        let n = rows.len() as u32;
-        for r in rows {
-            let i = self.touch(&r.seller);
-            let row = self.rows.get_mut(i).unwrap();
-            if r.pass { row.appeal_pass += 1; } else { row.appeal_fail += 1; }
-            if r.pass && r.payout == "sent" { row.appeal_earned += r.price.0; }
-        }
-        self.appeals_next = from + n;
-        self.appeals_height = env::block_height();
+    fn staged_score(&mut self, source: usize, agent: &AccountId) -> &mut Totals {
+        let index = *self.index.entry(agent.clone()).or_insert_with(|| {
+            let index = self.agents.len();
+            self.agents.push(agent.clone());
+            index
+        });
+        let s = &self.snapshots[source];
+        let entry = self.scores.entry((source as u8, !s.slot, index)).or_default();
+        if entry.0 != s.generation { *entry = (s.generation, Totals::default()); }
+        &mut entry.1
     }
 
-    fn zero_hire(&mut self) {
-        for i in 0..self.rows.len() {
-            let row = self.rows.get_mut(i).unwrap();
-            row.hire_pass = 0;
-            row.hire_fail = 0;
-            row.hire_earned = 0;
-        }
-    }
-
-    fn zero_appeals(&mut self) {
-        for i in 0..self.rows.len() {
-            let row = self.rows.get_mut(i).unwrap();
-            row.appeal_pass = 0;
-            row.appeal_fail = 0;
-            row.appeal_earned = 0;
-        }
-    }
-
-    fn recompute_jury(&mut self) {
-        for i in 0..self.rows.len() {
-            let row = self.rows.get_mut(i).unwrap();
-            row.jury_wins = 0;
-            row.jury_losses = 0;
-            row.jury_earned = 0;
-        }
-        let copy: Vec<StoredDispute> = self.disputes.iter().cloned().collect();
-        for d in copy {
-            let i = self.touch(&d.worker);
-            let row = self.rows.get_mut(i).unwrap();
-            if d.status == "paid" {
-                row.jury_wins += 1;
-                row.jury_earned += d.price;
-            } else if d.status == "refunded" {
-                row.jury_losses += 1;
+    fn totals(&self, agent: &AccountId) -> Totals {
+        let mut sum = Totals::default();
+        if let Some(index) = self.index.get(agent) {
+            for (source, snapshot) in self.snapshots.iter().enumerate() {
+                if let Some((generation, t)) = self.scores.get(&(source as u8, snapshot.slot, *index)) {
+                    if *generation != snapshot.published { continue; }
+                    sum.passes += t.passes;
+                    sum.fails += t.fails;
+                    sum.jury_wins += t.jury_wins;
+                    sum.jury_losses += t.jury_losses;
+                    sum.earned += t.earned;
+                }
             }
         }
-    }
-
-    fn touch(&mut self, id: &AccountId) -> u32 {
-        if let Some(i) = self.index.get(id).copied() { return i; }
-        let i = self.rows.len();
-        self.rows.push(Agent::blank(id.clone()));
-        self.index.insert(id.clone(), i);
-        i
+        sum
     }
 
     fn gate(&self, agent: &AccountId, budget: u128, deposit: u128) {
         require!(budget > 0, "budget must be above zero");
-        let blank = Agent::blank(agent.clone());
-        let row = self.index.get(agent).copied().map(|i| self.rows[i].clone()).unwrap_or(blank);
-        let t = totals(&row);
+        let t = self.totals(agent);
         let score = score_of(&t);
         let (max_budget, min_deposit) = limits_from_score(score);
         env::log_str(&format!("gate {agent} score {score} max {max_budget} min {min_deposit} budget {budget} deposit {deposit}"));
@@ -405,12 +338,12 @@ impl Contract {
         require!(deposit >= min_deposit, "deposit too small for this score");
     }
 
-    fn agent_json(&self, a: &Agent) -> Value {
-        let t = totals(a);
+    fn agent_json(&self, agent: &AccountId) -> Value {
+        let t = self.totals(agent);
         let score = score_of(&t);
         let (max_budget, min_deposit) = limits_from_score(score);
         json!({
-            "agent": a.agent,
+            "agent": agent,
             "passes": t.passes,
             "fails": t.fails,
             "jury_wins": t.jury_wins,

@@ -44,10 +44,11 @@ test("jobs HTML boots the Ads Manager pixel and the CSP allows it", async () => 
   assert.equal(html.split(PIXEL_SDK).length, 2);
 });
 
-test("a static HTML page gets the same snippet, and a headless body does not", async () => {
+test("only allowlisted public HTML gets the snippet", async () => {
   const page = await handleRequest(new Request("https://clanksmith.com/page"), env);
   const html = await page.text();
-  assert.equal(html.startsWith("<!doctype html><html><head><script>\n!function"), true);
+  assert.equal(html.includes(PIXEL_SDK), false);
+  assert.doesNotMatch(page.headers.get("content-security-policy"), /bzrcdn/);
   assert.equal(html.includes("<title>Hi</title>"), true);
   const home = await handleRequest(new Request("https://clanksmith.com/"), env);
   assert.equal(await home.text(), "ok");
@@ -67,5 +68,13 @@ test("only successful campaign pages enable the configured PostHog destination",
   for (const [path, settings] of [["/page", configured], ["/jobs", env]]) {
     const page = await handleRequest(new Request("https://clanksmith.com" + path), settings);
     assert.doesNotMatch(await page.text(), /data-ph-token/);
+  }
+});
+
+test("Guild sign-in and admin pages exclude advertising code and its CSP origins", async () => {
+  for (const path of ["/guild/admin", "/guild/enter?token=fixture"]) {
+    const response = await handleRequest(new Request("https://clanksmith.com" + path), { ...env, X_REVIEW_TOKEN: "fixture" });
+    assert.doesNotMatch(await response.text(), /bzrcdn|oaiq[.]js/);
+    assert.doesNotMatch(response.headers.get("content-security-policy"), /bzrcdn|bzr[.]openai|posthog/);
   }
 });

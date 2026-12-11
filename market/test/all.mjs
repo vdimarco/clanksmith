@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { marketConfig } from "../config.mjs";
 import { createMarket } from "../client.mjs";
 import { hireFromMention, pickBid, reviewPlan } from "../hire.mjs";
@@ -8,6 +9,12 @@ import { planWorker } from "../worker.mjs";
 let fails = 0;
 const ok = (name, cond) => { console.log(`${cond ? "ok  " : "FAIL"} ${name}`); if (!cond) fails++; };
 
+const proofVectors = JSON.parse(readFileSync(new URL("../../test/proof-vectors.json", import.meta.url)));
+for (const [i, vector] of proofVectors.entries()) {
+  const checked = checkMarkdown(vector.kind, vector.spec, JSON.stringify(vector.data));
+  ok("shared proof vector " + i, checked.pass === vector.pass);
+}
+ok("bids must fit the posted amount in the job currency", !pickBid([{ amount: "0.504" }, { amount: "0.1", currency: "NEAR" }], "0.50"));
 ok("dry run defaults on", marketConfig({}).dryRun === true);
 ok("dry run turns off only when set false", marketConfig({ AGENT_MARKET_DRY_RUN: "false" }).dryRun === false);
 ok("budget cap defaults to 0.50", marketConfig({}).budgetCap === "0.50");

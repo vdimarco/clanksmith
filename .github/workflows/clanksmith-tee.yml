@@ -19,13 +19,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
           rustc --version
       - name: cargo test
         run: |
-          cargo test --manifest-path tee/checker/Cargo.toml --lib
-          cargo test --manifest-path tee/contract/Cargo.toml --lib
+          cargo test --locked --manifest-path tee/checker/Cargo.toml --lib
+          cargo test --locked --manifest-path tee/contract/Cargo.toml --lib
       - uses: actions/setup-node@v4
         with:
           node-version: 22

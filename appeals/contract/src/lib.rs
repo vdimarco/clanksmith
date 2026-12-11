@@ -217,6 +217,15 @@ impl Contract {
         self.reserved -= budget;
     }
 
+    pub fn expire(&mut self, job_id: u32) -> bool {
+        let job = self.job_mut(job_id);
+        if job.state != JobState::Hired || env::block_timestamp_ms() <= job.due_ms { return false; }
+        job.state = JobState::Cancelled;
+        let budget = job.budget.0;
+        self.reserved -= budget;
+        true
+    }
+
     pub fn bid(&mut self, job_id: u32, ask: U128) -> u8 {
         let seller = env::predecessor_account_id();
         require!(seller != env::current_account_id(), "the Warden cannot bid");

@@ -1,5 +1,7 @@
 // Cloudflare Worker for https://clanksmith.com/mcp.
 // One Durable Object per bounty keeps the ledger. Tokens stay in env and are not logged.
+import { finalizeQuality } from "../relay/ledger.mjs";
+import { StateStore } from "../worker/state-store.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { createMarket } from "../market/client.mjs";
 import { relayConfig } from "../relay/config.mjs";
@@ -51,19 +53,22 @@ export class ClanksmithRelay extends DurableObject {
     super(ctx, env);
     this._tail = Promise.resolve();
     ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
-      const row = this.ctx.storage.sql.exec("SELECT doc FROM ledger WHERE id = 1").toArray()[0];
-      if (!row) this.ctx.storage.sql.exec("INSERT INTO ledger (id, doc) VALUES (1, ?)", JSON.stringify(emptyState()));
+      this.store = new StateStore(this.ctx.storage, emptyState, () => {
+        const sql = this.ctx.storage.sql;
+        sql.exec("CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL)");
+        const row = sql.exec("SELECT doc FROM ledger WHERE id = 1").toArray()[0];
+        if (!row) return emptyState();
+        const old = JSON.parse(row.doc);
+        if (!Array.isArray(old.submissions) || !Array.isArray(old.forwards) || !old.agents) throw new Error("Invalid relay ledger");
+        return { ...emptyState(), ...old };
+      });
+      const state = this.store.state;
+      const first = state.submissions[0];
+      const due = Date.parse(first?.finish?.deadline);
+      if (first?.finish?.mode === "quality" && Number.isFinite(due) && !state.decisions?.[first.jobId] && await ctx.storage.getAlarm() === null) {
+        await ctx.storage.setAlarm(Math.max(Date.now(), due));
+      }
     });
-  }
-
-  load() {
-    const row = this.ctx.storage.sql.exec("SELECT doc FROM ledger WHERE id = 1").toArray()[0];
-    return row ? JSON.parse(row.doc) : emptyState();
-  }
-
-  save(state) {
-    this.ctx.storage.sql.exec("UPDATE ledger SET doc = ? WHERE id = 1", JSON.stringify(state));
   }
 
   async op(name, args) {
@@ -73,11 +78,30 @@ export class ClanksmithRelay extends DurableObject {
     return next;
   }
 
+  async alarm() {
+    const run = () => {
+      const state = structuredClone(this.store.state);
+      const first = state.submissions[0];
+      if (first) finalizeQuality(state, first.jobId, new Date().toISOString());
+      this.store.save(state);
+    };
+    const next = this._tail.then(run, run);
+    this._tail = next.catch(() => {});
+    return next;
+  }
+
   async _op(name, args) {
     const config = relayConfig(envRecord(this.env));
     const market = createMarket({ config, dryRun: config.dryRun });
-    const out = await apply(this.load(), name, args || {}, { market, config, now: () => new Date().toISOString() });
-    this.save(out.state);
+    const out = await apply(structuredClone(this.store.state), name, args || {}, {
+      market, config, now: () => new Date().toISOString(), checkpoint: state => this.store.save(state),
+    });
+    const first = out.state.submissions[0];
+    const due = Date.parse(first?.finish?.deadline);
+    if (name === "submit" && first?.finish?.mode === "quality" && Number.isFinite(due) && !out.state.decisions?.[first.jobId]) {
+      await this.ctx.storage.setAlarm(Math.max(Date.now(), due));
+    }
+    this.store.save(out.state);
     return out.result;
   }
 }

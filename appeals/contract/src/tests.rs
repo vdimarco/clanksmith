@@ -219,3 +219,14 @@ fn second_settle_while_the_first_is_in_flight_fails() {
     let _ = c.settle(id);
     let _ = c.settle(id);
 }
+
+#[test]
+fn abandoned_hire_releases_the_budget_once() {
+    let mut c = setup();
+    let job = hire_worker(&mut c);
+    assert!(!c.expire(job));
+    ctx(&worker(), 31 * 60_000);
+    assert!(c.expire(job));
+    assert!(!c.expire(job));
+    assert_eq!(c.reserved, 0);
+}

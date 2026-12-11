@@ -11,23 +11,24 @@ import { ed25519Ok, initMessage, sha256hex, verdictMessage } from "../lib/messag
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RPC = "https://rpc.testnet.fastnear.com";
+const ARCHIVAL = "https://archival-rpc.testnet.fastnear.com";
 const file = JSON.parse(fs.readFileSync(path.join(ROOT, "deployment.json"), "utf8"));
 if (file.network !== "testnet") { console.error("deployment.json is not testnet"); process.exit(2); }
 const C = file.contract;
-const guest = fs.readFileSync(path.join(ROOT, "checker", "pop-tee-checker.wasm"));
+const guest = fs.readFileSync(process.env.POP_TEE_GUEST_PATH || path.join(ROOT, "checker", "pop-tee-checker.wasm"));
 const localHash = sha256hex(guest);
 
 let fails = 0, passes = 0;
 const ok = (name, cond, extra = "") => { console.log(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`); cond ? passes++ : fails++; };
 
-async function rpc(method, params) {
-  const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+async function rpc(method, params, url = RPC) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   const j = await r.json();
   if (j.error) throw new Error(JSON.stringify(j.error).slice(0, 300));
   return j.result;
 }
-const view = async (account, method, args = {}) => {
-  const res = await rpc("query", { request_type: "call_function", finality: "final", account_id: account, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+const view = async (account, method, args = {}, height) => {
+  const res = await rpc("query", { request_type: "call_function", ...(height === undefined ? { finality: "final" } : { block_id: height }), account_id: account, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") }, height === undefined ? RPC : ARCHIVAL);
   if (res.error) throw new Error(res.error);
   return JSON.parse(Buffer.from(res.result).toString());
 };
@@ -67,7 +68,7 @@ async function attestation(tx) {
 }
 
 async function txOutputs(tx, sender) {
-  const res = await rpc("EXPERIMENTAL_tx_status", { tx_hash: tx, sender_account_id: sender, wait_until: "NONE" });
+  const res = await rpc("EXPERIMENTAL_tx_status", { tx_hash: tx, sender_account_id: sender, wait_until: "NONE" }, ARCHIVAL);
   const outs = [];
   for (const o of res.receipts_outcome || []) {
     const v = o.outcome?.status?.SuccessValue;
@@ -131,8 +132,11 @@ async function main() {
       rtmr3: quote.subarray(QUOTE.rtmr3, QUOTE.rtmr3 + 48).toString("hex"),
     };
     ok(`${name} quote RTMR3`, meas.rtmr3 === a.worker_measurement);
-    const approved = await view("worker.outlayer.testnet", "is_measurements_approved", { measurements: meas });
-    ok(`${name} measurements approved`, approved === true, meas.mrtd.slice(0, 16));
+    if (!Number.isSafeInteger(a.block_height) || a.block_height <= 0) throw new Error("Missing attested block height");
+    const current = await view("worker.outlayer.testnet", "is_measurements_approved", { measurements: meas });
+    console.log(name, "current measurement approval", current);
+    const approved = await view("worker.outlayer.testnet", "is_measurements_approved", { measurements: meas }, a.block_height);
+    ok(`${name} measurements approved at attestation`, approved === true, meas.mrtd.slice(0, 16));
     const report = quote.subarray(QUOTE.report, QUOTE.report + 64);
     const bound = reportData(a);
     ok(`${name} report data`, report.subarray(0, 32).equals(bound) && report.subarray(32).every((b) => b === 0));

@@ -645,7 +645,7 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) 
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
   const ledger = (state.ledger || []).map((row) => `<article class="card"><div class="row"><span><strong>${esc(row.handle)}</strong> ${esc(row.memberAmount)} ${esc(row.currency)}<br><span class="meta">${esc(row.status)} · guild ${esc(row.guildAmount)} ${esc(row.currency)} · ${esc(row.memberBps / 100)}/${esc(row.guildBps / 100)}</span></span>${row.status === "owed" ? `<form class="stack" method="post" action="/guild/admin/paid"><input type="hidden" name="ledger_id" value="${esc(row.id)}"><label>Payment reference<input name="reference" maxlength="120" autocomplete="off" placeholder="Bank reference or note"></label><button class="btn" type="submit">Mark paid</button></form>` : `<span class="meta">Paid ${esc(row.paidAt || "")}${row.reference ? " · " + esc(row.reference) : ""}</span>`}</div><p class="meta">${esc(payoutText(row.memberId))}</p><p class="meta">Job ${esc(row.jobId)}. Gross ${esc(row.gross)} ${esc(row.currency)}. This row does not move money.</p></article>`).join("") || `<p class="meta">No payout rows yet.</p>`;
-  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "pending" ? `<form method="post" action="/guild/admin/resend-signin"><input type="hidden" name="member_id" value="${esc(member.id)}"><button class="btn" type="submit">Resend sign-in</button></form>` : ""}${member.status === "removed" ? "" : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
+  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "pending" ? `<form method="post" action="/guild/admin/resend-signin"><input type="hidden" name="member_id" value="${esc(member.id)}"><button class="btn" type="submit">Resend sign-in</button></form>` : ""}${member.status === "removed" ? `<form method="post" action="/guild/admin/reinstate"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn" type="submit">Reinstate</button></form>` : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
@@ -973,6 +973,15 @@ export function renderMessage({ title, message, link, linkLabel }) {
     heading: title,
     current: "guild",
     main: `<div class="ticket"><p>${esc(message)}</p>${link ? `<p><a class="btn" href="${esc(link)}">${esc(linkLabel || "Continue")}</a></p>` : `<p><a class="btn" href="/guild">Back to the guild</a></p>`}</div>`,
+  });
+}
+
+export function renderSigninConfirmation() {
+  return shell({
+    title: "Sign in to the Guild",
+    heading: "Sign in to the Guild",
+    current: "guild",
+    main: '<form class="card" method="post"><button class="btn hot" type="submit">Confirm sign-in</button></form>',
   });
 }
 

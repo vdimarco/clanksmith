@@ -10,6 +10,7 @@ use near_sdk::{env, near, require, AccountId, Gas, NearToken, PanicOnDefault, Pr
 use serde_json::Value;
 
 pub mod checks;
+mod settlement;
 
 const MAX_BIDS: usize = 8;
 const MAX_DATA: usize = 4096;
@@ -70,7 +71,7 @@ pub struct Job {
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
-pub enum Payout { None, Pending, Sent, Failed, FailedWrapped }
+pub enum Payout { None, Pending, Sent, Failed, FailedWrapped, Review }
 
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Debug)]
@@ -98,6 +99,8 @@ pub struct Contract {
     cap: u128,
     spent: u128,
     reserved: u128,
+    outstanding: u128,
+    outstanding_intents: u128,
     wrap: AccountId,
     intents: AccountId,
     hired: u32,
@@ -105,10 +108,7 @@ pub struct Contract {
     receipts: Vector<Receipt>,
 }
 
-/// The bytes of the promise this callback waits on, or None when it failed.
-fn last_result() -> Option<Vec<u8>> {
-    env::promise_result_checked(0, 256).ok()
-}
+
 
 fn warden_only() { require!(env::predecessor_account_id() == env::current_account_id(), "Warden only"); }
 
@@ -118,7 +118,7 @@ impl Contract {
     pub fn new(beneficiary: AccountId, cap: U128, wrap: AccountId, intents: AccountId) -> Self {
         warden_only();
         require!(cap.0 > 0, "cap must be above zero");
-        Self { beneficiary, cap: cap.0, spent: 0, reserved: 0, wrap, intents, hired: 0, jobs: Vector::new(b"j"), receipts: Vector::new(b"r") }
+        Self { beneficiary, cap: cap.0, spent: 0, reserved: 0, outstanding: 0, outstanding_intents: 0, wrap, intents, hired: 0, jobs: Vector::new(b"j"), receipts: Vector::new(b"r") }
     }
 
     /// Registers this contract with the wNEAR token so it can hold wNEAR on the way to NEAR Intents.
@@ -144,7 +144,7 @@ impl Contract {
         require!((5..=1440).contains(&window_mins), "window must be 5 to 1440 minutes");
         require!(self.spent + self.reserved + budget.0 <= self.cap, "over the cap");
         let storage = env::storage_byte_cost().as_yoctonear() * env::storage_usage() as u128;
-        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
+        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + self.outstanding + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
         self.reserved += budget.0;
         let id = self.jobs.len();
         self.jobs.push(Job {
@@ -202,12 +202,16 @@ impl Contract {
         let r = self.receipts.get(receipt).cloned().unwrap_or_else(|| env::panic_str("no such receipt"));
         require!(r.payout == Payout::Failed || r.payout == Payout::FailedWrapped, "payout not failed");
         self.receipts.get_mut(receipt).unwrap().payout = Payout::Pending;
-        self.pay(receipt, &r.seller, r.price.0, r.rail, r.payout == Payout::FailedWrapped)
+        let amount = if r.payout == Payout::FailedWrapped {
+            settlement::remaining(receipt).expect("unknown historical wrapped refund")
+        } else { r.price.0 };
+        self.pay(receipt, &r.seller, amount, r.rail, r.payout == Payout::FailedWrapped)
     }
 
     /// Turns wNEAR this contract holds back into NEAR, for example before `close`.
     pub fn unwrap_near(&mut self, amount: U128) -> Promise {
         warden_only();
+        require!(self.outstanding_intents == 0, "outstanding Intents payout");
         Promise::new(self.wrap.clone()).function_call("near_withdraw", json!({ "amount": amount }).to_string().into_bytes(), NearToken::from_yoctonear(1), Gas::from_tgas(10))
     }
 
@@ -266,6 +270,10 @@ impl Contract {
         };
         let (rail, price) = (b.rail, job.price);
         let rid = self.receipts.len();
+        if verdict.pass {
+            self.outstanding += price.0;
+            if rail == Rail::Intents { self.outstanding_intents += price.0; }
+        }
         self.receipts.push(Receipt {
             id: rid, job: job_id, kind: job.kind.clone(), seller: seller.clone(), ask: b.ask, counter: b.counter, final_price: b.final_price,
             price, rail, pass: verdict.pass, reason: verdict.reason.clone(), at_ms: now, block: env::block_height(),
@@ -307,6 +315,7 @@ impl Contract {
     pub fn close(&mut self) -> Promise {
         require!(env::predecessor_account_id() == self.beneficiary, "beneficiary only");
         require!(self.hired == 0, "a seller is hired");
+        require!(self.outstanding == 0, "outstanding payout");
         Promise::new(env::current_account_id()).delete_account(self.beneficiary.clone())
     }
 
@@ -334,8 +343,10 @@ impl Contract {
 
     #[private]
     pub fn on_wrapped(&mut self, rid: u32) -> Option<Promise> {
-        if last_result().is_none() {
-            self.receipts.get_mut(rid).unwrap().payout = Payout::Failed;
+        let rc = self.receipts.get_mut(rid).unwrap();
+        require!(rc.payout == Payout::Pending, "payout not pending");
+        if let Err(error) = env::promise_result_checked(0, 256) {
+            rc.payout = if error == near_sdk::PromiseError::Failed { Payout::Failed } else { Payout::Review };
             return None;
         }
         let rc = self.receipts.get(rid).cloned().unwrap();
@@ -346,23 +357,42 @@ impl Contract {
     /// For NEAR: did the transfer land. For NEAR Intents: did `ft_transfer_call` use the whole amount.
     #[private]
     pub fn on_paid(&mut self, rid: u32, ft: bool) {
-        let r = last_result();
         let rc = self.receipts.get_mut(rid).unwrap();
-        rc.payout = match (ft, r) {
-            (false, Some(_)) => Payout::Sent,
-            (false, None) => Payout::Failed,
-            (true, Some(bytes)) if serde_json::from_slice::<U128>(&bytes).map_or(false, |u| u.0 == rc.price.0) => Payout::Sent,
-            (true, _) => Payout::FailedWrapped,
+        require!(rc.payout == Payout::Pending, "payout not pending");
+        let due = settlement::remaining(rid).unwrap_or(rc.price.0);
+        rc.payout = settlement::outcome(rid, due, ft, env::promise_result_checked(0, 256));
+        let paid = match rc.payout {
+            Payout::Sent => due,
+            Payout::FailedWrapped => due - settlement::remaining(rid).expect("missing refund"),
+            _ => 0,
         };
+        self.outstanding -= paid;
+        if rc.rail == Rail::Intents { self.outstanding_intents -= paid; }
         env::log_str(&format!("payout receipt {}: {:?}", rid, rc.payout));
     }
 
     /* ------------------------------------------------------------ views */
 
+    /// The payee may confirm receipt after independently reconciling an ambiguous callback.
+    pub fn acknowledge_payout(&mut self, receipt: u32) {
+        let rc = self.receipts.get_mut(receipt).expect("no such receipt");
+        require!(rc.seller == env::predecessor_account_id() && rc.payout == Payout::Review, "payee review only");
+        let due = settlement::remaining(receipt).unwrap_or(rc.price.0);
+        self.outstanding -= due;
+        if rc.rail == Rail::Intents { self.outstanding_intents -= due; }
+        rc.payout = Payout::Sent;
+    }
+
+    /// Maximum still owed. A receipt in review needs independent confirmation.
+    pub fn get_payout_due(&self, receipt: u32) -> Option<U128> {
+        self.receipts.get(receipt).map(|r| U128(if !r.pass || r.payout == Payout::Sent { 0 } else {
+            settlement::remaining(receipt).unwrap_or(r.price.0)
+        }))
+    }
     pub fn get_config(&self) -> Value {
         json!({
             "warden": env::current_account_id(), "beneficiary": self.beneficiary, "cap": U128(self.cap), "spent": U128(self.spent),
-            "reserved": U128(self.reserved), "hired": self.hired, "jobs": self.jobs.len(), "receipts": self.receipts.len(),
+            "reserved": U128(self.reserved), "outstanding": U128(self.outstanding), "hired": self.hired, "jobs": self.jobs.len(), "receipts": self.receipts.len(),
             "wrap": self.wrap, "intents": self.intents, "balance": U128(env::account_balance().as_yoctonear()),
         })
     }

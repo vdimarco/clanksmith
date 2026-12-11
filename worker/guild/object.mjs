@@ -1,8 +1,9 @@
 // One Durable Object for the guild queue.
 // A claim has to win or lose against every other member, so the queue is one coordination point.
-// SQLite holds a single document. GuildBook serializes mutations before each save.
+// GuildBook serializes mutations and commits the changed SQLite rows together.
 import { DurableObject } from "cloudflare:workers";
-import { GuildBook, loadBook, saveBook } from "./book.mjs";
+import { StateStore } from "../state-store.mjs";
+import { GuildBook, emptyBook, loadBook } from "./book.mjs";
 
 const METHODS = new Set([
   "importWaitlist",
@@ -12,6 +13,7 @@ const METHODS = new Set([
   "claimDueSignupAlerts",
   "finishSignupAlert",
   "readSession",
+  "revokeSession",
   "takeReveal",
   "rotateToken",
   "updateProfile",
@@ -43,6 +45,7 @@ const METHODS = new Set([
   "returnToRework",
   "repairSubmissions",
   "removeMember",
+  "reinstateMember",
   "claimDueNudges",
   "consumeHoldLink",
   "finishNudge",
@@ -70,9 +73,8 @@ export class GuildDesk extends DurableObject {
     super(ctx, env);
     this.ready = ctx.blockConcurrencyWhile(async () => {
       const sql = this.ctx.storage.sql;
-      this.book = new GuildBook(loadBook(sql), {
-        persist: (state) => saveBook(sql, state),
-      });
+      const store = new StateStore(this.ctx.storage, emptyBook, () => loadBook(sql));
+      this.book = new GuildBook(store.state, { persist: state => store.save(state) });
       await this.book.repairSubmissions({ now: Date.now() });
       await this.book.settleStaleHolds({ now: Date.now() });
       await this.book.reopenDraftCloses({ now: Date.now() });

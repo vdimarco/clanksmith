@@ -1,7 +1,7 @@
 // One inbox for @clanksmith. Storage claims are transactional, so a webhook retry
 // cannot pass the dedupe check twice.
 import { DurableObject } from "cloudflare:workers";
-import { addReview, allowSubmit, claimReply, completeOutbound, listBoardJobs, listReviews, listSubmissionIds, readBoardJob, readListing, readSubmission, readSubmissionKey, releaseClaim, releaseOutbound, remember, reserveOutbound, storeBoardJob, storeListing, storeSubmission, storeSubmissionKey } from "./inbox.mjs";
+import { addReview, allowSubmit, claimReply, completeOutbound, listBoardJobs, listReviews, listSubmissionIds, readBoardJob, readListing, readSubmission, readSubmissionKey, releaseClaim, releaseOutbound, remember, reserveSubmission, reserveOutbound, storeBoardJob, storeListing, storeSubmission, storeSubmissionKey } from "./inbox.mjs";
 import { createTokenKeeper } from "./token.mjs";
 
 export class XInbox extends DurableObject {
@@ -34,6 +34,7 @@ export class XInbox extends DurableObject {
     if (url.pathname === "/board-job" && request.method === "POST") {
       return Response.json(await storeBoardJob(this.ctx.storage, body));
     }
+    if (url.pathname === "/reserve-submission" && request.method === "POST") return Response.json(await reserveSubmission(this.ctx.storage, body));
     if (url.pathname === "/submit-allow" && request.method === "POST") {
       return Response.json({ ok: await allowSubmit(this.ctx.storage, body.key, body.now) });
     }
@@ -101,6 +102,7 @@ export function durableInbox(namespace) {
     getBoardJob: (sourcePostId) => call("/board-job?source=" + encodeURIComponent(sourcePostId)).then((body) => body.job || null),
     listBoardJobs: () => call("/board-jobs").then((body) => body.jobs || []),
     saveBoardJob: (job) => call("/board-job", job),
+    reserveSubmission: opts => call("/reserve-submission", opts),
     allowSubmit: (key, now) => call("/submit-allow", { key, now }).then((body) => body.ok === true),
     saveSubmission: (record) => call("/submission", record),
     getSubmission: (id) => call("/submission?id=" + encodeURIComponent(id)).then((body) => body.record || null),

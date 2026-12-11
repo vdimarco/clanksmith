@@ -17,7 +17,7 @@ if (!RPC.includes("testnet")) { console.error("refusing a non-testnet RPC"); pro
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const KEYS = path.join(ROOT, ".keys", "testnet.json");
-const GUEST = path.join(ROOT, "checker", "pop-tee-checker.wasm");
+const GUEST = process.env.POP_TEE_GUEST_PATH || path.join(ROOT, "checker", "target", "wasm32-wasip2", "release", "pop-tee-checker.wasm");
 const CONTRACT_WASM = path.join(ROOT, "contract", "target", "wasm32-unknown-unknown", "release", "clanksmith_tee.wasm");
 const OUTLAYER = "outlayer.testnet";
 const WARDEN_METHODS = ["post_job", "hire", "cancel_job"];
@@ -68,7 +68,7 @@ async function publishedUrl() {
 }
 
 function buildContract() {
-  const r = spawnSync("cargo", ["build", "--manifest-path", path.join(ROOT, "contract", "Cargo.toml"), "--target", "wasm32-unknown-unknown", "--release"], {
+  const r = spawnSync("cargo", ["build", "--locked", "--manifest-path", path.join(ROOT, "contract", "Cargo.toml"), "--target", "wasm32-unknown-unknown", "--release"], {
     env: { ...process.env, RUSTFLAGS: "--cfg near" }, stdio: "inherit",
   });
   if (r.status !== 0) throw new Error("contract build failed");

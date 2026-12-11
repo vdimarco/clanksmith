@@ -33,12 +33,14 @@ export function jobBody(mention, cfg) {
   };
 }
 
-export function pickBid(bids, cap) {
+export function pickBid(bids, cap, currency = "USDC") {
   const limit = money(cap);
   const open = (bids || []).filter((b) => {
     const status = b.status || "pending";
-    const amount = money(b.amount);
-    return status === "pending" && amount != null && amount > 0 && (limit == null || amount <= limit);
+    const amount = Number(b.amount);
+    const bidCurrency = b.token ?? b.currency ?? currency;
+    if (bidCurrency !== currency || limit == null || !Number.isFinite(amount)) return false;
+    return status === "pending" && amount > 0 && amount <= limit;
   });
   open.sort((a, b) => money(a.amount) - money(b.amount));
   return open[0] || null;
@@ -65,7 +67,7 @@ export async function hireFromMention(mentionText, { client, cfg, bids, delivera
   const body = jobBody(mention, cfg);
   const created = await client.post("/v1/jobs", body, "buyer");
   const marketJobId = created?.dryRun ? null : idOf(created, "jobId", "job_id", "id");
-  const chosen = pickBid(bids, cfg.budgetCap);
+  const chosen = pickBid(bids, body.budgetAmount, body.token);
   const planned = { mention, job: body, marketJobId, bid: chosen ? { bidId: idOf(chosen, "bidId", "bid_id", "id"), amount: chosen.amount } : null };
 
   if (!chosen) {

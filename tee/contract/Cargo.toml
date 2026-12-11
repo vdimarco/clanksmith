@@ -10,13 +10,13 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-near-sdk = "5.30"
+near-sdk = { version = "5.30", default-features = false }
 serde_json = "1"
 
 [dev-dependencies]
 ed25519-dalek = "2"
 hex = "0.4"
-near-sdk = { version = "5.30", features = ["unit-testing"] }
+near-sdk = { version = "5.30", default-features = false, features = ["unit-testing"] }
 
 [profile.release]
 codegen-units = 1

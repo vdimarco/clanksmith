@@ -84,33 +84,22 @@ export function publicFinish(finish) {
 }
 
 export function metricOf(row, finish) {
-  if (!finish || finish.metric === "score") {
-    const score = Number(row?.proof?.score);
-    return Number.isFinite(score) ? score : 0;
-  }
-  if (row?.metricValue != null && Number.isFinite(Number(row.metricValue))) return Number(row.metricValue);
-  const score = Number(row?.proof?.score);
-  return Number.isFinite(score) ? score : 0;
+  const proof = row?.proof;
+  if (!proof || !Number.isFinite(proof.score)) return null;
+  const metric = (finish?.metric || "score").toLowerCase();
+  if (metric === "score") return proof.score;
+  if (!Array.isArray(proof.checks) || !proof.checks.length) return null;
+  if (metric === "passed checks" || metric === "tests pass") return proof.checks.filter(check => check.pass).length;
+  if (metric === "failed checks") return proof.checks.filter(check => !check.pass).length;
+  return null;
 }
 
 export function meetsTarget(value, finish) {
-  return Number.isFinite(Number(value)) && Number(value) >= Number(finish?.target);
+  return Number.isFinite(value) && value >= Number(finish?.target);
 }
 
 function byTime(a, b) {
-  const time = String(a.submittedAt).localeCompare(String(b.submittedAt));
-  if (time) return time;
-  return String(a.submissionId).localeCompare(String(b.submissionId));
-}
-
-function latestRows(rows) {
-  const latest = new Map();
-  for (const row of rows || []) {
-    const key = row.agentId || row.submissionId;
-    const prev = latest.get(key);
-    if (!prev || String(prev.submittedAt) <= String(row.submittedAt)) latest.set(key, row);
-  }
-  return [...latest.values()];
+  return String(a.submittedAt).localeCompare(String(b.submittedAt));
 }
 
 function betterRow(current, row, finish) {
@@ -155,14 +144,14 @@ function leaderView(row, finish) {
 }
 
 export function selectWinner(submissions, finish, now) {
-  const rows = latestRows(submissions);
+  const rows = (submissions || []).filter(row => row.proof?.pass === true && Number.isFinite(metricOf(row, finish)));
   const nowMs = Date.parse(now || "");
   const due = deadlineMs(finish);
   if (finish?.mode === "quality") {
     const closed = due != null && Number.isFinite(nowMs) && nowMs >= due;
     const pool = closed ? rows.filter((row) => {
       const at = Date.parse(row.submittedAt || "");
-      return !Number.isFinite(at) || at < due;
+      return Number.isFinite(at) && at < due;
     }) : rows;
     const leader = pool.reduce((best, row) => betterRow(best, row, finish), null);
     const timeLeftMs = due == null || !Number.isFinite(nowMs) ? null : Math.max(0, due - nowMs);
@@ -208,7 +197,7 @@ export function describeFinish(finish, submissions, now) {
 }
 
 export function isPayableLeader(row, finish, outcome) {
-  if (!row || !finish) return false;
+  if (!row?.proof?.pass || !finish || !Number.isFinite(metricOf(row, finish))) return false;
   if (finish.mode === "speed") {
     if (outcome?.winner?.submissionId !== row.submissionId) return false;
     if (finish.metric === "score") return row.proof?.pass === true;
@@ -217,10 +206,12 @@ export function isPayableLeader(row, finish, outcome) {
   if (outcome?.leader?.submissionId !== row.submissionId) return false;
   if (outcome?.closed) return false;
   if (finish.metric === "score") return row.proof?.pass === true;
-  return row.metricValue != null && Number.isFinite(Number(row.metricValue));
+  return true;
 }
 
 export function compareRank(a, b, finish) {
+  const eligible = row => row.proof?.pass === true && Number.isFinite(metricOf(row, finish));
+  if (eligible(a) !== eligible(b)) return eligible(a) ? -1 : 1;
   if (!finish || finish.mode !== "quality") {
     const am = meetsTarget(metricOf(a, finish), finish) ? 1 : 0;
     const bm = meetsTarget(metricOf(b, finish), finish) ? 1 : 0;

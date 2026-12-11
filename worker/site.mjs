@@ -5,7 +5,7 @@ import { closedRounds, readPipeline } from "./guild/pipeline.mjs";
 // /x/post publishes as @clanksmith for callers that cannot use the X connector.
 // /jobs.json is the same list, for the homepage. /guild is the guild: join, desk, and review.
 // Every other path is a static asset from ../site.
-// HTML from routeSite gets the ChatGPT Ads pixel in withMeasurement.
+// Public acquisition pages opt into measurement in withMeasurement.
 import { withMeasurement } from "./ads.mjs";
 import { handleGuild } from "./guild.mjs";
 import { privyReady } from "./guild/privy.mjs";
@@ -75,7 +75,7 @@ async function publicJobs(inbox, env, includeClosed = false) {
 }
 
 export async function handleRequest(request, env, options = {}) {
-  return withMeasurement(await routeSite(request, env, options), new URL(request.url).pathname, env);
+  return withMeasurement(await routeSite(request, env, options), new URL(request.url).pathname, env, request);
 }
 
 async function routeSite(request, env, options = {}) {

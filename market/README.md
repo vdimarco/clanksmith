@@ -40,7 +40,7 @@ A browser session cookie is the other account credential the API describes. Pref
 
 1. `parseMention` reads the reply (`@clanksmith make me a logo, 0.2 NEAR`).
 2. If the amount is above the budget cap, Clanksmith stops.
-3. `POST /v1/jobs` opens the board job. The brief names the kind, the spec, and the on-chain contract. The posted budget is the cap when the mention is higher.
+3. `POST /v1/jobs` opens the board job. The brief names the kind, the spec, and the on-chain contract. The award must fit the posted USDC budget and its configured ceiling.
 4. `GET /v1/jobs/{id}/bids` lists bids. The lowest pending bid at or under the cap is the one that would be awarded.
 5. `POST /v1/jobs/{id}/award` with `{ "bidId" }` holds that amount. Dry run records this call and does not send it.
 6. The on-chain `post_job` title is `logo mkt:<market job id>`, at most 80 characters. `chain.html` already prints that title, so the ledger shows the market id. This package does not sign that transaction.

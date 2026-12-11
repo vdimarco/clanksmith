@@ -167,3 +167,64 @@ fn checks_match_the_game() {
     assert_eq!(checks::check("tune", &tune, &json!({"bars": 2, "notes": [60,61,64,65,67,69,71,72]})).reason, "1 notes out of C major");
     assert!(checks::valid_spec("map", &json!({"rooms": 30, "cols": 4, "rows": 3})).is_err());
 }
+
+#[test]
+#[should_panic(expected = "outstanding payout")]
+fn beneficiary_cannot_close_before_the_payment_callback() {
+    let mut c = setup();
+    let id = post(&mut c, N / 2);
+    ctx(&accounts(1), 20);
+    let b = c.bid(id, U128(N / 2), Rail::Near, None);
+    ctx(&me(), 30);
+    c.hire(id, b);
+    ctx(&accounts(1), 40);
+    assert!(c.deliver(id, GOOD_MAP.into()));
+    ctx(&accounts(0), 50);
+    let _ = c.close();
+}
+
+#[test]
+fn market_and_escrow_accept_the_same_proof_vectors() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../test/proof-vectors.json")).unwrap();
+    for c in cases {
+        let verdict = checks::check(c["kind"].as_str().unwrap(), &c["spec"], &c["data"]);
+        assert_eq!(verdict.pass, c["pass"].as_bool().unwrap(), "{c}");
+    }
+}
+
+#[test]
+fn partial_callback_retries_the_refund_and_clears_the_obligation() {
+    let mut c = setup();
+    let price = N / 2;
+    let id = post(&mut c, price);
+    ctx(&accounts(1), 20);
+    let b = c.bid(id, U128(price), Rail::Intents, None);
+    ctx(&me(), 30);
+    c.hire(id, b);
+    ctx(&accounts(1), 40);
+    assert!(c.deliver(id, GOOD_MAP.into()));
+    let paid = price / 4;
+    let result = |amount| {
+        let context = VMContextBuilder::new().current_account_id(me()).predecessor_account_id(me()).build();
+        testing_env!(context, near_sdk::test_vm_config(), near_sdk::RuntimeFeesConfig::test(),
+            Default::default(), vec![near_sdk::PromiseResult::Successful(serde_json::to_vec(&U128(amount)).unwrap())]);
+    };
+    result(paid);
+    c.on_paid(0, true);
+    let due = price - paid;
+    assert_eq!(c.get_payout_due(0), Some(U128(due)));
+    assert_eq!((c.outstanding, c.outstanding_intents), (due, due));
+    c.retry_payout(0).detach();
+    let calls = near_sdk::test_utils::get_created_receipts().into_iter().flat_map(|r| r.actions);
+    let args = calls.filter_map(|action| match action {
+        near_sdk::mock::MockAction::FunctionCallWeight { method_name, args, .. } if method_name == b"ft_transfer_call" =>
+            Some(serde_json::from_slice::<Value>(&args).unwrap()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(args.len(), 1);
+    assert_eq!(args[0]["amount"], due.to_string());
+    result(due);
+    c.on_paid(0, true);
+    assert_eq!(c.get_payout_due(0), Some(U128(0)));
+    assert_eq!((c.outstanding, c.outstanding_intents), (0, 0));
+}
