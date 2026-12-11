@@ -52,7 +52,7 @@ test("a fresh holder stays busy and a stale holder is taken over", async () => {
   assert.match(claim.events.map((row) => row.label).join(" "), /Took over from a worker that stopped checking in/);
 });
 
-test("an expiring claim with no check-in is released, and a live one is extended once", async () => {
+test("a check-in does not extend a proposal draft that has no draft progress", async () => {
   const desk = new GuildBook();
   const person = await member(desk);
   await desk.setWorkLimit({ memberId: person.id, limit: "continuous", now: 1_000_000 });
@@ -61,17 +61,12 @@ test("an expiring claim with no check-in is released, and a live one is extended
   const claim = desk.state.claims.find((row) => row.id === assigned.claimId);
   claim.workerSeenAt = now;
   claim.expiresAt = now + 30 * MINUTE + 4 * MINUTE;
-  const extended = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 30 * MINUTE, jobs: [JOB] });
-  assert.equal(extended.claimId, claim.id);
-  assert.equal(claim.extendedOnce, true);
-  assert.ok(claim.expiresAt >= now + 30 * MINUTE + 3 * 60 * MINUTE);
-  claim.workerSeenAt = now;
-  claim.expiresAt = claim.workerSeenAt + 11 * MINUTE;
-  const released = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: claim.expiresAt, jobs: [JOB] });
+  const again = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 30 * MINUTE, jobs: [JOB] });
   assert.equal(claim.status, "released");
-  assert.match(claim.note, /back to the queue/);
-  assert.equal(released.state, "assigned");
-  assert.notEqual(released.claimId, claim.id);
+  assert.equal(claim.extendedOnce, undefined);
+  assert.match(claim.note, /No draft progress/);
+  assert.equal(again.state, "assigned");
+  assert.notEqual(again.claimId, claim.id);
 });
 
 test("expiry mail is off unless opted in, and never goes to a live agent or a QA membership", async () => {

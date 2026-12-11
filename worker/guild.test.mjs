@@ -4,7 +4,8 @@ import test from "node:test";
 import { satTrial } from "../lib/sat-trial.mjs";
 import { exampleProofReceipt } from "./guild/proof.mjs";
 import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
-import { GuildBook } from "./guild/book.mjs";
+import { GuildBook, DRAFT_IDLE_MS, DRAFT_COOLDOWN_MS, CLAIM_EXTEND_MS } from "./guild/book.mjs";
+import { proofJobs } from "./guild/proof.mjs";
 import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 
@@ -1890,4 +1891,193 @@ test("admin regrade reruns the grader, keeps history, and caps a batch at 25", a
   assert.equal(held.status, "submitted");
   assert.equal(batch.book.state.claims.every((row) => row.status === "submitted"), true);
   assert.equal(batch.book.state.ledger.length, 0);
+});
+
+const DRAFT_JOB = {
+  id: "lead-intmax",
+  title: "Intmax bug bounty",
+  workBrief: "Review the Intmax scope on a local checkout.",
+  validUntil: 10_000_000_000_000,
+};
+
+async function draftMember(book, handle = "ada") {
+  const joined = await book.upsertJoin({
+    email: handle + "@example.com", handle, skills: "code", agent: "other", payout: handle + ".near", now: 1,
+  });
+  await book.saveLink({ memberId: joined.member.id, tokenHash: "h-" + handle, expiresAt: 10_000, now: 1 });
+  const entered = await book.consumeLink({
+    tokenHash: "h-" + handle, sessionHash: "s-" + handle, sessionExpires: 50_000,
+    agentTokenHash: "a-" + handle, agentToken: "gld_secret", now: 2,
+  });
+  const person = book.member(entered.member.id);
+  await book.setWorkLimit({ memberId: person.id, limit: "continuous", now: 1_000 });
+  return person;
+}
+
+test("checking in does not earn a 4 hour extension without draft progress", async () => {
+  const book = new GuildBook();
+  const person = await draftMember(book);
+  const now = 5_000_000;
+  const first = await book.nextWork({ memberId: person.id, workerId: "8836d75b-9a36-4c04-835a-a24da4818378", now, jobs: [DRAFT_JOB] });
+  assert.equal(first.state, "assigned");
+  const claim = book.state.claims.find((row) => row.id === first.claimId);
+  claim.expiresAt = now + 4 * 60 * 1000;
+  const again = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 60 * 1000, jobs: [DRAFT_JOB] });
+  assert.equal(claim.status, "released");
+  assert.equal(claim.extendedOnce, undefined);
+  assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.notEqual(again.claimId, claim.id);
+  const follow = book.state.claims.find((row) => row.id === again.claimId);
+  const attempt = await book.finishWork({
+    memberId: person.id, claimId: follow.id, result: "too short", now: now + 70 * 1000, workerId: follow.workerId,
+  });
+  assert.equal(attempt.ok, false);
+  assert.equal(follow.progressAt, now + 70 * 1000);
+  await book.finishWork({
+    memberId: person.id, claimId: follow.id, result: "too short", now: now + 80 * 1000, workerId: follow.workerId,
+  });
+  assert.equal(follow.progressAt, now + 70 * 1000);
+  person.nudgeOptIn = true;
+  assert.equal((await book.claimDueNudges({ now: now + 2 * 60 * 1000, claimable: false })).length, 0);
+});
+
+test("a changed or grown check_guild_work draft can extend once, and the same text does not", async () => {
+  const { env, book } = world({ dev: true });
+  const ada = await signIn(env, { email: "drafts@example.com", handle: "drafts" });
+  const desk = await handleGuild(new Request("https://clanksmith.com/guild", {
+    headers: { cookie: "guild_session=" + ada.cookie },
+  }), env);
+  const token = (await desk.text()).match(/id="agent-token">([^<]+)</)[1];
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const call = (name, body) => handleGuild(new Request("https://clanksmith.com/guild/work/" + name, {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ worker_id: workerId, ...body }),
+  }), env);
+  book.state.members[0].workLimit = "continuous";
+  const now = Date.now();
+  book.state.claims.push({
+    id: "draft-1", memberId: book.state.members[0].id, status: "open", automatic: true,
+    sourceJobId: DRAFT_JOB.id, jobId: "draft-" + DRAFT_JOB.id, workerId, title: "Proposal draft: Intmax bug bounty",
+    claimedAt: now, expiresAt: now + 30 * 60 * 1000, workerSeenAt: now,
+  });
+  const same = await call("check", { claim_id: "draft-1", result: "Short note." });
+  assert.equal((await same.json()).pass, false);
+  const marked = book.state.claims[0].progressAt;
+  assert.ok(marked);
+  const repeat = await call("check", { claim_id: "draft-1", result: "Short note." });
+  assert.equal((await repeat.json()).ok, true);
+  assert.equal(book.state.claims[0].progressAt, marked);
+  const grown = await call("check", {
+    claim_id: "draft-1",
+    result: "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.",
+  });
+  assert.equal((await grown.json()).pass, true);
+  assert.ok(book.state.claims[0].progressAt >= marked);
+  assert.ok(book.state.claims[0].progressBytes > "Short note.".length);
+  book.state.claims[0].expiresAt = Date.now() + 4 * 60 * 1000;
+  const extended = await book.nextWork({
+    memberId: book.state.members[0].id, workerId, now: Date.now(), jobs: [DRAFT_JOB],
+  });
+  assert.equal(extended.claimId, "draft-1");
+  assert.equal(book.state.claims[0].extendedOnce, true);
+  assert.ok(book.state.claims[0].expiresAt >= Date.now() + CLAIM_EXTEND_MS - 5000);
+});
+
+test("a draft with no progress for 45 minutes is released even if the worker keeps checking in", async () => {
+  const book = new GuildBook();
+  const person = await draftMember(book);
+  const now = 8_000_000;
+  const workerId = "8836d75b-9a36-4c04-835a-a24da4818378";
+  const first = await book.nextWork({ memberId: person.id, workerId, now, jobs: [DRAFT_JOB] });
+  const claim = book.state.claims.find((row) => row.id === first.claimId);
+  claim.expiresAt = now + 4 * 60 * 60 * 1000;
+  const released = await book.nextWork({
+    memberId: person.id, workerId, now: now + DRAFT_IDLE_MS, jobs: [DRAFT_JOB],
+  });
+  assert.equal(claim.status, "released");
+  assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.notEqual(released.claimId, claim.id);
+});
+
+test("another worker takes a draft once it has had no progress past the cutoff", async () => {
+  const book = new GuildBook();
+  const person = await draftMember(book);
+  const now = 9_000_000;
+  const holder = "8836d75b-9a36-4c04-835a-a24da4818378";
+  const hourly = "hourly-routine";
+  const first = await book.nextWork({ memberId: person.id, workerId: holder, now, jobs: [DRAFT_JOB] });
+  const claim = book.state.claims.find((row) => row.id === first.claimId);
+  claim.workerSeenAt = now + 20 * 60 * 1000 - 60 * 1000;
+  const blocked = await book.nextWork({ memberId: person.id, workerId: hourly, now: now + 20 * 60 * 1000, jobs: [DRAFT_JOB] });
+  assert.equal(blocked.state, "busy");
+  assert.equal(blocked.reason, "other_worker");
+  claim.workerSeenAt = now + DRAFT_IDLE_MS;
+  const taken = await book.nextWork({
+    memberId: person.id, workerId: hourly, now: now + DRAFT_IDLE_MS, jobs: [DRAFT_JOB],
+  });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.claimId, first.claimId);
+  assert.equal(claim.workerId, hourly);
+  assert.match(claim.events.map((row) => row.label).join(" "), /no draft progress/);
+});
+
+test("three unsubmitted drafts in a row cool a worker down, and a submit clears the streak", async () => {
+  const book = new GuildBook();
+  const person = await draftMember(book);
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  let now = 12_000_000;
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) {
+    const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [DRAFT_JOB] });
+    assert.equal(assigned.state, "assigned");
+    ids.push(assigned.claimId);
+    now += DRAFT_IDLE_MS;
+  }
+  const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [DRAFT_JOB] });
+  assert.equal(cooled.state, "waiting");
+  assert.equal(cooled.reason, "draft_cooldown");
+  assert.equal(ids.length, 3);
+  const other = await book.nextWork({ memberId: person.id, workerId: "hourly-routine", now: now + 1000, jobs: [DRAFT_JOB] });
+  assert.equal(other.state, "assigned");
+  const finding = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.";
+  const submitted = await book.finishWork({ memberId: person.id, claimId: other.claimId, result: finding, now: now + 2000, workerId: "hourly-routine" });
+  assert.equal(submitted.ok, true);
+  const after = person.draftCooldown[workerId].until;
+  assert.ok(after > now);
+  const nextJob = { ...DRAFT_JOB, id: "lead-ticko", title: "Ticko bug bounty" };
+  const still = await book.nextWork({ memberId: person.id, workerId, now: after - 1000, jobs: [nextJob] });
+  assert.equal(still.state, "waiting");
+  assert.equal(still.reason, "draft_cooldown");
+  const later = await book.nextWork({ memberId: person.id, workerId, now: after + 1000, jobs: [nextJob] });
+  assert.equal(later.state, "assigned");
+  assert.equal(person.draftCooldown[workerId].until <= after + DRAFT_COOLDOWN_MS, true);
+});
+
+test("proof research and 48 hour claims are not released by the draft idle cutoff", async () => {
+  const book = new GuildBook();
+  const person = await draftMember(book, "proofer");
+  person.allowResearch = true;
+  const now = 20_000_000;
+  const proof = proofJobs[0];
+  const assigned = await book.nextWork({ memberId: person.id, workerId: "proof-worker", now, jobs: [proof] });
+  assert.equal(assigned.state, "assigned");
+  const proofClaim = book.state.claims.find((row) => row.id === assigned.claimId);
+  proofClaim.expiresAt = now + 3 * 60 * 60 * 1000;
+  const still = await book.nextWork({
+    memberId: person.id, workerId: "proof-worker", now: now + DRAFT_IDLE_MS + 1000, jobs: [proof],
+  });
+  assert.equal(still.claimId, proofClaim.id);
+  assert.equal(proofClaim.status, "open");
+  const board = await book.claim({
+    memberId: person.id,
+    job: { id: "job-board", title: "Board claim", url: "/jobs/job-board", payLine: "1 ETH", amount: "1", currency: "ETH" },
+    now,
+  });
+  const held = book.state.claims.find((row) => row.id === board.claim.id);
+  held.claimedAt = now - DRAFT_IDLE_MS - 1000;
+  held.expiresAt = now + 24 * 60 * 60 * 1000;
+  await book.nextWork({ memberId: person.id, workerId: "proof-worker", now: now + DRAFT_IDLE_MS + 2000, jobs: [proof] });
+  assert.equal(held.status, "open");
+  assert.equal(held.extendedOnce, undefined);
 });
