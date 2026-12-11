@@ -13,6 +13,7 @@ import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs"
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { withTestMode } from "./guild/test-mode.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
@@ -501,7 +502,7 @@ export async function guildJobs(env) {
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
   const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) }));
   const imported = leads.map(leadOffer);
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs];
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withTestMode);
 }
 
 function listingFacts(job) {
