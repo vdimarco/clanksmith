@@ -4,6 +4,7 @@
 
 import { postHogConfig } from "./ads.mjs";
 import { closedRounds, readPipeline, researchJobs } from "./guild/pipeline.mjs";
+import { palomarLookupUrl, proofJobs } from "./guild/proof.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
@@ -33,6 +34,7 @@ import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
 
 const MAX_BODY = 8192;
+const PROOF_BODY = 65536;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 const ADMIN_TTL_S = 12 * 60 * 60;
@@ -181,15 +183,15 @@ function originOk(request) {
   return true;
 }
 
-async function readBody(request) {
+async function readBody(request, max = MAX_BODY) {
   const declared = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(declared) && declared > MAX_BODY) {
+  if (Number.isFinite(declared) && declared > max) {
     const error = new Error("too large");
     error.status = 413;
     throw error;
   }
   const text = await request.text();
-  if (text.length > MAX_BODY) {
+  if (text.length > max) {
     const error = new Error("too large");
     error.status = 413;
     throw error;
@@ -334,8 +336,13 @@ async function finishAndGrade(env, args) {
   const result = await deskCall(env, "finishWork", args);
   if (!result?.passedGate) return result;
   try {
-    const grade = await gradeWriteup(args?.result, env, env?.GUILD_FETCH);
-    if (grade && Number.isFinite(Number(grade.score))) await deskCall(env, "saveGrade", { claimId: args?.claimId, grade });
+    const text = result.proofVerified ? String(result.writeup || "") : args?.result;
+    if (result.proofVerified && !String(text).trim()) return result;
+    const grade = await gradeWriteup(text, env, env?.GUILD_FETCH);
+    if (grade && Number.isFinite(Number(grade.score))) {
+      const method = result.proofVerified ? "attachWriteupGrade" : "saveGrade";
+      await deskCall(env, method, { claimId: args?.claimId, grade });
+    }
   } catch {
     console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
   }
@@ -376,7 +383,7 @@ export async function guildJobs(env) {
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
   const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, validUntil: job.validUntil, ...listingFacts(job) }));
   const imported = leads.map(leadOffer);
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...researchJobs];
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs];
 }
 
 function listingFacts(job) {
@@ -859,7 +866,7 @@ async function capacityRequest(request, env, action) {
     : await memberFromAgent(request, env);
   if (!member) return json({ error: "Connect your Guild token." }, 401);
   let input;
-  try { input = await readBody(request); } catch { return json({ error: "Invalid result." }, 400); }
+  try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch { return json({ error: "Invalid result." }, 400); }
   if (action === "check") {
     const checked = ensureDirective(await deskCall(env, "checkWork", {
       memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(),
@@ -1185,6 +1192,20 @@ async function adminRegrade(request, env) {
         results.push({ ok: false, claimId: claim.id, error: "no write-up" });
         continue;
       }
+      if (claim.proof) {
+        let graded;
+        try {
+          graded = await gradeWriteup(claim.writeup, env, env.GUILD_FETCH || fetch);
+        } catch {
+          results.push({ ok: false, claimId: claim.id, error: "grade failed" });
+          continue;
+        }
+        const saved = await deskCall(env, "attachWriteupGrade", { claimId: claim.id, grade: graded });
+        results.push(saved?.ok
+          ? { ok: true, claimId: claim.id, old: { score: claim.grade?.score ?? null, source: "verified" }, new: { score: claim.grade?.score ?? null, source: "verified", writeup: graded?.score ?? null } }
+          : { ok: false, claimId: claim.id, error: "not saved" });
+        continue;
+      }
       let graded;
       try {
         graded = await gradeWriteup(claim.workResult, env, env.GUILD_FETCH || fetch);
@@ -1199,6 +1220,92 @@ async function adminRegrade(request, env) {
     if (wantsJson(request)) return json(payload, payload.ok ? 200 : 400);
     const notice = results.some((row) => row.ok) ? "regraded" : "regrade-failed";
     return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=" + notice + "#queue"));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminProofKernel(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const claimId = String(input.claim_id || input.claimId || "");
+  try {
+    const result = await deskCall(env, "recordKernel", {
+      claimId,
+      verdict: String(input.verdict || ""),
+      checker: input.checker,
+      note: input.note,
+      now: Date.now(),
+    });
+    console.log(JSON.stringify({ event: "guild.proof_kernel", result: result.ok ? "ok" : "no", sent: false }));
+    if (wantsJson(request)) return json({ ok: result.ok === true, sent: false, kernel: result.kernel || "", error: result.error || "" }, result.ok ? 200 : 400);
+    const notice = result.ok ? "kernel-recorded" : "kernel-failed";
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claim?id=" + encodeURIComponent(claimId) + "&notice=" + notice));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminProofPublish(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const claimId = String(input.claim_id || input.claimId || "");
+  try {
+    const result = await deskCall(env, "recordPublishIntent", { claimId, now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.proof_publish", result: "off", sent: false }));
+    if (wantsJson(request)) return json({ ok: result.ok === true, sent: false, error: result.ok ? "" : (result.error || "Public submission is off.") }, result.ok ? 200 : 400);
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claim?id=" + encodeURIComponent(claimId) + "&notice=publish-off"));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminProofLookup(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const claimId = String(input.claim_id || input.claimId || "");
+  const url = palomarLookupUrl(input.palomar_id);
+  const back = (notice) => redirect(safeAdminNext(request, input.next, "/guild/admin/claim?id=" + encodeURIComponent(claimId) + "&notice=" + notice));
+  if (!url) {
+    if (wantsJson(request)) return json({ ok: false, sent: false, error: "Use a PALOMAR-YYYY-MM-DD-NNNNNN id." }, 400);
+    return fail(request, "Use a PALOMAR-YYYY-MM-DD-NNNNNN id.", 400);
+  }
+  const fetchImpl = env.GUILD_FETCH || fetch;
+  let response;
+  try {
+    response = await fetchImpl(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(8000) });
+  } catch {
+    console.log(JSON.stringify({ event: "guild.proof_lookup", result: "error", sent: false }));
+    if (wantsJson(request)) return json({ ok: false, sent: false, error: "lookup failed" }, 502);
+    return back("lookup-failed");
+  }
+  let slice = "";
+  try { slice = (await response.text()).slice(0, 65536); } catch { slice = ""; }
+  let parsed = null;
+  try { parsed = JSON.parse(slice); } catch { parsed = null; }
+  const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+  const title = String(entries[0]?.title || "").replace(/[\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
+  let hash = "";
+  try {
+    const state = await deskCall(env, "adminState", { now: Date.now() });
+    hash = (state.claims || []).find((row) => row.id === claimId)?.proof?.challengeSha256 || "";
+  } catch { hash = ""; }
+  const hashMatch = Boolean(hash && slice.includes(hash));
+  try {
+    const saved = await deskCall(env, "recordPalomarLookup", {
+      claimId,
+      lookup: { id: String(input.palomar_id || "").trim(), found: response.ok && entries.length > 0, title, hashMatch },
+      now: Date.now(),
+    });
+    console.log(JSON.stringify({ event: "guild.proof_lookup", result: saved?.found ? "found" : "miss", hashMatch: saved?.hashMatch === true, sent: false }));
+    if (wantsJson(request)) return json({ ok: saved?.ok === true, sent: false, found: saved?.found === true, hashMatch: saved?.hashMatch === true, error: saved?.error || "" }, saved?.ok ? 200 : 400);
+    return back(saved?.ok ? "lookup-recorded" : "lookup-failed");
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1514,6 +1621,9 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/regrade") return request.method === "POST" ? adminRegrade(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proof-kernel") return request.method === "POST" ? adminProofKernel(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminRemove(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);

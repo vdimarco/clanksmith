@@ -3,6 +3,7 @@
 
 import { formatDue } from "./time.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
+import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -79,6 +80,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       const rework = Boolean(String(claim.note || "").trim());
       const stale = !rework && !String(claim.workResult || "").trim() && heldMs >= STALE_HOLD_MS;
       const busy = Boolean(claim.automatic && claim.workerId);
+      const proof = /^math-proof-/.test(researchId(claim));
       return {
         id: claim.id,
         title: claim.title || claim.jobId || "Claim",
@@ -91,6 +93,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
         stale,
         rework,
         busy,
+        proof,
+        verification: proof ? verificationLabel(claim.proof) : "",
       };
     })
     .sort((a, b) => b.heldMs - a.heldMs);
@@ -120,7 +124,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       handle: claim.handle || "",
       outcome: claim.status,
       score: Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : null,
-      source: claim.grade?.source === "model" ? "model" : (claim.grade?.source === "heuristic" ? "heuristic" : ""),
+      source: claim.grade?.source === "model" ? "model" : (claim.grade?.source === "verified" ? "verified" : (claim.grade?.source === "heuristic" ? "heuristic" : "")),
+      verification: verificationLabel(claim.proof),
       atLabel: formatDue(claim.submittedAt || claim.reviewedAt || claim.claimedAt),
     }));
 
@@ -131,7 +136,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       const researchToday = (claims || []).filter((claim) => (
         claim.memberId === member.id
         && Math.floor(Number(claim.claimedAt) / DAY_MS) === day
-        && /^math-3sat-/.test(researchId(claim))
+        && isCappedResearchId(claim.sourceJobId || claim.jobId)
       )).length;
       const reason = member.lastWait?.reason || "";
       return {
@@ -149,6 +154,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
 
   const owed = sumMoney((ledger || []).filter((row) => row.status === "owed"));
   const paid = sumMoney((ledger || []).filter((row) => row.status === "paid"));
+  const proofClaims = (claims || []).filter((claim) => /^math-proof-/.test(researchId(claim)) && !["expired", "failed"].includes(claim.status));
+  const proofSubmitted = proofClaims.filter((claim) => claim.status === "submitted" || claim.status === "accepted");
 
   return {
     inProgress,
@@ -168,9 +175,26 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     recentLeads,
     action: {
       review: submitted.length,
-      regrade: submitted.filter((claim) => claim.grade?.source !== "model").length,
+      regrade: submitted.filter((claim) => claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,
       held: inProgress.length,
     },
     money: { owed, paid },
+    proof: {
+      open: proofClaims.filter((claim) => claim.status === "open").length,
+      submitted: proofSubmitted.length,
+      staticPass: proofSubmitted.filter((claim) => claim.proof?.static === "pass").length,
+      kernelPending: proofSubmitted.filter((claim) => claim.proof?.kernel === "pending").length,
+      kernelPass: proofSubmitted.filter((claim) => claim.proof?.kernel === "pass").length,
+      counterexample: proofSubmitted.filter((claim) => claim.proof?.kernel === "not-required").length,
+      writeupPending: proofSubmitted.filter((claim) => !claim.proof?.writeupGrade).length,
+      recent: proofSubmitted.slice().sort((a, b) => Number(b.submittedAt || 0) - Number(a.submittedAt || 0)).slice(0, 6).map((claim) => ({
+        id: claim.id,
+        title: claim.title || claim.proof?.title || claim.jobId || "Proof",
+        handle: claim.handle || "",
+        status: claim.status,
+        verification: verificationLabel(claim.proof),
+        score: Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : null,
+      })),
+    },
   };
 }

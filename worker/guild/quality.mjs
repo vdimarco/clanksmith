@@ -9,7 +9,7 @@
 // - a real assignment with no concrete evidence
 //
 // Concrete evidence is any one of: a real file path, a code reference (line, function, or commit),
-// repro steps, test output, a 3-SAT receipt, or a clear
+// repro steps, test output, a 3-SAT receipt, a proof receipt, or a clear
 // "no issue found after reviewing X at commit Y" that names what was reviewed.
 // A path needs a file extension, a known directory segment, or a leading ./ or /.
 // Slash words such as n/a, and/or, yes/no, and a/b are not paths.
@@ -19,6 +19,8 @@
 //
 // "unavailable" in a finding about the product is fine. The reject is only when the
 // write-up says finish_guild_work, submit_work, or the Guild tool could not be used.
+
+import { isProofJobId, looksLikeProofReceipt, verifyProofReceipt } from "./proof.mjs";
 
 const MIN_CHARS = 40;
 const PRACTICE_MIN_CHARS = 20;
@@ -115,7 +117,12 @@ function retry(lead) {
   return lead + " " + ADD + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.";
 }
 
-export function submissionQuality(result, { practice = false } = {}) {
+export function submissionQuality(result, { practice = false, jobId = "" } = {}) {
+  if (!practice && (isProofJobId(jobId) || looksLikeProofReceipt(result))) {
+    const proof = verifyProofReceipt(result, jobId);
+    if (!proof.ok) return { ok: false, reason: proof.reason, directive: proof.directive, add: proof.add };
+    return { ok: true, proof };
+  }
   if (typeof result !== "string") {
     return reject("Submit the written result as text.", retry("The claim is still held."));
   }

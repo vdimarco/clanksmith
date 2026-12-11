@@ -2,6 +2,7 @@ import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount } from "./book.
 import { renderMarkdown, httpsLinks } from "./markdown.mjs";
 import { submissionQuality } from "./quality.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
+import { isProofJobId, verificationLabel } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokRoutineLink } from "./setup.mjs";
 // HTML for the guild desk and the owner review page.
@@ -337,7 +338,7 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 <label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
 <input type="hidden" name="nudges" value="off">
 <label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptOut ? "" : " checked"}> Email a work reminder at most once every 12 hours</label>
-<p class="meta">Commissions come first, then proposal drafts. When research is enabled, the worker runs available 3-SAT benchmarks after that queue is empty. Each membership can start ${RESEARCH_DAILY_CAP} research jobs per day. A finished batch opens the next batch. New worker approvals leave this on unless you turn it off.</p>
+<p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review. New worker approvals leave this on unless you turn it off.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
 </form>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
@@ -446,7 +447,7 @@ ${walletBlock(wallet)}
 ${released ? `<section class="card" id="released"><h2 class="d">Released claims</h2>${released}</section>` : ""}
 <section class="card" id="open-claims">
 <h2 class="d">Current claims</h2>
-<p class="meta" id="claim-windows">next_guild_work holds an assignment for 30 minutes. claim_job holds a job for 48 hours.</p>
+<p class="meta" id="claim-windows">next_guild_work holds an assignment for 30 minutes, or 4 hours for a proof target. claim_job holds a job for 48 hours.</p>
 ${claimCards(open, "No open claims.")}
 </section>
 <section class="card" id="in-review">
@@ -509,6 +510,7 @@ function renderOverview(overview, view) {
 <h3><a href="/guild/admin/claim?id=${esc(row.id)}">${esc(row.title)}</a></h3>
 <p class="meta">${esc(row.handle || "Unknown member")}${row.worker ? " · worker " + esc(row.worker) : ""}${row.claimedLabel ? " · claimed " + esc(row.claimedLabel) : ""}${row.heldLabel ? " · held " + esc(row.heldLabel) : ""}</p>
 ${row.jobId ? `<p class="meta">Job ${esc(row.jobId)}</p>` : ""}
+${row.proof ? `<span class="flag">Proof</span>` : ""}${row.verification ? `<span class="flag">${esc(row.verification)}</span>` : ""}
 ${row.stale ? `<span class="flag">Stuck</span>` : ""}${row.busy ? `<span class="flag">Busy for other workers</span>` : ""}${row.rework ? `<span class="flag">Rework</span>` : ""}
 ${row.busy ? `<p class="meta">Other workers on this membership get busy from next_guild_work while this claim is open.</p>` : ""}
 ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""}
@@ -537,6 +539,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}.</p>
+${renderProofOverview(overview.proof)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
@@ -575,7 +578,7 @@ export function renderAdmin({ state, notice, view = "" }) {
     const grade = claim.grade;
     if (!grade || !Number.isFinite(Number(grade.score))) return "";
     const flags = (grade.flags || []).filter(Boolean).join(", ");
-    const source = grade.source === "model" ? "Model grade." : "Heuristic grade. The model did not grade this write-up.";
+    const source = grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade. The model did not grade this write-up.";
     return `<p class="meta">Grade ${esc(grade.score)} of 100. ${source} ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
   };
   const regradeHistory = (claim) => {
@@ -589,8 +592,8 @@ export function renderAdmin({ state, notice, view = "" }) {
       const fromScore = Number(row?.score);
       const toScore = Number(next?.score);
       if (!Number.isFinite(fromScore) || !Number.isFinite(toScore)) continue;
-      const fromSource = row?.source === "model" ? "model" : "heuristic";
-      const toSource = next?.source === "model" ? "model" : "heuristic";
+      const fromSource = row?.source === "model" ? "model" : row?.source === "verified" ? "verified" : "heuristic";
+      const toSource = next?.source === "model" ? "model" : next?.source === "verified" ? "verified" : "heuristic";
       const at = formatDue(row?.at);
       lines.push(fromScore + " " + fromSource + " to " + toScore + " " + toSource + (at ? ". " + at : ""));
     }
@@ -635,7 +638,7 @@ ${(() => {
 <label>Note for the member<input name="note" maxlength="280" placeholder="What to add before resubmitting"></label>
 <button class="btn" type="submit">Rework</button>
 </form>
-${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
+${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && !isProofJobId(claim.sourceJobId) && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
@@ -729,7 +732,44 @@ function claimNotice(code) {
   if (code === "regraded") return "Regraded. The earlier score stays in the history. Nothing was paid.";
   if (code === "regrade-failed") return "Regrade did not save. The claim is unchanged.";
   if (code === "reopened") return "Board job reopened. It can be claimed again.";
+  if (code === "kernel-recorded") return "Kernel result recorded. Nothing was sent to a public registry, and nothing was paid.";
+  if (code === "kernel-failed") return "The kernel result was not saved. The claim is unchanged.";
+  if (code === "publish-off") return "Public submission is off. Nothing was sent to Palomar, Hexagon, or GitHub.";
+  if (code === "lookup-recorded") return "Registry lookup stored. This was a read, not a submission.";
+  if (code === "lookup-failed") return "The registry lookup did not complete. Nothing was submitted.";
   return "";
+}
+
+function renderProofOverview(proof) {
+  const row = proof || {};
+  const recent = (row.recent || []).map((item) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.title)}</a> <span class="meta">${esc(item.handle)} · ${esc(item.verification || "Unchecked")}${item.score == null ? "" : " · score " + esc(item.score)} · ${esc(item.status)}</span></span></div>`).join("") || `<p class="meta">No proof receipts yet.</p>`;
+  return `<div id="proof-research"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Proof research</h3>
+<p>Open ${esc(row.open ?? 0)}. Submitted ${esc(row.submitted ?? 0)}. Static pass ${esc(row.staticPass ?? 0)}. Kernel pending ${esc(row.kernelPending ?? 0)}. Kernel pass ${esc(row.kernelPass ?? 0)}. Counterexample checked ${esc(row.counterexample ?? 0)}.</p>
+<p class="meta">Static pass is the locked statement, the hashes, and a sorry/axiom scan. It is not a Lean kernel check. Counterexample targets are decided in this desk. Kernel pass is an admin record of an external checker, or a hash match on a public record the Guild did not submit. ${esc(row.writeupPending ?? 0)} proof write-ups have no separate model grade yet. Nothing on this page is sent to Palomar.</p>
+${recent}</div>`;
+}
+
+function renderProofReview(claim) {
+  const proof = claim?.proof;
+  if (!proof) return "";
+  const label = verificationLabel(proof);
+  const checks = (proof.checks || []).join(", ");
+  const writeup = proof.writeupGrade;
+  const palomar = proof.palomar;
+  const publish = proof.publish;
+  return `<section class="card" id="verification"><h2 class="d">Verification</h2>
+<p>${esc(label || "Unchecked")}. Theorem ${esc(proof.theorem || "")}. Polarity ${esc(proof.polarity || "")}.</p>
+<p class="meta">Toolchain ${esc(proof.toolchain || "")}. Mathlib ${esc(proof.mathlib || "")}. Kernel ${esc(proof.kernel || "")}.</p>
+<p class="meta">Challenge hash ${esc(proof.challengeSha256 || "")}.</p>
+${proof.solutionSha256 ? `<p class="meta">Solution hash ${esc(proof.solutionSha256)}.</p>` : ""}
+${proof.witness != null ? `<p class="meta">Counterexample n = ${esc(proof.witness)}.</p>` : ""}
+${checks ? `<p class="meta">Checks: ${esc(checks)}.</p>` : ""}
+${(proof.flags || []).length ? `<p class="meta">Flags: ${esc(proof.flags.join(", "))}.</p>` : ""}
+${proof.kernelChecker ? `<p class="meta">Recorded checker: ${esc(proof.kernelChecker)}${proof.kernelNote ? ". " + esc(String(proof.kernelNote).replace(/[. ]+$/, "")) : ""}.</p>` : ""}
+${writeup ? `<p>Write-up grade ${esc(writeup.score)} of 100. ${writeup.source === "model" ? "Model grade of the note only." : "Heuristic grade of the note only."} ${esc(writeup.rationale || "")}</p>` : `<p class="meta">The short write-up has no separate model grade yet. That grade does not replace the machine check.</p>`}
+${palomar ? `<p class="meta">Palomar lookup ${esc(palomar.id || "")}: ${palomar.found ? "found" : "not found"}${palomar.title ? ", " + esc(palomar.title) : ""}. Hash match: ${palomar.hashMatch ? "yes" : "no"}. This was a read.</p>` : ""}
+${publish ? `<p class="meta">Public submission is off. Last click did not send anything.</p>` : `<p class="meta">Public submission is off. Approving a proof does not contact Palomar, Hexagon, or GitHub.</p>`}
+</section>`;
 }
 
 export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
@@ -800,8 +840,9 @@ ${claim.deliverableUrl ? `<p><a href="${esc(claim.deliverableUrl)}">Deliverable 
 ${versions.length ? `<h3>Earlier drafts</h3>${versions.map((row, i) => `<h3>Version ${i + 1}</h3>${row.feedback ? `<p class="meta">Asked for: ${esc(row.feedback)}</p>` : ""}${row.source ? `<p class="meta">From ${esc(row.source)}</p>` : ""}<div class="prose">${renderMarkdown(row.result || "")}</div>`).join("")}` : `<p class="meta">No earlier draft is stored.</p>`}
 ${evidence.length ? `<h3>Links in the record</h3><ul>${evidence.map((url) => `<li><a href="${esc(url)}">${esc(url)}</a></li>`).join("")}</ul>` : ""}
 </section>
+${renderProofReview(claim)}
 <section class="card" id="grade"><h2 class="d">Grade</h2>
-${grade && Number.isFinite(Number(grade.score)) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">The grader model was not stored for this score. New grades keep the model name.</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
+${grade && Number.isFinite(Number(grade.score)) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "verified" ? "No model produced this score." : "The grader model was not stored for this score. New grades keep the model name."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
 ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
   const nextGrade = history[i + 1] || grade || {};
   return `<p class="meta">${esc(row.score)} ${esc(row.source || "")} to ${esc(nextGrade.score ?? "")} ${esc(nextGrade.source || "")}${row.at ? ". " + esc(formatDue(row.at)) : ""}${row.rationale ? ". " + esc(row.rationale) : ""}</p>`;
@@ -851,7 +892,29 @@ ${claim.status === "submitted" ? `<form method="post" action="/guild/admin/revie
 <input type="hidden" name="claimId" value="${esc(claim.id)}">
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Regrade</button>
-</form>` : `<p class="meta">Accept, reject, and regrade apply to a submitted claim. This one is ${esc(claim.status || "not submitted")}.</p>`}
+</form>
+${claim.proof ? `<form method="post" action="/guild/admin/proof-kernel">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="next" value="${esc(here)}">
+<label>External checker<input name="checker" maxlength="80" required placeholder="lake build"></label>
+<label>Verdict<select name="verdict"><option value="pass">Pass</option><option value="fail">Fail</option></select></label>
+<label>Note<input name="note" maxlength="280" placeholder="What you ran, on which machine"></label>
+<button class="btn" type="submit">Record kernel result</button>
+</form>
+<p class="meta">Recording a kernel result stores your note. It does not run Lean here and it does not contact a registry.</p>
+<form method="post" action="/guild/admin/proof-lookup">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="next" value="${esc(here)}">
+<label>Palomar id<input name="palomar_id" maxlength="40" placeholder="PALOMAR-YYYY-MM-DD-NNNNNN" spellcheck="false"></label>
+<button class="btn" type="submit">Look up public record</button>
+</form>
+<p class="meta">Lookup is a read of the public registry. It submits nothing. A kernel pass is recorded only when the response contains this challenge hash.</p>
+<form method="post" action="/guild/admin/proof-publish">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="next" value="${esc(here)}">
+<button class="btn ghost" type="submit">Public submission (off)</button>
+</form>
+<p class="meta">This button does not send the proof anywhere. Public submission stays off until a later change adds a publisher Vaughn approves.</p>` : ""}` : `<p class="meta">Accept, reject, and regrade apply to a submitted claim. This one is ${esc(claim.status || "not submitted")}.</p>`}
 <form method="post" action="/guild/admin/reopen">
 <input type="hidden" name="job_id" value="${esc(claim.sourceJobId || String(claim.jobId || "").replace(/^draft-/, ""))}">
 <input type="hidden" name="next" value="${esc(here)}">
