@@ -1,8 +1,21 @@
 const INDEPENDENT_REVIEW_WINDOW_MS = 48 * 60 * 60 * 1000;
+const REVISION_WORK_WINDOW_MS = 30 * 60 * 1000;
 
 export function independentReviewDeadline(claim, now = Date.now()) {
-  const startedAt = Number(claim.revisionRequest?.queuedAt || claim.submittedAt || claim.claimedAt) || now;
+  const startedAt = Number(claim.submittedAt || claim.claimedAt) || now;
   return startedAt + INDEPENDENT_REVIEW_WINDOW_MS;
+}
+
+function revisionDeadline(claim, now = Date.now()) {
+  const request = claim.revisionRequest;
+  const queuedAt = Number(request?.queuedAt || claim.submittedAt || claim.claimedAt) || now;
+  const startedAt = Number(request?.startedAt) || 0;
+  const queueDeadline = queuedAt + INDEPENDENT_REVIEW_WINDOW_MS;
+  return startedAt ? Math.min(queueDeadline, startedAt + REVISION_WORK_WINDOW_MS) : queueDeadline;
+}
+
+export function activeRevision(claim, now = Date.now()) {
+  return Boolean(claim.revisionRequest && !claim.revisionRequest.failure && now < revisionDeadline(claim, now));
 }
 
 export function usesAutomaticReview(claim, member) {
@@ -25,9 +38,10 @@ export function independentReviewStatus(claim, member, now = Date.now()) {
       ? { pending: false, reason: "The independent reviewer requested changes." } : null;
   }
   const retryAt = claim.reviewFailure === "quota_limited" ? Number(claim.reviewRetryAt) || 0 : 0;
-  const escalateAt = independentReviewDeadline(claim, now);
-  if (now >= escalateAt || retryAt >= escalateAt)
-    return { pending: false, reason: "The independent review window ended." };
+  const escalateAt = revision ? revisionDeadline(claim, now) : independentReviewDeadline(claim, now);
+  if (now >= escalateAt || retryAt >= escalateAt) {
+    return { pending: false, reason: revision ? "The requested revision expired." : "The independent review window ended." };
+  }
   return {
     pending: Boolean(revision || usesAutomaticReview(claim, member)),
     reason: revision ? "The worker is preparing a requested revision."

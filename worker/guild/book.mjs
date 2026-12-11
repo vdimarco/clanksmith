@@ -1,5 +1,5 @@
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
-import { independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
+import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
@@ -254,7 +254,7 @@ function queueRevision(claim, feedback, source, baseVersion, now) {
     return { ok: false, error: "This draft is no longer available for revision." };
   if (typeof feedback !== "string" || feedback.trim().length < 10 || feedback.length > 3000)
     return { ok: false, error: "Describe the changes to make in 10 to 3000 characters." };
-  if (claim.revisionRequest && !claim.revisionRequest.failure) {
+  if (activeRevision(claim, now)) {
     if (claim.revisionRequest.feedback === feedback.trim()) return { ok: true, replayed: true };
     return { ok: false, error: "A revision is already queued." };
   }
@@ -283,8 +283,9 @@ function fileReviewedWork(claim, member, now) {
   claim.reviewedAt = now;
 }
 
-function publicClaim(claim, member, now) {
-  return { ...claim, receiptUrl: guildReceiptPath(claim.id),
+function publicClaim(claim, member, now = Date.now()) {
+  const revisionExpired = Boolean(claim.revisionRequest && !claim.revisionRequest.failure && !activeRevision(claim, now));
+  return { ...claim, revisionExpired, receiptUrl: guildReceiptPath(claim.id),
     reviewStatus: submissionReviewStatus(claim, member, now) };
 }
 
@@ -1007,7 +1008,7 @@ export class GuildBook {
     for (const claim of this.state.claims) {
       if (claim.status === "open" && now >= claim.expiresAt) claim.status = "expired";
       const request = claim.revisionRequest;
-      if (claim.status === "submitted" && request?.startedAt && !request.failure && now >= request.startedAt + 30 * 60000)
+      if (claim.status === "submitted" && request?.startedAt && !request.failure && !activeRevision(claim, now))
         request.failure = "interrupted";
     }
   }
@@ -1606,7 +1607,7 @@ export class GuildBook {
       }
       const day = Math.floor(now / 86400000);
       if (revisions) {
-        const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" && c.revisionRequest && !c.revisionRequest.failure && compatibleClaim(c));
+        const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" && activeRevision(c, now) && compatibleClaim(c));
         const used = member.revisionBudget?.day === day ? member.revisionBudget.used : 0;
         const claim = pending.find(c => c.revisionRequest.startedAt) || ((member.workLimit === "continuous" || used < Math.min(2, member.workLimit)) && pending[0]);
         if (claim) {
@@ -1801,12 +1802,16 @@ export class GuildBook {
           if (issue) return issue;
         }
         if (!["model_failed", "interrupted", "quality_failed"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
-        if (version && request?.id === requestId && request?.round === version && claim.status === "submitted") request.failure = reason;
+        if (version) {
+          if (!activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
+            return { ok: true, obsolete: true };
+          request.failure = reason;
+        }
         if (!version && claim.status === "open") { claim.status = "failed"; claim.note = reason; }
         return { ok: true };
       }
       if (version > 0 && version === claim.versions?.length && claim.workResult === result) return { ok: true, replayed: true };
-      if (!request?.startedAt || request.id !== requestId || request.failure || request.round !== version || claim.status !== "submitted")
+      if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
         return { ok: true, obsolete: true };
       const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
@@ -1862,7 +1867,8 @@ export class GuildBook {
     return this.run(() => {
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (claim?.reviewAttemptAt == null) return { ok: false, error: "No reserved review." };
-      if (claim.status !== "submitted" || version !== independentVersion(claim) || version !== (claim.reviewAttemptVersion || 0))
+      if (claim.status !== "submitted" || version !== independentVersion(claim) || version !== (claim.reviewAttemptVersion || 0) ||
+          claim.revisionRequest || now >= independentReviewDeadline(claim, now))
         return { ok: true, obsolete: true };
       if (failure === "quota_limited" || failure === "review_failed") {
         if (!claim.reviewText) {

@@ -30,10 +30,9 @@ function numberAmount(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-export function stakeReasons(facts, config = AUTO_REVIEW) {
+export function ownerReviewReasons(facts, config = AUTO_REVIEW) {
   const reasons = [];
   if (facts.reviewQueued) reasons.push("independent review is already queued");
-  if (!isNousGrade(facts.grade)) reasons.push("grade is not a Nous model grade");
   if (facts.realMoney) reasons.push("real-money bounty");
   const amount = numberAmount(facts.amount);
   const currency = String(facts.currency || "").toUpperCase();
@@ -42,6 +41,12 @@ export function stakeReasons(facts, config = AUTO_REVIEW) {
   if (facts.proof && facts.kernel === "pending") reasons.push("kernel pending");
   if (facts.firstSubmission) reasons.push("first submission from this member");
   if (facts.priorRejected) reasons.push("member has a prior rejection");
+  return reasons;
+}
+
+function stakeReasons(facts, config) {
+  const reasons = ownerReviewReasons(facts, config);
+  if (!isNousGrade(facts.grade)) reasons.push("grade is not a Nous model grade");
   return reasons;
 }
 

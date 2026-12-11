@@ -14,7 +14,7 @@ import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
-import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
+import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
@@ -394,10 +394,11 @@ function retryAutomaticReview(env, row, expected) {
 async function reviewSubmitted(env, row) {
   const expected = structuredClone(row);
   const text = String(row.text || "");
-  let grade = row.proof?.writeupGrade || row.grade || null;
-  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(grade)) {
+  let facts = reviewFacts(row);
+  const ownerRequired = ownerReviewReasons(facts).length > 0;
+  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(facts.grade)) {
     const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
-    if (again?.retryable && !isNousGrade(again)) {
+    if (!ownerRequired && again?.retryable && !isNousGrade(again)) {
       const deferred = await retryAutomaticReview(env, row, expected);
       return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
     }
@@ -407,18 +408,15 @@ async function reviewSubmitted(env, row) {
       if (saved?.ok) {
         if (row.proof) expected.proof.writeupGrade = saved.writeupGrade;
         else expected.grade = saved.grade;
-        grade = again;
-        if (row.proof) row.proof = { ...row.proof, writeupGrade: again };
-        else row.grade = again;
+        facts = { ...facts, grade: again };
       }
     }
   }
-  let facts = reviewFacts(row);
   let decision = decideReview(facts);
   let second = null;
-  if (!AUTO_REVIEW.dryRun && text && wantsSecondOpinion(facts, decision)) {
+  if (!AUTO_REVIEW.dryRun && text && isNousGrade(facts.grade) && wantsSecondOpinion(facts, decision)) {
     const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true });
-    if (opinion?.retryable && !isNousGrade(opinion)) {
+    if (!ownerRequired && opinion?.retryable && !isNousGrade(opinion)) {
       const deferred = await retryAutomaticReview(env, row, expected);
       return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
     }

@@ -369,3 +369,66 @@ test("a rejection from an older admin tab cannot discard open rework", async () 
   assert.match(lateReject.error, /no longer awaiting review/);
   assert.equal(book.state.claims[0].status, "open");
 });
+
+test("hard-policy holds stay with the owner when either grading provider call fails", async () => {
+  const book = new GuildBook();
+  const now = Date.now();
+  book.state.members.push({ id: "m", status: "active" });
+  book.state.claims.push(
+    { id: "first", memberId: "m", status: "submitted", submittedAt: now - 2, sourceJobId: "lead-fixture", workResult: TEXT },
+    { id: "second", memberId: "m", status: "submitted", submittedAt: now - 1, sourceJobId: "lead-fixture", workResult: TEXT,
+      grade: { score: 96, source: "model", model: "fixture" } },
+  );
+  const result = await sweepAutoReview({
+    GUILD_BOOK: book, HERMES_API_KEY: "fixture",
+    GUILD_FETCH: async () => Response.json({ error: "Provider unavailable" }, { status: 503 }),
+  });
+  assert.deepEqual(result.results.map(row => row.action), ["hold", "hold"]);
+  for (const claim of book.state.claims) {
+    assert.equal(claim.autoReviewRetry, undefined);
+    assert.ok(claim.autoReview.reasons.includes("real-money bounty"));
+  }
+  const view = await book.adminState({ now });
+  assert.equal(view.overview.action.review, 2);
+  assert.deepEqual(view.claims.map(row => row.reviewStatus.owner), ["owner", "owner"]);
+});
+
+test("expired revisions and late independent feedback leave the decision with the owner", async () => {
+  const book = new GuildBook();
+  const past = Date.now() - 49 * 60 * 60 * 1000;
+  const now = Date.now();
+  book.state.members.push({ id: "m", status: "active", workLimit: 1, reviewAll: true });
+  const fixture = {
+    memberId: "m", status: "submitted", submittedAt: past, workerId: "local", automatic: true,
+    autoRevise: true, workAuthor: "codex", sourceJobId: "gh-expensify-fixture",
+    jobId: "draft-gh-expensify-fixture", workResult: TEXT, reviewQueued: true,
+    reviewAttemptAt: past, reviewAttemptVersion: 0,
+  };
+  const revision = { ...fixture, id: "rev",
+    revisionRequest: { id: "old", round: 1, queuedAt: past, feedback: "Add a mobile case." } };
+  const independent = { ...fixture, id: "review" };
+  book.state.claims.push(revision, independent);
+  const before = await book.adminState({ now });
+  assert.equal(before.overview.action.review, 2);
+  assert.equal(before.claims[0].revisionExpired, true);
+  const next = await book.nextWork({ memberId: "m", workerId: "local", revisions: true, jobs: [], now });
+  assert.notEqual(next.state, "revision");
+  assert.equal(revision.revisionRequest.startedAt, undefined);
+
+  const argumentsForRevision = { memberId: "m", workerId: "local", claimId: "rev", version: 1, now };
+  revision.revisionRequest.startedAt = past + 1000;
+  const stale = await book.updateWorkerDraft({ ...argumentsForRevision, action: "finish-revision",
+    requestId: "old", result: TEXT + " This also covers phone layout." });
+  assert.equal(stale.obsolete, true);
+  assert.equal(revision.workResult, TEXT);
+
+  assert.equal((await book.review({ claimId: "rev", decision: "revise", note: "Add a mobile case.", version: 0, now })).ok, true);
+  assert.notEqual(revision.revisionRequest.id, "old");
+  const late = await book.saveDraftReview({ memberId: "m", workerId: "local", claimId: "review", now, version: 0,
+    text: "READY\nThe fixture can be accepted.", model: "claude-sonnet-test" });
+  assert.equal(late.obsolete, true);
+  assert.equal(independent.reviewText, undefined);
+  assert.equal(independent.status, "submitted");
+  const owners = (await book.adminState({ now })).claims.map(row => row.reviewStatus.owner);
+  assert.deepEqual(owners, ["independent", "owner"]);
+});

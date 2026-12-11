@@ -299,7 +299,7 @@ function revisionHistory(claim) {
   const history = versions.length ? `<details><summary>Revision history · current v${versions.length + 1}</summary>${versions.map((v,i) =>
     `<h4>Version ${i + 1}</h4><pre>${esc(v.result)}</pre><p>Feedback from ${esc(v.source)}</p><pre>${esc(v.feedback)}</pre>`).join("")}</details>` : "";
   const request = claim.status === "submitted" && claim.revisionRequest;
-  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : "Revision queued for Codex") : "";
+  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : claim.revisionExpired ? "Revision expired. The owner can request another attempt." : "Revision queued for Codex") : "";
   if (claim.status === "failed") return claim.note === "interrupted" ? "<p>The worker was interrupted before it saved a draft.</p>" : "<p>The worker could not produce a draft after two attempts.</p>";
   return history + (status ? `<p>${esc(status)}</p>` : "");
 }
@@ -695,7 +695,7 @@ ${(() => {
 <label>Note for the member<input name="note" maxlength="280" placeholder="What to add before resubmitting"></label>
 <button class="btn" type="submit">Rework</button>
 </form>
-${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && !isProofJobId(claim.sourceJobId) && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
+${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure || claim.revisionExpired) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && !isProofJobId(claim.sourceJobId) && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
@@ -937,7 +937,7 @@ ${timeline.length ? timeline.map((row) => `<div class="row"><span>${esc(row.labe
 ${(claim.autoReviewHistory || []).map(review => `<p class="meta">${review.supersededBy ? "Superseded review" : "Earlier submission"} · ${review.dryRun ? "Dry run" : "Automatic"} ${esc(review.action)}${review.undone ? " (undone)" : ""} · ${esc(formatDue(review.at))}</p>`).join("")}
 ${claim.autoReview ? `<div class="row"><span>${claim.autoReview.dryRun ? "Dry run" : "Automatic"} ${esc(claim.autoReview.action)}${claim.autoReview.undone ? " undone" : ""}</span><span class="meta">${esc(formatDue(claim.autoReview.at))}</span></div><p class="meta">${esc((claim.autoReview.reasons || []).join(". "))}</p>` : ""}
 ${claim.note ? `<p>Note: ${esc(claim.note)}</p>` : ""}
-${claim.revisionRequest ? `<p>Revision requested${claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}
+${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and it expired" : claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}
 <p class="meta">The desk stores these timestamps and notes. It does not keep a separate log of every status change.</p>
 </section>
 <section class="card" id="member"><h2 class="d">Member</h2>
