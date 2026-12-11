@@ -252,3 +252,38 @@ test("a restored Expensify-style resubmission runs through the normal sweep once
   assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: book })).results, []);
   assert.equal(book.state.ledger.length, 0);
 });
+
+test("startup catch-up processes only pending resubmissions", async () => {
+  const book = new GuildBook();
+  const grade = { score: 10, source: "model", model: "nous-test" };
+  const setup = { memberId: "m", status: "submitted", submittedAt: 20, workResult: TEXT, grade };
+  book.state.claims.push({ ...setup, id: "new" },
+    { ...setup, id: "recovered", autoReviewHistory: [{ at: 1, action: "rework" }], submissionRevision: 1 },
+    { ...setup, id: "resubmitted", submissionRevision: 2 },
+    { ...setup, id: "decided", submissionRevision: 2, autoReview: { at: 21, action: "hold" } });
+  const result = await sweepAutoReview({ GUILD_BOOK: book }, { resubmissionsOnly: true });
+  assert.deepEqual(result.results.map(row => [row.claimId, row.ok]), [["recovered", true], ["resubmitted", true]]);
+  assert.deepEqual((await book.autoReviewQueue()).map(row => row.id), ["new"]);
+  assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: book }, { resubmissionsOnly: true })).results, []);
+});
+
+test("review, rework and undo forms opened on an older submission cannot change the new one", async () => {
+  const book = new GuildBook();
+  const claim = { id: "c", status: "submitted", submissionRevision: 2, autoReview: { action: "hold", at: 20 } };
+  book.state.claims.push(claim);
+  const env = { GUILD_BOOK: book, X_REVIEW_TOKEN: "test-review" };
+  for (const path of ["review", "rework", "auto-review/undo"]) {
+    for (const revision of [undefined, "1"]) {
+      const body = new URLSearchParams({ claim_id: "c", decision: "accept", version: "0" });
+      if (revision) body.set("submission_revision", revision);
+      const response = await handleGuild(new Request("https://clanksmith.com/guild/admin/" + path, {
+        method: "POST", headers: { authorization: "Bearer test-review", accept: "application/json" }, body,
+      }), env);
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /Reload the latest submission/);
+    }
+  }
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.autoReview.undone, undefined);
+  assert.equal(book.state.ledger.length, 0);
+});

@@ -2,6 +2,7 @@
 // A claim has to win or lose against every other member, so the queue is one coordination point.
 // GuildBook serializes mutations and commits the changed SQLite rows together.
 import { DurableObject } from "cloudflare:workers";
+import { sweepAutoReview } from "../guild.mjs";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook } from "./book.mjs";
 
@@ -79,6 +80,12 @@ export class GuildDesk extends DurableObject {
       await this.book.settleStaleHolds({ now: Date.now() });
       await this.book.reopenDraftCloses({ now: Date.now() });
     });
+    // Finish startup before contacting a grader. The scheduled sweep also retries
+    // pending work if this instance stops before its background review completes.
+    ctx.waitUntil(this.ready.then(async () => {
+      if (!this.book.reviewCandidates({ resubmissionsOnly: true, limit: 1 }).length) return;
+      await sweepAutoReview({ ...env, GUILD_BOOK: this.book }, { resubmissionsOnly: true });
+    }));
   }
 
   async run(method, args) {

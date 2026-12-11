@@ -1827,8 +1827,10 @@ export class GuildBook {
     return this.run(() => this.reviewClaim(args));
   }
 
-  reviewClaim({ claimId, decision, gross, currency, note, version, now }) {
+  reviewClaim({ claimId, decision, gross, currency, note, version, submissionRevision, now }) {
     const claim = this.state.claims.find((row) => row.id === claimId);
+    if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0))
+      return { ok: false, error: "Reload the latest submission before reviewing." };
     if (!claim) return { ok: false, error: "That submission was not found." };
     if (version != null && version !== (claim.versions?.length || 0)) return { ok: false, error: "Reload the latest draft before reviewing." };
     if (decision === "revise") return queueRevision(claim, note, "Guild owner", version);
@@ -2059,8 +2061,10 @@ export class GuildBook {
     return this.run(() => this.reworkClaim(args));
   }
 
-  reworkClaim({ claimId, note, now }) {
+  reworkClaim({ claimId, note, submissionRevision, now }) {
     const claim = this.state.claims.find((row) => row.id === claimId);
+    if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0))
+      return { ok: false, error: "Reload the latest submission before reviewing." };
     if (!claim) return { ok: false, error: "That submission was not found." };
     if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
     if (claim.status === "open") return { ok: true, replayed: true, claim: publicClaim(claim) };
@@ -2305,12 +2309,13 @@ export class GuildBook {
     return this.run(() => this.reviewCandidates(args));
   }
 
-  reviewCandidates({ limit = 8, claimId = "" } = {}) {
+  reviewCandidates({ limit = 8, claimId = "", resubmissionsOnly = false } = {}) {
     const id = String(claimId || "");
     const rows = [];
     for (const claim of this.state.claims) {
       if (claim.status !== "submitted") continue;
       if (id && claim.id !== id) continue;
+      if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
       if (claim.autoReview) continue;
       if (isRoutineSatReceipt(claim)) continue;
       const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
@@ -2405,9 +2410,11 @@ export class GuildBook {
     return { ok: true, action, dryRun: claim.autoReview.dryRun, status: claim.status };
   }
 
-  undoAutoReview({ claimId, now }) {
+  undoAutoReview({ claimId, submissionRevision, now }) {
     return this.run(() => {
       const claim = this.state.claims.find((row) => row.id === claimId);
+      if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0))
+        return { ok: false, error: "Reload the latest submission before reviewing." };
       const decision = claim?.autoReview;
       if (!decision || decision.undone) return { ok: false, error: "Nothing to undo." };
       const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();

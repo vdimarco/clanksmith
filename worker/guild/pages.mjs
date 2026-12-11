@@ -616,6 +616,7 @@ ${regradeHistory(claim)}
 ${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : `<p><a href="${esc(claim.deliverableUrl)}">${linkText(claim.deliverableUrl)}</a></p>`}
 ${revisionHistory(claim)}${draftReview(claim)}
 <form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="accept">
@@ -629,6 +630,7 @@ ${(() => {
 <button class="btn hot" type="submit">Approve</button>
 </form>
 <form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="reject">
@@ -636,11 +638,13 @@ ${(() => {
 <button class="btn ghost" type="submit">Reject</button>
 </form>
 <form method="post" action="/guild/admin/rework">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <label>Note for the member<input name="note" maxlength="280" placeholder="What to add before resubmitting"></label>
 <button class="btn" type="submit">Rework</button>
 </form>
 ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure) && claim.workerId && claim.workerId !== "mcp" && claim.workAuthor !== "sat-trial" && !claim.sourceJobId?.startsWith("math-3sat-") && !isProofJobId(claim.sourceJobId) && (claim.versions?.length || 0) < 2 ? `<form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
 </article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
@@ -871,11 +875,13 @@ ${ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.curren
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>
 ${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/guild/admin/auto-review/undo">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Undo automatic decision</button>
 </form>` : ""}
 ${claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${version}">
 <input type="hidden" name="decision" value="accept">
@@ -886,6 +892,7 @@ ${claim.status === "submitted" ? `<form method="post" action="/guild/admin/revie
 <button class="btn hot" type="submit">Accept</button>
 </form>
 <form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${version}">
 <input type="hidden" name="decision" value="reject">
@@ -894,6 +901,7 @@ ${claim.status === "submitted" ? `<form method="post" action="/guild/admin/revie
 <button class="btn ghost" type="submit">Reject</button>
 </form>
 <form method="post" action="/guild/admin/rework">
+<input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="next" value="${esc(here)}">
 <label>Note for the member<input name="note" maxlength="280" placeholder="What to add before resubmitting"></label>

@@ -356,6 +356,7 @@ export async function sweepAutoReview(env, options = {}) {
   if (!AUTO_REVIEW.enabled) return { ok: true, skipped: "off" };
   const queue = await deskCall(env, "autoReviewQueue", {
     limit: options.claimId ? 1 : AUTO_REVIEW.maxPerSweep,
+    resubmissionsOnly: options.resubmissionsOnly === true,
     claimId: options.claimId || "",
   });
   const results = [];
@@ -417,13 +418,19 @@ async function reviewSubmitted(env, row) {
   return { claimId: row.id, action: decision.action, ok: applied?.ok === true };
 }
 
+// A form opened before versioned decisions existed belongs to the legacy submission.
+function formSubmissionRevision(request, input) {
+  if (input.submission_revision != null) return Number(input.submission_revision);
+  return request.headers.get("content-type")?.includes("application/json") ? undefined : 0;
+}
+
 async function adminUndoAutoReview(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
   try {
-    const result = await deskCall(env, "undoAutoReview", { claimId: String(input.claim_id || input.claimId || ""), now: Date.now() });
+    const result = await deskCall(env, "undoAutoReview", { claimId: String(input.claim_id || input.claimId || ""), submissionRevision: formSubmissionRevision(request, input), now: Date.now() });
     console.log(JSON.stringify({ event: "guild.auto_review_undo", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, status: result.status } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Nothing to undo.", 400);
@@ -962,6 +969,9 @@ async function capacityRequest(request, env, action) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
     const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, workerId: input.worker_id,
       claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, now: Date.now(), pairedWorker });
+    if (action === "finish-revision" && updated.ok && !updated.replayed && !updated.obsolete) {
+      await sweepAutoReview(env, { claimId: input.claim_id });
+    }
     return json(updated, updated.ok ? 200 : 400);
   }
   if (action === "next-review" || action === "save-review") {
@@ -1200,6 +1210,7 @@ async function adminReview(request, env) {
       claimId: String(input.claim_id || ""),
       decision,
       version: input.version == null ? undefined : Number(input.version),
+      submissionRevision: formSubmissionRevision(request, input),
       gross: input.gross,
       currency: input.currency,
       note: input.note,
@@ -1484,6 +1495,7 @@ async function adminRework(request, env) {
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
   try {
     const result = await deskCall(env, "returnToRework", {
+      submissionRevision: formSubmissionRevision(request, input),
       claimId: String(input.claim_id || ""),
       note: input.note,
       now: Date.now(),
