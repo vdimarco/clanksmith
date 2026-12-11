@@ -1,5 +1,7 @@
 // Magic-link mail for the guild. Text only. The link is the secret, so callers must not log it.
 
+import { guildReceiptPath } from "./payout.mjs";
+
 export function magicLetter({ email, link }) {
   return {
     to: email,
@@ -16,7 +18,7 @@ export function magicLetter({ email, link }) {
   };
 }
 
-export function payoutLetter({ handle, kind, memberAmount, guildAmount, currency, reference }) {
+export function payoutLetter({ handle, kind, memberAmount, guildAmount, currency, reference, claimId, title }) {
   const amount = [memberAmount, currency].filter(Boolean).join(" ");
   const lines = [
     kind === "paid"
@@ -24,13 +26,14 @@ export function payoutLetter({ handle, kind, memberAmount, guildAmount, currency
       : "Clanksmith Guild recorded an amount owed to you.",
   ];
   if (handle) lines.push("", "Membership: " + handle);
+  if (title) lines.push("Work: " + title);
   lines.push("", "Your share: " + (amount || "recorded"));
   if (kind !== "paid" && guildAmount) lines.push("Guild share recorded: " + [guildAmount, currency].filter(Boolean).join(" ") + ".");
   if (kind === "paid" && reference) lines.push("Reference: " + reference);
   lines.push(
     "",
     "This is a record only. No money was sent automatically.",
-    "Open https://clanksmith.com/guild/dashboard",
+    "Open https://clanksmith.com" + (claimId ? guildReceiptPath(claimId) : "/guild/dashboard"),
   );
   return {
     subject: kind === "paid" ? "Clanksmith Guild: payment recorded" : "Clanksmith Guild: amount owed recorded",
@@ -57,11 +60,27 @@ export async function sendPayoutNote({ env, note, fetchImpl }) {
         subject: letter.subject,
         text: letter.text,
       }),
+      signal: AbortSignal.timeout(10000),
     });
+    try { await res.body?.cancel?.(); } catch { /* the status is enough */ }
     if (!res.ok) return { sent: false };
     return { sent: true };
   } catch {
     return { sent: false };
+  }
+}
+
+export async function deliverPayoutNotes(env, { call, ledgerId, now = Date.now } = {}) {
+  if (!env?.RESEND_API_KEY || !mailFrom(env)) return;
+  const notes = await call("claimDuePayoutNotes", { ledgerId, now: now() });
+  for (const note of notes) {
+    const { sent } = await sendPayoutNote({ env, note });
+    try {
+      await call("finishPayoutNote", { ledgerId: note.ledgerId, kind: note.kind, attempt: note.attempt, sent, now: now() });
+    } catch {
+      console.log(JSON.stringify({ event: "guild.payout_mail", kind: note.kind, result: "record_error" }));
+    }
+    if (!sent) console.log(JSON.stringify({ event: "guild.payout_mail", kind: note.kind, result: "retry_due" }));
   }
 }
 

@@ -10,6 +10,7 @@ import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
 import { isCappedResearchId, isProofJobId, PROOF_WINDOW_MS } from "./proof.mjs";
+import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 
 export { formatDue };
 
@@ -126,6 +127,18 @@ function toUnits(amount) {
   const match = String(amount).replace(/,/g, "").match(/^(\d+)(?:\.(\d+))?$/);
   const frac = (match[2] || "").padEnd(8, "0").slice(0, 8);
   return BigInt(match[1]) * SCALE + BigInt(frac);
+}
+
+function payoutAmount(value) {
+  const amount = String(value ?? "").trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,8})?$/.test(amount)) return "";
+  const units = toUnits(amount);
+  return units > 0n ? formatUnits(units) : "";
+}
+
+function payoutCurrency(value) {
+  const currency = String(value ?? "").trim().toUpperCase();
+  return /^[A-Z][A-Z0-9]{1,11}$/.test(currency) ? currency : "";
 }
 
 export function httpsUrl(value) {
@@ -1869,19 +1882,21 @@ export class GuildBook {
       return { ok: true, claim: publicClaim(claim) };
     }
     if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
-    const existing = this.state.ledger.find((row) => row.claimId === claim.id);
-    if (existing) {
-      closePaidJob(this.state, claim, now);
-      return { ok: true, claim: publicClaim(claim), ledger: existing, replayed: true };
+    if (claim.status === "accepted") {
+      const existing = this.state.ledger.find((row) => row.claimId === claim.id);
+      return { ok: true, claim: publicClaim(claim), ...(existing && { ledger: publicLedger(existing) }), replayed: true };
     }
-    if (claim.status !== "submitted" && claim.status !== "accepted") {
+    if (claim.status !== "submitted") {
       return { ok: false, error: "That claim has no submission yet." };
+    }
+    if (this.state.ledger.some((row) => row.claimId === claim.id)) {
+      return { ok: false, error: "There is already a payout record for this claim. Check the Guild ledger." };
     }
     const typedGross = String(gross ?? "").trim();
     const typedCurrency = String(currency ?? "").trim();
-    const amount = typedGross || String(claim.amount || "");
-    const payCurrency = typedCurrency || String(claim.currency || "");
-    if (claim.workResult && !claim.commissioned && !amount && !payCurrency) {
+    const statedGross = String(claim.amount || "").trim();
+    const statedCurrency = String(claim.currency || "").trim();
+    if (!claim.commissioned && !typedGross && !typedCurrency && !statedGross && !statedCurrency) {
       recordTaskMilestone(this.member(claim.memberId), "guild_work_reviewed", now, claim.sourceJobId);
       claim.status = "accepted";
       claim.reviewedAt ||= now;
@@ -1889,13 +1904,19 @@ export class GuildBook {
       queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       return { ok: true, claim: publicClaim(claim) };
     }
+    const amount = payoutAmount(typedGross || statedGross);
+    const payCurrency = payoutCurrency(typedCurrency || statedCurrency);
+    if (!amount || !payCurrency) return { ok: false, error: "Enter a positive amount and a valid currency before accepting." };
+    if (claim.commissioned && (amount !== payoutAmount(statedGross) || payCurrency !== payoutCurrency(statedCurrency))) {
+      return { ok: false, error: "Use the agreed fee and currency for this commission." };
+    }
     const parts = splitAmount(amount, this.state.settings.memberBps);
-    if (!parts) return { ok: false, error: "Enter a numeric amount before accepting." };
     const memberBps = this.state.settings.memberBps;
     const ledger = {
       id: crypto.randomUUID(),
       claimId: claim.id,
       jobId: claim.jobId,
+      title: claim.title || claim.jobId,
       memberId: claim.memberId,
       handle: claim.handle,
       gross: amount,
@@ -1904,7 +1925,7 @@ export class GuildBook {
       guildBps: 10000 - memberBps,
       memberAmount: parts.memberAmount,
       guildAmount: parts.guildAmount,
-      status: "owed",
+      status: parts.memberAmount === "0" ? "no_payout" : "owed",
       createdAt: new Date(now).toISOString(),
       paidAt: "",
     };
@@ -1912,44 +1933,77 @@ export class GuildBook {
     claim.reviewedAt = now;
     claim.note = String(note || "").slice(0, 280);
     this.state.ledger.push(ledger);
+    if (ledger.status === "owed") queuePayoutNote(ledger, this.member(claim.memberId), "approved", now);
     closePaidJob(this.state, claim, now);
     recordTaskMilestone(this.member(claim.memberId), "guild_board_task_accepted", now, claim.jobId);
     queueAnalytics(this.member(claim.memberId), "submission_approved", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
-    const payee = this.member(claim.memberId);
-    const payoutMail = payee?.email ? {
-      email: payee.email,
-      handle: payee.handle || "",
-      kind: "approved",
-      memberAmount: parts.memberAmount,
-      guildAmount: parts.guildAmount,
-      currency: payCurrency,
-      ledgerId: ledger.id,
-    } : null;
-    return { ok: true, claim: publicClaim(claim), ledger, payoutMail };
+    return { ok: true, claim: publicClaim(claim), ledger: publicLedger(ledger) };
   }
 
   markPaid({ ledgerId, reference, now }) {
     return this.run(() => {
       const ledger = this.state.ledger.find((row) => row.id === ledgerId);
       if (!ledger) return { ok: false, error: "That payout was not found." };
-      if (ledger.status === "paid") return { ok: true, ledger };
-      const ref = String(reference || "").replace(/[\r\n]/g, " ").trim().slice(0, 120);
+      const ref = String(reference || "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
+      if (ref.length > 120) return { ok: false, error: "Enter a payment reference of up to 120 characters." };
+      if (ledger.status === "paid") {
+        if (ledger.reference && ref && ref !== ledger.reference) {
+          return { ok: false, error: "A different reference is already recorded for this payment." };
+        }
+        const referenceAdded = !ledger.reference && Boolean(ref);
+        if (referenceAdded) ledger.reference = ref;
+        return { ok: true, ledger: publicLedger(ledger), replayed: true, referenceAdded };
+      }
+      if (ledger.status !== "owed") return { ok: false, error: "No member payment is owed on this record." };
+      if (!ref) return { ok: false, error: "Enter the reference for the completed payment." };
       ledger.status = "paid";
       ledger.paidAt = new Date(now).toISOString();
       ledger.reference = ref;
       recordTaskMilestone(this.member(ledger.memberId), "guild_board_payment_recorded", now, ledger.jobId);
       queueAnalytics(this.member(ledger.memberId), "payout_marked_paid", { claim_id: ledger.claimId, job_id: ledger.jobId });
-      const payee = this.member(ledger.memberId);
-      const payoutMail = payee?.email ? {
-        email: payee.email,
-        handle: payee.handle || "",
-        kind: "paid",
-        memberAmount: ledger.memberAmount,
-        currency: ledger.currency,
-        reference: ref,
-        ledgerId: ledger.id,
-      } : null;
-      return { ok: true, ledger, payoutMail };
+      queuePayoutNote(ledger, this.member(ledger.memberId), "paid", now);
+      return { ok: true, ledger: publicLedger(ledger) };
+    });
+  }
+
+  claimDuePayoutNotes({ ledgerId = "", now = Date.now() } = {}) {
+    return this.run(() => {
+      const due = [];
+      for (const row of this.state.ledger) {
+        if (ledgerId && row.id !== ledgerId) continue;
+        for (const [kind, notice] of Object.entries(row.payoutNotices || {})) {
+          if (notice.sentAt || notice.needsAttentionAt || notice.leaseUntil > now || notice.dueAt > now) continue;
+          if (notice.attempts && now >= notice.firstAttemptAt + PAYOUT_NOTICE_RETRY_MS) {
+            notice.needsAttentionAt = now;
+            continue;
+          }
+          notice.firstAttemptAt ??= now;
+          notice.attempts += 1;
+          notice.leaseUntil = now + PAYOUT_NOTICE_LEASE_MS;
+          due.push({ email: notice.email, handle: notice.handle, attempt: notice.attempts, kind,
+            ledgerId: row.id, claimId: row.claimId, title: row.title || row.jobId,
+            memberAmount: row.memberAmount, guildAmount: row.guildAmount, currency: row.currency,
+            reference: kind === "paid" ? row.reference : undefined });
+          if (due.length === 5) return due;
+        }
+      }
+      return due;
+    });
+  }
+
+  finishPayoutNote({ ledgerId, kind, attempt, sent, now = Date.now() }) {
+    return this.run(() => {
+      const notice = this.state.ledger.find(row => row.id === ledgerId)?.payoutNotices?.[kind];
+      if (!notice?.leaseUntil || notice.attempts !== attempt) return { ok: false };
+      delete notice.leaseUntil;
+      if (sent) {
+        notice.sentAt = now;
+        delete notice.email;
+        delete notice.handle;
+      } else {
+        notice.dueAt = payoutRetryAt(notice, now);
+      }
+      return { ok: true };
     });
   }
 
@@ -2041,7 +2095,7 @@ export class GuildBook {
         waitMessage: member.lastWait?.message || "",
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map((claim) => publicClaim(claim, member, now)),
-        ledger: this.state.ledger.filter((row) => row.memberId === memberId),
+        ledger: this.state.ledger.filter((row) => row.memberId === memberId).map(publicLedger),
         earnings: this.earningsFor(memberId),
         jobs: this.annotate(jobs, memberId, now),
         settings: { ...this.state.settings },
@@ -2075,6 +2129,11 @@ export class GuildBook {
         claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
         earnings: this.earningsFor(memberId),
         payouts: this.state.ledger.filter((row) => row.memberId === memberId).map((row) => ({
+          id: row.id,
+          claimId: row.claimId,
+          jobId: row.jobId,
+          title: row.title || this.state.claims.find(claim => claim.id === row.claimId)?.title || row.jobId,
+          receiptUrl: guildReceiptPath(row.claimId),
           status: row.status,
           memberAmount: row.memberAmount,
           currency: row.currency,
@@ -2738,7 +2797,7 @@ export class GuildBook {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
         claims,
-        ledger: this.state.ledger.map((row) => ({ ...row })),
+        ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,
         overview,

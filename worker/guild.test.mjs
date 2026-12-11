@@ -6,7 +6,7 @@ import { exampleProofReceipt } from "./guild/proof.mjs";
 import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
 import { GuildBook, DRAFT_IDLE_MS, DRAFT_COOLDOWN_MS, CLAIM_EXTEND_MS } from "./guild/book.mjs";
 import { proofJobs } from "./guild/proof.mjs";
-import { GUILD_RATE_LIMIT, handleGuild, listSignups } from "./guild.mjs";
+import { GUILD_RATE_LIMIT, handleGuild, listSignups, retryPayoutNotes } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 
 const TOKEN = "review-secret";
@@ -521,10 +521,18 @@ test("submit, accept, and mark paid record an 80/20 ledger row and do not move m
     body: JSON.stringify({ claim_id: claim.claim.id, decision: "accept", gross: "100", currency: "USDC" }),
   }), env);
   assert.equal((await repeat.json()).ledger.id, ledger.ledger.id);
-  const paid = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
+  const noReference = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
     method: "POST",
     headers: auth,
     body: JSON.stringify({ ledger_id: ledger.ledger.id }),
+  }), env);
+  assert.equal(noReference.status, 400);
+  assert.match((await noReference.json()).error, /reference for the completed payment/);
+  assert.equal(book.state.ledger[0].status, "owed");
+  const paid = await handleGuild(new Request("https://clanksmith.com/guild/admin/paid", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ ledger_id: ledger.ledger.id, reference: "wire-1" }),
   }), env);
   assert.equal((await paid.json()).ledger.status, "paid");
   const dash = await handleGuild(new Request("https://clanksmith.com/guild", {
@@ -552,7 +560,7 @@ test("submit, accept, and mark paid record an 80/20 ledger row and do not move m
   const review = await page.text();
   assert.match(review, /Guild review/);
   assert.match(review, /80 USDC/);
-  assert.match(review, /Mark paid|Paid /);
+  assert.match(review, /Payment recorded/);
   assert.equal(review.includes("\u2014"), false);
   assert.equal(JSON.stringify(review).includes(TOKEN), false);
 });
@@ -1698,6 +1706,50 @@ test("approving a submission records the 80/20 split and emails owed and paid", 
   assert.equal(status.earnings.paid[0].amount, "80");
   assert.equal(status.earnings.paid[0].currency, "USDC");
   assert.equal(status.payouts.find((row) => row.status === "paid").reference, "wire-42");
+  assert.equal(status.payouts[0].claimId, claim.id);
+  assert.equal(status.payouts[0].jobId, JOB);
+  assert.equal(status.payouts[0].receiptUrl, "/guild/dashboard#claim-" + claim.id);
+  assert.match(page, new RegExp('id="claim-' + claim.id + '"'));
+  assert.match(sent[1].text, new RegExp("/guild/dashboard#claim-" + claim.id));
+});
+
+test("recorded payouts retry both emails once after a restart without replaying their ledger transitions", async () => {
+  const { env, book } = world({ resend: "re_test", from: "guild@clanksmith.com" });
+  const claim = { id: "claim-9", jobId: "job-9", memberId: "member-1", title: "Sample brief", status: "submitted", amount: "25", currency: "USD" };
+  book.state.members.push({ id: "member-1", email: "member@example.com", status: "active" });
+  book.state.claims.push(claim);
+  const requests = [];
+  let available = false;
+  env.GUILD_FETCH = async (_url, init) => {
+    requests.push({ key: init.headers["idempotency-key"], body: init.body });
+    return new Response(null, { status: available ? 200 : 503 });
+  };
+  const headers = { authorization: "Bearer " + TOKEN, "content-type": "application/json" };
+  const action = (name, payload) => handleGuild(new Request("https://clanksmith.com/guild/admin/" + name, {
+    method: "POST", headers, body: JSON.stringify(payload),
+  }), env).then(res => res.json());
+  const accepted = await action("review", { claim_id: claim.id, decision: "accept" });
+  const ledgerId = accepted.ledger.id;
+  assert.equal(accepted.ledger.notifications.approved, "queued");
+  assert.equal(JSON.stringify(accepted).includes("member@example.com"), false);
+  const payment = { ledger_id: ledgerId, reference: "receipt-9581" };
+  assert.equal((await action("paid", payment)).ledger.status, "paid");
+  const recordedAt = book.state.ledger[0].paidAt;
+  await action("review", { claim_id: claim.id, decision: "accept" });
+  await action("paid", payment);
+  assert.equal(requests.length, 2);
+
+  env.GUILD_BOOK = new GuildBook(structuredClone(book.state));
+  available = true;
+  const afterBackoff = () => Date.now() + 31 * 60 * 1000;
+  await Promise.all([retryPayoutNotes(env, undefined, afterBackoff), retryPayoutNotes(env, undefined, afterBackoff)]);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests.slice(2), requests.slice(0, 2));
+  const final = await action("paid", payment);
+  assert.deepEqual(final.ledger.notifications, { approved: "sent", paid: "sent" });
+  assert.equal(final.ledger.paidAt, recordedAt);
+  assert.equal(env.GUILD_BOOK.state.ledger.length, 1);
+  assert.equal(requests.length, 4);
 });
 
 test("admin can resend a sign-in link to a pending member and the magic wallet stays hidden without Privy secrets", async () => {
@@ -1762,6 +1814,9 @@ test("the member dashboard shows rework, accepted pay, and ET due times", () => 
       claims: [
         { id: "c1", status: "open", title: "Fix the gate", note: "Returned for rework. Add a path.", expiresAt: Date.parse("2026-06-01T16:00:00.000Z"), jobId: "j1" },
         { id: "c2", status: "accepted", title: "Paid review", amount: "2", currency: "ETH", jobId: "j2" },
+        { id: "c3", status: "accepted", title: "Unpaid review", jobId: "j3" },
+        { id: "c4", status: "submitted", title: "Waiting for grading", expiresAt: Date.parse("2026-06-01T17:00:00.000Z"),
+          reviewStatus: { owner: "grader", reason: "Provider unavailable.", retryAt: Date.parse("2026-06-01T18:00:00.000Z"), nextAction: "Automatic grading will retry." } },
       ],
       ledger: [{ claimId: "c2", memberAmount: "1.6", currency: "ETH", status: "paid" }],
       earnings: { owed: [], paid: [{ amount: "1.6", currency: "ETH" }] },
@@ -1793,7 +1848,10 @@ test("the member dashboard shows rework, accepted pay, and ET due times", () => 
   assert.doesNotMatch(desk, /2026-06-01 16:00 UTC/);
   assert.match(html, /id="accepted"/);
   assert.match(html, /Paid review/);
-  assert.match(html, /1\.6 ETH · paid/);
+  assert.match(html, /1\.6 ETH · Payment recorded/);
+  assert.match(html, /Accepted · unpaid/);
+  assert.match(html, /Provider unavailable\. Automatic grading will retry\. Next attempt 2026-06-01 14:00 ET/);
+  assert.doesNotMatch(html, /due 2026-06-01 13:00 ET/);
   assert.match(html, /30 minutes/);
   assert.match(html, /48 hours/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);

@@ -9,7 +9,7 @@ import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
-import { sendMagicLink, sendPayoutNote } from "./guild/mail.mjs";
+import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
@@ -297,6 +297,19 @@ export function retryGuildNudges(env) {
   }).catch(() => {
     console.log(JSON.stringify({ event: "guild.nudge", result: "error" }));
   });
+}
+
+export function retryPayoutNotes(env, ledgerId, now) {
+  return deliverPayoutNotes(env, { ledgerId, now, call: (method, args) => deskCall(env, method, args) }).catch(() => {
+    console.log(JSON.stringify({ event: "guild.payout_mail", result: "queue_error" }));
+  });
+}
+
+async function sendQueuedPayout(env, ctx, ledger) {
+  if (!Object.values(ledger?.notifications || {}).includes("queued")) return;
+  const send = retryPayoutNotes(env, ledger.id);
+  if (ctx?.waitUntil) ctx.waitUntil(send);
+  else await send;
 }
 
 function scheduleSignupAlerts(env, ctx) {
@@ -1221,7 +1234,7 @@ async function adminLogin(request, env) {
   return redirect(new URL("/guild/admin", request.url).toString(), [cookie]);
 }
 
-async function adminReview(request, env) {
+async function adminReview(request, env, ctx) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
@@ -1239,10 +1252,7 @@ async function adminReview(request, env) {
       now: Date.now(),
     });
     console.log(JSON.stringify({ event: "guild.review", result: result.ok ? decision : "no" }));
-    if (result.payoutMail) {
-      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
-      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "approved" })); }
-    }
+    if (result.ok) await sendQueuedPayout(env, ctx, result.ledger);
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
     const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
@@ -1636,7 +1646,7 @@ async function adminMembership(request, env, reinstate = false) {
   }
 }
 
-async function adminPaid(request, env) {
+async function adminPaid(request, env, ctx) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   let input;
@@ -1648,12 +1658,11 @@ async function adminPaid(request, env) {
       now: Date.now(),
     });
     console.log(JSON.stringify({ event: "guild.paid", result: result.ok ? "paid" : "no" }));
-    if (result.payoutMail) {
-      try { await sendPayoutNote({ env, note: result.payoutMail, fetchImpl: env.GUILD_FETCH }); }
-      catch { console.log(JSON.stringify({ event: "guild.payout_mail", result: "error", kind: "paid" })); }
-    }
-    if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger } : { ok: false, error: result.error }, result.ok ? 200 : 400);
-    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "paid" : "missing"), request.url).toString());
+    if (!result.ok) return fail(request, result.error || "Unable to record payment.", 400);
+    await sendQueuedPayout(env, ctx, result.ledger);
+    if (wantsJson(request)) return json({ ok: true, ledger: result.ledger });
+    const notice = result.referenceAdded ? "payment-reference" : "paid";
+    return redirect(new URL("/guild/admin?notice=" + notice + "#ledger", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1817,8 +1826,8 @@ async function handleGuildRequest(request, env, ctx) {
     return json({ error: "method" }, 405);
   }
   if (path === "/guild/admin/login") return request.method === "POST" ? adminLogin(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);

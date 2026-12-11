@@ -1,7 +1,7 @@
 import { refreshPipeline } from "./guild/pipeline.mjs";
 // The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
 import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
-import { retryGuildNudges, retrySignupAlerts, sweepAutoReview } from "./guild.mjs";
+import { retryGuildNudges, retryPayoutNotes, retrySignupAlerts, sweepAutoReview } from "./guild.mjs";
 import { sweepDeadJobs } from "./guild/deadjobs.mjs";
 import { handleRequest } from "./site.mjs";
 import { warmScheduled } from "./x/schedule.mjs";
@@ -24,6 +24,7 @@ export default {
       console.log(JSON.stringify({ event: "guild.pipeline", result: "error", message }));
     }));
     ctx.waitUntil(retrySignupAlerts(env));
+    ctx.waitUntil(retryPayoutNotes(env));
     ctx.waitUntil(retryGuildNudges(env));
     ctx.waitUntil(sweepDeadJobs(env).catch(() => {
       console.log(JSON.stringify({ event: "guild.dead_jobs", result: "error" }));
