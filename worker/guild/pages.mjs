@@ -543,7 +543,7 @@ ${renderProofOverview(overview.proof)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
-<p>${esc(action.review ?? 0)} waiting for review. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
+<p>${esc(action.review ?? 0)} waiting for Vaughn. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
 <p><a class="btn" href="#queue">Open the review queue</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
 ${recent}
@@ -737,6 +737,7 @@ function claimNotice(code) {
   if (code === "publish-off") return "Public submission is off. Nothing was sent to Palomar, Hexagon, or GitHub.";
   if (code === "lookup-recorded") return "Registry lookup stored. This was a read, not a submission.";
   if (code === "lookup-failed") return "The registry lookup did not complete. Nothing was submitted.";
+  if (code === "undone") return "Automatic decision undone. The claim is back in the review queue.";
   return "";
 }
 
@@ -851,6 +852,7 @@ ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
 </section>
 <section class="card" id="timeline"><h2 class="d">Timeline</h2>
 ${timeline.length ? timeline.map((row) => `<div class="row"><span>${esc(row.label)}</span><span class="meta">${esc(formatDue(row.at))}</span></div>`).join("") : `<p class="meta">No timestamps are stored.</p>`}
+${claim.autoReview ? `<div class="row"><span>${claim.autoReview.dryRun ? "Dry run" : "Automatic"} ${esc(claim.autoReview.action)}${claim.autoReview.undone ? " undone" : ""}</span><span class="meta">${esc(formatDue(claim.autoReview.at))}</span></div><p class="meta">${esc((claim.autoReview.reasons || []).join(". "))}</p>` : ""}
 ${claim.note ? `<p>Note: ${esc(claim.note)}</p>` : ""}
 ${claim.revisionRequest ? `<p>Revision requested${claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}
 <p class="meta">The desk stores these timestamps and notes. It does not keep a separate log of every status change.</p>
@@ -864,6 +866,11 @@ ${ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.curren
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>
+${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/guild/admin/auto-review/undo">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="next" value="${esc(here)}">
+<button class="btn" type="submit">Undo automatic decision</button>
+</form>` : ""}
 ${claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${version}">

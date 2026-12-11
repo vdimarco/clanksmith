@@ -1919,6 +1919,128 @@ export class GuildBook {
     });
   }
 
+  autoReviewQueue({ limit = 8, claimId = "" } = {}) {
+    return this.run(() => {
+      const id = String(claimId || "");
+      const rows = [];
+      for (const claim of this.state.claims) {
+        if (claim.status !== "submitted") continue;
+        if (id && claim.id !== id) continue;
+        if (claim.autoReview && !claim.autoReview.undone) continue;
+        if (isRoutineSatReceipt(claim)) continue;
+        const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
+        rows.push({
+          id: claim.id,
+          memberId: claim.memberId,
+          submittedAt: claim.submittedAt || 0,
+          sourceJobId: claim.sourceJobId || "",
+          jobId: claim.jobId || "",
+          amount: claim.amount || "",
+          currency: claim.currency || "",
+          deliverableUrl: claim.deliverableUrl || "",
+          reviewQueued: claim.reviewQueued === true,
+          text: claim.proof?.writeup || (typeof claim.workResult === "string" ? claim.workResult : ""),
+          grade: claim.grade || null,
+          proof: claim.proof ? {
+            kernel: claim.proof.kernel || "",
+            static: claim.proof.static || "",
+            writeupGrade: claim.proof.writeupGrade || null,
+          } : null,
+          priorRejected: others.some((row) => row.status === "rejected"),
+          priorFinished: others.some((row) => row.status === "submitted" || row.status === "accepted" || row.status === "rejected"),
+        });
+      }
+      rows.sort((a, b) => Number(a.submittedAt) - Number(b.submittedAt));
+      return rows.slice(0, Math.max(1, Math.min(25, Number(limit) || 8)));
+    });
+  }
+
+  async applyAutoReview({ claimId, action, reasons, note, dryRun, second, now }) {
+    const prior = await this.readAutoPrior({ claimId });
+    if (!prior.ok) return prior;
+    if (dryRun || action === "hold") {
+      return this.writeAutoReview({ claimId, action, reasons, note, dryRun: dryRun === true, second, prior, now, applied: false });
+    }
+    if (action === "rework") {
+      const result = await this.returnToRework({ claimId, note, now });
+      if (!result.ok) return result;
+      return this.writeAutoReview({ claimId, action, reasons, note, dryRun: false, second, prior, now, applied: true });
+    }
+    if (action !== "accept") return { ok: false, error: "Unknown auto review action." };
+    const result = await this.review({ claimId, decision: "accept", note, now });
+    if (!result.ok) return result;
+    return this.writeAutoReview({
+      claimId, action, reasons, note, dryRun: false, second, prior, now, applied: true,
+      ledgerId: result.replayed ? "" : (result.ledger?.id || ""),
+    });
+  }
+
+  readAutoPrior({ claimId }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim || claim.status !== "submitted") return { ok: false, error: "That claim is not awaiting review." };
+      if (claim.autoReview && !claim.autoReview.undone) return { ok: false, error: "Already reviewed automatically." };
+      return {
+        ok: true,
+        status: claim.status,
+        note: claim.note || "",
+        submittedAt: claim.submittedAt || 0,
+        reviewedAt: claim.reviewedAt || 0,
+      };
+    });
+  }
+
+  writeAutoReview({ claimId, action, reasons, note, dryRun, second, prior, now, applied, ledgerId }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      if (!claim) return { ok: false, error: "That claim was not found." };
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      claim.autoReview = {
+        action,
+        reasons: (Array.isArray(reasons) ? reasons : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 180)).slice(0, 8),
+        note: String(note || "").slice(0, 280),
+        at,
+        dryRun: dryRun === true,
+        applied: applied === true,
+        undone: false,
+        second: second && Number.isFinite(Number(second.score)) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
+        prior,
+      };
+      if (ledgerId) {
+        const row = this.state.ledger.find((item) => item.id === ledgerId);
+        if (row) row.auto = true;
+      }
+      return { ok: true, action, dryRun: claim.autoReview.dryRun, status: claim.status };
+    });
+  }
+
+  undoAutoReview({ claimId, now }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      const decision = claim?.autoReview;
+      if (!decision || decision.undone) return { ok: false, error: "Nothing to undo." };
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      if (decision.applied && decision.action === "accept") {
+        const row = this.state.ledger.find((item) => item.claimId === claim.id && item.auto === true);
+        if (row?.status === "paid") return { ok: false, error: "That payout is already marked paid." };
+        if (row) this.state.ledger = this.state.ledger.filter((item) => item !== row);
+        claim.status = "submitted";
+        claim.note = decision.prior?.note || "";
+        claim.submittedAt = decision.prior?.submittedAt || claim.submittedAt;
+        claim.reviewedAt = decision.prior?.reviewedAt || 0;
+      }
+      if (decision.applied && decision.action === "rework") {
+        claim.status = "submitted";
+        claim.note = decision.prior?.note || "";
+        claim.submittedAt = decision.prior?.submittedAt || claim.submittedAt;
+        delete claim.reviewQueued;
+      }
+      decision.undone = true;
+      decision.undoneAt = at;
+      return { ok: true, status: claim.status };
+    });
+  }
+
   attachWriteupGrade({ claimId, grade }) {
     return this.run(() => {
       const claim = this.state.claims.find((row) => row.id === claimId);
