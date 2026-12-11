@@ -131,6 +131,7 @@ pub struct Contract {
     spent: u128,
     refunded: u128,
     reserved: u128,
+    outstanding: u128,
     jobs: Vector<Job>,
     receipts: Vector<Receipt>,
     disputes: Vector<Dispute>,
@@ -181,7 +182,7 @@ impl Contract {
         require!(buyer != env::current_account_id(), "buyer is not this contract");
         require!(jury != env::current_account_id() && jury != buyer, "jury must be a separate account");
         Self {
-            buyer, jury, cap: cap.0, spent: 0, refunded: 0, reserved: 0,
+            buyer, jury, cap: cap.0, spent: 0, refunded: 0, reserved: 0, outstanding: 0,
             jobs: Vector::new(b"j"), receipts: Vector::new(b"r"), disputes: Vector::new(b"d"),
         }
     }
@@ -196,7 +197,7 @@ impl Contract {
         require!((5..=1440).contains(&window_mins), "window must be 5 to 1440 minutes");
         require!(self.spent + self.refunded + self.reserved + budget.0 <= self.cap, "over the cap");
         let storage = env::storage_byte_cost().as_yoctonear() * env::storage_usage() as u128;
-        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
+        require!(env::account_balance().as_yoctonear() >= storage + self.reserved + self.outstanding + budget.0 + STORAGE_BUFFER, "balance too low for this budget");
         self.reserved += budget.0;
         let id = self.jobs.len();
         self.jobs.push(Job {
@@ -283,11 +284,9 @@ impl Contract {
             j.hired = None;
             self.reserved -= j.budget.0;
             self.spent += price.0;
+            self.outstanding += price.0;
             env::log_str(&format!("pass job {job_id} receipt {rid}: {}", verdict.reason));
-            Promise::new(seller)
-                .transfer(NearToken::from_yoctonear(price.0))
-                .then(Self::ext(env::current_account_id()).with_static_gas(GAS_ON_PAID).on_pass_paid(rid))
-                .detach();
+            self.pay_receipt(rid).detach();
         } else {
             j.bids[bi].state = BidState::Failed;
             j.state = JobState::Appealable;
@@ -400,6 +399,8 @@ impl Contract {
     pub fn on_appeal_paid(&mut self, job_id: u32, pay_worker: bool, #[callback_result] transfer: Result<(), PromiseError>) {
         let Some(job) = self.jobs.get(job_id).cloned() else { return };
         let Some(did) = job.dispute else { return };
+        let d = self.disputes.get(did).unwrap();
+        if d.status != DisputeStatus::Settling || d.pay_worker != Some(pay_worker) { return; }
         if transfer.is_err() {
             self.disputes.get_mut(did).unwrap().status = DisputeStatus::Ready;
             self.disputes.get_mut(did).unwrap().pay_worker = None;
@@ -422,18 +423,38 @@ impl Contract {
         env::log_str(&format!("appeal {who} job {job_id} amount {price}"));
     }
 
+    fn pay_receipt(&self, receipt_id: u32) -> Promise {
+        let receipt = self.receipts.get(receipt_id).unwrap();
+        Promise::new(receipt.seller.clone()).transfer(NearToken::from_yoctonear(receipt.price.0)).then(
+            Self::ext(env::current_account_id()).with_static_gas(GAS_ON_PAID).on_pass_paid(receipt_id),
+        )
+    }
+
+    pub fn retry_payout(&mut self, receipt_id: u32) -> Promise {
+        let receipt = self.receipts.get_mut(receipt_id).unwrap_or_else(|| env::panic_str("no such receipt"));
+        require!(receipt.pass && receipt.payout == Payout::Failed, "no failed payout");
+        receipt.payout = Payout::Pending;
+        self.pay_receipt(receipt_id)
+    }
+
     #[private]
     pub fn on_pass_paid(&mut self, receipt_id: u32, #[callback_result] transfer: Result<(), PromiseError>) {
-        let Some(r) = self.receipts.get_mut(receipt_id) else { return };
-        r.payout = if transfer.is_ok() { Payout::Sent } else { Payout::Failed };
-        env::log_str(&format!("payout receipt {receipt_id}: {:?}", r.payout));
+        let Some(receipt) = self.receipts.get_mut(receipt_id) else { return };
+        if !receipt.pass || receipt.payout != Payout::Pending { return; }
+        if transfer.is_ok() {
+            self.outstanding -= receipt.price.0;
+            receipt.payout = Payout::Sent;
+        } else {
+            receipt.payout = Payout::Failed;
+        }
+        env::log_str(&format!("payout receipt {receipt_id}: {:?}", receipt.payout));
     }
 
     pub fn get_config(&self) -> serde_json::Value {
         json!({
             "contract": env::current_account_id(), "buyer": self.buyer, "jury": self.jury,
             "cap": U128(self.cap), "spent": U128(self.spent), "refunded": U128(self.refunded),
-            "reserved": U128(self.reserved), "jobs": self.jobs.len(), "receipts": self.receipts.len(),
+            "reserved": U128(self.reserved), "outstanding": U128(self.outstanding), "jobs": self.jobs.len(), "receipts": self.receipts.len(),
             "disputes": self.disputes.len(), "policy": POLICY, "policy_hash": policy_hash(),
             "balance": U128(env::account_balance().as_yoctonear()),
         })
@@ -478,6 +499,8 @@ impl Contract {
             env::log_str("appeal hold: no dispute");
             return None;
         };
+        let d = self.disputes.get(did).unwrap();
+        if d.status != DisputeStatus::Settling || d.pay_worker.is_some() { return None; }
         let hold = |this: &mut Self, reason: &str| {
             this.disputes.get_mut(did).unwrap().status = DisputeStatus::Ready;
             env::log_str(&format!("appeal hold job {job_id}: {reason}"));
@@ -489,7 +512,6 @@ impl Contract {
             d.ruling = case.ruling;
         }
         let d = self.disputes.get(did).unwrap().clone();
-        if d.status != DisputeStatus::Settling { hold(self, "not settling"); return None; }
         if case.opener != env::current_account_id() { hold(self, "opener is not this contract"); return None; }
         if case.evidence_hash != d.evidence_hash { hold(self, "evidence hash mismatch"); return None; }
         if case.policy_hash != policy_hash() { hold(self, "policy hash mismatch"); return None; }

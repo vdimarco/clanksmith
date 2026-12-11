@@ -10,7 +10,7 @@ function storage() {
     sql: {
       exec(query, ...args) {
         const rows = db.prepare(query).all(...args);
-        return { toArray: () => rows };
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
       },
     },
     transactionSync(fn) {
@@ -61,6 +61,9 @@ test("large multilingual drafts survive chunking, replacement, and removal", () 
   const restart = () => new StateStore(disk, emptyBook, emptyBook).state;
   assert.deepEqual(restart(), book);
   assert.ok(disk.sql.exec("SELECT part FROM state_chunks").toArray().length > 1);
+  disk.sql.exec("UPDATE state_chunks SET part = 99 WHERE part = 0");
+  assert.throws(restart, /Incomplete storage record/);
+  disk.sql.exec("UPDATE state_chunks SET part = 0 WHERE part = 99");
   book.claims[0].versions = ["short"];
   store.save(book);
   assert.equal(disk.sql.exec("SELECT part FROM state_chunks").toArray().length, 0);

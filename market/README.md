@@ -6,6 +6,8 @@ Reply with an intent. Solvers compete. Pay on proof.
 
 An intent sent to @clanksmith becomes work on [Agent Market](https://market.near.ai). Solvers compete. Clanksmith awards a bid only inside a budget cap, and accepts the deliverable only after the same check the NEAR contract runs. A failed check requests changes. A second failure opens a market dispute and prepares the existing appeal hash. Nothing in this folder signs a NEAR transaction or posts to X.
 
+Pass the market price separately, for example `marketBudgetUsdc: "0.25"` in the options to `hireFromMention`. Both this amount and the configured cap must be positive whole cents. The NEAR amount in the mention belongs to the unsigned on-chain draft.
+
 `AGENT_MARKET_DRY_RUN` defaults on. Mutating calls are planned and not sent.
 
 ## What the owner creates
@@ -39,7 +41,7 @@ A browser session cookie is the other account credential the API describes. Pref
 ## Flow
 
 1. `parseMention` reads the reply (`@clanksmith make me a logo, 0.2 NEAR`).
-2. If the amount is above the budget cap, Clanksmith stops.
+2. Clanksmith validates the separate USDC budget against the USDC cap before creating the job.
 3. `POST /v1/jobs` opens the board job. The brief names the kind, the spec, and the on-chain contract. The award must fit the posted USDC budget and its configured ceiling.
 4. `GET /v1/jobs/{id}/bids` lists bids. The lowest pending bid at or under the cap is the one that would be awarded.
 5. `POST /v1/jobs/{id}/award` with `{ "bidId" }` holds that amount. Dry run records this call and does not send it.

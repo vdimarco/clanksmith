@@ -159,3 +159,24 @@ fn init_rejects_a_signature_from_another_key() {
     assert!(!c.ready);
     assert_eq!(c.tee_error, "init signature");
 }
+
+#[test]
+fn pending_and_failed_payments_block_close_until_settled() {
+    let mut c = setup();
+    arm(&mut c);
+    let (id, _) = hire_one(&mut c, N / 2);
+    c.inflight = Some(Inflight::Check { job: id, input_hash: "22".repeat(32) });
+    assert!(c.settle_check(Some(verdict(&signer(), id, true, "ok"))).is_some());
+    ctx(&accounts(0), 50);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.close())).is_err());
+    c.on_paid(0, Err(PromiseError::Failed));
+    assert_eq!(c.outstanding, N / 2);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.close())).is_err());
+    let _ = c.retry_payout(0);
+    assert_eq!(c.get_receipts(None, None)[0].payout, Payout::Pending);
+    c.on_paid(0, Ok(()));
+    c.on_paid(0, Err(PromiseError::Failed));
+    assert_eq!(c.outstanding, 0);
+    assert_eq!(c.get_receipts(None, None)[0].payout, Payout::Sent);
+    let _ = c.close();
+}
