@@ -200,17 +200,21 @@ test("delivery leases isolate workers and allow a fresh attempt to drain after p
     requireIdentity: true, now: now + 2 };
   assert.equal((await desk.checkWork({ ...draft, workerId: "second" })).code, "lease_owned");
   assert.equal((await desk.finishWork({ ...draft, workerId: "original" })).receipt.revision, 1);
-  await desk.returnToRework({ claimId: first.claimId, note: "Add the exact expected button label.", now: now + 3 });
+  const claim = desk.state.claims.find(row => row.id === first.claimId);
+  claim.workResult = "The earlier draft was a placeholder.";
+  const reworkAt = now + 90 * MINUTE;
+  await desk.returnToRework({ claimId: first.claimId, note: "Add the exact expected button label.", now: reworkAt });
   await desk.setWorkLimit({ memberId: person.id, limit: 0 });
-  const second = await desk.nextWork({ ...scope, workerId: "original", catalogAvailable: false, jobs: null, now: now + 4 });
+  const second = await desk.nextWork({ ...scope, workerId: "original", catalogAvailable: false, jobs: null, now: reworkAt + 1 });
   assert.equal(second.claimId, first.claimId);
   assert.notEqual(second.attemptId, first.attemptId);
   assert.match(second.job.workBrief, /expected button label/);
-  assert.equal((await desk.finishWork({ ...draft, workerId: "original", now: now + 5 })).code, "obsolete_attempt");
-  const revised = { ...draft, attemptId: second.attemptId, workerId: "original", now: now + 5, result: text + " The button is Save." };
+  assert.equal((await desk.nextWork({ ...scope, workerId: "original", now: reworkAt + 2 })).attemptId, second.attemptId);
+  assert.equal((await desk.finishWork({ ...draft, workerId: "original", now: reworkAt + 3 })).code, "obsolete_attempt");
+  const revised = { ...draft, attemptId: second.attemptId, workerId: "original", now: reworkAt + 3, result: text + " The button is Save." };
   assert.equal((await desk.finishWork(revised)).receipt.revision, 2);
   assert.equal((await desk.finishWork(revised)).replayed, true);
-  assert.equal((await desk.nextWork({ ...scope, workerId: "original", now: now + 6 })).state, "paused");
+  assert.equal((await desk.nextWork({ ...scope, workerId: "original", now: reworkAt + 4 })).state, "paused");
 });
 
 test("brief-only workers skip execution work and preflight agrees with expiry", async () => {

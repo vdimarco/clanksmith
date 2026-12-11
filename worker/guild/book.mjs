@@ -528,6 +528,7 @@ function retireIndependentHold(claim) {
 function startSubmission(claim, now) {
   archiveAutoReview(claim);
   delete claim.autoReviewRetry;
+  delete claim.reworkAt;
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
@@ -560,6 +561,11 @@ function holdForRework(claim, note, now) {
 
 const STALE_UNAVAILABLE = /submission tool was unavailable/i;
 
+function currentReworkAt(claim) {
+  const review = claim.autoReview;
+  return Number(claim.reworkAt) || (review?.action === "rework" && review.applied && !review.undone ? Number(review.at) || 0 : 0);
+}
+
 function passingWriteup(claim) {
   const text = claim?.workResult;
   if (typeof text !== "string" || !submissionQuality(text).ok) return "";
@@ -580,7 +586,7 @@ function applyStaleHoldFix(state, now) {
   const settled = [];
   const released = [];
   for (const claim of state.claims) {
-    if (claim.status !== "open" || (claim.autoReview?.action === "rework" && !claim.autoReview.undone)) continue;
+    if (claim.status !== "open" || currentReworkAt(claim)) continue;
     const passed = passingWriteup(claim);
     const staleNote = STALE_UNAVAILABLE.test(String(claim.note || ""));
     if (passed && (staleNote || !String(claim.note || "").trim())) {
@@ -601,7 +607,7 @@ function applyStaleHoldFix(state, now) {
 }
 
 function stalled(claim) {
-  return Boolean(claim?.servedAt) && claim.status === "open" && Boolean(String(claim.note || "").trim()) && !passingWriteup(claim);
+  return Boolean(claim.servedAt) && claim.status === "open" && Boolean(String(claim.note || "").trim()) && !currentReworkAt(claim) && !passingWriteup(claim);
 }
 
 function touchActivity(member, claimId, now) {
@@ -687,7 +693,7 @@ function noteDraftProgress(claim, text, now, kind) {
 }
 
 function draftAnchor(claim) {
-  return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0);
+  return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0, currentReworkAt(claim));
 }
 
 function draftIsIdle(claim, now) {
@@ -2216,6 +2222,11 @@ export class GuildBook {
     const text = String(note || "").trim().slice(0, 280)
       || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
     holdForRework(claim, text, now);
+    claim.reworkAt = now;
+    delete claim.progressAt;
+    delete claim.progressMark;
+    delete claim.progressBytes;
+    delete claim.finishAttempts;
     return { ok: true, claim: publicClaim(claim) };
   }
 
