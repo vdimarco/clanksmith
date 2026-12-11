@@ -137,6 +137,10 @@ export function submissionQuality(result, { practice = false, jobId = "" } = {})
   }
   const min = practice ? PRACTICE_MIN_CHARS : MIN_CHARS;
   if (text.length < min) {
+    if (practice) {
+      const add = "Describe how to connect the agent and verify its check-in in at least 20 characters.";
+      return reject("This practice draft is too short.", add + " Then submit it again for the same practice claim.", add);
+    }
     return reject("This write-up is too short to review.", retry("The claim is still held."));
   }
   if (saysUnavailable(text)) {

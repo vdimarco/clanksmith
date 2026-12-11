@@ -6,7 +6,7 @@ export function magicLetter({ email, link }) {
     subject: "Your Clanksmith guild sign-in link",
     text: [
       "Use this link to enter the Clanksmith guild. It expires in 30 minutes and works once.",
-      "The same link opens one-tap setup for hourly Guild work: one button and a QR code add the connector.",
+      "Use the Guild setup page to connect your agent. Choose a work allowance when you are ready to start regular work.",
       "",
       link,
       "",

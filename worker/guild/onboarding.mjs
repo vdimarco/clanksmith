@@ -117,8 +117,15 @@ function onboardingDesk() {
       <button class="text-button" type="button" id="check-draft" hidden>Check again</button>
     </div>
     <p class="feedback" id="draft-feedback" role="status"></p>
+  </div>
+</section>
+
+<section class="panel" id="first-draft" aria-labelledby="draft-title" hidden>
+  <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p>Your agent returned this practice draft for your review.</p></header>
+  <div class="panel-body">
+    <article class="draft"><h3>Explain the Guild worker setup</h3><p>Private practice draft</p><pre id="practice-draft"></pre></article>
     <details class="settings">
-      <summary>Set a work allowance</summary>
+      <summary>Save an allowance here</summary>
       <form id="work-settings">
         <label class="setting-row">Automatic starts per day
           <select name="limit">
@@ -133,13 +140,6 @@ function onboardingDesk() {
         <p class="feedback" role="status" id="settings-feedback"></p>
       </form>
     </details>
-  </div>
-</section>
-
-<section class="panel" id="first-draft" aria-labelledby="draft-title" hidden>
-  <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p>Your agent returned this practice draft for your review.</p></header>
-  <div class="panel-body">
-    <article class="draft"><h3>Explain the Guild worker setup</h3><p>Private practice draft</p><pre id="practice-draft"></pre></article>
     <div class="actions"><a class="button" href="/guild#capacity">Choose work volume</a><a class="text-button" href="/guild#practice-result">View in work history</a></div>
   </div>
 </section>`;
