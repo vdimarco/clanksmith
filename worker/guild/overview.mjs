@@ -95,6 +95,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
         busy,
         proof,
         verification: proof ? verificationLabel(claim.proof) : "",
+        progressAt: Number(claim.progressAt) || 0,
+        progressLabel: Number(claim.progressAt) ? formatDue(claim.progressAt) : "",
       };
     })
     .sort((a, b) => b.heldMs - a.heldMs);

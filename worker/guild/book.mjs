@@ -34,10 +34,12 @@ const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
 export const STALE_HOLDER_MS = 10 * 60 * 1000;
 export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_IDLE_MS = 45 * 60 * 1000;
+export const PROOF_IDLE_MS = 45 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
+const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
@@ -402,7 +404,7 @@ const WAITING_COPY = {
   research_daily_cap: "The daily research cap of " + RESEARCH_DAILY_CAP + " is reached. New research starts at midnight UTC.",
   all_claimed: "Every eligible job is already taken or already submitted.",
   no_eligible_work: "Nothing is eligible right now.",
-  draft_cooldown: "This worker let several drafts go back to the queue without submitting. It will not take a new draft until the cooldown ends. Call next_guild_work again later.",
+  draft_cooldown: "This worker let several claims go back to the queue without submitting. It will not take a new draft or proof until the cooldown ends. Call next_guild_work again later.",
 };
 
 function researchKey(id) {
@@ -664,6 +666,23 @@ function isProposalJob(job) {
   return true;
 }
 
+function isProofResearch(claim) {
+  if (!claim?.automatic) return false;
+  return claim.researchKind === "proof" || isProofJobId(claim.sourceJobId || claim.jobId);
+}
+
+function isProofJob(job) {
+  return job?.researchKind === "proof" || isProofJobId(job?.id);
+}
+
+function isTrackedClaim(claim) {
+  return isProposalDraft(claim) || isProofResearch(claim);
+}
+
+function isCooldownJob(job) {
+  return isProposalJob(job) || isProofJob(job);
+}
+
 function textMark(text) {
   const body = String(text || "").trim();
   let hash = 0;
@@ -674,7 +693,7 @@ function textMark(text) {
 // A check counts only when the draft text changes or grows. The first finish attempt counts.
 // A later identical finish does not. A check-in does not.
 function noteDraftProgress(claim, text, now, kind) {
-  if (!isProposalDraft(claim)) return false;
+  if (!isTrackedClaim(claim)) return false;
   const body = String(text || "").trim();
   if (!body) return false;
   const mark = textMark(body);
@@ -696,20 +715,22 @@ function draftAnchor(claim) {
   return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0, currentReworkAt(claim));
 }
 
-function draftIsIdle(claim, now) {
-  return isProposalDraft(claim) && now - draftAnchor(claim) >= DRAFT_IDLE_MS;
+function trackedIsIdle(claim, now) {
+  if (isProofResearch(claim)) return now - draftAnchor(claim) >= PROOF_IDLE_MS;
+  if (isProposalDraft(claim)) return now - draftAnchor(claim) >= DRAFT_IDLE_MS;
+  return false;
 }
 
 function shouldExtend(claim, member, now) {
   if (claim.extendedOnce) return false;
-  if (isProposalDraft(claim)) return Number(claim.progressAt) > 0;
+  if (isTrackedClaim(claim)) return Number(claim.progressAt) > 0;
   if (holderIsFresh(claim, member, now)) return true;
   if (!hasDraftProgress(claim)) return false;
   return now - holderTouch(claim, member) < holdWindow(claim);
 }
 
 function noteDraftMiss(state, claim, now) {
-  if (!isProposalDraft(claim) || claim.draftMissed || claim.submittedAt) return;
+  if (!isTrackedClaim(claim) || claim.draftMissed || claim.submittedAt) return;
   claim.draftMissed = true;
   const member = state.members.find((row) => row.id === claim.memberId);
   const workerId = String(claim.workerId || "");
@@ -769,8 +790,8 @@ function settleExpiringClaims(state, now) {
   const extended = [];
   for (const claim of state.claims) {
     if (claim.status !== "open") continue;
-    if (draftIsIdle(claim, now)) {
-      releaseToQueue(state, claim, now, NO_PROGRESS_NOTE, { miss: true, email: false });
+    if (trackedIsIdle(claim, now)) {
+      releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
       released.push(claim.id);
       continue;
     }
@@ -778,15 +799,20 @@ function settleExpiringClaims(state, now) {
     if (!Number.isFinite(left) || left > RELEASE_LEAD_MS) continue;
     const member = state.members.find((row) => row.id === claim.memberId);
     if (shouldExtend(claim, member, now)) {
-      extendClaim(claim, now, isProposalDraft(claim) ? "Extended 4 hours because the draft changed." : "");
+      const label = isProofResearch(claim)
+        ? "Extended 4 hours because the proof changed."
+        : isProposalDraft(claim) ? "Extended 4 hours because the draft changed." : "";
+      extendClaim(claim, now, label);
       extended.push(claim.id);
       continue;
     }
     if (left > 0) continue;
-    const note = isProposalDraft(claim)
-      ? NO_PROGRESS_NOTE
-      : "Released back to the queue. No recent check-in, so nobody has to act.";
-    releaseToQueue(state, claim, now, note, { miss: isProposalDraft(claim), email: !isProposalDraft(claim) });
+    const note = isProofResearch(claim)
+      ? NO_PROOF_PROGRESS_NOTE
+      : isProposalDraft(claim)
+        ? NO_PROGRESS_NOTE
+        : "Released back to the queue. No recent check-in, so nobody has to act.";
+    releaseToQueue(state, claim, now, note, { miss: isTrackedClaim(claim), email: !isTrackedClaim(claim) });
     released.push(claim.id);
   }
   return { released, extended };
@@ -796,8 +822,10 @@ function takeIdleDraft(state, memberId, workerId, now, compatible) {
   if (!workerId) return;
   for (const claim of state.claims) {
     if (claim.memberId !== memberId || claim.status !== "open" || claim.workerId === workerId) continue;
-    if (now >= claim.expiresAt || !draftIsIdle(claim, now) || !compatible(claim)) continue;
-    recordClaimEvent(claim, "Took over. The previous worker made no draft progress.", now);
+    if (now >= claim.expiresAt || !trackedIsIdle(claim, now) || !compatible(claim)) continue;
+    recordClaimEvent(claim, isProofResearch(claim)
+      ? "Took over. The previous worker made no proof progress."
+      : "Took over. The previous worker made no draft progress.", now);
     claim.workerId = workerId;
     claim.attemptId = crypto.randomUUID();
     claim.workerSeenAt = now;
@@ -1676,9 +1704,9 @@ export class GuildBook {
       );
       const cooled = workerOnDraftCooldown(member, workerId, now);
       const canStart = row => this.canStartJob(row.id, now, todaysClaims);
-      job = available.find(row => canStart(row) && !(cooled && isProposalJob(row)));
+      job = available.find(row => canStart(row) && !(cooled && isCooldownJob(row)));
       if (!job) {
-        const skippedDraft = cooled && available.some(row => isProposalJob(row) && canStart(row));
+        const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
         const reason = skippedDraft ? "draft_cooldown" : draftOnly && !available.length && [...commissions, ...pool].some(eligible)
           ? "no_compatible_work" : explainWait({
           commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,

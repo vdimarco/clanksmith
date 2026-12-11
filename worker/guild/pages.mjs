@@ -550,7 +550,7 @@ function renderOverview(overview, view) {
   ];
   const progress = (overview.inProgress || []).map((row) => `<article class="card">
 <h3><a href="/guild/admin/claim?id=${esc(row.id)}">${esc(row.title)}</a></h3>
-<p class="meta">${esc(row.handle || "Unknown member")}${row.worker ? " · worker " + esc(row.worker) : ""}${row.claimedLabel ? " · claimed " + esc(row.claimedLabel) : ""}${row.heldLabel ? " · held " + esc(row.heldLabel) : ""}</p>
+<p class="meta">${esc(row.handle || "Unknown member")}${row.worker ? " · worker " + esc(row.worker) : ""}${row.claimedLabel ? " · claimed " + esc(row.claimedLabel) : ""}${row.heldLabel ? " · held " + esc(row.heldLabel) : ""}${row.progressLabel ? " · last progress " + esc(row.progressLabel) : ""}</p>
 ${row.jobId ? `<p class="meta">Job ${esc(row.jobId)}</p>` : ""}
 ${row.proof ? `<span class="flag">Proof</span>` : ""}${row.verification ? `<span class="flag">${esc(row.verification)}</span>` : ""}
 ${row.stale ? `<span class="flag">Stuck</span>` : ""}${row.busy ? `<span class="flag">Busy for other workers</span>` : ""}${row.rework ? `<span class="flag">Rework</span>` : ""}
