@@ -337,7 +337,8 @@ ${pairing ? "" : `<label class="volume-choice"><input type="radio" name="limit" 
 <input type="hidden" name="research" value="off">
 <label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
 <input type="hidden" name="nudges" value="off">
-<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptOut ? "" : " checked"}> Email a work reminder at most once every 12 hours</label>
+<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptIn ? " checked" : ""}> Email a work reminder at most once every 12 hours</label>
+<p class="meta">Off unless you check this. Not sent while an agent is checking in. Test memberships are never emailed.</p>
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review. New worker approvals leave this on unless you turn it off.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve and start worker" : "Save work volume"}</button>
 </form>
@@ -439,7 +440,8 @@ ${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework reques
 <input type="hidden" name="limit" value="${esc(limitValue)}">
 <input type="hidden" name="next" value="/guild/dashboard">
 <input type="hidden" name="nudges" value="off">
-<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptOut ? "" : " checked"}> Email a work reminder at most once every 12 hours</label>
+<label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptIn ? " checked" : ""}> Email a work reminder at most once every 12 hours</label>
+<p class="meta">Off unless you check this. Not sent while an agent is checking in. Test memberships are never emailed.</p>
 <button class="btn" type="submit">Save reminders</button>
 </form>
 </section>
@@ -815,6 +817,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
     claim.submittedAt ? { at: claim.submittedAt, label: "Submitted" } : null,
     claim.reviewedAt ? { at: claim.reviewedAt, label: "Reviewed. Status " + claim.status } : null,
     ...history.map((row) => ({ at: row.at, label: "Earlier grade " + row.score + " " + (row.source || "") })),
+    ...(Array.isArray(claim.events) ? claim.events.map((row) => ({ at: row.at, label: row.label })) : []),
   ].filter((row) => row && row.at);
   timeline.sort((a, b) => Number(a.at) - Number(b.at));
   const grade = claim.grade;
@@ -948,6 +951,19 @@ ${error ? `<p class="notice">${esc(error)}</p>` : ""}
 <label>Review token<input name="token" type="password" autocomplete="current-password" required></label>
 <button class="btn" type="submit">Open review</button>
 </form>`,
+  });
+}
+
+export function renderHoldPage({ title, message, action, token, button }) {
+  const form = action && token && button
+    ? `<form method="post" action="/guild/hold"><input type="hidden" name="action" value="${esc(action)}"><input type="hidden" name="token" value="${esc(token)}"><button class="btn hot" type="submit">${esc(button)}</button></form>`
+    : "";
+  return shell({
+    title,
+    heading: title,
+    lede: "Nothing on this page moves money or sends work outside the Guild.",
+    current: "guild",
+    main: `<div class="ticket" id="hold-link"><p>${esc(message)}</p>${form}</div>`,
   });
 }
 

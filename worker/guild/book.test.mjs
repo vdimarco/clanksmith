@@ -1038,7 +1038,7 @@ test("nudges are rate limited, skip opt-out, and cover expiry plus idle work", a
   const idle = await activeMember(target, { email: "quiet@example.com", handle: "quiet" });
   const opted = await activeMember(target, { email: "nomail@example.com", handle: "nomail" });
   const fresh = await activeMember(target, { email: "new@example.com", handle: "fresh" });
-  await target.setWorkLimit({ memberId: expiring.id, limit: "continuous", now });
+  await target.setWorkLimit({ memberId: expiring.id, limit: "continuous", nudges: true, now });
   await target.setWorkLimit({ memberId: idle.id, limit: "continuous", nudges: true, now });
   await target.setWorkLimit({ memberId: opted.id, limit: "continuous", nudges: false, now });
   target.member(idle.id).lastWorkPoll = now - 13 * hour;
@@ -1053,7 +1053,9 @@ test("nudges are rate limited, skip opt-out, and cover expiry plus idle work", a
   assert.deepEqual(expiryOnly.map((row) => row.memberId), [expiring.id]);
   assert.equal(expiryOnly[0].kind, "expiring");
   const letter = nudgeLetter(expiryOnly[0]);
-  assert.match(letter.text, /next_guild_work/);
+  assert.match(letter.text, /Keep it for 4 more hours/);
+  assert.match(letter.text, /guild\/hold\?action=extend/);
+  assert.doesNotMatch(letter.text, /next_guild_work/);
   assert.match(letter.text, / ET/);
   assert.doesNotMatch(letter.text, /UTC/);
   assert.equal(letter.text.includes("\u2014") || letter.text.includes("\u2013"), false);
@@ -1075,7 +1077,7 @@ test("a due nudge sends one reminder and a second pass stays quiet", async () =>
   const target = book();
   const member = await activeMember(target);
   const now = Date.now();
-  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", nudges: true, now });
   target.member(member.id).lastWorkPoll = now - 13 * 60 * 60 * 1000;
   const calls = [];
   const env = {
@@ -1095,7 +1097,8 @@ test("a due nudge sends one reminder and a second pass stays quiet", async () =>
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /api\.resend\.com\/emails$/);
   assert.equal(calls[0].body.to[0], "member@example.com");
-  assert.match(calls[0].body.text, /next_guild_work/);
+  assert.doesNotMatch(calls[0].body.text, /next_guild_work/);
+  assert.match(calls[0].body.text, /no agent has checked in/i);
   assert.equal(calls[0].body.text.includes("\u2014") || calls[0].body.text.includes("\u2013"), false);
   assert.doesNotMatch(calls[0].body.text, /gld_|re_test/);
   assert.ok(target.member(member.id).lastNudgeAt > 0);

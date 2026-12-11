@@ -27,6 +27,7 @@ import {
   renderClaimReview,
   renderCheckEmail,
   renderDashboard,
+  renderHoldPage,
   renderLogin,
   renderMemberDashboard,
   renderMessage,
@@ -1023,6 +1024,66 @@ async function postToken(request, env) {
   }
 }
 
+const HOLD_BUTTONS = {
+  extend: "Extend 4 hours",
+  release: "Put it back in the queue",
+  open: "Show this job",
+};
+
+async function holdLink(request, env) {
+  const url = new URL(request.url);
+  let token = url.searchParams.get("token") || "";
+  let action = url.searchParams.get("action") || "";
+  if (request.method === "POST") {
+    let input;
+    try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+    token = String(input.token || token);
+    action = String(input.action || action);
+    try {
+      const result = await deskCall(env, "consumeHoldLink", { token, action, now: Date.now(), apply: true });
+      if (!result?.ok) return html(renderMessage({ title: "Link expired", message: result?.error || "That link was already used or it expired." }), 400);
+      if (result.action === "extend") {
+        return html(renderMessage({
+          title: "Extended 4 hours",
+          message: result.title + " is still yours until " + (result.dueLabel || "later") + ". You do not need to do anything else.",
+        }));
+      }
+      if (result.action === "release") {
+        return html(renderMessage({
+          title: "Back in the queue",
+          message: result.title + " is available for someone else. You do not need to do anything else.",
+        }));
+      }
+      return html(renderMessage({
+        title: result.title,
+        message: "This job is " + (result.status || "open") + (result.dueLabel ? ". It runs out at " + result.dueLabel + "." : ".") + " Nothing on this page submits work or moves money.",
+      }));
+    } catch (error) {
+      return deskDown(request, error);
+    }
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+  if (!HOLD_BUTTONS[action] || !token) return html(renderMessage({ title: "Link expired", message: "That link is not valid." }), 400);
+  try {
+    const preview = await deskCall(env, "consumeHoldLink", { token, action, now: Date.now(), apply: false });
+    if (!preview?.ok) return html(renderMessage({ title: "Link expired", message: preview?.error || "That link was already used or it expired." }), 400);
+    const message = action === "extend"
+      ? preview.title + " runs out at " + (preview.dueLabel || "soon") + ". You can keep it for 4 more hours. If you do nothing, the Guild puts it back when the time runs out."
+      : action === "release"
+        ? "Put " + preview.title + " back so someone else can take it. If you do nothing, the Guild does this when the time runs out."
+        : preview.title + " is " + (preview.status || "open") + (preview.dueLabel ? " and runs out at " + preview.dueLabel : "") + ".";
+    return html(renderHoldPage({
+      title: action === "open" ? preview.title : HOLD_BUTTONS[action],
+      message,
+      action,
+      token,
+      button: HOLD_BUTTONS[action],
+    }));
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function postLogout(request, env) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   return redirect(new URL("/guild", request.url).toString(), [setCookie("guild_session", "", request, 0)]);
@@ -1679,6 +1740,7 @@ async function handleGuildRequest(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
     return enterGuild(request, env, ctx);
   }
+  if (path === "/guild/hold") return holdLink(request, env);
   if (path === "/guild/dashboard") {
     if (request.method === "GET" || request.method === "HEAD") return memberDashboard(request, env);
     return json({ error: "method" }, 405);

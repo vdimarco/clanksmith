@@ -29,6 +29,10 @@ const ALERT_STAGES = ["requested", "verified"];
 const NUDGE_LOCK_MS = 2 * 60 * 1000;
 const NEAR_EXPIRY_MS = 6 * 60 * 60 * 1000;
 const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
+export const STALE_HOLDER_MS = 10 * 60 * 1000;
+export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
+const RELEASE_LEAD_MS = 5 * 60 * 1000;
+const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 
 export function emptyBook() {
   return {
@@ -543,6 +547,122 @@ function claimIsNearing(claim, now) {
   const left = Number(claim.expiresAt) - now;
   const windowMs = Number.isFinite(span) && span > 0 ? span : CLAIM_WINDOW_MS;
   return left > 0 && left <= Math.min(NEAR_EXPIRY_MS, windowMs / 2);
+}
+
+function recordClaimEvent(claim, label, at) {
+  const text = String(label || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  if (!claim || !text) return;
+  const events = Array.isArray(claim.events) ? claim.events : [];
+  claim.events = [...events, { at, label: text }].slice(-12);
+}
+
+function holderTouch(claim, member) {
+  const activity = Number(member?.claimActivity?.[claim?.id]) || 0;
+  return Math.max(Number(claim?.claimedAt) || 0, Number(claim?.workerSeenAt) || 0, activity);
+}
+
+function holderIsFresh(claim, member, now) {
+  return now - holderTouch(claim, member) < STALE_HOLDER_MS;
+}
+
+function hasDraftProgress(claim) {
+  return typeof claim?.workResult === "string" && claim.workResult.trim().length > 0;
+}
+
+function shouldExtend(claim, member, now) {
+  if (claim.extendedOnce) return false;
+  if (holderIsFresh(claim, member, now)) return true;
+  if (!hasDraftProgress(claim)) return false;
+  return now - holderTouch(claim, member) < holdWindow(claim);
+}
+
+function releaseToQueue(state, claim, now, message) {
+  const text = String(message || "Released back to the queue.").slice(0, 280);
+  claim.status = "released";
+  claim.releasedAt = now;
+  claim.note = text;
+  recordClaimEvent(claim, text, now);
+  const member = state.members.find((row) => row.id === claim.memberId);
+  if (!member) return;
+  const note = {
+    claimId: claim.id,
+    jobId: claim.jobId,
+    title: claim.title || claim.jobId || "Claim",
+    at: now,
+    message: text,
+  };
+  member.releaseLog = [...(member.releaseLog || []), note].slice(-10);
+  member.pendingReleases = [...(member.pendingReleases || []), note].slice(-10);
+}
+
+function extendClaim(claim, now, label) {
+  claim.status = "open";
+  claim.expiresAt = now + CLAIM_EXTEND_MS;
+  claim.extendedOnce = true;
+  delete claim.releasedAt;
+  recordClaimEvent(claim, label || "Extended 4 hours because the worker checked in or saved progress.", now);
+}
+
+function settleExpiringClaims(state, now) {
+  const released = [];
+  const extended = [];
+  for (const claim of state.claims) {
+    if (claim.status !== "open") continue;
+    const left = Number(claim.expiresAt) - now;
+    if (!Number.isFinite(left) || left > RELEASE_LEAD_MS) continue;
+    const member = state.members.find((row) => row.id === claim.memberId);
+    if (shouldExtend(claim, member, now)) {
+      extendClaim(claim, now);
+      extended.push(claim.id);
+      continue;
+    }
+    releaseToQueue(state, claim, now, "Released back to the queue. No recent check-in, so nobody has to act.");
+    released.push(claim.id);
+  }
+  return { released, extended };
+}
+
+function noteHolder(state, memberId, workerId, now) {
+  if (!workerId) return;
+  for (const claim of state.claims) {
+    if (claim.memberId === memberId && claim.status === "open" && claim.automatic && claim.workerId === workerId) {
+      claim.workerSeenAt = now;
+    }
+  }
+}
+
+export function isQaMembership(member) {
+  const handle = String(member?.handle || "").toLowerCase();
+  if (!handle) return false;
+  if (handle === "clanksmith_qa" || handle.startsWith("clanksmith_qa")) return true;
+  return /(^|[_-])(qa|test)([_-]|$)/.test(handle);
+}
+
+function agentIsCheckingIn(member, now) {
+  if (!member) return false;
+  if (member.workerKey) return true;
+  const seen = Math.max(Number(member.lastWorkPoll) || 0, Number(member.lastMcpRequest) || 0, Number(member.lastPairedWorkPoll) || 0);
+  return Boolean(seen) && now - seen < NUDGE_GAP_MS;
+}
+
+function holdToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function holdLinksFor(claim, now) {
+  const expiresAt = now + HOLD_LINK_MS;
+  const actions = {};
+  const urls = {};
+  for (const action of ["extend", "release", "open"]) {
+    const token = holdToken();
+    actions[action] = { token, expiresAt, usedAt: 0 };
+    urls[action] = "https://clanksmith.com/guild/hold?action=" + action + "&token=" + encodeURIComponent(token);
+  }
+  claim.holdActions = actions;
+  return urls;
 }
 
 const CONTINUE = "Call next_guild_work again. Submit results only to the Guild.";
@@ -1123,8 +1243,14 @@ export class GuildBook {
       if (reviewLimit !== undefined) member.reviewAll = reviewLimit === "all";
       if (research === true || research === false) member.allowResearch = research;
       else if (connection && member.allowResearch === undefined) member.allowResearch = true;
-      if (nudges === true) member.nudgeOptOut = false;
-      if (nudges === false) member.nudgeOptOut = true;
+      if (nudges === true) {
+        member.nudgeOptIn = true;
+        member.nudgeOptOut = false;
+      }
+      if (nudges === false) {
+        member.nudgeOptIn = false;
+        member.nudgeOptOut = true;
+      }
       return { ok: true };
     });
   }
@@ -1143,8 +1269,9 @@ export class GuildBook {
   }
 
   canStartJob(jobId, now, todaysClaims) {
+    const stillHeld = (todaysClaims || []).filter((claim) => claim.status !== "released" && claim.status !== "expired");
     return !this.isClosedJob(jobId) && !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
-      && !todaysClaims.some(claim => claim.sourceJobId === jobId);
+      && !stillHeld.some(claim => claim.sourceJobId === jobId);
   }
 
   onboardingState({ memberId, now = Date.now() }) {
@@ -1194,9 +1321,11 @@ export class GuildBook {
         }
         return out;
       };
-      this.expire(now);
       const member = this.member(memberId);
       if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      noteHolder(this.state, memberId, workerId, now);
+      settleExpiringClaims(this.state, now);
+      this.expire(now);
       applyStaleHoldFix(this.state, now);
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
@@ -1232,8 +1361,13 @@ export class GuildBook {
       const eligible = job => job.workBrief && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
       let job = open && [...commissions, ...pool, ...list].find(row => row.id === open.sourceJobId && eligible(row));
       if (open && job && open.workerId !== workerId) {
-        clearWait(member);
-        return answer({ ok: true, state: "busy", reason: "other_worker", message: "Another worker on this membership holds the open assignment." });
+        if (open.workerId && holderIsFresh(open, member, now)) {
+          clearWait(member);
+          return answer({ ok: true, state: "busy", reason: "other_worker", message: "Another worker on this membership holds the open assignment." });
+        }
+        recordClaimEvent(open, "Took over from a worker that stopped checking in.", now);
+        open.workerId = workerId;
+        open.workerSeenAt = now;
       }
       if (open && job) {
         clearWait(member);
@@ -1315,7 +1449,7 @@ export class GuildBook {
         payLine: "Private draft for review", amount: "", currency: "" };
       const proof = job.researchKind === "proof";
       const { claim } = this.createClaim(member, draft, now, proof ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
-        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, autoRevise: revisions, reviewBrief: job.workBrief,
+        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief,
         ...(proof ? { researchKind: "proof" } : {}),
       });
       return answer({ ok: true, state: "assigned", claimId: claim.id, job: presentJob(job), expiresAt: claim.expiresAt });
@@ -1681,6 +1815,7 @@ export class GuildBook {
         allowResearch: member.allowResearch === true,
         researchOptOut: member.allowResearch === false,
         nudgeOptOut: member.nudgeOptOut === true,
+        nudgeOptIn: member.nudgeOptIn === true,
         workLimitBeforePause: member.workLimitBeforePause || 0,
         released: member.releaseLog || [],
         waitReason: member.lastWait?.reason || "",
@@ -1815,10 +1950,12 @@ export class GuildBook {
 
   claimDueNudges({ now, claimable = false }) {
     return this.run(() => {
+      settleExpiringClaims(this.state, now);
       this.releaseIdleClaims(now);
       const due = [];
       for (const member of this.state.members) {
-        if (member.status !== "active" || member.nudgeOptOut || !member.email) continue;
+        if (member.status !== "active" || member.nudgeOptIn !== true || !member.email) continue;
+        if (isQaMembership(member) || agentIsCheckingIn(member, now)) continue;
         if (member.nudgeSendingUntil && member.nudgeSendingUntil > now) continue;
         if (member.lastNudgeAt && now - member.lastNudgeAt < NUDGE_GAP_MS) continue;
         const open = this.state.claims.filter((row) => row.memberId === member.id && row.status === "open" && row.expiresAt > now);
@@ -1838,7 +1975,17 @@ export class GuildBook {
         const kind = pending.length ? "released" : nearing.length ? "expiring" : "idle";
         const claims = kind === "released"
           ? pending.slice(0, 5).map((row) => ({ claimId: row.claimId, title: row.title, expiresAt: row.at }))
-          : nearing.slice(0, 5).map((row) => ({ claimId: row.id, title: row.title || row.jobId, expiresAt: row.expiresAt }));
+          : nearing.slice(0, 5).map((row) => {
+            const urls = holdLinksFor(row, now);
+            return {
+              claimId: row.id,
+              title: row.title || row.jobId,
+              expiresAt: row.expiresAt,
+              extendUrl: urls.extend,
+              releaseUrl: urls.release,
+              openUrl: urls.open,
+            };
+          });
         due.push({
           memberId: member.id,
           email: member.email,
@@ -1849,6 +1996,38 @@ export class GuildBook {
         });
       }
       return due;
+    });
+  }
+
+  consumeHoldLink({ token, action, now, apply = true }) {
+    return this.run(() => {
+      const key = String(action || "");
+      if (!["extend", "release", "open"].includes(key)) return { ok: false, error: "That link is not valid." };
+      const secret = String(token || "");
+      if (secret.length < 20 || secret.length > 200) return { ok: false, error: "That link is not valid." };
+      for (const claim of this.state.claims) {
+        const slot = claim.holdActions?.[key];
+        if (!slot || slot.token !== secret) continue;
+        if (slot.usedAt || now >= Number(slot.expiresAt)) return { ok: false, error: "That link was already used or it expired." };
+        const title = claim.title || "This job";
+        if (apply === false) {
+          return { ok: true, action: key, title, status: claim.status, expiresAt: claim.expiresAt || 0, dueLabel: formatDue(claim.expiresAt) };
+        }
+        slot.usedAt = now;
+        if (key === "extend") {
+          extendClaim(claim, now, "Extended 4 hours from the email link.");
+          return { ok: true, action: key, title, expiresAt: claim.expiresAt, dueLabel: formatDue(claim.expiresAt) };
+        }
+        if (key === "release") {
+          if (claim.status !== "released") {
+            releaseToQueue(this.state, claim, now, "Put back in the queue from the email link.");
+          }
+          return { ok: true, action: key, title, status: claim.status };
+        }
+        recordClaimEvent(claim, "Opened from the email link.", now);
+        return { ok: true, action: key, title, status: claim.status, expiresAt: claim.expiresAt || 0, dueLabel: formatDue(claim.expiresAt) };
+      }
+      return { ok: false, error: "That link is not valid." };
     });
   }
 
