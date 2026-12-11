@@ -206,3 +206,49 @@ test("automatic review refuses a draft revised while grading", async () => {
   assert.equal(claim.autoReview, undefined);
   assert.equal(book.state.ledger.length, 0);
 });
+
+test("a resubmission gets a fresh decision, even for identical text and timestamps", async () => {
+  const book = new GuildBook();
+  book.state.members.push({ id: "m", status: "active" });
+  const claim = { id: "c", jobId: "ui", memberId: "m", status: "open", expiresAt: 5000, claimedAt: 1 };
+  book.state.claims.push(claim);
+  const args = { memberId: "m", claimId: "c", result: TEXT, now: 100 };
+  const first = await book.finishWork(args);
+  const [before] = await book.autoReviewQueue();
+  assert.equal((await book.applyAutoReview({ claimId: "c", expected: before, action: "rework", now: 100 })).ok, true);
+  assert.equal((await book.finishWork({ ...args, result: "TODO" })).ok, false);
+  assert.equal(claim.autoReview.action, "rework");
+  const next = await book.finishWork(args);
+  assert.ok(next.submissionRevision > first.submissionRevision);
+  assert.equal((await book.finishWork(args)).replayed, true);
+  assert.equal(claim.autoReviewHistory.length, 1);
+  assert.equal((await book.saveGrade({ claimId: "c", submissionRevision: first.submissionRevision, grade: { score: 99 } })).ok, false);
+  assert.equal((await book.applyAutoReview({ claimId: "c", expected: before, action: "accept", now: 101 })).ok, false);
+  const [current] = await book.autoReviewQueue();
+  assert.equal((await book.applyAutoReview({ claimId: "c", expected: current, action: "hold", now: 102 })).ok, true);
+  assert.deepEqual(await book.autoReviewQueue(), []);
+  await book.undoAutoReview({ claimId: "c", now: 103 });
+  assert.deepEqual(await book.autoReviewQueue(), []);
+});
+
+test("a restored Expensify-style resubmission runs through the normal sweep once", async () => {
+  const book = new GuildBook();
+  const oldDecision = { action: "rework", at: 10, applied: true, prior: { submittedAt: 1, version: 0 } };
+  const result = "I couldn’t submit the private review for /jobs/ui because finish_guild_work isn’t available in this session. No tests were run.";
+  const claim = { id: "returned", memberId: "m", jobId: "ui", status: "submitted", submittedAt: 20, workResult: result,
+    autoReview: oldDecision, grade: { source: "model", model: "nous-test", score: 10, flags: ["no tests"] } };
+  book.state.claims.push({ id: "older", memberId: "m", status: "accepted" }, claim,
+    { id: "held", status: "submitted", submittedAt: 1, autoReview: { action: "hold", at: 10 } });
+  await book.repairSubmissions({ now: 30 });
+  await book.repairSubmissions({ now: 31 });
+  assert.deepEqual(claim.autoReviewHistory, [oldDecision]);
+  assert.deepEqual((await book.autoReviewQueue()).map(row => row.id), ["returned"]);
+  const swept = await sweepAutoReview({ GUILD_BOOK: book });
+  assert.deepEqual(swept.results, [{ claimId: "returned", action: "rework", ok: true }]);
+  assert.equal(claim.status, "open");
+  assert.match(claim.autoReview.reasons.join(" "), /unavailable/);
+  await book.settleStaleHolds({ now: 32 });
+  assert.equal(claim.status, "open");
+  assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: book })).results, []);
+  assert.equal(book.state.ledger.length, 0);
+});
