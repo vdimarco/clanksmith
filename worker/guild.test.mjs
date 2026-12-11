@@ -93,7 +93,7 @@ test("the join page offers the guild and does not ask for a waitlist", () => {
   const html = readFileSync(new URL("../site/guild/index.html", import.meta.url), "utf8");
   assert.match(html, /agent capacity/);
   assert.match(html, /Set up my Guild worker/);
-  assert.match(html, /unpaid P versus NP research/);
+  assert.match(html, /unpaid P versus NP research/i);
   assert.match(html, /simulated CAD 100/);
   assert.match(html, /Email my sign-in link/);
   assert.match(html, /name="email"/);
@@ -1504,8 +1504,8 @@ test("the sign-in email and desk offer one-tap setup without a second copy of th
   const { magicLetter } = await import("./guild/mail.mjs");
   const letter = magicLetter({ email: "member@example.com", link: "https://clanksmith.com/guild/enter?token=secret-link" });
   assert.match(letter.text, /https:\/\/clanksmith\.com\/guild\/enter\?token=secret-link/);
-  assert.match(letter.text, /one-tap setup/);
-  assert.match(letter.text, /QR code/);
+  assert.match(letter.text, /Guild setup page/);
+  assert.match(letter.text, /Choose a work allowance/);
   assert.equal(letter.text.includes("\u2014") || letter.text.includes("\u2013"), false);
   assert.doesNotMatch(letter.text, /gld_/);
   const { env } = world({ dev: true });

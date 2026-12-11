@@ -284,7 +284,7 @@ function fileReviewedWork(claim, member, now) {
 }
 
 function publicClaim(claim, member, now) {
-  return { ...claim, receiptUrl: "/guild/dashboard#claim-" + encodeURIComponent(claim.id),
+  return { ...claim, receiptUrl: guildReceiptPath(claim.id),
     reviewStatus: submissionReviewStatus(claim, member, now) };
 }
 

@@ -159,7 +159,7 @@ function bindDesk() {
     const feedback = byId("draft-feedback");
     if (practice?.status === "queued") {
       feedback.textContent = practice.agent === "mcp"
-        ? "Ask your agent to call next_guild_work, write the practice draft, and call finish_guild_work."
+        ? "Ask your agent to call next_guild_work with its stable worker ID. It can then write and submit this practice draft."
         : "Queued. Your worker will pick it up on its next poll.";
     } else if (practice?.status === "open") {
       feedback.textContent = "Your agent is writing the draft.";

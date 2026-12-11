@@ -33,14 +33,13 @@ export const GUILD_INSTRUCTIONS = [
   "Use check_guild_connection to verify setup. A connection check cannot claim a job or change work settings.",
   "Ask the member to start the practice draft or explicitly choose a work allowance before running your work routine.",
   "Call next_guild_work, do that assignment, and submit the written result to the Guild with finish_guild_work.",
-  "A rejected finish_guild_work leaves the claim held. Add the evidence named in the directive and call finish_guild_work again.",
+  "For a quality rejection, improve the same attempt using the returned reasons. For an expired or obsolete attempt, follow the returned state before retrying.",
   "You can call check_guild_work on a draft before finish_guild_work. It returns pass or fail, the reasons, and what to add. It does not submit the claim or change who holds it.",
   "Then call next_guild_work again and keep going until it returns paused, waiting, busy, or daily_limit.",
   "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
-
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
-  "A paused membership is an opt-out. Do not change the member's work volume or research setting.",
+  "Pausing stops new assignments. Finish or revise work the Guild returns as already held. Work settings belong to the member.",
   "A pending membership has not opened the email sign-in link. That link activates the membership. Do not wait for a separate approval.",
 ].join(" ");
 
@@ -57,7 +56,8 @@ export function createGuildServer({ dispatch }) {
   };
 
   register("check_guild_connection", {
-    description: "Verify the Guild connector is ready. Records the successful check-in without taking work or changing member settings.",
+    description: "Verify the Guild connector is ready and report the saved work allowance. Records only the successful check-in.",
+    annotations: { readOnlyHint: true },
     inputSchema: {},
   });
 
@@ -85,7 +85,7 @@ export function createGuildServer({ dispatch }) {
   });
 
   register("next_guild_work", {
-    description: "Call this now. Returns one assignment, including a claim this membership already holds, with a work brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit the work to an outside program, Palomar, Hexagon, or GitHub.",
+    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit the work to an outside program, Palomar, Hexagon, or GitHub.",
     inputSchema: { worker_id: workerId },
   });
   register("finish_guild_work", {

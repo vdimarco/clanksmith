@@ -7,7 +7,8 @@ import { renderSVG } from "uqr";
 export const ROUTINE_PROMPT = [
   "Use check_guild_connection once to verify the Guild connector.",
   "Run this routine only after the member has enabled a work allowance.",
-  "Call next_guild_work. Do the assignment.",
+  "Choose a stable worker_id unique to your worker and reuse it in each routine run.",
+  "Call next_guild_work with that worker_id. Use the returned attemptId as attempt_id with the same worker_id when checking and finishing the assignment.",
   "Submit the written result only to the Guild with finish_guild_work.",
   "If it is rejected, add the evidence it names and call finish_guild_work again.",
   "You can call check_guild_work on a draft before you submit. That check does not submit the claim.",
