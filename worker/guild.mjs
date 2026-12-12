@@ -1220,7 +1220,7 @@ async function adminPage(request, env) {
       jobs = [];
     }
     const state = await deskCall(env, "adminState", { now, jobs });
-    if (wantsJson(request)) return json(state);
+    if (wantsJson(request) || new URL(request.url).searchParams.get("format") === "json") return json(state);
     const view = new URL(request.url).searchParams.get("view") || "";
     return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "", view }));
   } catch (error) {

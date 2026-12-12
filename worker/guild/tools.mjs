@@ -5,17 +5,19 @@
 
 import { validGuildWorkerId } from "./delivery.mjs";
 import { ensureDirective } from "./book.mjs";
+import { quotedBounty } from "./bounty.mjs";
 
 export function asGuildJob(job) {
-  const amount = job?.amounts?.[0] || {};
-  const pay = [amount.amount, amount.currency].filter(Boolean).join(" ");
+  const price = quotedBounty(job);
+  const pay = [price.amount, price.currency].filter(Boolean).join(" ");
   return {
     id: String(job?.id || ""),
     title: String(job?.title || job?.id || "Job").slice(0, 160),
     url: "/jobs/" + String(job?.id || ""),
     payLine: String(job?.payLine || pay).slice(0, 120),
-    amount: String(amount.amount || ""),
-    currency: String(amount.currency || ""),
+    amount: price.amount,
+    currency: price.currency,
+    payer: price.payer,
   };
 }
 
