@@ -4,8 +4,11 @@
 // CAD uses the board rate. Crypto with no dollar rate stays unpriced.
 // A pay line that says "up to" or "maximum" is a program cap. Lead import stores
 // that figure on the job amount, and a proposal draft leaves its own amount empty.
-// The cap is reported as maxReward and is not the ev amount. With only a cap, ev
-// uses the program's median posted reward when one exists, otherwise 0.
+// Scout text often drops those words ("$250,000 pool", "$250K", "$3,000"). Any
+// amount on a lead job is still a cap, unless the pay line is an explicit posted
+// reward for that work. The cap is reported as maxReward and is not the ev amount.
+// With only a cap, ev uses the program's median posted reward when one exists,
+// otherwise 0. The median is built only from posted rewards, never from caps.
 // Nothing here changes a grade, a status, or a payout.
 
 import { CAD_TO_USD } from "../x/rank.mjs";
@@ -28,18 +31,33 @@ function roundUsd(value) {
 
 const CAP_PHRASE = /\b(?:up\s+to|max(?:imum)?)\b/i;
 
+function isLeadRecord(record) {
+  return /^(?:draft-)?lead-/.test(String(record?.id || ""));
+}
+
+function isPostedRewardLine(record) {
+  return /posted reward/i.test(String(record?.payLine || ""));
+}
+
 function rewardReading(record) {
   if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
   const price = quotedBounty(record);
   const amount = Number(price?.amount);
   const currency = price?.currency ? String(price.currency).toUpperCase() : null;
   const finite = Number.isFinite(amount) && amount > 0;
-  if (finite && CAP_PHRASE.test(String(record.payLine || ""))) {
-    return { postedUsd: null, maxReward: amount, currency };
-  }
+  const line = String(record.payLine || "");
+  if (finite && CAP_PHRASE.test(line)) return { postedUsd: null, maxReward: amount, currency };
   const rate = USD_RATE[currency || ""];
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
+  if (isLeadRecord(record) && !isPostedRewardLine(record)) return { postedUsd: null, maxReward: amount, currency };
   return { postedUsd: amount * rate, maxReward: null, currency };
+}
+
+function amountSource(kind, record) {
+  if (kind !== "claim" && kind !== "job") return kind;
+  const line = String(record?.payLine || "").replace(/\s+/g, " ").trim();
+  if (!line) return kind;
+  return (kind + ":" + line).slice(0, 96);
 }
 
 function linkedJob(claim, jobs) {
@@ -125,11 +143,14 @@ export function annotateExpectedValues(claims, jobs = []) {
     const own = rewardReading(claim);
     const fromJob = job ? rewardReading(job) : null;
     let amount = own.postedUsd;
+    let evAmountSource = amount != null ? amountSource("claim", claim) : "";
     let maxReward = own.maxReward;
     let maxCurrency = own.maxReward != null ? own.currency : null;
     if (amount == null && maxReward == null && fromJob) {
-      if (fromJob.postedUsd != null) amount = fromJob.postedUsd;
-      else if (fromJob.maxReward != null) {
+      if (fromJob.postedUsd != null) {
+        amount = fromJob.postedUsd;
+        evAmountSource = amountSource("job", job);
+      } else if (fromJob.maxReward != null) {
         maxReward = fromJob.maxReward;
         maxCurrency = fromJob.currency;
       }
@@ -140,15 +161,18 @@ export function annotateExpectedValues(claims, jobs = []) {
       if (maxReward != null) {
         amount = typical == null ? 0 : typical;
         evBasis = "program_max";
+        evAmountSource = typical == null ? "unpriced" : "program_median";
       } else if (typical == null) {
         amount = 0;
         evBasis = "unpriced";
+        evAmountSource = "unpriced";
       } else {
         amount = typical;
         evBasis = "program_median";
+        evAmountSource = "program_median";
       }
     }
-    const annotated = { ...claim, ev: expectedUsd(amount, claim, job), evBasis };
+    const annotated = { ...claim, ev: expectedUsd(amount, claim, job), evBasis, evAmountSource };
     if (maxReward != null) {
       annotated.maxReward = maxReward;
       if (!annotated.currency && maxCurrency) annotated.currency = maxCurrency;
