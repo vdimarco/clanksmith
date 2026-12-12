@@ -13,6 +13,7 @@ import { buildGuildOverview } from "./overview.mjs";
 import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
+import { quotedBounty } from "./bounty.mjs";
 
 export { formatDue };
 
@@ -291,9 +292,17 @@ function fileReviewedWork(claim, member, now) {
 }
 
 function publicClaim(claim, member, now = Date.now()) {
+  const price = quotedBounty(claim);
   const revisionExpired = Boolean(claim.revisionRequest && !claim.revisionRequest.failure && !activeRevision(claim, now));
-  return { ...claim, revisionExpired, receiptUrl: guildReceiptPath(claim.id),
-    reviewStatus: submissionReviewStatus(claim, member, now) };
+  return {
+    ...claim,
+    amount: price.amount,
+    currency: price.currency,
+    payer: price.payer,
+    revisionExpired,
+    receiptUrl: guildReceiptPath(claim.id),
+    reviewStatus: submissionReviewStatus(claim, member, now),
+  };
 }
 
 function gradeSource(source) {
@@ -1420,6 +1429,7 @@ export class GuildBook {
 
   createClaim(member, job, now, windowMs, allocation = null) {
     const memberId = member.id;
+    const price = quotedBounty(job);
     const claim = {
       id: crypto.randomUUID(),
       jobId: job.id,
@@ -1431,8 +1441,9 @@ export class GuildBook {
       title: String(job.title || job.id).slice(0, 160),
       url: String(job.url || "").slice(0, 300),
       payLine: String(job.payLine || "").slice(0, 120),
-      amount: String(job.amount || ""),
-      currency: String(job.currency || ""),
+      amount: price.amount,
+      currency: price.currency,
+      payer: price.payer,
       deliverableUrl: "",
       submittedAt: 0,
       reviewedAt: 0,

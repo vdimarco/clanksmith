@@ -1,4 +1,5 @@
 import initialSnapshot from "./pipeline-seed.json" with { type: "json" };
+import { parsePayLine } from "./bounty.mjs";
 
 // Only these locally reviewed briefs can be offered to an unattended worker.
 // Source issue text is displayed on the board, never passed as agent instructions.
@@ -78,13 +79,17 @@ export async function readPipeline(kv, now = Date.now()) {
   if (!Number.isFinite(snapshot.checkedAt) || now >= snapshot.checkedAt + ttl) return [];
   return snapshot.issues.map(issue => {
     const id = "gh-expensify-" + issue.number;
-    const amount = issue.title.match(/^\[\$([\d,]+)\]/)[1];
+    const shown = issue.title.match(/^\[\$([\d,]+)\]/)[1];
+    const payLine = "$" + shown + " posted reward";
+    const price = parsePayLine(payLine);
     const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
     const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
     const workBrief = reviewedBrief(issue, title);
     return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, repo: "https://github.com/Expensify/App", branch: "main", url: "https://clanksmith.com/jobs/" + id,
-      payerName: "Expensify", payLine: "$" + amount + " posted reward", amountLines: ["$" + amount + " for sponsor-approved work"],
-      amounts: [], task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
+      payerName: "Expensify", payLine, amount: price?.amount || "", currency: price?.currency || "",
+      amountLines: ["$" + shown + " for sponsor-approved work"],
+      amounts: price ? [{ amount: price.amount, currency: price.currency, tier: "" }] : [],
+      task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
       paymentNote: "The sponsor selects contributors. Preparing a proposal earns no fee. A Guild claim reserves work only inside the Guild.",
       createdAt: issue.created_at, workBrief, draftCompatible: Boolean(workBrief), validUntil: snapshot.checkedAt + ttl };
   });

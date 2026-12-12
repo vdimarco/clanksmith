@@ -1,4 +1,5 @@
 import { classifyTestMode } from "./test-mode.mjs";
+import { payerOf, quotedBounty } from "./bounty.mjs";
 
 // Scout leads become open Guild jobs.
 // A lead is stored once. The same program URL does not create a second job.
@@ -229,6 +230,13 @@ async function buildJob(lead, verdict, now) {
   const pay = money(verdict.reward, lead?.currency);
   const repo = githubRepo(lead?.url) || githubRepo(lead?.sourcePostUrl);
   const program = canonicalUrl(lead?.url);
+  const payerName = payerOf({
+    payerName: lead?.payer || lead?.payerName || lead?.program || "",
+    repo,
+    programUrl: program,
+    url: program,
+    platform: escrowPlatform(lead),
+  });
   return {
     id,
     keys,
@@ -236,6 +244,7 @@ async function buildJob(lead, verdict, now) {
     title: verdict.title,
     open: true,
     openToAll: true,
+    payerName,
     payLine: pay.payLine,
     amounts: [{ amount: pay.amount, currency: pay.currency, tier: "" }],
     workBrief: workBriefFor(lead),
@@ -290,13 +299,15 @@ export async function importLeads(existing, leads, now = Date.now()) {
 }
 
 export function leadOffer(job) {
+  const price = quotedBounty(job);
   return {
     id: String(job?.id || ""),
     title: String(job?.title || "Guild assignment").slice(0, 160),
     url: "/jobs/" + String(job?.id || ""),
     payLine: String(job?.payLine || "").slice(0, 120),
-    amount: String(job?.amounts?.[0]?.amount || ""),
-    currency: String(job?.amounts?.[0]?.currency || ""),
+    amount: price.amount,
+    currency: price.currency,
+    payer: price.payer,
     workBrief: String(job?.workBrief || ""),
     validUntil: Number(job?.validUntil) || 0,
     repo: job?.repo || "",
