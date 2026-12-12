@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { jobExpectedValues } from "./ev.mjs";
@@ -2173,4 +2175,190 @@ test("draft cooldown from abandoned drafts withholds a paying job and an unpaid 
   const kept = await reloaded.adminState({ now: now + 1000, jobs: [] });
   assert.equal(kept.overview.serving.recent[0].cooldownUntil, until);
   assert.equal(kept.overview.serving.recent[0].cause, "draft_cooldown");
+});
+
+function memoryDisk() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try { fn(); db.exec("COMMIT"); }
+      catch (err) { db.exec("ROLLBACK"); throw err; }
+    },
+  };
+}
+
+test("no_eligible_work records why this member missed otherwise-eligible jobs", async () => {
+  const now = 60_000_000;
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const low = {
+    id: "gh-expensify-low",
+    title: "Crowded expense sort",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/1",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+    competingProposals: 200,
+  };
+  const priced = jobExpectedValues([low])[0];
+  assert.ok(priced.ev > 0 && priced.ev < 2, priced.ev);
+
+  const open = book();
+  const plain = await activeMember(open, { email: "plain@example.com", handle: "plain", skills: "" });
+  await open.setWorkLimit({ memberId: plain.id, limit: "continuous", research: true, now });
+  const served = await open.nextWork({ memberId: plain.id, workerId: "hourly", now, jobs: [low] });
+  assert.equal(served.state, "assigned");
+  assert.equal(served.job.id, low.id);
+
+  const liveOnly = book();
+  const liveMember = await activeMember(liveOnly, { email: "live@example.com", handle: "live", skills: "" });
+  await liveOnly.setWorkLimit({ memberId: liveMember.id, limit: "continuous", research: true, now });
+  const liveJob = {
+    id: "lead-live-web",
+    title: "Live web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const hidden = await liveOnly.nextWork({ memberId: liveMember.id, workerId: "hourly", now, jobs: [liveJob] });
+  assert.equal(hidden.state, "waiting");
+  assert.equal(hidden.reason, "no_eligible_work");
+  assert.equal(Object.hasOwn(hidden, "reasons"), false);
+  const liveView = await liveOnly.adminState({ now, jobs: [liveJob] });
+  assert.equal(liveView.overview.serving.recent[0].reason, "no_eligible_work");
+  assert.equal(liveView.overview.serving.recent[0].reasons, undefined);
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const first = await activeMember(target, { email: "busy@example.com", handle: "busy", skills: "" });
+  const second = await activeMember(target, { email: "next@example.com", handle: "next", skills: "" });
+  await target.setWorkLimit({ memberId: first.id, limit: "continuous", research: true, now });
+  await target.setWorkLimit({ memberId: second.id, limit: "continuous", research: true, now });
+
+  const death = {
+    id: "gh-expensify-death",
+    title: "Fresh expense list",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/2",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const rejected = {
+    id: "gh-expensify-rejected",
+    title: "Small expense note",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/3",
+    payLine: "$10 posted reward",
+    amount: "10",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const taken = {
+    id: "gh-expensify-taken",
+    title: "Already submitted",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/4",
+    payLine: "$500 posted reward",
+    amount: "500",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const research = {
+    id: "math-3sat-10-30-1",
+    title: "3-SAT benchmark",
+    research: true,
+    testMode: "local",
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const unbriefed = {
+    id: "gh-expensify-nobrief",
+    title: "No brief",
+    workBrief: "",
+    testMode: "local",
+    validUntil: now + day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  };
+  const jobs = [low, death, rejected, taken, research, liveJob, unbriefed];
+  const prior = (id, jobId, extra) => ({
+    id, memberId: first.id, workerId: "hourly", automatic: true,
+    jobId: "draft-" + jobId, sourceJobId: jobId, title: jobId,
+    claimedAt: now - 2 * hour, expiresAt: now - hour, submittedAt: 0,
+    ...extra,
+  });
+  target.state.claims.push(
+    prior("declined-low", low.id, { status: "released", declined: true, releasedAt: now - 8 * hour }),
+    prior("dead-once", death.id, { status: "released", releasedAt: now - hour }),
+    prior("rejected-today", rejected.id, { status: "rejected" }),
+    prior("submitted-all", taken.id, { status: "submitted", submittedAt: now - hour }),
+  );
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    target.state.claims.push(prior("cap-" + i, "math-3sat-6-18-" + i, {
+      status: "released", releasedAt: now - hour, submittedAt: now - hour,
+    }));
+  }
+
+  const refused = await target.nextWork({ memberId: first.id, workerId: "hourly", now, jobs });
+  assert.equal(refused.state, "waiting");
+  assert.equal(refused.reason, "no_eligible_work");
+  assert.equal(Object.hasOwn(refused, "reasons"), false);
+  const view = await target.adminState({ now, jobs });
+  assert.ok(view.overview.eligibility.eligible >= 4);
+  const person = view.overview.people.find((row) => row.id === first.id);
+  assert.equal(person.eligibility.eligible, 0);
+  assert.equal(person.eligibility.reasons.already_claimed, 2);
+  const row = view.overview.serving.recent[0];
+  assert.equal(row.outcome, "no_eligible");
+  assert.equal(row.reason, "no_eligible_work");
+  assert.equal(row.memberId, first.id);
+  assert.equal(row.workerId, "hourly");
+  assert.deepEqual(row.reasons, {
+    declined: 1,
+    research_cap: 1,
+    death_cooldown: 1,
+    already_claimed: 1,
+  });
+  assert.equal(row.reasons.live, undefined);
+  assert.equal(row.reasons.no_work_brief, undefined);
+
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const again = new GuildBook(restart.state);
+  const kept = await again.adminState({ now, jobs });
+  assert.deepEqual(kept.overview.serving.recent[0].reasons, row.reasons);
+  assert.equal(kept.overview.serving.recent[0].reason, "no_eligible_work");
+
+  const handed = await target.nextWork({ memberId: second.id, workerId: "other", now: now + 1, jobs });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.job.id, death.id);
 });

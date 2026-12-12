@@ -172,6 +172,8 @@ function serveRow(input) {
   if (until) row.cooldownUntil = until;
   const cause = clipServe(classified.cause || "");
   if (cause) row.cause = cause;
+  const reasons = outcome === "no_eligible" && reason === "no_eligible_work" ? boundReasons(input.reasons) : null;
+  if (reasons) row.reasons = reasons;
   return row;
 }
 
@@ -208,6 +210,7 @@ function normalizeServing(value) {
       workerId: row.workerId,
       cooldownUntil: row.cooldownUntil,
       cause: row.cause,
+      reasons: row.reasons,
     }));
   }
   return {
@@ -1446,6 +1449,44 @@ function packReasons(bag) {
   return reasons;
 }
 
+function boundReasons(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const reasons = {};
+  for (const key of ELIGIBILITY_REASONS) {
+    const count = Number(value[key]);
+    if (!Number.isInteger(count) || count < 1 || count > 10000) continue;
+    reasons[key] = count;
+  }
+  return Object.keys(reasons).length ? reasons : null;
+}
+
+// Jobs that clear the shared board gates and are not blocked for every member.
+// The counts say why this member still could not take them. Offer value only
+// orders that set. A low value does not remove a job.
+function memberRefusalReasons(jobs, ctx) {
+  const open = {
+    liveIds: ctx.liveIds,
+    isClosed: ctx.isClosed,
+    allowResearch: true,
+    now: ctx.now,
+    startReason: ctx.neutralStart,
+  };
+  const seen = new Set();
+  const bag = {};
+  for (const job of jobs || []) {
+    const id = String(job?.id || "");
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    if (eligibilityReason(job, open)) continue;
+    const reason = eligibilityReason(job, ctx);
+    if (reason) tallyReason(reason, bag);
+  }
+  const reasons = packReasons(bag);
+  return Object.keys(reasons).length ? reasons : null;
+}
+
 function majorityReason(reasons) {
   const counts = {};
   for (const reason of reasons) if (reason) counts[reason] = (counts[reason] || 0) + 1;
@@ -2074,6 +2115,7 @@ export class GuildBook {
 
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false }) {
     return this.run(() => {
+      let serveReasons = null;
       const answer = (result) => {
         let next = result;
         if (next?.state === "assigned") {
@@ -2092,7 +2134,10 @@ export class GuildBook {
         const delivered = out?.claimWindow && !String(out.directive).includes(out.claimWindow)
           ? { ...out, directive: out.claimWindow + " " + out.directive }
           : out;
-        recordServe(this.state, { kind: "next", memberId, workerId, now, result: delivered });
+        recordServe(this.state, {
+          kind: "next", memberId, workerId, now, result: delivered,
+          reasons: delivered?.reason === "no_eligible_work" ? serveReasons : null,
+        });
         return delivered;
       };
       const member = this.member(memberId);
@@ -2265,6 +2310,21 @@ export class GuildBook {
         });
         // Paying drafts are the jobs this gate withholds. Math practice is not one of them.
         if (reason === "draft_cooldown") return answer(draftCooldownWait(member, workerId));
+        if (reason === "no_eligible_work") {
+          serveReasons = memberRefusalReasons([...commissions, ...pool], {
+            liveIds,
+            isClosed: (id) => this.isClosedJob(id),
+            allowResearch: member.allowResearch,
+            now,
+            declined: declinedSources,
+            researchCapped,
+            draftOnly,
+            compatible: compatibleJob,
+            startReason: (id) => this.startBlock(id, now, todaysClaims, memberId),
+            cooled,
+            neutralStart: (id) => this.startBlock(id, now, [], ""),
+          });
+        }
         return answer(waiting(member, reason));
       }
       clearWait(member);
