@@ -120,6 +120,52 @@ test("a live-only scope review is accepted, marks the job live, and is not a mis
   assert.equal(again.job.id, LOCAL.id);
 });
 
+test("an x.com-only lead is unresolved and nextWork does not offer it", async () => {
+  const xOnly = {
+    id: "lead-zama-x",
+    title: "Zama Bug Bounty",
+    workBrief: "Read https://x.com/i/status/111.",
+    programUrl: "https://x.com/i/status/111",
+    sourceUrl: "https://twitter.com/zama/status/111",
+    url: "/jobs/lead-zama-x",
+    validUntil: 10_000_000_000_000,
+  };
+  const immuno = {
+    id: "lead-immuno",
+    title: "Some protocol",
+    workBrief: "Read the program page.",
+    programUrl: "https://immunefi.com/bug-bounty/someprotocol",
+    url: "/jobs/lead-immuno",
+    validUntil: 10_000_000_000_000,
+  };
+  assert.equal(classifyTestMode(xOnly), "unresolved");
+  assert.equal(classifyTestMode({
+    title: "Zama Bug Bounty",
+    url: "https://x.com/i/status/111",
+    programUrl: "https://x.com/i/status/111",
+    sourceUrl: "https://x.com/i/status/111",
+  }), "unresolved");
+  assert.equal(classifyTestMode(immuno), "unknown");
+  assert.equal(classifyTestMode(LOCAL), "local");
+  assert.equal(classifyTestMode({
+    title: "Zama",
+    repo: "https://github.com/zama-ai/fhevm",
+    programUrl: "https://x.com/i/status/111",
+  }), "local");
+
+  const book = new GuildBook();
+  const person = await member(book);
+  const now = 8_000_000;
+  const skipped = await book.nextWork({ memberId: person.id, workerId: "hourly", now, jobs: [xOnly] });
+  assert.equal(skipped.state, "waiting");
+  assert.equal(book.state.claims.length, 0);
+  assert.deepEqual(book.state.liveTargets, {});
+  const assigned = await book.nextWork({ memberId: person.id, workerId: "hourly", now: now + 1, jobs: [xOnly, immuno] });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, immuno.id);
+  assert.deepEqual(book.state.liveTargets, {});
+});
+
 test("a held claim on a live job is released without a miss", async () => {
   const book = new GuildBook();
   const person = await member(book);

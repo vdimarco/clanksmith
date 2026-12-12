@@ -1665,7 +1665,7 @@ export class GuildBook {
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
-      const eligible = job => job.workBrief && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
+      const eligible = job => job.workBrief && job.testMode !== "unresolved" && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
       let job;
       if (open) {
         if (missingWorkerId) return needsWorker();

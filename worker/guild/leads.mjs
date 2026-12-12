@@ -2,7 +2,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 
 // Scout leads become open Guild jobs.
-// A lead is stored once. The same program URL does not create a second job.
+// A lead is stored once. The same program URL, or the same normalized title, does not create a second job.
 // A shared source post is not a duplicate. One roundup can name many programs.
 // The work brief is the assignment. Deliverables stay inside the Guild.
 
@@ -165,13 +165,37 @@ function validateLead(lead, now) {
   return { ok: true, url, title, reward, kind, deadline };
 }
 
+const TITLE_PHRASES = ["bug bounty", "program", "managed", "engagement", "audit contest", "audit competition"];
+
+function titleDedupeKey(title) {
+  let text = String(title || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of TITLE_PHRASES) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  text = text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  return text ? "title:" + text : "";
+}
+
 export function dedupeKeys(lead) {
   const url = canonicalUrl(lead?.url);
   if (!url) return [];
   const keys = ["url:" + url];
   const program = programKey(url);
   if (program) keys.push("program:" + program);
+  const titleKey = titleDedupeKey(lead?.title);
+  if (titleKey) keys.push(titleKey);
   return keys;
+}
+
+function rememberLead(known, job) {
+  for (const key of job?.keys || []) known.add(key);
+  const titleKey = titleDedupeKey(job?.title);
+  if (titleKey) known.add(titleKey);
 }
 
 function githubRepo(value) {
@@ -268,7 +292,7 @@ function stampMode(job) {
 export async function importLeads(existing, leads, now = Date.now()) {
   const jobs = Array.isArray(existing) ? existing.slice() : [];
   const known = new Set();
-  for (const job of jobs) for (const key of job.keys || []) known.add(key);
+  for (const job of jobs) rememberLead(known, job);
   const created = [];
   const skipped = [];
   const rejected = [];
@@ -292,7 +316,7 @@ export async function importLeads(existing, leads, now = Date.now()) {
     }
     const job = stampMode(await buildJob(lead, verdict, now));
     jobs.push(job);
-    for (const key of job.keys) known.add(key);
+    rememberLead(known, job);
     created.push({ id: job.id, title: job.title, url: verdict.url, kind: job.kind, open: true });
   }
   return { created, skipped, rejected, jobs };
