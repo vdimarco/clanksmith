@@ -1677,6 +1677,29 @@ async function adminPaid(request, env, ctx) {
   }
 }
 
+async function adminOutcome(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const result = await deskCall(env, "recordPayoutOutcome", {
+      claimId: String(input.claim_id || input.claimId || ""),
+      outcome: input.outcome,
+      paidAmount: input.paid_amount ?? input.paidAmount,
+      paidCurrency: input.paid_currency ?? input.paidCurrency,
+      paidAt: input.paid_at ?? input.paidAt,
+      note: input.note ?? input.outcome_note ?? input.outcomeNote,
+      url: input.url ?? input.link ?? input.outcome_url ?? input.outcomeUrl,
+    });
+    console.log(JSON.stringify({ event: "guild.outcome", result: result.ok ? "recorded" : "no" }));
+    if (!result.ok) return json({ ok: false, error: result.error || "Unable to record that outcome." }, 400);
+    return json({ ok: true, claim: result.claim });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function adminCommission(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: "Unauthorized" }, auth.status);
@@ -1838,6 +1861,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/login") return request.method === "POST" ? adminLogin(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/review") return request.method === "POST" ? adminReview(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/outcome") return request.method === "POST" ? adminOutcome(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
