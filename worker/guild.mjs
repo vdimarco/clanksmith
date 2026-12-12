@@ -4,7 +4,7 @@ import { validGuildWorkerId } from "./guild/delivery.mjs";
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
 
 import { postHogConfig } from "./ads.mjs";
-import { closedRounds, readPipeline, researchJobs } from "./guild/pipeline.mjs";
+import { closedRounds, readPipeline, readPipelineRefresh, researchJobs } from "./guild/pipeline.mjs";
 import { palomarLookupUrl, proofJobs } from "./guild/proof.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
@@ -1278,11 +1278,15 @@ async function adminPage(request, env) {
         payerName: job?.payerName || "",
         payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
         programUrl: String(job?.programUrl || "").slice(0, 300),
+        ...(Number.isFinite(Number(job?.competingProposals)) && Number(job.competingProposals) >= 0
+          ? { competingProposals: Math.floor(Number(job.competingProposals)) } : {}),
       }));
     } catch {
       jobs = [];
     }
     const state = await deskCall(env, "adminState", { now, jobs });
+    const pipeline = await readPipelineRefresh(env.GUILD);
+    if (pipeline && state?.overview) state.overview.pipeline = pipeline;
     if (wantsJson(request) || new URL(request.url).searchParams.get("format") === "json") return json(state);
     const view = new URL(request.url).searchParams.get("view") || "";
     return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "", view }));

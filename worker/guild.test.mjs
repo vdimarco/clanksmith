@@ -987,13 +987,118 @@ test("a public repo without a reviewed brief gets one, and a thin listing stays 
 test("a pipeline 403 or network error keeps the last snapshot", async () => {
   const { refreshPipeline, readPipeline } = await import("./guild/pipeline.mjs");
   let raw = JSON.stringify({ checkedAt: 50, issues: [{ number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", created_at: "2026-10-13T13:02:56Z" }] });
-  let writes = 0;
-  const kv = { put: async (_, value) => { writes += 1; raw = value; }, get: async () => raw };
+  const kv = { put: async (_, value) => { raw = value; }, get: async () => raw };
   await refreshPipeline(kv, async () => new Response("limit", { status: 403 }), 200);
+  const limited = JSON.parse(raw);
+  assert.equal(limited.checkedAt, 50);
+  assert.equal(limited.issues[0].comments, undefined);
+  assert.ok(limited.refresh.errors["403"] >= 1);
   await refreshPipeline(kv, async () => { throw new TypeError("network"); }, 210);
-  assert.equal(writes, 0);
-  assert.equal(JSON.parse(raw).checkedAt, 50);
+  const stored = JSON.parse(raw);
+  assert.equal(stored.checkedAt, 50);
+  assert.equal(stored.refresh.errors["0"], 1);
+  assert.equal(stored.issues[0].comments, undefined);
   assert.equal((await readPipeline(kv, 211)).length, 1);
+});
+
+test("a known comment count lowers offer value, and a GitHub 403 or 429 keeps the stored count", async () => {
+  const { refreshPipeline, readPipeline, readPipelineRefresh } = await import("./guild/pipeline.mjs");
+  const { jobExpectedValues } = await import("./guild/ev.mjs");
+  const title = "[$250] Members - Removed user with secondary login is shown as \"already a member\" in search list";
+  const issue = {
+    number: 106630,
+    title,
+    state: "open",
+    comments: 36,
+    created_at: "2026-11-11T13:55:58Z",
+    labels: [{ name: "External" }, { name: "Help Wanted" }],
+  };
+  let raw = JSON.stringify({
+    checkedAt: 50,
+    issues: [{ number: 106630, title, created_at: issue.created_at, comments: 4 }],
+  });
+  const kv = { put: async (_, value) => { raw = value; }, get: async () => raw };
+  const calls = [];
+  await refreshPipeline(kv, async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("/search/issues")) return Response.json({ items: [issue] });
+    return new Response("limit", { status: 403 });
+  }, 80);
+  const filled = await readPipeline(kv, 90);
+  const job = filled.find((row) => row.id === "gh-expensify-106630");
+  assert.equal(job.competingProposals, 36);
+  const priced = jobExpectedValues([job])[0];
+  const bare = jobExpectedValues([{ ...job, competingProposals: undefined }])[0];
+  assert.equal(bare.p_win, 1);
+  assert.equal(bare.ev, 250);
+  assert.equal(priced.p_win, 0.027);
+  assert.equal(priced.ev, 6.75);
+  assert.equal((await readPipelineRefresh(kv)).errors["403"], 1);
+  assert.equal(calls.some((url) => url.includes("/search/issues")), true);
+
+  raw = JSON.stringify({
+    checkedAt: 50,
+    issues: [{ number: 106630, title, created_at: issue.created_at, comments: 36 }],
+  });
+  let fetches = 0;
+  await refreshPipeline(kv, async () => {
+    fetches += 1;
+    return new Response("slow", { status: 429 });
+  }, 100);
+  const held = JSON.parse(raw);
+  assert.equal(fetches, 1);
+  assert.equal(held.checkedAt, 50);
+  assert.equal(held.issues[0].comments, 36);
+  assert.equal(held.refresh.errors["429"], 1);
+  assert.equal((await readPipeline(kv, 110))[0].competingProposals, 36);
+  assert.deepEqual(await readPipelineRefresh(kv), { at: 100, updated: 0, errors: { "429": 1 } });
+
+  raw = JSON.stringify({ checkedAt: 50, issues: [{ number: 106630, title, created_at: issue.created_at }] });
+  await refreshPipeline(kv, async (url) => {
+    if (String(url).endsWith("/issues/106630")) return Response.json({ comments: 22 });
+    return new Response("limit", { status: 403 });
+  }, 120);
+  const filledOne = JSON.parse(raw);
+  assert.equal(filledOne.checkedAt, 50);
+  assert.equal(filledOne.issues[0].comments, 22);
+  assert.equal(filledOne.refresh.updated, 1);
+  assert.ok(filledOne.refresh.errors["403"] >= 1);
+  assert.equal((await readPipeline(kv, 130))[0].competingProposals, 22);
+});
+
+test("admin overview prices a crowded issue from its comment count and shows the pipeline refresh", async () => {
+  const now = Date.now();
+  const { env, book } = world();
+  await env.GUILD.put("guild:imported", "1");
+  await env.GUILD.put("guild:leads:v1", JSON.stringify({ jobs: [] }));
+  await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({
+    checkedAt: now,
+    issues: [
+      { number: 106630, title: "[$250] Members - Removed user with secondary login is shown as \"already a member\" in search list", created_at: "2026-11-11T13:55:58Z", comments: 36 },
+      { number: 91935, title: "[$250] Spend - Default sort is descending", created_at: "2026-05-28T08:44:25Z", comments: 1 },
+    ],
+    refresh: { at: now, updated: 2, errors: { "403": 1 } },
+  }));
+  book.state.members.push({ id: "m-crowd", status: "active", email: "crowd@example.com", handle: "crowd", workLimit: "continuous", allowResearch: false });
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", {
+    headers: { cookie: "guild_admin=" + cookieFrom(login, "guild_admin"), accept: "application/json" },
+  }), env);
+  const body = await admin.json();
+  const order = body.overview.nextJobOrder;
+  const quiet = order.find((row) => row.id === "gh-expensify-91935");
+  const crowded = order.find((row) => row.id === "gh-expensify-106630");
+  assert.equal(quiet.ev, 125);
+  assert.equal(quiet.p_win, 0.5);
+  assert.ok(crowded);
+  assert.equal(crowded.ev, 6.75);
+  assert.equal(crowded.p_win, 0.027);
+  assert.ok(order.indexOf(quiet) < order.indexOf(crowded));
+  assert.deepEqual(body.overview.pipeline, { at: now, updated: 2, errors: { "403": 1 } });
 });
 
 test("pipeline refresh sends the github token when it is set", async () => {

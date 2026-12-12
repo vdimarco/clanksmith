@@ -36,6 +36,12 @@ export const closedRounds = new Set(["x2127809834158604789-2", "x212780983415860
 const key = "pipeline:expensify:v1";
 const ttl = 24 * 60 * 60 * 1000;
 const base = "https://api.github.com/repos/Expensify/App/issues";
+const listUrl = base + "?state=open&labels=External%2CHelp%20Wanted&sort=updated&direction=desc&per_page=100";
+// Search is a separate GitHub quota from the core issue list. One page carries the same comment counts.
+const searchUrl = "https://api.github.com/search/issues?q="
+  + encodeURIComponent('repo:Expensify/App is:issue is:open label:External label:"Help Wanted"')
+  + "&sort=updated&order=desc&per_page=100";
+const backfillCap = 6;
 
 export function eligibleIssue(issue) {
   const labels = (issue.labels || []).map(label => label.name);
@@ -45,35 +51,193 @@ export function eligibleIssue(issue) {
     && /^\[\$[\d,]+\]\s+/.test(issue.title);
 }
 
+function githubHeaders(env) {
+  const token = String(env?.GITHUB_TOKEN || env?.GH_TOKEN || "").trim();
+  const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
+  // No new secret. Production has no GitHub token, so this stays unauthenticated unless one was already set.
+  if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
+  return headers;
+}
+
+function bumpStatus(errors, status) {
+  const code = String(status);
+  if (!/^\d{1,3}$/.test(code)) return;
+  errors[code] = Math.min(99, (errors[code] || 0) + 1);
+}
+
+function packRefresh(errors, at, updated) {
+  const packed = {};
+  for (const code of Object.keys(errors).slice(0, 6)) packed[code] = errors[code];
+  return { at, updated, errors: packed };
+}
+
+function issueRow(issue) {
+  const row = { number: issue.number, title: issue.title, created_at: issue.created_at };
+  // The issue list already includes this count. It is the competing discussion
+  // on the issue. Offer value reads it from the job. No separate request.
+  const comments = Number(issue.comments);
+  if (Number.isFinite(comments) && comments >= 0) row.comments = Math.floor(comments);
+  return row;
+}
+
+function keepCounts(issues, previous) {
+  const prior = new Map((previous?.issues || []).map((row) => [row.number, row.comments]));
+  return issues.map((row) => {
+    if (Number.isFinite(row.comments)) return row;
+    const comments = Number(prior.get(row.number));
+    if (!Number.isFinite(comments) || comments < 0) return row;
+    return { ...row, comments: Math.floor(comments) };
+  });
+}
+
+async function readStored(kv) {
+  try {
+    const raw = await kv.get(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.issues)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSnapshot(kv, snapshot, errors, now, updated) {
+  await kv.put(key, JSON.stringify({
+    checkedAt: snapshot.checkedAt,
+    issues: snapshot.issues,
+    refresh: packRefresh(errors, now, updated),
+  }));
+}
+
+async function fetchGithub(fetchImpl, url, headers) {
+  return fetchImpl(url, { headers, signal: AbortSignal.timeout(12000) });
+}
+
+// The core issue list often returns 403 from this Worker because the unauthenticated
+// quota on the shared egress address is already spent. Search is one request on the
+// other quota and includes the same comment counts. A 429 stops there.
+async function recoverFromSearch(kv, fetchImpl, headers, errors, now, previous) {
+  let response;
+  try {
+    response = await fetchGithub(fetchImpl, searchUrl, headers);
+  } catch {
+    bumpStatus(errors, 0);
+    return "miss";
+  }
+  if (response.status === 403 || response.status === 429) {
+    bumpStatus(errors, response.status);
+    return response.status === 429 ? "stop" : "miss";
+  }
+  if (!response.ok) {
+    bumpStatus(errors, response.status);
+    return "miss";
+  }
+  let body;
+  try { body = await response.json(); } catch { bumpStatus(errors, 0); return "miss"; }
+  const rows = Array.isArray(body?.items) ? body.items : null;
+  if (!rows) return "miss";
+  const issues = keepCounts(rows.filter(eligibleIssue).map(issueRow), previous);
+  if (!issues.length) return "miss";
+  const updated = issues.filter((row) => Number.isFinite(row.comments)).length;
+  await saveSnapshot(kv, { checkedAt: now, issues }, errors, now, updated);
+  return "saved";
+}
+
+async function backfillComments(fetchImpl, headers, previous, errors) {
+  if (!previous) return 0;
+  let filled = 0;
+  let calls = 0;
+  for (const issue of previous.issues) {
+    if (Number.isFinite(Number(issue.comments))) continue;
+    if (calls >= backfillCap) break;
+    calls += 1;
+    let response;
+    try {
+      response = await fetchGithub(fetchImpl, base + "/" + issue.number, headers);
+    } catch {
+      bumpStatus(errors, 0);
+      break;
+    }
+    if (response.status === 403 || response.status === 429) {
+      bumpStatus(errors, response.status);
+      break;
+    }
+    if (!response.ok) {
+      bumpStatus(errors, response.status);
+      continue;
+    }
+    let body;
+    try { body = await response.json(); } catch { continue; }
+    const comments = Number(body?.comments);
+    if (!Number.isFinite(comments) || comments < 0) continue;
+    issue.comments = Math.floor(comments);
+    filled += 1;
+  }
+  return filled;
+}
+
 export async function refreshPipeline(env, fetchImpl = env?.GUILD_FETCH || fetch, now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
   if (!kv?.put) return;
-  const token = String(env?.GITHUB_TOKEN || env?.GH_TOKEN || "").trim();
-  const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
-  if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
+  const headers = githubHeaders(env);
+  const errors = {};
+  const previous = await readStored(kv);
   let response;
   try {
-    response = await fetchImpl(base + "?state=open&labels=External%2CHelp%20Wanted&sort=updated&direction=desc&per_page=100", {
-      headers,
-      signal: AbortSignal.timeout(12000)
-    });
+    response = await fetchGithub(fetchImpl, listUrl, headers);
   } catch {
+    bumpStatus(errors, 0);
+    if (previous) await saveSnapshot(kv, previous, errors, now, 0);
     return;
   }
-  if (response.status === 403 || response.status === 429) return;
-  if (!response.ok) throw new Error("Pipeline source returned " + response.status);
+  if (response.status === 403 || response.status === 429) {
+    bumpStatus(errors, response.status);
+    let filled = 0;
+    if (response.status === 403) {
+      const recovered = await recoverFromSearch(kv, fetchImpl, headers, errors, now, previous);
+      if (recovered === "saved") return;
+      if (recovered !== "stop") filled = await backfillComments(fetchImpl, headers, previous, errors);
+    }
+    if (previous) await saveSnapshot(kv, previous, errors, now, filled);
+    return;
+  }
+  if (!response.ok) {
+    bumpStatus(errors, response.status);
+    if (previous) await saveSnapshot(kv, previous, errors, now, 0);
+    throw new Error("Pipeline source returned " + response.status);
+  }
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error("Invalid issue feed");
-  const issues = rows.filter(eligibleIssue).map((issue) => {
-    const row = { number: issue.number, title: issue.title, created_at: issue.created_at };
-    // The issue list already includes this count. It is the competing discussion
-    // on the issue. Offer value reads it from the job. No separate request.
-    const comments = Number(issue.comments);
-    if (Number.isFinite(comments) && comments >= 0) row.comments = Math.floor(comments);
-    return row;
-  });
-  await kv.put(key, JSON.stringify({ checkedAt: now, issues }));
+  const issues = keepCounts(rows.filter(eligibleIssue).map(issueRow), previous);
+  const updated = issues.filter((row) => Number.isFinite(row.comments)).length;
+  await saveSnapshot(kv, { checkedAt: now, issues }, errors, now, updated);
   return issues.length;
+}
+
+export async function readPipelineRefresh(kv) {
+  if (!kv?.get) return null;
+  try {
+    const raw = await kv.get(key);
+    if (!raw) return null;
+    const refresh = JSON.parse(raw)?.refresh;
+    if (!refresh || typeof refresh !== "object") return null;
+    const errors = {};
+    const source = refresh.errors && typeof refresh.errors === "object" ? refresh.errors : {};
+    for (const code of Object.keys(source).slice(0, 6)) {
+      if (!/^\d{1,3}$/.test(code)) continue;
+      const count = Number(source[code]);
+      if (Number.isInteger(count) && count > 0 && count < 1000) errors[code] = count;
+    }
+    const updated = Number(refresh.updated);
+    return {
+      at: Number(refresh.at) || 0,
+      updated: Number.isFinite(updated) ? Math.max(0, Math.floor(updated)) : 0,
+      errors,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function readPipeline(kv, now = Date.now()) {
