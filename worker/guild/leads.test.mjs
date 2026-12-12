@@ -112,6 +112,42 @@ test("program pages and reposts dedupe to one job", async () => {
   assert.notEqual(other.created[0].id, first.created[0].id);
 });
 
+test("the same program title from an X post and a platform page is one job", async () => {
+  const xLead = lead({
+    url: "https://x.com/i/status/111",
+    title: "Zama Bug Bounty",
+    payerScore: 3,
+    platform: "",
+    sourcePostUrl: "https://x.com/i/status/111",
+  });
+  const page = lead({
+    url: "https://immunefi.com/bug-bounty/zama/information",
+    title: "Zama bug bounty (Immunefi)",
+    payerScore: 1,
+    platform: "",
+    sourcePostUrl: "https://x.com/someone/status/222",
+  });
+  const xFirst = await importLeads([], [xLead, page], NOW);
+  assert.equal(xFirst.created.length, 1);
+  assert.equal(xFirst.skipped.length, 1);
+  assert.equal(xFirst.skipped[0].reason, "duplicate");
+  assert.equal(xFirst.jobs.length, 1);
+  assert.equal(xFirst.jobs[0].title, "Zama Bug Bounty");
+  assert.equal(xFirst.jobs[0].keys.includes("title:zama"), true);
+
+  const pageFirst = await importLeads([], [page, xLead], NOW);
+  assert.equal(pageFirst.created.length, 1);
+  assert.equal(pageFirst.skipped.length, 1);
+  assert.equal(pageFirst.jobs.length, 1);
+  assert.equal(pageFirst.jobs[0].title, "Zama bug bounty (Immunefi)");
+
+  const legacy = { ...xFirst.jobs[0], keys: xFirst.jobs[0].keys.filter((key) => !key.startsWith("title:")) };
+  const againstStored = await importLeads([legacy], [page], NOW);
+  assert.equal(againstStored.created.length, 0);
+  assert.equal(againstStored.skipped[0].reason, "duplicate");
+  assert.equal(againstStored.jobs.length, 1);
+});
+
 test("one X roundup creates each program, and a resend skips them", async () => {
   const post = "https://x.com/scout/status/111";
   const batch = [

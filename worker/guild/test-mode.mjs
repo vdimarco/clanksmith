@@ -1,5 +1,6 @@
 // Fork-only Guild work can run against a public repo on a local checkout.
 // A live website, app, or testnet has no such checkout, so workers should not be handed it.
+// An X or Twitter post with no other link is unresolved, so workers are not offered it.
 
 const SOURCE_HOSTS = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 const PLATFORM_HOSTS = [
@@ -33,6 +34,10 @@ function isSourceUrl(value) {
 
 function isPlatformHost(host) {
   return PLATFORM_HOSTS.some((item) => host === item || host.endsWith("." + item));
+}
+
+function isPostHost(host) {
+  return host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com");
 }
 
 function fields(job) {
@@ -84,6 +89,11 @@ export function classifyTestMode(job) {
   if (surfaceWords(job)) return "live";
   if (saasPlatform(job, text)) return "live";
   if (liveServiceUrls(job, text).length) return "live";
+  const httpUrls = [job?.repo, job?.programUrl, job?.sourceUrl, job?.url, ...urlsIn(text)]
+    .map((value) => String(value || "").trim())
+    .filter((value) => /^https?:\/\//i.test(value));
+  // A listing path such as /jobs/id is not a program link. No http URL stays unknown.
+  if (httpUrls.length && !hasPublicSource(job, text) && httpUrls.every((value) => isPostHost(hostOf(value)))) return "unresolved";
   return "unknown";
 }
 
