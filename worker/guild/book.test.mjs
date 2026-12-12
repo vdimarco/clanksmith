@@ -2788,3 +2788,219 @@ test("a released low-grade rework draft is restored once, and other releases sta
   assert.equal(target.state.claims.find((row) => row.id === "lost-draft").status, "submitted");
   assert.equal(target.state.claims.find((row) => row.id === "lost-draft").submittedAt, reworkAt);
 });
+
+test("declining a rework hold with a prior draft returns it to submitted and a fresh decline still releases", async () => {
+  const now = 92_000_000;
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const keptReason = "Rework asks for a finding; prior review was solid and found none. I won't fabricate a bug.";
+  const otherReason = "I won't fabricate a bug.";
+  const draft = "Reviewed the local checkout. The note names a file and a failing test.";
+  const otherDraft = "Other draft names the file and the command that fails.";
+  const grade = { score: 25, rationale: "No reproduction.", flags: ["no PoC"], source: "model" };
+  const otherGrade = { score: 30, rationale: "Thin note.", flags: ["no tests"], source: "model" };
+  const keptSubmittedAt = now - 2 * hour;
+  const otherSubmittedAt = now - hour;
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const source = (id) => ({
+    id,
+    title: "Local checkout " + id,
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  });
+  const keptJob = source("gh-expensify-kept");
+  const otherJob = source("gh-expensify-other");
+  const freshJob = source("gh-expensify-fresh-decline");
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(target, { email: "keep@example.com", handle: "keep", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  target.state.claims.push({
+    id: "already-declined",
+    memberId: member.id,
+    workerId: "other-worker",
+    automatic: true,
+    status: "released",
+    declined: true,
+    jobId: "draft-" + keptJob.id,
+    sourceJobId: keptJob.id,
+    title: "Proposal draft: " + keptJob.title,
+    claimedAt: keptSubmittedAt - hour,
+    expiresAt: now - minute,
+    releasedAt: now - minute,
+    reworkAt: now - 30 * minute,
+    submittedAt: 0,
+    reviewBrief: keptJob.workBrief,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: draft,
+    grade,
+    note: "Released. The worker declined: " + keptReason,
+    reworkPrior: { submittedAt: keptSubmittedAt, note: "Left in review.", reviewQueued: true },
+    versions: [{ result: "Earlier draft.", feedback: "Add a file.", source: "Guild owner" }],
+  });
+  target.state.claims.push({
+    id: "plain-decline",
+    memberId: member.id,
+    workerId,
+    automatic: true,
+    status: "released",
+    declined: true,
+    jobId: "draft-gh-expensify-plain",
+    sourceJobId: "gh-expensify-plain",
+    title: "Proposal draft: Plain",
+    claimedAt: now - hour,
+    expiresAt: now - minute,
+    releasedAt: now - minute,
+    submittedAt: 0,
+    workResult: draft,
+    grade,
+    note: "Released. The worker declined: Not this one.",
+  });
+  target.state.claims.push({
+    id: "other-low",
+    memberId: member.id,
+    workerId: "other-worker",
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-" + otherJob.id,
+    sourceJobId: otherJob.id,
+    title: "Proposal draft: " + otherJob.title,
+    claimedAt: otherSubmittedAt - hour,
+    expiresAt: now + day,
+    submittedAt: otherSubmittedAt,
+    reviewQueued: true,
+    note: "",
+    reviewBrief: otherJob.workBrief,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: otherDraft,
+    grade: otherGrade,
+  });
+
+  const handed = await target.nextWork({ memberId: member.id, workerId, now, jobs: [decoy, keptJob, otherJob] });
+  const kept = target.state.claims.find((row) => row.id === "already-declined");
+  assert.equal(kept.status, "submitted");
+  assert.equal(kept.workResult, draft);
+  assert.equal(kept.grade, grade);
+  assert.equal(kept.submittedAt, keptSubmittedAt);
+  assert.equal(kept.note, "Left in review.");
+  assert.equal(kept.reviewQueued, true);
+  assert.equal(kept.versions[0].result, "Earlier draft.");
+  assert.equal(kept.reworkDeclined, keptReason);
+  assert.equal(kept.reworkPrior, undefined);
+  assert.equal(kept.declined, undefined);
+  assert.equal(kept.releasedAt, undefined);
+  assert.equal(kept.draftMissed, undefined);
+  assert.equal(target.state.claims.find((row) => row.id === "plain-decline").status, "released");
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "other-low");
+  const open = target.state.claims.find((row) => row.id === "other-low");
+  assert.equal(open.status, "open");
+  assert.equal(open.submittedAt, 0);
+  assert.ok(open.reworkPrior?.submittedAt);
+
+  const declined = await target.declineWork({
+    memberId: member.id,
+    claimId: open.id,
+    workerId,
+    attemptId: handed.attemptId,
+    reason: otherReason,
+    now: now + 1,
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.released, false);
+  assert.equal(declined.restored, true);
+  assert.match(declined.directive, /previous draft stays submitted/);
+  assert.match(declined.directive, /next_guild_work/);
+  assert.equal(open.status, "submitted");
+  assert.equal(open.workResult, otherDraft);
+  assert.equal(open.grade, otherGrade);
+  assert.equal(open.submittedAt, otherSubmittedAt);
+  assert.equal(open.reviewQueued, true);
+  assert.equal(open.reworkDeclined, otherReason);
+  assert.equal(open.reworkPrior, undefined);
+  assert.equal(open.reworkAt, undefined);
+  assert.equal(open.releasedAt, undefined);
+  assert.equal(open.declined, undefined);
+  assert.equal(open.draftMissed, undefined);
+  assert.ok(open.events.some((event) => event.label.includes(otherReason)));
+  assert.equal(target.member(member.id).draftStrikes, undefined);
+
+  const again = await target.nextWork({
+    memberId: member.id, workerId, now: now + 2, jobs: [decoy, keptJob, otherJob],
+  });
+  assert.equal(again.state, "waiting");
+  assert.equal(again.reason, "no_eligible_work");
+  assert.equal(open.status, "submitted");
+  assert.equal(kept.status, "submitted");
+
+  const fresh = await target.nextWork({
+    memberId: member.id, workerId, now: now + 3, jobs: [decoy, keptJob, otherJob, freshJob],
+  });
+  assert.equal(fresh.state, "assigned");
+  assert.equal(fresh.job.id, freshJob.id);
+  const released = await target.declineWork({
+    memberId: member.id,
+    claimId: fresh.claimId,
+    workerId,
+    attemptId: fresh.attemptId,
+    reason: "No public source for this one.",
+    now: now + 4,
+  });
+  assert.equal(released.ok, true);
+  assert.equal(released.released, true);
+  const freshClaim = target.state.claims.find((row) => row.id === fresh.claimId);
+  assert.equal(freshClaim.status, "released");
+  assert.equal(freshClaim.declined, true);
+  assert.equal(freshClaim.reworkPrior, undefined);
+  assert.equal(freshClaim.reworkDeclined, undefined);
+  assert.equal(freshClaim.note, "Released. The worker declined: No public source for this one.");
+  assert.equal(open.status, "submitted");
+  assert.equal(kept.status, "submitted");
+
+  const marks = kept.events.length;
+  await target.adminState({ now: now + 5, jobs: [decoy, keptJob, otherJob] });
+  assert.equal(kept.status, "submitted");
+  assert.equal(kept.submittedAt, keptSubmittedAt);
+  assert.equal(kept.reworkDeclined, keptReason);
+  assert.equal(kept.events.length, marks);
+
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const saved = restored.state.claims.find((row) => row.id === "already-declined");
+  const savedOther = restored.state.claims.find((row) => row.id === "other-low");
+  assert.equal(saved.status, "submitted");
+  assert.equal(saved.workResult, draft);
+  assert.equal(saved.grade.score, 25);
+  assert.equal(saved.reworkDeclined, keptReason);
+  assert.equal(savedOther.status, "submitted");
+  assert.equal(savedOther.reworkDeclined, otherReason);
+  assert.equal(restored.state.claims.find((row) => row.id === fresh.claimId).status, "released");
+  const quiet = await restored.nextWork({
+    memberId: member.id, workerId, now: now + 6, jobs: [decoy, keptJob, otherJob],
+  });
+  assert.equal(quiet.state, "waiting");
+  assert.equal(saved.status, "submitted");
+  assert.equal(savedOther.status, "submitted");
+});

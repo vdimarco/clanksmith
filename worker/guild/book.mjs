@@ -837,6 +837,7 @@ function startSubmission(claim, now) {
   delete claim.autoReviewRetry;
   delete claim.reworkAt;
   delete claim.reworkPrior;
+  delete claim.reworkDeclined;
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
@@ -908,6 +909,8 @@ function pickLowGradeRework(claims, memberId, jobs, accept) {
   const rows = [];
   for (const claim of claims || []) {
     if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
+    // The worker already said this draft cannot be fixed honestly.
+    if (String(claim.reworkDeclined || "").trim()) continue;
     if (isRoutineSatReceipt(claim)) continue;
     const score = gradeNumber(claim);
     if (score == null || score >= LOW_GRADE_REWORK) continue;
@@ -1270,9 +1273,27 @@ function submittedHold(claim) {
   return hold;
 }
 
-function restoreSubmittedRework(claim, now) {
+const DECLINE_NOTE_PREFIX = "Released. The worker declined: ";
+
+function declinedReworkReason(claim) {
+  const note = String(claim?.note || "");
+  if (!note.startsWith(DECLINE_NOTE_PREFIX)) return "";
+  return note.slice(DECLINE_NOTE_PREFIX.length).trim().slice(0, 200);
+}
+
+// An open rework hold, or the same hold after a worker decline released it.
+// A newer submission deletes reworkPrior. A released hold with its own submittedAt is not this case.
+function canRestoreSubmittedRework(claim) {
   const prior = claim?.reworkPrior;
-  if (!prior || !(Number(prior.submittedAt) > 0) || claim.status !== "open") return false;
+  if (!prior || !(Number(prior.submittedAt) > 0)) return false;
+  if (claim.status === "open") return true;
+  if (Number(claim.submittedAt) > 0) return false;
+  return claim.status === "released" && claim.declined === true && declinedReworkReason(claim).length >= 3;
+}
+
+function restoreSubmittedRework(claim, now) {
+  if (!canRestoreSubmittedRework(claim)) return false;
+  const prior = claim.reworkPrior;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
   claim.note = typeof prior.note === "string" ? prior.note : "";
@@ -1287,6 +1308,31 @@ function restoreSubmittedRework(claim, now) {
   delete claim.reworkServedAt;
   recordClaimEvent(claim, "Rework ended without a new submission. The previous draft stays submitted.", now);
   return true;
+}
+
+// The decline reason is why this draft is not served as rework again.
+function noteReworkDeclined(claim, reason, now) {
+  const text = String(reason || "").trim().slice(0, 200);
+  if (text.length < 3) return false;
+  delete claim.declined;
+  claim.reworkDeclined = text;
+  recordClaimEvent(claim, "Worker declined rework: " + text, now);
+  return true;
+}
+
+function keepDeclinedReworkDraft(claim, reason, now) {
+  if (!restoreSubmittedRework(claim, now)) return false;
+  noteReworkDeclined(claim, reason, now);
+  return true;
+}
+
+function restoreDeclinedReworkReleases(state, now) {
+  for (const claim of state.claims || []) {
+    if (claim?.status !== "released" || claim.declined !== true) continue;
+    const reason = declinedReworkReason(claim);
+    if (reason.length < 3) continue;
+    keepDeclinedReworkDraft(claim, reason, now);
+  }
 }
 
 // revisionExpired is the Codex revision window, not this timeout. A saved draft
@@ -1306,6 +1352,7 @@ function lostSubmittedRework(claim) {
 }
 
 function restoreLostSubmittedRework(state, now) {
+  restoreDeclinedReworkReleases(state, now);
   for (const claim of state.claims) {
     if (!lostSubmittedRework(claim)) continue;
     const submittedAt = Number(claim.reworkAt) || now;
@@ -2647,7 +2694,15 @@ export class GuildBook {
       if (text.length < 3 || text.length > 200) {
         return { ok: false, code: "invalid_reason", error: "Give a reason of 3 to 200 characters.", directive: CONTINUE };
       }
-      releaseToQueue(this.state, claim, now, "Released. The worker declined: " + text, { email: false });
+      if (keepDeclinedReworkDraft(claim, text, now)) {
+        return {
+          ok: true,
+          released: false,
+          restored: true,
+          directive: "The previous draft stays submitted. " + CONTINUE,
+        };
+      }
+      releaseToQueue(this.state, claim, now, DECLINE_NOTE_PREFIX + text, { email: false });
       claim.declined = true;
       return { ok: true, released: true, directive: CONTINUE };
     });

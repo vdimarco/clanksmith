@@ -102,7 +102,7 @@ export function createGuildServer({ dispatch }) {
     inputSchema: submission,
   });
   register("decline_guild_work", {
-    description: "Release an open automatic assignment you cannot finish, with a short reason, so it returns to the queue immediately and is not a miss.",
+    description: "Release an open automatic assignment you cannot finish, with a short reason, so it returns to the queue immediately and is not a miss. Declining a rework hold that already has a submitted draft keeps that draft submitted.",
     inputSchema: {
       claim_id: z.string().uuid(),
       worker_id: workerId,
