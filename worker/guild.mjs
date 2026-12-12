@@ -13,6 +13,7 @@ import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs"
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { refreshLeadRewards } from "./guild/reward-text.mjs";
 import { presentJob } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
@@ -1262,6 +1263,8 @@ async function adminPage(request, env) {
   try {
     await ensureImported(env);
     const now = Date.now();
+    try { await refreshLeadRewards(env, env.GUILD_FETCH || fetch, now); }
+    catch { /* the cron reads the same pages again */ }
     let jobs = [];
     try {
       jobs = (await guildJobs(env)).map((job) => ({
@@ -1279,6 +1282,7 @@ async function adminPage(request, env) {
         payerName: job?.payerName || "",
         payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
         programUrl: String(job?.programUrl || "").slice(0, 300),
+        ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
         ...(Number.isFinite(Number(job?.competingProposals)) && Number(job.competingProposals) >= 0
           ? { competingProposals: Math.floor(Number(job.competingProposals)) } : {}),
       }));

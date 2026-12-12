@@ -357,6 +357,7 @@ export function leadOffer(job) {
     kind: job?.kind || "",
     testMode: classifyTestMode(job),
     ...(crowd == null ? {} : { competingProposals: crowd }),
+    ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
     rewardFloor: statedRewardFloor(job),
     open: true,
     openToAll: true,

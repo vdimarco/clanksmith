@@ -14,8 +14,12 @@ import {
   importLeads,
   leadOffer,
   programKey,
+  readLeadJobs,
   workBriefFor,
+  writeLeadJobs,
 } from "./leads.mjs";
+import { statedRewardFloor } from "./reward-floor.mjs";
+import { refreshLeadRewards, rewardTableText } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -358,4 +362,151 @@ test("the backfill script stays a dry run and refuses production", () => {
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /Refusing to post to production/);
   assert.equal(blocked.stdout.includes("secret"), false);
+});
+
+const SKY_HTML = "<section><h2>Rewards by Threat Level</h2><p>Smart Contract</p><p>Critical</p><p>Max:</p><p>$10,000,000</p><p>Min:</p><p>$150,000</p>"
+  + "<p>High</p><p>Max:</p><p>$100,000</p><p>Min:</p><p>$5,000</p><p>Medium</p><p>Flat:</p><p>$5,000</p><p>Low</p><p>Flat:</p><p>$1,000</p>"
+  + "<h2>Rewards Body</h2><p>Rewards for Critical bugs are at a maximum of $10,000,000.</p></section>";
+
+function storedSky(overrides = {}) {
+  return {
+    id: "lead-e203afbf6bfc5bbb",
+    keys: ["url:https://immunefi.com/bug-bounty/sky", "program:immunefi:sky", "title:sky"],
+    kind: "bug_bounty",
+    title: "Sky bug bounty (Immunefi)",
+    open: true,
+    openToAll: true,
+    payerName: "Sky",
+    payLine: "up to $10,000,000 USD",
+    amounts: [{ amount: "10000000", currency: "USD", tier: "" }],
+    workBrief: "Testing is fork-only or local only. Deliverables go only to the Guild with finish_guild_work. Sky bug bounty (Immunefi). Reward: up to $10,000,000 USD. Program: https://immunefi.com/bug-bounty/sky.",
+    validUntil: Date.UTC(2100, 0, 1),
+    repo: "",
+    programUrl: "https://immunefi.com/bug-bounty/sky",
+    sourceUrl: "https://immunefi.com/bug-bounty/sky",
+    sourcePostUrl: "",
+    task: "Sky bug bounty (Immunefi)",
+    scope: "Stay inside the published program scope. Test on a local fork only.",
+    platform: "immunefi",
+    payerScore: 1,
+    createdAt: Date.parse("2026-12-11T00:00:00.000Z"),
+    testMode: "unknown",
+    ...overrides,
+  };
+}
+
+test("a captured reward table sets the floor to the lowest tier and a cap-only lead stays null", () => {
+  const stored = storedSky();
+  assert.equal(statedRewardFloor(stored), null);
+  assert.equal(leadOffer(stored).rewardFloor, null);
+  assert.equal(leadOffer(stored).amount, "10000000");
+
+  const captured = rewardTableText(SKY_HTML);
+  assert.match(captured, /Low/);
+  assert.match(captured, /\$1,000/);
+  assert.doesNotMatch(captured, /Rewards Body/);
+
+  const withTable = storedSky({ reward: captured });
+  const floor = statedRewardFloor(withTable);
+  assert.equal(floor.amount, "1000");
+  assert.equal(floor.currency, "USD");
+  assert.match(floor.source, /Low/);
+  assert.match(floor.source, /\$1,000/);
+  assert.equal(/10,000,000|150,000|100,000/.test(floor.source), false);
+  const offer = leadOffer(withTable);
+  assert.equal(offer.rewardFloor.amount, "1000");
+  assert.equal(offer.amount, "10000000");
+  assert.equal(offer.amounts, undefined);
+
+  const capsOnly = storedSky({
+    reward: "Rewards by Threat Level Low Up to: $1,000 Critical Max: $3,000,000 Min: $100,000",
+  });
+  const criticalMin = statedRewardFloor(capsOnly);
+  assert.equal(criticalMin.amount, "100000");
+  assert.equal(criticalMin.currency, "USD");
+  assert.match(criticalMin.source, /Critical/);
+  assert.match(criticalMin.source, /Min/);
+
+  const ranged = statedRewardFloor({
+    reward: "Severity Critical $25,001 - $200,000 High $3,001 - $25,000 Medium $51 - $3,000 Low $0 - $50",
+  });
+  assert.equal(ranged.amount, "51");
+  assert.match(ranged.source, /Medium/);
+  assert.equal(statedRewardFloor({
+    reward: "Severity Critical $0 - $16,000 High $0 - $12,000 Medium $0 - $8,000 Low $0 - $2,000",
+  }), null);
+  assert.equal(statedRewardFloor({
+    reward: "Severity Critical $15,000 - $50,000 High $5,000 - $15,000 Medium $1,000 - $5,000 Low $100 - $1,000",
+  }).amount, "100");
+});
+
+test("refresh reads the program page once and the overview ranks the stored floor", async () => {
+  const { env, kv, book } = world();
+  const bare = storedSky({
+    id: "lead-aa6066bc26fe9adf",
+    title: "Coda Payments vulnerability disclosure and bug bounty",
+    programUrl: "https://coda.co/policy/coda-payments-vulnerability-disclosure-policy",
+    sourceUrl: "https://coda.co/policy/coda-payments-vulnerability-disclosure-policy",
+    payLine: "up to $7,000 USD",
+    amounts: [{ amount: "7000", currency: "USD", tier: "" }],
+    platform: "",
+    payerName: "Coda",
+    workBrief: "Reward: up to $7,000 USD. Program: https://coda.co/policy/coda-payments-vulnerability-disclosure-policy.",
+  });
+  const tweet = storedSky({
+    id: "lead-d85e235c82969f7f",
+    title: "Osero Bug Bounty Program",
+    programUrl: "https://x.com/i/status/2131546658039329066",
+    sourceUrl: "https://x.com/i/status/2131546658039329066",
+    payLine: "up to $15,000 USD",
+    amounts: [{ amount: "15000", currency: "USD", tier: "" }],
+    platform: "sherlock",
+    workBrief: "Reward: up to $15,000 USD.",
+  });
+  await writeLeadJobs(kv, [storedSky(), bare, tweet]);
+  await kv.put("guild:imported", "1");
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("immunefi.com")) {
+      return new Response(SKY_HTML, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  book.state.members.push({
+    id: "m-sky", status: "active", email: "sky@example.com", handle: "sky",
+    workLimit: "continuous", allowResearch: false,
+  });
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  const adminCookie = (login.headers.get("set-cookie") || "").match(/guild_admin=([^;]+)/);
+  assert.ok(adminCookie, login.headers.get("set-cookie") || String(login.status));
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", {
+    headers: { cookie: "guild_admin=" + decodeURIComponent(adminCookie[1]), accept: "application/json" },
+  }), env);
+  const body = await admin.json();
+  assert.equal(admin.status, 200);
+  assert.equal(body.overview.leads_total, 3);
+  assert.equal(body.overview.leads_with_reward_floor, 1);
+  const ranked = body.overview.nextJobOrder.find((row) => row.id === "lead-e203afbf6bfc5bbb");
+  assert.equal(ranked.rewardFloor.amount, "1000");
+  assert.equal(ranked.rewardFloor.currency, "USD");
+  const plain = body.overview.nextJobOrder.find((row) => row.id === bare.id);
+  if (plain) assert.equal(plain.rewardFloor, null);
+  const saved = await readLeadJobs(kv);
+  const sky = saved.find((row) => row.id === "lead-e203afbf6bfc5bbb");
+  assert.match(sky.reward, /Low/);
+  assert.match(sky.reward, /\$1,000/);
+  assert.equal(sky.amounts[0].amount, "10000000");
+  assert.equal(sky.payLine, "up to $10,000,000 USD");
+  assert.equal(saved.find((row) => row.id === bare.id).rewardFloor, null);
+  assert.equal(saved.find((row) => row.id === tweet.id).reward, "");
+  assert.equal(seen.some((url) => url.includes("x.com")), false);
+
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
 });
