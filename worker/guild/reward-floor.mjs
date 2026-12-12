@@ -31,11 +31,19 @@ function rewardText(record) {
 }
 
 function isCap(text, amount) {
-  const before = text.slice(Math.max(0, amount.index - 40), amount.index);
-  return /\b(?:up\s+to|max(?:imum)?)(?:\s+\w+){0,3}\s*$/i.test(before);
+  // Program pages put a colon, or a short phrase, between "up to" / "max" and the figure.
+  const before = text.slice(Math.max(0, amount.index - 48), amount.index);
+  return /\b(?:up\s+to|max(?:imum)?)(?:\s+\w+){0,4}\s*[:\-]?\s*$/i.test(before);
+}
+
+function isRangeTop(text, amount) {
+  // "$0 - $50" states no positive minimum. The second figure is the top of that range.
+  const before = text.slice(Math.max(0, amount.index - 16), amount.index);
+  return /(?:^|\s)(?:\$|US\$)?0\s*[-–—]\s*$/.test(before);
 }
 
 function sameClause(text, start, end) {
+  // A line break or a period starts another phrase. Captured tables are stored as one line.
   return !/[\n.]/.test(text.slice(Math.min(start, end), Math.max(start, end)));
 }
 
@@ -75,7 +83,7 @@ function floorsFromText(text) {
   const mentioned = new Set(marks.map((mark) => mark.rank));
   const grouped = new Map();
   for (const amount of payAmounts(source)) {
-    if (isCap(source, amount)) continue;
+    if (isCap(source, amount) || isRangeTop(source, amount)) continue;
     const mark = nearestSeverity(source, amount, marks);
     if (!mark) continue;
     const list = grouped.get(mark.rank);

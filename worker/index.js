@@ -1,4 +1,5 @@
 import { refreshPipeline } from "./guild/pipeline.mjs";
+import { refreshLeadRewards } from "./guild/reward-text.mjs";
 // The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
 import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
 import { retryGuildNudges, retryPayoutNotes, retrySignupAlerts, sweepAutoReview } from "./guild.mjs";
@@ -22,6 +23,12 @@ export default {
     ctx.waitUntil(refreshPipeline(env).catch((error) => {
       const message = String(error?.message || error || "").slice(0, 120);
       console.log(JSON.stringify({ event: "guild.pipeline", result: "error", message }));
+    }));
+    ctx.waitUntil(refreshLeadRewards(env).then((result) => {
+      if (!result?.checked && !result?.filled) return;
+      console.log(JSON.stringify({ event: "guild.lead_rewards", result: "ok", checked: result.checked, filled: result.filled }));
+    }).catch(() => {
+      console.log(JSON.stringify({ event: "guild.lead_rewards", result: "error" }));
     }));
     ctx.waitUntil(retrySignupAlerts(env));
     ctx.waitUntil(retryPayoutNotes(env));
