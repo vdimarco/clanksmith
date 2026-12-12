@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GuildBook, RESEARCH_DAILY_CAP } from "./book.mjs";
+import { eligibilityReason, GuildBook, RESEARCH_DAILY_CAP } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
 import { renderAdmin } from "./pages.mjs";
 import { RESEARCH_CAP, buildGuildOverview } from "./overview.mjs";
@@ -296,4 +296,200 @@ test("a claim review shows the write-up, grade, split, and next submission", asy
   });
   assert.equal(saved.grade.model, "@cf/openai/gpt-oss-120b");
   assert.equal(saved.previous.source, "heuristic");
+});
+
+const BASE_GATES = new Set(["no_work_brief", "unresolved", "live", "closed", "research_opt_out", "expired"]);
+
+function legacyEligible(job, { liveIds, isClosed, allowResearch, now }) {
+  return Boolean(job.workBrief && job.testMode !== "unresolved" && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !isClosed(job.id) && (job.research ? allowResearch : job.validUntil > now));
+}
+
+async function joinedMember(book, fields) {
+  const joined = await book.upsertJoin({
+    email: fields.email,
+    handle: fields.handle,
+    skills: fields.skills || "",
+    agent: "claude-code",
+    payout: "member.near",
+    now: 1,
+  });
+  await book.saveLink({ memberId: joined.member.id, tokenHash: "hash-" + joined.member.id, expiresAt: 10_000, now: 1 });
+  const entered = await book.consumeLink({
+    tokenHash: "hash-" + joined.member.id,
+    sessionHash: "session-" + joined.member.id,
+    sessionExpires: 50_000,
+    agentTokenHash: "agent-" + joined.member.id,
+    agentToken: "gld_secret_" + joined.member.id,
+    now: 2,
+  });
+  assert.equal(entered.ok, true);
+  return entered.member;
+}
+
+test("admin eligibility counts each exclusion and keeps the same accept decisions", async () => {
+  const now = Date.parse("2026-12-12T05:25:00.000Z");
+  const day = 86_400_000;
+  const book = new GuildBook();
+  const ada = await joinedMember(book, { email: "ada@example.com", handle: "ada" });
+  const bee = await joinedMember(book, { email: "bee@example.com", handle: "bee" });
+  const cap = await joinedMember(book, { email: "cap@example.com", handle: "cap" });
+  const cool = await joinedMember(book, { email: "cool@example.com", handle: "cool" });
+  const paused = await joinedMember(book, { email: "paused@example.com", handle: "paused" });
+  await book.upsertJoin({ email: "pending@example.com", handle: "pending", skills: "", agent: "claude-code", payout: "pending.near", now: 1 });
+  await book.setWorkLimit({ memberId: ada.id, limit: "continuous", research: true, now });
+  await book.setWorkLimit({ memberId: bee.id, limit: "continuous", research: false, now });
+  await book.setWorkLimit({ memberId: cap.id, limit: "continuous", research: true, now });
+  await book.setWorkLimit({ memberId: cool.id, limit: "continuous", research: true, now });
+  await book.setWorkLimit({ memberId: paused.id, limit: 0, research: true, now });
+  book.member(cool.id).draftCooldown = { "worker-cool": { until: now + day } };
+
+  const job = (id, extra) => ({ id, title: id, workBrief: "Review the local patch.", testMode: "local", validUntil: now + day, ...extra });
+  const jobs = [
+    job("lead-open"),
+    job("lead-x", { title: "X only", workBrief: "yes", testMode: "unresolved" }),
+    job("lead-live", { testMode: "live", programUrl: "https://app.example.com" }),
+    job("lead-scope"),
+    job("lead-nobrief", { workBrief: "" }),
+    job("lead-expired", { validUntil: now - 1 }),
+    job("lead-closed"),
+    job("lead-declined"),
+    job("lead-dead"),
+    job("lead-held"),
+    job("math-3sat-6-18-1", { title: "Research", research: true, workBrief: "Derive the bound." }),
+  ];
+  book.state.closedJobs["lead-closed"] = { reason: "deadline", at: now };
+  book.state.liveTargets["lead-scope"] = { at: now, reason: "scope-review" };
+  const dead = (id, at) => ({
+    id, memberId: cap.id, workerId: "worker-cap", automatic: true, status: "expired",
+    jobId: "draft-lead-dead", sourceJobId: "lead-dead", claimedAt: at, expiresAt: at, releasedAt: at, submittedAt: 0,
+  });
+  book.state.claims.push(
+    dead("die-1", now - 60 * 60 * 1000),
+    dead("die-2", now - 2 * 60 * 60 * 1000),
+    {
+      id: "held-open", memberId: ada.id, workerId: "worker-ada", automatic: true, status: "open",
+      jobId: "draft-lead-held", sourceJobId: "lead-held", claimedAt: now - 500, expiresAt: now + day,
+      servedAt: now - 500, submittedAt: 0,
+    },
+    {
+      id: "dec-ada", memberId: ada.id, workerId: "worker-ada", automatic: true, status: "released", declined: true,
+      jobId: "draft-lead-declined", sourceJobId: "lead-declined", claimedAt: now - 2000, expiresAt: now - 1000,
+      releasedAt: now - 1000, submittedAt: 0,
+    },
+    {
+      id: "cool-seen", memberId: cool.id, workerId: "worker-cool", automatic: true, status: "released",
+      jobId: "draft-not-on-board", sourceJobId: "not-on-board", claimedAt: now - 1000, expiresAt: now - 100,
+      releasedAt: now - 100, submittedAt: now - 800,
+    },
+  );
+  for (let i = 0; i < RESEARCH_DAILY_CAP; i += 1) {
+    book.state.claims.push({
+      id: "cap-" + i, memberId: cap.id, workerId: "worker-cap", automatic: true, status: "released",
+      jobId: "draft-math-3sat-6-18-1", sourceJobId: "math-3sat-6-18-1", claimedAt: now - 1000,
+      expiresAt: now - 100, releasedAt: now - 100, submittedAt: now - 800,
+    });
+  }
+
+  const liveIds = new Set(["lead-live", "lead-scope"]);
+  const isClosed = (id) => String(id || "").replace(/^draft-/, "") === "lead-closed";
+  const adaReason = (row) => eligibilityReason(row, {
+    liveIds, isClosed, allowResearch: true, now,
+    declined: new Set(["lead-declined"]),
+    startReason: (id) => (id === "lead-dead" ? "death_cooldown" : id === "lead-held" ? "already_claimed" : ""),
+  });
+  const expected = {
+    "lead-open": "",
+    "lead-x": "unresolved",
+    "lead-live": "live",
+    "lead-scope": "live",
+    "lead-nobrief": "no_work_brief",
+    "lead-expired": "expired",
+    "lead-closed": "closed",
+    "lead-declined": "declined",
+    "lead-dead": "death_cooldown",
+    "lead-held": "already_claimed",
+    "math-3sat-6-18-1": "",
+  };
+  for (const row of jobs) {
+    const reason = adaReason(row);
+    assert.equal(reason, expected[row.id], row.id);
+    assert.equal(!BASE_GATES.has(reason), legacyEligible(row, { liveIds, isClosed, allowResearch: true, now }), row.id);
+  }
+
+  const view = await book.adminState({ now, jobs });
+  const board = view.overview.eligibility;
+  assert.equal(board.total, jobs.length);
+  assert.equal(board.eligible, 3);
+  assert.equal(board.reasons.unresolved, 1);
+  assert.equal(board.reasons.live, 2);
+  assert.equal(board.reasons.no_work_brief, 1);
+  assert.equal(board.reasons.expired, 1);
+  assert.equal(board.reasons.closed, 1);
+  assert.equal(board.reasons.death_cooldown, 1);
+  assert.equal(board.reasons.already_claimed, 1);
+  assert.equal(board.reasons.declined, undefined);
+  assert.equal(board.reasons.research_cap, undefined);
+  assert.equal(board.reasons.research_opt_out, undefined);
+  assert.equal(board.reasons.draft_cooldown, undefined);
+  const reasonSum = Object.values(board.reasons).reduce((sum, count) => sum + count, 0);
+  assert.equal(reasonSum + board.eligible, board.total);
+
+  const person = (handle) => view.overview.people.find((row) => row.handle === handle);
+  const adaRow = person("ada");
+  assert.equal(adaRow.eligibility.workerId, "worker-ada");
+  assert.equal(adaRow.eligibility.hold, "");
+  assert.equal(adaRow.eligibility.eligible, 2);
+  assert.equal(adaRow.eligibility.reasons.declined, 1);
+  assert.equal(adaRow.eligibility.reasons.unresolved, 1);
+  assert.equal(adaRow.eligibility.reasons.live, 2);
+  assert.equal(adaRow.eligibility.reasons.death_cooldown, 1);
+  assert.equal(adaRow.eligibility.reasons.already_claimed, 1);
+  const beeRow = person("bee");
+  assert.equal(beeRow.eligibility.workerId, "mcp");
+  assert.equal(beeRow.eligibility.eligible, 2);
+  assert.equal(beeRow.eligibility.reasons.research_opt_out, 1);
+  assert.equal(beeRow.eligibility.reasons.declined, undefined);
+  const capRow = person("cap");
+  assert.equal(capRow.eligibility.eligible, 2);
+  assert.equal(capRow.eligibility.reasons.research_cap, 1);
+  const coolRow = person("cool");
+  assert.equal(coolRow.eligibility.workerId, "worker-cool");
+  assert.equal(coolRow.eligibility.eligible, 1);
+  assert.equal(coolRow.eligibility.reasons.draft_cooldown, 2);
+  const pausedRow = person("paused");
+  assert.equal(pausedRow.eligibility.hold, "paused");
+  assert.equal(pausedRow.eligibility.eligible, 3);
+  assert.equal(person("pending").eligibility, undefined);
+  for (const row of [adaRow, beeRow, capRow, coolRow, pausedRow]) {
+    const covered = Object.values(row.eligibility.reasons).reduce((sum, count) => sum + count, 0);
+    assert.equal(covered + row.eligibility.eligible, jobs.length, row.handle);
+  }
+
+  const html = renderAdmin({
+    state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview: view.overview },
+    notice: "",
+    view: "",
+  });
+  assert.match(html, /Eligible for a working member: 3 of 11/);
+  assert.match(html, /unresolved 1/);
+  assert.match(html, /death_cooldown 1/);
+  assert.match(html, /Eligible 2/);
+
+  const before = book.state.claims.length;
+  const xOnly = {
+    id: "lead-zama-x",
+    title: "Zama Bug Bounty",
+    workBrief: "Read https://x.com/i/status/111.",
+    programUrl: "https://x.com/i/status/111",
+    sourceUrl: "https://twitter.com/zama/status/111",
+    url: "/jobs/lead-zama-x",
+    validUntil: now + day,
+  };
+  const skipped = await book.nextWork({ memberId: bee.id, workerId: "mcp", now, jobs: [xOnly] });
+  assert.equal(skipped.state, "waiting");
+  assert.equal(skipped.reason, "no_eligible_work");
+  assert.equal(book.state.claims.length, before);
+  const taken = await book.nextWork({ memberId: bee.id, workerId: "mcp", now: now + 1, jobs });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.job.id, "lead-open");
 });

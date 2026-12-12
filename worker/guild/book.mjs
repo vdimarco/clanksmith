@@ -1190,6 +1190,93 @@ function withResearchGeneration(jobs, claims) {
   });
 }
 
+const ELIGIBILITY_REASONS = [
+  "no_work_brief", "unresolved", "live", "closed", "expired", "research_opt_out", "declined",
+  "research_cap", "no_compatible_work", "death_cooldown", "already_claimed", "draft_cooldown", "no_working_member",
+];
+
+// The same gates nextWork uses, in the same order. An empty string means the job can be assigned.
+// Callers that only pass the original eligible() inputs get that same accept or reject.
+export function eligibilityReason(job, {
+  liveIds,
+  isClosed,
+  allowResearch,
+  now,
+  declined = null,
+  researchCapped = false,
+  draftOnly = false,
+  compatible = null,
+  startReason = null,
+  cooled = false,
+} = {}) {
+  if (!job?.workBrief) return "no_work_brief";
+  if (job.testMode === "unresolved") return "unresolved";
+  const bare = String(job.id || "").replace(/^draft-/, "");
+  if (liveIds?.has(job.id) || liveIds?.has(bare)) return "live";
+  if (isClosed?.(job.id)) return "closed";
+  if (job.research) {
+    if (!allowResearch) return "research_opt_out";
+  } else if (!(job.validUntil > now)) return "expired";
+  if (declined?.has(job.id)) return "declined";
+  if (job.research && researchCapped) return "research_cap";
+  if (draftOnly && !compatible?.(job)) return "no_compatible_work";
+  const blocked = startReason?.(job.id) || "";
+  if (blocked) return blocked;
+  if (cooled && isCooldownJob(job)) return "draft_cooldown";
+  return "";
+}
+
+function tallyReason(reason, bag) {
+  if (!reason) return;
+  bag[reason] = (bag[reason] || 0) + 1;
+}
+
+function packReasons(bag) {
+  const reasons = {};
+  for (const key of ELIGIBILITY_REASONS) if (bag[key]) reasons[key] = bag[key];
+  return reasons;
+}
+
+function majorityReason(reasons) {
+  const counts = {};
+  for (const reason of reasons) if (reason) counts[reason] = (counts[reason] || 0) + 1;
+  let best = "";
+  let bestCount = 0;
+  for (const key of ELIGIBILITY_REASONS) {
+    const count = counts[key] || 0;
+    if (count > bestCount) {
+      best = key;
+      bestCount = count;
+    }
+  }
+  return best || "no_working_member";
+}
+
+function latestWorkerId(memberId, claims) {
+  let workerId = "mcp";
+  let at = -1;
+  for (const claim of claims || []) {
+    if (claim.memberId !== memberId) continue;
+    const id = String(claim.workerId || "");
+    if (!id) continue;
+    const seen = Number(claim.workerSeenAt || claim.claimedAt) || 0;
+    if (seen >= at) {
+      at = seen;
+      workerId = id;
+    }
+  }
+  return workerId;
+}
+
+// Admin receives the mode guildJobs already stamped, then drops the text classification reads.
+// Keep a stamped unresolved job unresolved. nextWork still classifies a full job the same way.
+function offerJob(job) {
+  if (!job || typeof job !== "object") return job;
+  const mode = job.testMode;
+  if (mode === "local" || mode === "live" || mode === "unknown" || mode === "unresolved") return job;
+  return ensureTestMode(job);
+}
+
 function explainWait({ commissions, jobs, allowResearch, researchCapped, now, canStart }) {
   const freshPaid = [
     ...commissions,
@@ -1719,11 +1806,17 @@ export class GuildBook {
   }
 
   canStartJob(jobId, now, todaysClaims, memberId) {
+    return this.startBlock(jobId, now, todaysClaims, memberId) === "";
+  }
+
+  startBlock(jobId, now, todaysClaims, memberId) {
     const stillHeld = (todaysClaims || []).filter((claim) => claim.status !== "released" && claim.status !== "expired");
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
-    if (deaths.all >= 2 || deaths.mine >= 1) return false;
-    return !this.isClosedJob(jobId) && !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
-      && !stillHeld.some(claim => claim.sourceJobId === jobId);
+    if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
+    if (this.isClosedJob(jobId)) return "closed";
+    if (this.blocker(jobId, now) || this.blocker("draft-" + jobId, now)) return "already_claimed";
+    if (stillHeld.some(claim => claim.sourceJobId === jobId)) return "already_claimed";
+    return "";
   }
 
   onboardingState({ memberId, now = Date.now() }) {
@@ -1837,7 +1930,9 @@ export class GuildBook {
           else if (!open) open = row;
         }
       }
-      const eligible = job => job.workBrief && job.testMode !== "unresolved" && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
+      const eligible = job => eligibilityReason(job, {
+        liveIds, isClosed: (id) => this.isClosedJob(id), allowResearch: member.allowResearch, now,
+      }) === "";
       let job;
       if (open) {
         if (missingWorkerId) return needsWorker();
@@ -3150,6 +3245,66 @@ export class GuildBook {
     });
   }
 
+  // Read-only. Counts why each board job is outside the set nextWork would assign.
+  buildEligibility(jobs, now) {
+    const list = (Array.isArray(jobs) ? jobs : []).map(offerJob);
+    const pool = withResearchGeneration(list, this.state.claims);
+    const liveIds = liveTargetIds(this.state, [...pool, ...list]);
+    const isClosed = (id) => this.isClosedJob(id);
+    const active = this.state.members.filter((member) => member.status === "active");
+    const day = Math.floor(Number(now) / 86400000);
+    const contexts = new Map();
+    for (const member of active) {
+      const claims = this.state.claims.filter((row) => row.memberId === member.id && row.automatic);
+      const todays = claims.filter((row) => Math.floor(Number(row.claimedAt) / 86400000) === day);
+      const workerId = latestWorkerId(member.id, this.state.claims);
+      const hold = !member.workLimit ? "paused"
+        : member.workLimit !== "continuous" && todays.length >= member.workLimit ? "daily_limit" : "";
+      contexts.set(member.id, {
+        workerId,
+        hold,
+        ctx: {
+          liveIds,
+          isClosed,
+          allowResearch: member.allowResearch,
+          now,
+          declined: new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId)),
+          researchCapped: todays.filter((row) => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP,
+          // MCP next_guild_work. A paired worker also requires a compatible brief.
+          draftOnly: false,
+          compatible: (job) => job?.draftCompatible === true || Boolean(job?.research && job.experiment),
+          startReason: (id) => this.startBlock(id, now, todays, member.id),
+          cooled: workerOnDraftCooldown(member, workerId, now),
+        },
+      });
+    }
+    const working = active.filter((member) => contexts.get(member.id).hold === "");
+    const neutral = {
+      liveIds, isClosed, allowResearch: true, now, researchCapped: false, draftOnly: false, cooled: false,
+      startReason: (id) => this.startBlock(id, now, [], ""),
+    };
+    const boardBag = {};
+    let eligible = 0;
+    for (const job of pool) {
+      const reasons = working.map((member) => eligibilityReason(job, contexts.get(member.id).ctx));
+      if (reasons.some((reason) => reason === "")) eligible += 1;
+      else tallyReason(working.length ? majorityReason(reasons) : (eligibilityReason(job, neutral) || "no_working_member"), boardBag);
+    }
+    const byMember = new Map();
+    for (const member of active) {
+      const { ctx, hold, workerId } = contexts.get(member.id);
+      const bag = {};
+      let open = 0;
+      for (const job of pool) {
+        const reason = eligibilityReason(job, ctx);
+        if (reason) tallyReason(reason, bag);
+        else open += 1;
+      }
+      byMember.set(member.id, { workerId, eligible: open, reasons: packReasons(bag), hold });
+    }
+    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) } };
+  }
+
   adminState({ now, jobs }) {
     return this.run(() => {
       this.expire(now);
@@ -3165,14 +3320,21 @@ export class GuildBook {
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
       });
+      const catalog = Array.isArray(jobs) ? jobs : [];
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,
         ledger: this.state.ledger,
-        jobs: Array.isArray(jobs) ? jobs : [],
+        jobs: catalog,
         closedIds: Object.keys(this.state.closedJobs || {}),
         now,
       });
+      const eligibility = this.buildEligibility(catalog, now);
+      for (const person of overview.people) {
+        const row = eligibility.byMember.get(person.id);
+        if (row) person.eligibility = row;
+      }
+      overview.eligibility = eligibility.summary;
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),
