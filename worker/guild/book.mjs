@@ -1091,6 +1091,11 @@ function isCooldownJob(job) {
   return isProposalJob(job) || isProofJob(job);
 }
 
+// 3-SAT and proof targets. They are unpaid, and a cooldown does not start from them.
+function isUnpaidPractice(job) {
+  return Boolean(job?.research) || isProofJob(job);
+}
+
 function textMark(text) {
   const body = String(text || "").trim();
   let hash = 0;
@@ -2506,13 +2511,16 @@ export class GuildBook {
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId));
-      const available = orderJobsByExpectedValue(rankBySkill(
+      const ranked = orderJobsByExpectedValue(rankBySkill(
         [...commissions, ...pool].filter(row => eligible(row) && !declinedSources.has(row.id) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
         member,
-      ), { claims: this.state.claims, jobs: catalog }).map((row) => row.job);
+      ), { claims: this.state.claims, jobs: catalog });
+      const available = ranked.map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
       const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
-      job = available.find(row => canStart(row) && !(cooled && isCooldownJob(row)));
+      // Cooldown still withholds paying drafts. Unpaid practice does not fill that wait.
+      const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && isCooldownJob(row.job));
+      job = available.find((row) => canStart(row) && !(cooled && isCooldownJob(row)) && !(payingHeld && isUnpaidPractice(row)));
       if (!job) {
         const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
         const reason = skippedDraft ? "draft_cooldown" : draftOnly && !available.length && [...commissions, ...pool].some(eligible)
@@ -2520,7 +2528,7 @@ export class GuildBook {
           commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,
           canStart,
         });
-        // Paying drafts are the jobs this gate withholds. Math practice is not one of them.
+        // Paying drafts stay withheld until cooldown ends. Unpaid practice does not take their place.
         if (reason === "draft_cooldown") return answer(draftCooldownWait(member, workerId));
         if (reason === "no_eligible_work") {
           serveReasons = memberRefusalReasons([...commissions, ...pool], {

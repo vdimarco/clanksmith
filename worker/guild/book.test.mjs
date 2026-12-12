@@ -2177,6 +2177,69 @@ test("draft cooldown from abandoned drafts withholds a paying job and an unpaid 
   assert.equal(kept.overview.serving.recent[0].cause, "draft_cooldown");
 });
 
+test("a paying job is served before math practice, and cooldown does not fill the wait with practice", async () => {
+  const now = 90_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const workerId = "8836d75b-9a36-4c04-835a-a24da4818378";
+  const paying = {
+    id: "gh-expensify-102630",
+    title: "Sort expenses",
+    workBrief: "Check sorting on a local checkout.",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/102630",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const math = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 1 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const cap = {
+    id: "lead-sky",
+    title: "Sky bug bounty",
+    workBrief: "Draft from the public scope. Stay on a local checkout.",
+    validUntil: now + day,
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    payerName: "Sky",
+  };
+
+  const open = book();
+  const member = await activeMember(open, { email: "payfirst@example.com", handle: "payfirst", skills: "code" });
+  await open.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const served = await open.nextWork({ memberId: member.id, workerId, now, jobs: [math, cap, paying] });
+  assert.equal(served.state, "assigned");
+  assert.equal(served.job.id, paying.id);
+
+  const cooled = book();
+  const person = await activeMember(cooled, { email: "cooled@example.com", handle: "cooled", skills: "code" });
+  await cooled.setWorkLimit({ memberId: person.id, limit: "continuous", research: true, now });
+  cooled.member(person.id).draftCooldown = { [workerId]: { until: now + 60_000 } };
+  const held = await cooled.nextWork({ memberId: person.id, workerId, now, jobs: [math, cap, paying] });
+  assert.equal(held.state, "waiting");
+  assert.equal(held.reason, "draft_cooldown");
+  assert.equal(held.cooldownUntil, now + 60_000);
+  assert.equal(cooled.state.claims.some((row) => String(row.sourceJobId || "").startsWith("math-")), false);
+
+  const onlyMath = book();
+  const researcher = await activeMember(onlyMath, { email: "onlymath@example.com", handle: "onlymath", skills: "research" });
+  await onlyMath.setWorkLimit({ memberId: researcher.id, limit: "continuous", research: true, now });
+  onlyMath.member(researcher.id).draftCooldown = { [workerId]: { until: now + 60_000 } };
+  const practice = await onlyMath.nextWork({ memberId: researcher.id, workerId, now, jobs: [math, cap] });
+  assert.equal(practice.state, "assigned");
+  assert.equal(practice.job.id, math.id);
+});
+
 function memoryDisk() {
   const db = new DatabaseSync(":memory:");
   return {
