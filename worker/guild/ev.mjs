@@ -13,6 +13,7 @@
 
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
+import { statedRewardFloor } from "./reward-floor.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
@@ -269,12 +270,25 @@ function offerWin(job, claims, linked) {
   return roundProb(missed ? crowd / 2 : crowd);
 }
 
-// Value of a job before anyone claims it. The figure is the posted reward, or
-// the program's typical posted reward when the listing is only a cap, times
-// p_win. Grade, payer score, and stage do not exist yet, so they are not
-// applied. A cap with no typical reward is 0, and unpaid practice work is 0.
-// This is the offer value used to serve work. A submitted claim's review EV
-// is unchanged.
+function floorUsd(floor) {
+  if (!floor) return null;
+  const amount = Number(floor.amount);
+  const rate = USD_RATE[floor.currency];
+  if (!Number.isFinite(amount) || amount <= 0 || rate == null) return null;
+  return amount * rate;
+}
+
+function rankingFloor(job, source) {
+  return statedRewardFloor(job) || (source && source !== job ? statedRewardFloor(source) : null);
+}
+
+// Value of a job before anyone claims it, times p_win. A posted reward keeps
+// its price. A cap uses the lowest stated severity floor when the listing has
+// one, and otherwise the program's typical posted reward, or 0. The floor is
+// the minimum of the least severe tier, and a program maximum is not a floor.
+// Grade, payer score, and stage do not exist yet, so they are not applied.
+// Unpaid practice work is 0. This is the offer value used to serve work.
+// A submitted claim's review EV does not read the floor.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];
@@ -283,8 +297,20 @@ export function jobExpectedValues(jobs, context = {}) {
   return list.map((job) => {
     const source = linkedJob(job, catalog) || job;
     const basis = pricedAmount(job, source, pool);
+    const floor = rankingFloor(job, source);
+    const priced = floorUsd(floor);
+    // A posted reward or a non-lead pool already has a price. The floor fills
+    // a cap, which would otherwise be zero or a sibling program's median.
+    const useFloor = priced != null && basis.evBasis !== "priced";
+    const amount = useFloor ? priced : basis.amount;
     const p_win = offerWin(job, peers, source);
-    return { id: job?.id, ev: roundUsd(basis.amount * p_win), evBasis: basis.evBasis, p_win };
+    return {
+      id: job?.id,
+      ev: roundUsd(amount * p_win),
+      evBasis: useFloor ? "reward_floor" : basis.evBasis,
+      p_win,
+      rewardFloor: floor,
+    };
   });
 }
 
@@ -295,7 +321,7 @@ export function orderJobsByExpectedValue(jobs, context = {}) {
   return list.slice().sort((a, b) => (evOf.get(String(b?.id))?.ev || 0) - (evOf.get(String(a?.id))?.ev || 0))
     .map((job) => {
       const row = evOf.get(String(job?.id));
-      return { job, ev: row?.ev || 0, p_win: row?.p_win ?? 1 };
+      return { job, ev: row?.ev || 0, p_win: row?.p_win ?? 1, rewardFloor: row?.rewardFloor ?? null };
     });
 }
 

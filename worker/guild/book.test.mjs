@@ -5,7 +5,8 @@ import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
 import { performGuildTool } from "./tools.mjs";
-import { jobExpectedValues } from "./ev.mjs";
+import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
+import { importLeads } from "./leads.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -1786,9 +1787,9 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   const jobs = [math("math-3sat-6-18-1"), cap, live, posted];
   const preview = await target.adminState({ now, jobs });
   assert.deepEqual(preview.overview.nextJobOrder, [
-    { id: posted.id, ev: 250, p_win: 1 },
-    { id: "math-3sat-6-18-1", ev: 0, p_win: 1 },
-    { id: cap.id, ev: 0, p_win: 1 },
+    { id: posted.id, ev: 250, p_win: 1, rewardFloor: null },
+    { id: "math-3sat-6-18-1", ev: 0, p_win: 1, rewardFloor: null },
+    { id: cap.id, ev: 0, p_win: 1, rewardFloor: null },
   ]);
   const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
   assert.equal(first.state, "assigned");
@@ -1865,6 +1866,124 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   assert.equal(typical.job.id, capWithMedian.id);
 });
 
+test("a stated reward floor ranks a lead above unpaid practice and leaves claim amounts unchanged", async () => {
+  const now = 60_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const notes = "Critical $50K to $150K, High up to $50K, Medium $5K to $20K, Low $1K.";
+  const imported = await importLeads([], [{
+    url: "https://immunefi.com/bug-bounty/chainlink/information",
+    title: "Chainlink bug bounty",
+    reward: "up to $150,000",
+    currency: "USD",
+    kind: "bug_bounty",
+    payerScore: 1,
+    notes,
+  }], now);
+  assert.equal(imported.created.length, 1);
+  const tiered = imported.jobs[0];
+  assert.equal(tiered.amounts[0].amount, "150000");
+  assert.equal(tiered.amounts[0].tier, "");
+  assert.ok(tiered.rewardFloor, "rewardFloor is missing");
+  assert.equal(tiered.rewardFloor.amount, "1000");
+  assert.equal(tiered.rewardFloor.currency, "USD");
+  assert.match(tiered.rewardFloor.source, /Low/);
+  assert.match(tiered.rewardFloor.source, /\$1K/);
+  assert.equal(/150|50K|20K|5K/.test(tiered.rewardFloor.source), false);
+
+  const math = {
+    id: "math-3sat-6-18-2",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 2 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const bare = {
+    id: "lead-plain",
+    title: "Plain bug bounty",
+    workBrief: "Draft from the public scope. Reward: up to $10,000,000.",
+    validUntil: now + day,
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    payerName: "Sky",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    url: "https://immunefi.com/bug-bounty/sky/information",
+    amounts: [{ amount: "10000000", currency: "USD", tier: "" }],
+  };
+  const pool = {
+    id: "x2124329425684791409",
+    title: "Paraloom Stage 1 bug bounty",
+    workBrief: "Stage 1 devnet proof. up to 50 USDC for a low bug. up to 1000 USDC for a critical bug.",
+    validUntil: now + day,
+    payLine: "3000 USDC pool",
+    amount: "3000",
+    currency: "USDC",
+    payerName: "Paraloom",
+    amounts: [
+      { amount: "3000", currency: "USDC", tier: "pool" },
+      { amount: "1000", currency: "USDC", tier: "critical" },
+      { amount: "50", currency: "USDC", tier: "low" },
+    ],
+    amountLines: ["up to 1000 USDC for a critical bug", "up to 50 USDC for a low bug"],
+  };
+  const jobs = [bare, math, pool, tiered];
+  const target = book();
+  const member = await activeMember(target, { email: "floor@example.com", handle: "floor", skills: "research" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const view = await target.adminState({ now, jobs });
+  const order = view.overview.nextJobOrder;
+  const row = (id) => order.find((item) => item.id === id);
+  assert.equal(row(tiered.id).rewardFloor.amount, "1000");
+  assert.equal(row(tiered.id).rewardFloor.currency, "USD");
+  assert.equal(row(tiered.id).ev, 1000);
+  assert.equal(row(tiered.id).p_win, 1);
+  assert.equal(row(bare.id).rewardFloor, null);
+  assert.equal(row(bare.id).ev, 0);
+  assert.equal(row(bare.id).p_win, 1);
+  assert.equal(row(math.id).ev, 0);
+  assert.equal(row(pool.id).rewardFloor, null);
+  assert.equal(row(pool.id).ev, 3000);
+  assert.deepEqual(order.map((item) => item.id), [pool.id, tiered.id, bare.id, math.id]);
+  assert.equal(view.overview.leads_with_reward_floor, 1);
+  assert.equal(view.overview.leads_total, 2);
+
+  const served = await target.nextWork({
+    memberId: member.id, workerId: "mcp", now, jobs: [bare, math, tiered],
+  });
+  assert.equal(served.state, "assigned");
+  assert.equal(served.job.id, tiered.id);
+  const draft = target.state.claims.find((item) => item.id === served.claimId);
+  assert.equal(draft.amount, null);
+  assert.equal(draft.rewardFloor, undefined);
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal(tiered.amounts[0].amount, "150000");
+
+  const payer = book();
+  const claimant = await activeMember(payer, { email: "claim@example.com", handle: "claim", skills: "" });
+  const direct = await payer.claim({ memberId: claimant.id, job: tiered, now });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.claim.amount, "150000");
+  assert.equal(direct.claim.currency, "USD");
+  assert.equal(direct.claim.rewardFloor, undefined);
+  assert.equal(payer.state.claims[0].amount, "150000");
+  assert.equal(payer.state.ledger.length, 0);
+
+  const claimEv = claimExpectedValue({
+    id: "draft-chainlink",
+    status: "submitted",
+    jobId: "draft-" + tiered.id,
+    sourceJobId: tiered.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+  }, { jobs: [tiered] });
+  assert.equal(claimEv.evBasis, "program_max");
+  assert.equal(claimEv.ev, 0);
+});
+
 test("a crowded job ranks below an equal reward, and a duplicative or released draft is discounted", async () => {
   const now = 60_000_000;
   const day = 24 * 60 * 60 * 1000;
@@ -1904,9 +2023,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   await plain.setWorkLimit({ memberId: plainMember.id, limit: "continuous", research: true, now });
   const open = await plain.adminState({ now, jobs: [alpha, beta, math] });
   assert.deepEqual(open.overview.nextJobOrder, [
-    { id: alpha.id, ev: 250, p_win: 1 },
-    { id: beta.id, ev: 250, p_win: 1 },
-    { id: math.id, ev: 0, p_win: 1 },
+    { id: alpha.id, ev: 250, p_win: 1, rewardFloor: null },
+    { id: beta.id, ev: 250, p_win: 1, rewardFloor: null },
+    { id: math.id, ev: 0, p_win: 1, rewardFloor: null },
   ]);
   const same = await plain.nextWork({ memberId: plainMember.id, workerId: "mcp", now, jobs: [alpha, beta, math] });
   assert.equal(same.job.id, alpha.id);
@@ -1922,9 +2041,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
     return { view, picked };
   })();
   assert.deepEqual(ranked.view.overview.nextJobOrder, [
-    { id: quiet.id, ev: 125, p_win: 0.5 },
-    { id: crowded.id, ev: 11.9, p_win: 0.0476 },
-    { id: math.id, ev: 0, p_win: 1 },
+    { id: quiet.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: crowded.id, ev: 11.9, p_win: 0.0476, rewardFloor: null },
+    { id: math.id, ev: 0, p_win: 1, rewardFloor: null },
   ]);
   assert.equal(ranked.picked.job.id, quiet.id);
 
@@ -1966,9 +2085,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   );
   const discounted = await missed.adminState({ now, jobs: [released, duplicative, fresh] });
   assert.deepEqual(discounted.overview.nextJobOrder, [
-    { id: fresh.id, ev: 250, p_win: 1 },
-    { id: released.id, ev: 125, p_win: 0.5 },
-    { id: duplicative.id, ev: 125, p_win: 0.5 },
+    { id: fresh.id, ev: 250, p_win: 1, rewardFloor: null },
+    { id: released.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: duplicative.id, ev: 125, p_win: 0.5, rewardFloor: null },
   ]);
   const next = await missed.nextWork({ memberId: reader.id, workerId: "mcp", now, jobs: [released, duplicative, fresh] });
   assert.equal(next.job.id, fresh.id);
