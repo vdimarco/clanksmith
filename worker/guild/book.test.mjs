@@ -2517,3 +2517,186 @@ test("an idle worker gets a low-grade submitted claim back as rework, and eligib
   assert.equal(quietView.overview.serving.last24h.no_eligible, 1);
   assert.equal(quietView.overview.serving.last24h.rework, undefined);
 });
+
+test("a rework claim that times out returns to submitted with its draft and grade, and a normal open claim still releases", async () => {
+  const now = 90_000_000;
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const draft = "Reviewed the local checkout. The note names a file and a failing test.";
+  const grade = { score: 25, rationale: "No reproduction.", flags: ["no PoC"], source: "model" };
+  const submittedAt = now - hour;
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const job = {
+    id: "gh-expensify-timeout",
+    title: "Local checkout timeout",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  };
+  const target = book();
+  const member = await activeMember(target, { email: "back@example.com", handle: "back", skills: "" });
+  const bystander = await activeMember(target, { email: "by@example.com", handle: "bystander", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await target.setWorkLimit({ memberId: bystander.id, limit: "continuous", now });
+  target.state.claims.push({
+    id: "rework-timeout",
+    memberId: member.id,
+    workerId: "other-worker",
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    title: "Proposal draft: " + job.title,
+    claimedAt: now - 30 * minute,
+    expiresAt: now,
+    submittedAt,
+    reviewQueued: true,
+    reviewBrief: job.workBrief,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: draft,
+    grade,
+    versions: [{ result: "Earlier draft.", feedback: "Add a file.", source: "Guild owner" }],
+  });
+  target.state.claims.push({
+    id: "fresh-timeout",
+    memberId: bystander.id,
+    workerId: "worker-b",
+    automatic: true,
+    status: "open",
+    jobId: "draft-lead-fresh-timeout",
+    sourceJobId: "lead-fresh-timeout",
+    title: "Proposal draft: Fresh",
+    claimedAt: now,
+    expiresAt: now + 30 * minute,
+    servedAt: now,
+    submittedAt: 0,
+  });
+
+  const handed = await target.nextWork({ memberId: member.id, workerId, now, jobs: [decoy, job] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "rework-timeout");
+  const open = target.state.claims.find((row) => row.id === "rework-timeout");
+  assert.equal(open.status, "open");
+  assert.equal(open.reworkAt, now);
+  assert.equal(open.expiresAt, now + 30 * minute);
+  assert.equal(open.workResult, draft);
+  assert.equal(open.grade, grade);
+
+  await target.nextWork({ memberId: bystander.id, workerId: "worker-b", now: now + 30 * minute, jobs: [decoy, job] });
+  const restored = target.state.claims.find((row) => row.id === "rework-timeout");
+  assert.equal(restored.status, "submitted");
+  assert.equal(restored.workResult, draft);
+  assert.equal(restored.grade, grade);
+  assert.equal(restored.submittedAt, submittedAt);
+  assert.equal(restored.reviewQueued, true);
+  assert.equal(restored.versions[0].result, "Earlier draft.");
+  assert.equal(restored.releasedAt, undefined);
+  assert.equal(restored.draftMissed, undefined);
+  const view = await target.adminState({ now: now + 30 * minute, jobs: [decoy, job] });
+  assert.equal(view.claims.find((row) => row.id === "rework-timeout").revisionExpired, false);
+
+  const fresh = target.state.claims.find((row) => row.id === "fresh-timeout");
+  assert.equal(fresh.status, "released");
+  assert.equal(fresh.releaseReason, undefined);
+  assert.equal(fresh.draftMissed, true);
+  assert.equal(fresh.note, "Released back to the queue. No draft progress, so nobody has to act.");
+});
+
+test("a released low-grade rework draft is restored once, and other releases stay released", async () => {
+  const now = 91_000_000;
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const target = book();
+  const member = await activeMember(target, { email: "lost@example.com", handle: "lost", skills: "" });
+  const draft = "The saved draft names the file and the failing command.";
+  const grade = { score: 15, rationale: "Thin.", flags: ["no tests"], source: "model" };
+  const reworkAt = now - 30 * minute;
+  const lost = {
+    id: "lost-draft",
+    memberId: member.id,
+    workerId: "hourly",
+    automatic: true,
+    status: "released",
+    jobId: "draft-gh-expensify-lost",
+    sourceJobId: "gh-expensify-lost",
+    title: "Proposal draft: Lost",
+    claimedAt: reworkAt - 30 * minute,
+    expiresAt: reworkAt + 30 * minute,
+    reworkAt,
+    submittedAt: 0,
+    releasedAt: now - minute,
+    workResult: draft,
+    grade,
+    versions: [{ result: "Older draft.", feedback: "Add a file.", source: "Guild owner" }],
+    note: "Released back to the queue. No draft progress, so nobody has to act.",
+  };
+  const stalled = {
+    ...lost,
+    id: "stalled-rework",
+    jobId: "gh-expensify-stalled",
+    sourceJobId: "gh-expensify-stalled",
+    releaseReason: "rework_stalled",
+    note: "Released. This rework was served with no new progress, so it is back in the queue.",
+  };
+  const declined = {
+    ...lost,
+    id: "declined-rework",
+    jobId: "draft-gh-expensify-declined",
+    sourceJobId: "gh-expensify-declined",
+    declined: true,
+    note: "Released. The worker declined: Not this one.",
+  };
+  const high = {
+    ...lost,
+    id: "high-grade-release",
+    jobId: "draft-gh-expensify-high",
+    sourceJobId: "gh-expensify-high",
+    grade: { score: 80, rationale: "Solid.", flags: [], source: "model" },
+  };
+  const fresh = {
+    id: "fresh-release",
+    memberId: member.id,
+    workerId: "hourly",
+    automatic: true,
+    status: "released",
+    jobId: "draft-lead-fresh",
+    sourceJobId: "lead-fresh",
+    title: "Proposal draft: Fresh",
+    claimedAt: now - hour,
+    expiresAt: now - minute,
+    releasedAt: now - minute,
+    submittedAt: 0,
+    note: "Released back to the queue. No draft progress, so nobody has to act.",
+  };
+  target.state.claims.push(lost, stalled, declined, high, fresh);
+  await target.adminState({ now });
+  const restored = target.state.claims.find((row) => row.id === "lost-draft");
+  assert.equal(restored.status, "submitted");
+  assert.equal(restored.workResult, draft);
+  assert.equal(restored.grade, grade);
+  assert.equal(restored.submittedAt, reworkAt);
+  assert.equal(restored.versions[0].result, "Older draft.");
+  assert.equal(restored.releasedAt, undefined);
+  for (const id of ["stalled-rework", "declined-rework", "high-grade-release", "fresh-release"]) {
+    assert.equal(target.state.claims.find((row) => row.id === id).status, "released");
+  }
+  await target.adminState({ now: now + 1 });
+  assert.equal(target.state.claims.find((row) => row.id === "lost-draft").status, "submitted");
+  assert.equal(target.state.claims.find((row) => row.id === "lost-draft").submittedAt, reworkAt);
+});

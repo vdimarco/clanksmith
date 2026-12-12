@@ -52,7 +52,9 @@ export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
+const CHECKIN_RELEASE_NOTE = "Released back to the queue. No recent check-in, so nobody has to act.";
 const REWORK_STALL_NOTE = "Released. This rework was served with no new progress, so it is back in the queue.";
+const SWEEP_RELEASE_NOTES = new Set([NO_PROGRESS_NOTE, NO_PROOF_PROGRESS_NOTE, CHECKIN_RELEASE_NOTE]);
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
@@ -834,6 +836,7 @@ function startSubmission(claim, now) {
   archiveAutoReview(claim);
   delete claim.autoReviewRetry;
   delete claim.reworkAt;
+  delete claim.reworkPrior;
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
@@ -932,6 +935,7 @@ function holdForRework(claim, note, now) {
   delete claim.reviewFailure;
   delete claim.reviewRetryAt;
   delete claim.servedAt;
+  delete claim.reworkPrior;
   claim.expiresAt = now + holdWindow(claim);
 }
 
@@ -1250,6 +1254,69 @@ function releaseStalledRework(state, claim, now) {
   claim.releaseReason = "rework_stalled";
 }
 
+const REWORK_HOLD_KEYS = ["autoReviewRetry", "reviewQueued", "revisionRequest", "reviewFailure", "reviewRetryAt", "servedAt"];
+
+// The idle low-grade handoff opens a claim that was already submitted. Keep the
+// review fields holdForRework clears so a timeout can put that submission back.
+function submittedHold(claim) {
+  const hold = { submittedAt: Number(claim.submittedAt) || 0 };
+  if (typeof claim.note === "string") hold.note = claim.note;
+  for (const key of REWORK_HOLD_KEYS) {
+    if (claim[key] != null) hold[key] = structuredClone(claim[key]);
+  }
+  return hold;
+}
+
+function restoreSubmittedRework(claim, now) {
+  const prior = claim?.reworkPrior;
+  if (!prior || !(Number(prior.submittedAt) > 0) || claim.status !== "open") return false;
+  claim.status = "submitted";
+  claim.submittedAt = Number(prior.submittedAt);
+  claim.note = typeof prior.note === "string" ? prior.note : "";
+  for (const key of REWORK_HOLD_KEYS) {
+    if (prior[key] == null) delete claim[key];
+    else claim[key] = prior[key];
+  }
+  delete claim.releasedAt;
+  delete claim.releaseReason;
+  delete claim.reworkPrior;
+  delete claim.reworkAt;
+  delete claim.reworkServedAt;
+  recordClaimEvent(claim, "Rework ended without a new submission. The previous draft stays submitted.", now);
+  return true;
+}
+
+// revisionExpired is the Codex revision window, not this timeout. A saved draft
+// that the sweep already released is still the submitted write-up.
+function lostSubmittedRework(claim) {
+  if (!claim || claim.reworkPrior) return false;
+  if (claim.status !== "released" && claim.status !== "expired") return false;
+  if (claim.declined === true) return false;
+  if (claim.releaseReason === "unserved" || claim.releaseReason === "rework_stalled") return false;
+  if (!(Number(claim.reworkAt) > 0) || Number(claim.submittedAt) > 0) return false;
+  const score = gradeNumber(claim);
+  if (score == null || score >= LOW_GRADE_REWORK) return false;
+  if (typeof claim.workResult !== "string" || !claim.workResult.trim()) return false;
+  const note = String(claim.note || "");
+  if (SWEEP_RELEASE_NOTES.has(note)) return true;
+  return claim.status === "expired" && note.startsWith("Returned for rework. Grade ");
+}
+
+function restoreLostSubmittedRework(state, now) {
+  for (const claim of state.claims) {
+    if (!lostSubmittedRework(claim)) continue;
+    const submittedAt = Number(claim.reworkAt) || now;
+    claim.status = "submitted";
+    claim.submittedAt = submittedAt;
+    claim.note = "";
+    delete claim.releasedAt;
+    delete claim.releaseReason;
+    delete claim.reworkAt;
+    delete claim.reworkServedAt;
+    recordClaimEvent(claim, "Restored the submitted draft. Rework ended without a new submission.", now);
+  }
+}
+
 function releaseToQueue(state, claim, now, message, options = {}) {
   const text = String(message || "Released back to the queue.").slice(0, 280);
   claim.status = "released";
@@ -1279,6 +1346,7 @@ function extendClaim(claim, now, label) {
 }
 
 function settleExpiringClaims(state, now) {
+  restoreLostSubmittedRework(state, now);
   const released = [];
   const extended = [];
   for (const claim of state.claims) {
@@ -1288,11 +1356,13 @@ function settleExpiringClaims(state, now) {
       continue;
     }
     if (trackedIsIdle(claim, now)) {
+      if (restoreSubmittedRework(claim, now)) continue;
       releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
       released.push(claim.id);
       continue;
     }
     if (reworkIsStalled(claim, now)) {
+      if (restoreSubmittedRework(claim, now)) continue;
       releaseStalledRework(state, claim, now);
       released.push(claim.id);
       continue;
@@ -1309,11 +1379,12 @@ function settleExpiringClaims(state, now) {
       continue;
     }
     if (left > 0) continue;
+    if (restoreSubmittedRework(claim, now)) continue;
     const note = isProofResearch(claim)
       ? NO_PROOF_PROGRESS_NOTE
       : isProposalDraft(claim)
         ? NO_PROGRESS_NOTE
-        : "Released back to the queue. No recent check-in, so nobody has to act.";
+        : CHECKIN_RELEASE_NOTE;
     releaseToQueue(state, claim, now, note, { miss: isTrackedClaim(claim), email: !isTrackedClaim(claim) });
     released.push(claim.id);
   }
@@ -1666,8 +1737,10 @@ export class GuildBook {
   }
 
   expire(now) {
+    restoreLostSubmittedRework(this.state, now);
     for (const claim of this.state.claims) {
       if (claim.status === "open" && now >= claim.expiresAt) {
+        if (restoreSubmittedRework(claim, now)) continue;
         if (unservedAutomatic(claim)) releaseUnserved(this.state, claim, now);
         else {
           claim.status = "expired";
@@ -2419,9 +2492,11 @@ export class GuildBook {
             && !this.isClosedJob(claim.sourceJobId || claim.jobId)
           ));
           if (picked) {
+            const prior = submittedHold(picked);
             const returned = this.reworkClaim({ claimId: picked.id, note: lowGradeReworkNote(picked), now });
             const claim = returned.ok ? this.state.claims.find((row) => row.id === picked.id) : null;
             if (claim?.status === "open") {
+              claim.reworkPrior = prior;
               claim.workerId = workerId;
               claim.workerSeenAt = now;
               clearWait(member);
