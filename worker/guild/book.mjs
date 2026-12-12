@@ -17,7 +17,7 @@ import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payou
 import { quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
-import { claimWorkHours } from "./hours.mjs";
+import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 
 export { formatDue };
 
@@ -567,7 +567,7 @@ function writeOutsidePayout(claim, input) {
 function publicClaim(claim, member, now = Date.now()) {
   const price = quotedBounty(claim);
   const revisionExpired = Boolean(claim.revisionRequest && !claim.revisionRequest.failure && !activeRevision(claim, now));
-  return {
+  const view = {
     ...omitOutsidePayout(claim),
     amount: price.amount,
     currency: price.currency,
@@ -576,6 +576,9 @@ function publicClaim(claim, member, now = Date.now()) {
     receiptUrl: guildReceiptPath(claim.id),
     reviewStatus: submissionReviewStatus(claim, member, now),
   };
+  // Measurement log for worker-hours. The admin overview reads it off the stored claim.
+  delete view.workHolds;
+  return view;
 }
 
 function gradeSource(source) {
@@ -833,6 +836,7 @@ function retireIndependentHold(claim) {
 }
 
 function startSubmission(claim, now) {
+  rememberPriorWorkHold(claim);
   archiveAutoReview(claim);
   delete claim.autoReviewRetry;
   delete claim.reworkAt;
@@ -928,6 +932,8 @@ function pickLowGradeRework(claims, memberId, jobs, accept) {
 }
 
 function holdForRework(claim, note, now) {
+  rememberPriorWorkHold(claim);
+  rememberWorkHold(claim, now, "submitted");
   claim.status = "open";
   claim.note = String(note || "Returned for rework. Submit a concrete write-up with finish_guild_work.").slice(0, 280);
   claim.submittedAt = 0;
@@ -1298,6 +1304,7 @@ function canRestoreSubmittedRework(claim) {
 
 function restoreSubmittedRework(claim, now) {
   if (!canRestoreSubmittedRework(claim)) return false;
+  rememberWorkHold(claim, now, "rework_restored");
   const prior = claim.reworkPrior;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
@@ -1360,6 +1367,7 @@ function restoreLostSubmittedRework(state, now) {
   restoreDeclinedReworkReleases(state, now);
   for (const claim of state.claims) {
     if (!lostSubmittedRework(claim)) continue;
+    rememberWorkHold(claim, now, "rework_restored");
     const submittedAt = Number(claim.reworkAt) || now;
     claim.status = "submitted";
     claim.submittedAt = submittedAt;
@@ -3906,6 +3914,7 @@ export class GuildBook {
         return {
           ...view,
           ...outsidePayoutView(claim),
+          ...(Array.isArray(claim.workHolds) && claim.workHolds.length ? { workHolds: claim.workHolds } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
       }), catalog).map((claim) => ({
@@ -3921,6 +3930,7 @@ export class GuildBook {
         closedIds: Object.keys(this.state.closedJobs || {}),
         now,
       });
+      for (const claim of claims) delete claim.workHolds;
       const eligibility = this.buildEligibility(catalog, now);
       for (const person of overview.people) {
         const row = eligibility.byMember.get(person.id);
