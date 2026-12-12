@@ -771,6 +771,28 @@ function workerOnDraftCooldown(member, workerId, now) {
   return until > now;
 }
 
+const DEATH_ALL_MS = 24 * 60 * 60 * 1000;
+const DEATH_MINE_MS = 6 * 60 * 60 * 1000;
+
+function recentDeaths(claims, jobId, memberId, now) {
+  const draftId = "draft-" + jobId;
+  let all = 0;
+  let mine = 0;
+  for (const claim of claims || []) {
+    if (claim.sourceJobId !== jobId && claim.jobId !== draftId) continue;
+    if (claim.status !== "released" && claim.status !== "expired" && claim.status !== "failed") continue;
+    if (claim.submittedAt) continue;
+    if (/member was removed/i.test(String(claim.note || ""))) continue;
+    const at = Number(claim.releasedAt || claim.expiresAt);
+    if (!Number.isFinite(at)) continue;
+    const age = now - at;
+    if (age < 0 || age > DEATH_ALL_MS) continue;
+    all += 1;
+    if (claim.memberId === memberId && age <= DEATH_MINE_MS) mine += 1;
+  }
+  return { all, mine };
+}
+
 function ensureTestMode(job) {
   if (!job || job.testMode === "local" || job.testMode === "live" || job.testMode === "unknown") return job;
   return { ...job, testMode: classifyTestMode(job) };
@@ -1119,7 +1141,10 @@ export class GuildBook {
     for (const claim of this.state.claims) {
       if (claim.status === "open" && now >= claim.expiresAt) {
         if (unservedAutomatic(claim)) releaseUnserved(this.state, claim, now);
-        else claim.status = "expired";
+        else {
+          claim.status = "expired";
+          noteDraftMiss(this.state, claim, now);
+        }
       }
       const request = claim.revisionRequest;
       if (claim.status === "submitted" && request?.startedAt && !request.failure && !activeRevision(claim, now))
@@ -1589,8 +1614,10 @@ export class GuildBook {
     return Boolean(key && (this.state.closedJobs?.[key] || this.state.closedJobs?.[id]));
   }
 
-  canStartJob(jobId, now, todaysClaims) {
+  canStartJob(jobId, now, todaysClaims, memberId) {
     const stillHeld = (todaysClaims || []).filter((claim) => claim.status !== "released" && claim.status !== "expired");
+    const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
+    if (deaths.all >= 2 || deaths.mine >= 1) return false;
     return !this.isClosedJob(jobId) && !this.blocker(jobId, now) && !this.blocker("draft-" + jobId, now)
       && !stillHeld.some(claim => claim.sourceJobId === jobId);
   }
@@ -1800,7 +1827,7 @@ export class GuildBook {
         member,
       );
       const cooled = workerOnDraftCooldown(member, workerId, now);
-      const canStart = row => this.canStartJob(row.id, now, todaysClaims);
+      const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
       job = available.find(row => canStart(row) && !(cooled && isCooldownJob(row)));
       if (!job) {
         const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
@@ -2294,7 +2321,7 @@ export class GuildBook {
       const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&
         Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000));
       const shares = this.commissionJobs(memberId, now)
-        .filter(job => this.canStartJob(job.id, now, todaysClaims))
+        .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId))
         .map(job => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
       return {
         signupAttribution,

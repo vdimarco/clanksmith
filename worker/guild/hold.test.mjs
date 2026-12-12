@@ -64,7 +64,8 @@ test("a check-in does not extend a proposal draft that has no draft progress", a
   const beforeExpiry = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 30 * MINUTE, jobs: [JOB] });
   assert.equal(beforeExpiry.claimId, claim.id);
   assert.equal(beforeExpiry.expiresAt, claim.expiresAt);
-  const again = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 34 * MINUTE, jobs: [JOB] });
+  const follow = { ...JOB, id: "lead-follow", title: "Follow bounty" };
+  const again = await desk.nextWork({ memberId: person.id, workerId: "hourly", now: now + 34 * MINUTE, jobs: [JOB, follow] });
   assert.equal(claim.status, "released");
   assert.equal(claim.extendedOnce, undefined);
   assert.match(claim.note, /No draft progress/);
