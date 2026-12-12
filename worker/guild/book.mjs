@@ -102,6 +102,11 @@ function clipServe(value, max = 80) {
   return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+function finiteUntil(value) {
+  const until = Number(value);
+  return Number.isFinite(until) && until > 0 ? until : 0;
+}
+
 function serveKind(kind) {
   if (kind === "claim" || kind === "mcp") return kind;
   return "next";
@@ -126,7 +131,12 @@ function classifyServeResult(result, fallbackJobId = "") {
   if (state === "worker_id_required") return { outcome: "error", reason: "worker_id_required", jobId: "" };
   if (state === "waiting") {
     const reason = String(result.reason || "no_eligible_work");
-    if (reason === "draft_cooldown" || reason === "death_cooldown") return { outcome: "cooldown", reason, jobId: "" };
+    const extra = {};
+    const until = finiteUntil(result.cooldownUntil);
+    if (until) extra.cooldownUntil = until;
+    const cause = clipServe(result.cause || "");
+    if (cause) extra.cause = cause;
+    if (reason === "draft_cooldown" || reason === "death_cooldown") return { outcome: "cooldown", reason, jobId: "", ...extra };
     if (reason === "research_daily_cap" || reason === "research_cap") return { outcome: "per_member_cap", reason, jobId: "" };
     if (reason === "all_claimed" || reason === "already_claimed") return { outcome: "already_claimed", reason, jobId: "" };
     return { outcome: "no_eligible", reason, jobId: "" };
@@ -139,7 +149,13 @@ function serveRow(input) {
   const at = Number(input.now);
   const when = Number.isFinite(at) ? at : Date.now();
   const classified = input.outcome
-    ? { outcome: String(input.outcome), reason: input.reason || "", jobId: input.jobId || "" }
+    ? {
+      outcome: String(input.outcome),
+      reason: input.reason || "",
+      jobId: input.jobId || "",
+      cooldownUntil: input.cooldownUntil,
+      cause: input.cause || "",
+    }
     : classifyServeResult(input.result, input.jobId || "");
   let outcome = classified.outcome;
   let reason = classified.reason || "";
@@ -152,6 +168,10 @@ function serveRow(input) {
   if (classified.jobId) row.jobId = clipServe(classified.jobId);
   if (input.memberId) row.memberId = clipServe(input.memberId);
   if (input.workerId) row.workerId = clipServe(input.workerId);
+  const until = finiteUntil(classified.cooldownUntil);
+  if (until) row.cooldownUntil = until;
+  const cause = clipServe(classified.cause || "");
+  if (cause) row.cause = cause;
   return row;
 }
 
@@ -186,6 +206,8 @@ function normalizeServing(value) {
       jobId: row.jobId,
       memberId: row.memberId,
       workerId: row.workerId,
+      cooldownUntil: row.cooldownUntil,
+      cause: row.cause,
     }));
   }
   return {
@@ -666,6 +688,23 @@ function waiting(member, reason) {
   const message = WAITING_COPY[reason] || WAITING_COPY.no_eligible_work;
   member.lastWait = { reason, message };
   return { ok: true, state: "waiting", reason, message };
+}
+
+// Three abandoned proposal drafts or proofs in a day. Math practice does not count.
+function draftCooldownWait(member, workerId) {
+  const until = Number(member?.draftCooldown?.[workerId]?.until) || 0;
+  const when = new Date(until).toISOString();
+  const message = "This worker let several claims go back to the queue without submitting. It will not take a new draft or proof until " + when + ". Call next_guild_work again at or after cooldownUntil.";
+  member.lastWait = { reason: "draft_cooldown", message };
+  return {
+    ok: true,
+    state: "waiting",
+    reason: "draft_cooldown",
+    cause: "draft_cooldown",
+    cooldownUntil: until,
+    message,
+    directive: "This worker let several claims go back to the queue without submitting. Do not poll. Call next_guild_work again at or after cooldownUntil.",
+  };
 }
 
 export function workDirective(state) {
@@ -2224,6 +2263,8 @@ export class GuildBook {
           commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,
           canStart,
         });
+        // Paying drafts are the jobs this gate withholds. Math practice is not one of them.
+        if (reason === "draft_cooldown") return answer(draftCooldownWait(member, workerId));
         return answer(waiting(member, reason));
       }
       clearWait(member);

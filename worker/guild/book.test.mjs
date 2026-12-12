@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
 import { performGuildTool } from "./tools.mjs";
+import { jobExpectedValues } from "./ev.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -2013,6 +2014,9 @@ test("next and claim requests record a bounded serve log with the outcome reason
   const waiting = await cooled.nextWork({ memberId: worker.id, workerId: "hourly", now, jobs: [job] });
   assert.equal(waiting.state, "waiting");
   assert.equal(waiting.reason, "draft_cooldown");
+  assert.equal(waiting.cause, "draft_cooldown");
+  assert.equal(waiting.cooldownUntil, now + 60_000);
+  assert.match(waiting.directive, /cooldownUntil/);
 
   const empty = book();
   const open = await activeMember(empty, { email: "empty@example.com", handle: "empty", skills: "" });
@@ -2047,6 +2051,8 @@ test("next and claim requests record a bounded serve log with the outcome reason
   const coolView = await cooled.adminState({ now, jobs: [job] });
   assert.equal(coolView.overview.serving.last24h.cooldown, 1);
   assert.equal(coolView.overview.serving.recent[0].reason, "draft_cooldown");
+  assert.equal(coolView.overview.serving.recent[0].cause, "draft_cooldown");
+  assert.equal(coolView.overview.serving.recent[0].cooldownUntil, now + 60_000);
   assert.equal((await quiet.adminState({ now, jobs: [job] })).overview.serving.last24h.paused, 1);
   assert.equal((await empty.adminState({ now, jobs: [] })).overview.serving.last24h.no_eligible, 1);
   const raceView = await races.adminState({ now: now + 1, jobs: [job] });
@@ -2074,4 +2080,97 @@ test("next and claim requests record a bounded serve log with the outcome reason
   assert.equal(bounded.overview.serving.recent[49].at, now + 10);
   assert.equal(bounded.overview.serving.last24h.no_eligible, 50);
   assert.equal(Object.hasOwn(emptyBook(), "serving"), true);
+});
+
+test("draft cooldown from abandoned drafts withholds a paying job and an unpaid practice draft, and reports when it ends", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const horizon = 200_000_000;
+  const paid = (id, issue) => ({
+    id,
+    title: "Invalidate sign-on",
+    workBrief: "Check the public issue on a local checkout.",
+    validUntil: horizon,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/" + issue,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  });
+  const practice = {
+    id: "practice-note",
+    title: "Unpaid practice draft",
+    workBrief: "Write a private practice note. This pays nothing.",
+    validUntil: horizon,
+    payLine: "Unpaid practice draft",
+    amount: "",
+    currency: "",
+  };
+  const mathJob = (seed) => ({
+    id: "math-3sat-6-18-" + seed,
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  });
+
+  const mathDesk = book();
+  const mathMember = await activeMember(mathDesk, { email: "math@example.com", handle: "mathy", skills: "" });
+  await mathDesk.setWorkLimit({ memberId: mathMember.id, limit: "continuous", research: true, now: 1_000 });
+  let mathNow = 80_000_000;
+  for (let seed = 1; seed <= 3; seed += 1) {
+    const assigned = await mathDesk.nextWork({ memberId: mathMember.id, workerId, now: mathNow, jobs: [mathJob(seed)] });
+    assert.equal(assigned.state, "assigned");
+    mathNow += DRAFT_IDLE_MS;
+  }
+  const afterMath = await mathDesk.nextWork({
+    memberId: mathMember.id, workerId, now: mathNow, jobs: [paid("gh-expensify-108622", 108622)],
+  });
+  assert.equal(afterMath.state, "assigned");
+  assert.equal(afterMath.job.id, "gh-expensify-108622");
+  assert.equal(mathDesk.member(mathMember.id).draftCooldown, undefined);
+
+  const desk = book();
+  const person = await activeMember(desk, { email: "drops@example.com", handle: "drops", skills: "" });
+  await desk.setWorkLimit({ memberId: person.id, limit: "continuous", now: 1_000 });
+  let now = 80_000_000;
+  for (let i = 0; i < 3; i += 1) {
+    const assigned = await desk.nextWork({
+      memberId: person.id, workerId, now, jobs: [paid("gh-expensify-drop-" + i, 108000 + i)],
+    });
+    assert.equal(assigned.state, "assigned");
+    now += DRAFT_IDLE_MS;
+  }
+  const paying = paid("gh-expensify-108622", 108622);
+  const held = await desk.nextWork({ memberId: person.id, workerId, now, jobs: [practice, paying] });
+  const until = desk.member(person.id).draftCooldown[workerId].until;
+  assert.equal(held.state, "waiting");
+  assert.equal(held.reason, "draft_cooldown");
+  assert.equal(held.cause, "draft_cooldown");
+  assert.equal(held.cooldownUntil, until);
+  assert.ok(held.cooldownUntil > now);
+  assert.match(held.directive, /cooldownUntil/);
+  assert.match(held.message, /without submitting/);
+  const priced = jobExpectedValues([paying, practice], { claims: desk.state.claims, jobs: [paying, practice] });
+  assert.ok(priced.find((row) => row.id === paying.id).ev > 0);
+  assert.equal(priced.find((row) => row.id === practice.id).ev, 0);
+  const view = await desk.adminState({ now, jobs: [practice, paying] });
+  const row = view.overview.serving.recent[0];
+  assert.equal(row.outcome, "cooldown");
+  assert.equal(row.reason, "draft_cooldown");
+  assert.equal(row.cause, "draft_cooldown");
+  assert.equal(row.cooldownUntil, until);
+  const practiceOnly = await desk.nextWork({ memberId: person.id, workerId, now: now + 1000, jobs: [practice] });
+  assert.equal(practiceOnly.state, "waiting");
+  assert.equal(practiceOnly.reason, "draft_cooldown");
+  assert.equal(practiceOnly.cause, "draft_cooldown");
+  assert.equal(practiceOnly.cooldownUntil, until);
+  const reloaded = new GuildBook(structuredClone(desk.state));
+  const kept = await reloaded.adminState({ now: now + 1000, jobs: [] });
+  assert.equal(kept.overview.serving.recent[0].cooldownUntil, until);
+  assert.equal(kept.overview.serving.recent[0].cause, "draft_cooldown");
 });
