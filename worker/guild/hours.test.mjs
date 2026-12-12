@@ -153,11 +153,11 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
   assert.equal(row("released").workHours, 2);
   assert.equal(row("capped").workHours, 4);
   assert.equal(row("old").workHours, 1);
-  assert.equal(row("accepted").ev, 80);
-  assert.equal(row("open").ev, 20);
+  assert.equal(row("accepted").ev, 20);
+  assert.equal(row("open").ev, 5);
   assert.equal(row("released").ev, 0);
-  assert.equal(row("capped").ev, 50);
-  assert.equal(row("old").ev, 80);
+  assert.equal(row("capped").ev, 12.5);
+  assert.equal(row("old").ev, 20);
   assert.equal(book.state.claims.every((claim) => claim.workHours === undefined), true);
   assert.equal(book.state.settings.memberBps, 8000);
   assert.equal(book.state.ledger.length, 0);
@@ -171,8 +171,8 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         claims: 2,
         submitted: 1,
         accepted: 1,
-        ev: 100,
-        evPerHour: 66.67,
+        ev: 25,
+        evPerHour: 16.67,
         hours24hByEnd: { submitted: 1, rework_restored: 0, released: 0, expired: 0, open: 0.5 },
       },
       {
@@ -182,8 +182,8 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         claims: 2,
         submitted: 1,
         accepted: 0,
-        ev: 50,
-        evPerHour: 8.33,
+        ev: 12.5,
+        evPerHour: 2.08,
         hours24hByEnd: { submitted: 0, rework_restored: 0, released: 2, expired: 0, open: 0 },
       },
     ],
@@ -196,8 +196,8 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         claims: 2,
         submitted: 1,
         accepted: 1,
-        ev: 100,
-        evPerHour: 66.67,
+        ev: 25,
+        evPerHour: 16.67,
       },
       {
         memberId: "m-bea",
@@ -207,8 +207,8 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         claims: 2,
         submitted: 1,
         accepted: 0,
-        ev: 50,
-        evPerHour: 8.33,
+        ev: 12.5,
+        evPerHour: 2.08,
       },
     ],
     total: {
@@ -217,8 +217,8 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
       claims: 4,
       submitted: 2,
       accepted: 1,
-      ev: 150,
-      evPerHour: 20,
+      ev: 37.5,
+      evPerHour: 5,
     },
   });
 });

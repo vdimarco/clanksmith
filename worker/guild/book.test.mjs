@@ -1787,9 +1787,9 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   const jobs = [math("math-3sat-6-18-1"), cap, live, posted];
   const preview = await target.adminState({ now, jobs });
   assert.deepEqual(preview.overview.nextJobOrder, [
-    { id: posted.id, ev: 250, p_win: 1, rewardFloor: null },
-    { id: "math-3sat-6-18-1", ev: 0, p_win: 1, rewardFloor: null },
-    { id: cap.id, ev: 0, p_win: 1, rewardFloor: null },
+    { id: posted.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null },
+    { id: cap.id, ev: 0, p_win: 0.5, rewardFloor: null },
   ]);
   const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
   assert.equal(first.state, "assigned");
@@ -1938,14 +1938,14 @@ test("a stated reward floor ranks a lead above unpaid practice and leaves claim 
   const row = (id) => order.find((item) => item.id === id);
   assert.equal(row(tiered.id).rewardFloor.amount, "1000");
   assert.equal(row(tiered.id).rewardFloor.currency, "USD");
-  assert.equal(row(tiered.id).ev, 1000);
-  assert.equal(row(tiered.id).p_win, 1);
+  assert.equal(row(tiered.id).ev, 500);
+  assert.equal(row(tiered.id).p_win, 0.5);
   assert.equal(row(bare.id).rewardFloor, null);
   assert.equal(row(bare.id).ev, 0);
-  assert.equal(row(bare.id).p_win, 1);
+  assert.equal(row(bare.id).p_win, 0.5);
   assert.equal(row(math.id).ev, 0);
   assert.equal(row(pool.id).rewardFloor, null);
-  assert.equal(row(pool.id).ev, 3000);
+  assert.equal(row(pool.id).ev, 1500);
   assert.deepEqual(order.map((item) => item.id), [pool.id, tiered.id, bare.id, math.id]);
   assert.equal(view.overview.leads_with_reward_floor, 1);
   assert.equal(view.overview.leads_total, 2);
@@ -2023,9 +2023,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   await plain.setWorkLimit({ memberId: plainMember.id, limit: "continuous", research: true, now });
   const open = await plain.adminState({ now, jobs: [alpha, beta, math] });
   assert.deepEqual(open.overview.nextJobOrder, [
-    { id: alpha.id, ev: 250, p_win: 1, rewardFloor: null },
-    { id: beta.id, ev: 250, p_win: 1, rewardFloor: null },
-    { id: math.id, ev: 0, p_win: 1, rewardFloor: null },
+    { id: alpha.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: beta.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null },
   ]);
   const same = await plain.nextWork({ memberId: plainMember.id, workerId: "mcp", now, jobs: [alpha, beta, math] });
   assert.equal(same.job.id, alpha.id);
@@ -2043,7 +2043,7 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   assert.deepEqual(ranked.view.overview.nextJobOrder, [
     { id: quiet.id, ev: 125, p_win: 0.5, rewardFloor: null },
     { id: crowded.id, ev: 11.9, p_win: 0.0476, rewardFloor: null },
-    { id: math.id, ev: 0, p_win: 1, rewardFloor: null },
+    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null },
   ]);
   assert.equal(ranked.picked.job.id, quiet.id);
 
@@ -2085,9 +2085,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   );
   const discounted = await missed.adminState({ now, jobs: [released, duplicative, fresh] });
   assert.deepEqual(discounted.overview.nextJobOrder, [
-    { id: fresh.id, ev: 250, p_win: 1, rewardFloor: null },
-    { id: released.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: duplicative.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: fresh.id, ev: 125, p_win: 0.5, rewardFloor: null },
+    { id: released.id, ev: 62.5, p_win: 0.25, rewardFloor: null },
+    { id: duplicative.id, ev: 62.5, p_win: 0.25, rewardFloor: null },
   ]);
   const next = await missed.nextWork({ memberId: reader.id, workerId: "mcp", now, jobs: [released, duplicative, fresh] });
   assert.equal(next.job.id, fresh.id);
@@ -3395,7 +3395,7 @@ test("a no-progress release or a decline is not served back to that member until
   assert.equal(emptyBook().serving.skipped_recent_release, 0);
 });
 
-test("an accepted claim unlinked for more than 24 hours is served as a delivery task", async () => {
+test("only the admin queue flags overdue delivery and member polling never returns accepted work", async () => {
   const day = 24 * 60 * 60 * 1000;
   const hour = 60 * 60 * 1000;
   const now = Date.parse("2026-12-12T17:18:00Z");
@@ -3504,17 +3504,11 @@ test("an accepted claim unlinked for more than 24 hours is served as a delivery 
   desk.state.claims.find((row) => row.id === "open-hold").status = "released";
 
   const served = await poll(now + 1);
-  assert.equal(served.state, "delivery");
-  assert.equal(served.claimId, "claim-old");
-  assert.match(served.directive, /record_upstream_link/);
-  assert.match(served.directive, /undeliverable_reason/);
-  assert.match(served.directive, /posted as a proposal on the GitHub issue/);
-  assert.match(served.directive, /program's normal submission path/);
-  assert.match(served.directive, /Do not call finish_guild_work/);
-  assert.match(served.job.workBrief, /108622/);
-  assert.match(served.job.workBrief, /record_upstream_link/);
-  assert.equal(served.writeup, "Finding in src/Bill.tsx line 40. The copied actor changes.");
-  assert.equal(served.job.cloudAgentPrompt, served.directive);
+  assert.equal(served.state, "waiting");
+  assert.equal(served.writeup, undefined);
+  assert.doesNotMatch(served.directive, /deliver it|record_upstream_link/);
+  const queue = async () => (await desk.adminState({ now: end, jobs })).overview.delivery.ownerQueue.map(row => row.id);
+  assert.deepEqual(await queue(), ["claim-old", "claim-day"]);
   const old = () => desk.state.claims.find((row) => row.id === "claim-old");
   const dayClaim = () => desk.state.claims.find((row) => row.id === "claim-day");
   assert.equal(old().status, "accepted");
@@ -3554,13 +3548,8 @@ test("an accepted claim unlinked for more than 24 hours is served as a delivery 
   assert.equal(desk.state.settings.memberBps, bps);
 
   const again = await poll(now + 4);
-  assert.equal(again.state, "delivery");
-  assert.equal(again.claimId, "claim-day");
-  assert.notEqual(again.claimId, "claim-old");
-  assert.notEqual(again.claimId, "claim-fresh");
-  assert.notEqual(again.claimId, "claim-exact");
-  assert.notEqual(again.claimId, "claim-linked");
-  assert.notEqual(again.claimId, "claim-outcome");
+  assert.equal(again.state, "waiting");
+  assert.deepEqual(await queue(), ["claim-day"]);
 
   const short = await performGuildTool({
     desk,
@@ -3572,8 +3561,8 @@ test("an accepted claim unlinked for more than 24 hours is served as a delivery 
   assert.equal(short.ok, false);
   assert.equal(dayClaim().undeliverableReason, undefined);
   const still = await poll(now + 5);
-  assert.equal(still.state, "delivery");
-  assert.equal(still.claimId, "claim-day");
+  assert.equal(still.state, "waiting");
+  assert.deepEqual(await queue(), ["claim-day"]);
 
   const stopped = await performGuildTool({
     desk,
@@ -3599,10 +3588,11 @@ test("an accepted claim unlinked for more than 24 hours is served as a delivery 
   assert.equal(dayClaim().status, "accepted");
 
   const view = await desk.adminState({ now: end, jobs });
-  assert.equal(view.overview.delivery.served_for_delivery_24h, 3);
+  assert.equal(view.overview.delivery.served_for_delivery_24h, 0);
   assert.equal(view.overview.delivery.linked_24h, 1);
   assert.equal(view.overview.delivery.undeliverable, 1);
-  assert.equal(view.overview.serving.recent.find((row) => row.reason === "delivery").outcome, "served");
+  assert.equal(view.overview.serving.recent.some((row) => row.reason === "delivery"), false);
+  assert.deepEqual(await queue(), []);
   const payer = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   assert.equal(payer.linked >= 1, true);
 });

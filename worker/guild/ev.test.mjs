@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { claimExpectedValue, compareByExpectedValue } from "./ev.mjs";
+import { claimExpectedValue, compareByExpectedValue, jobExpectedValues } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -36,7 +36,7 @@ test("expected value prices a claim, falls back to the program median, and ranks
     jobs: [{ id: "gh-widget-1", payerName: "Widget", payLine: "$250 posted reward", amount: "250", currency: "USD", payerScore: 1 }],
   });
   assert.equal(fromJob.evBasis, "priced");
-  assert.equal(fromJob.ev, 100);
+  assert.equal(fromJob.ev, 25);
 
   const ownAmount = claimExpectedValue({
     id: "own",
@@ -121,10 +121,10 @@ test("expected value prices a claim, falls back to the program median, and ranks
   const view = await book.adminState({ now, jobs });
 
   const row = (id) => view.claims.find((claim) => claim.id === id);
-  assert.equal(row("priced-score").ev, 400);
+  assert.equal(row("priced-score").ev, 100);
   assert.equal(row("priced-score").evBasis, "priced");
   assert.equal(row("priced-high").ev, 200);
-  assert.equal(row("job-priced").ev, 100);
+  assert.equal(row("job-priced").ev, 25);
   assert.equal(row("job-priced").evBasis, "priced");
   assert.equal(row("median-claim").ev, 25);
   assert.equal(row("median-claim").evBasis, "program_median");
@@ -138,11 +138,11 @@ test("expected value prices a claim, falls back to the program median, and ranks
 
   assert.deepEqual(view.overview.reviewQueue, {
     count: 7,
-    totalEv: 745,
+    totalEv: 370,
     top: [
-      { id: "priced-score", ev: 400, grade: 100 },
       { id: "priced-high", ev: 200, grade: 80 },
-      { id: "job-priced", ev: 100, grade: 80 },
+      { id: "priced-score", ev: 100, grade: 100 },
+      { id: "job-priced", ev: 25, grade: 80 },
       { id: "median-claim", ev: 25, grade: 50 },
       { id: "tie-high-grade", ev: 10, grade: 80 },
     ],
@@ -150,15 +150,15 @@ test("expected value prices a claim, falls back to the program median, and ranks
 
   const html = renderAdmin({ state: view, notice: "" });
   const queue = html.slice(html.indexOf('id="queue"'));
-  const titles = ["Payer score bounty", "Plain bounty", "Job bounty", "Median bounty", "Tied high grade", "Tied low grade", "Unpriced bounty"];
+  const titles = ["Plain bounty", "Payer score bounty", "Job bounty", "Median bounty", "Tied high grade", "Tied low grade", "Unpriced bounty"];
   let at = 0;
   for (const title of titles) {
     const next = queue.indexOf(title, at);
     assert.ok(next > at, title);
     at = next;
   }
-  assert.match(queue, /Expected value 400 USD/);
-  assert.match(html, /Review queue expected value 745 USD/);
+  assert.match(queue, /Expected value 100 USD/);
+  assert.match(html, /Review queue expected value 370 USD/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
 });
 
@@ -235,15 +235,15 @@ test("a program maximum is a cap, not the expected payout", async () => {
 
   const posted = row("posted-250");
   assert.equal(posted.evBasis, "priced");
-  // $250 posted reward, grade 80, payer score 1, submitted: 250 * 0.8 * 1 * 0.5.
-  assert.equal(posted.ev, 100);
+  // $250 posted reward, grade 80, payer score 1, submitted: 250 * 0.8 * 0.25 * 0.5.
+  assert.equal(posted.ev, 25);
   assert.equal(posted.maxReward, undefined);
 
   const median = row("cap-median");
   assert.equal(median.evBasis, "program_max");
   assert.equal(median.maxReward, 10000000);
-  // Same program's posted $250, grade 100, payer score 1, submitted: 250 * 1 * 1 * 0.5.
-  assert.equal(median.ev, 125);
+  // Same program's posted $250, grade 100, payer score 1, submitted: 250 * 1 * 0.25 * 0.5.
+  assert.equal(median.ev, 31.25);
 
   assert.equal(book.state.claims.find((claim) => claim.id === "cap-grade-25").amount, null);
   assert.equal(book.state.claims.find((claim) => claim.id === "cap-grade-25").ev, undefined);
@@ -251,10 +251,10 @@ test("a program maximum is a cap, not the expected payout", async () => {
 
   assert.deepEqual(view.overview.reviewQueue, {
     count: 4,
-    totalEv: 225,
+    totalEv: 56.25,
     top: [
-      { id: "cap-median", ev: 125, grade: 100 },
-      { id: "posted-250", ev: 100, grade: 80 },
+      { id: "cap-median", ev: 31.25, grade: 100 },
+      { id: "posted-250", ev: 25, grade: 80 },
       { id: "cap-grade-80", ev: 0, grade: 80 },
       { id: "cap-grade-25", ev: 0, grade: 25 },
     ],
@@ -387,17 +387,17 @@ test("claim EV prices a posted reward or pool, and a lead amount is only a cap",
   const posted = row("posted-250");
   assert.equal(posted.evBasis, "priced");
   assert.equal(posted.evAmountSource, "job:$250 posted reward");
-  // Grade 100, payer score 1, submitted: ev is half the posted 250.
-  assert.equal(posted.ev, 125);
-  assert.equal(posted.ev / 0.5, 250);
+  // Grade 100, payer score 1, submitted: ev is one eighth of the posted 250.
+  assert.equal(posted.ev, 31.25);
+  assert.equal(posted.ev / 0.125, 250);
   assert.equal(posted.maxReward, undefined);
 
   const pool = row("posted-pool");
   assert.equal(pool.evBasis, "priced");
   assert.equal(pool.evAmountSource, "job:3000 USDC pool");
-  // Grade 100, payer score 1, submitted: ev is half the posted 3000.
-  assert.equal(pool.ev, 1500);
-  assert.equal(pool.ev / 0.5, 3000);
+  // Grade 100, payer score 1, submitted: ev is one eighth of the posted 3000.
+  assert.equal(pool.ev, 375);
+  assert.equal(pool.ev / 0.125, 3000);
   assert.equal(pool.maxReward, undefined);
 
   const median = row("widget-cap");
@@ -405,8 +405,8 @@ test("claim EV prices a posted reward or pool, and a lead amount is only a cap",
   assert.equal(median.maxReward, 250000);
   assert.equal(median.evAmountSource, "program_median");
   // The Widget median is the $250 posted reward. The $250,000 lead pool is not in it.
-  assert.equal(median.ev, 125);
-  assert.equal(median.ev / 0.5, 250);
+  assert.equal(median.ev, 31.25);
+  assert.equal(median.ev / 0.125, 250);
 
   const stored = book.state.claims.find((claim) => claim.id === "f2c0d228-93a9-479f-8ed9-90c380d85c95");
   assert.equal(stored.amount, null);
@@ -414,4 +414,52 @@ test("claim EV prices a posted reward or pool, and a lead amount is only a cap",
   assert.equal(stored.evBasis, undefined);
   assert.equal(stored.maxReward, undefined);
   assert.equal(stored.evAmountSource, undefined);
+});
+
+test("payer ratings are bounded weights for both claims and linked jobs", () => {
+  const base = { id: "rated", jobId: "job", amount: "250", currency: "USD", status: "accepted", grade: { score: 80 } };
+  for (const [payerScore, expected] of [[1, 40], ["2", 80], [3, 120], [null, 80], [0, 0], [0.2, 32], [99, 80], ["bad", 80]]) {
+    assert.equal(claimExpectedValue({ ...base, payerScore }).ev, expected);
+    assert.equal(claimExpectedValue(base, { jobs: [{ id: "job", payerScore }] }).ev, expected);
+  }
+});
+
+test("unknown competition gets a provisional weight distinct from a measured zero", () => {
+  const job = { id: "sample", amount: "250", currency: "USD", payLine: "$250 posted reward" };
+  const weight = (competingProposals) => jobExpectedValues([{ ...job, competingProposals }])[0].p_win;
+  for (const missing of [null, undefined, "", " ", false, -1, 0.1, "unknown"]) assert.equal(weight(missing), 0.5);
+  assert.equal(weight(0), 1);
+  assert.equal(weight("0"), 1);
+  assert.equal(weight(3), 0.25);
+  const missed = jobExpectedValues([job], { claims: [{ jobId: job.id, status: "released" }] })[0];
+  assert.equal(missed.p_win, 0.25);
+  assert.equal(missed.ev, 62.5);
+});
+
+test("external outcomes settle outstanding EV without changing internal acceptance or the ledger", async () => {
+  const book = new GuildBook();
+  const now = Date.parse("2026-12-12T15:00:00Z");
+  const base = { status: "accepted", amount: "250", currency: "USD", grade: { score: 80 }, payerScore: 3,
+    title: "Example & test", payer: "Example", claimedAt: now - 100_000_000, reviewedAt: now - 90_000_000 };
+  book.state.claims.push({ ...base, id: "review" }, { ...base, id: "closed", undeliverableReason: "Closed" });
+  const read = () => book.adminState({ now, jobs: [] });
+  const change = async (outcome, details) => {
+    const result = await book.recordPayoutOutcome({ claimId: "review", outcome, ...details });
+    assert.equal(result.ok, true);
+    return read();
+  };
+  const pending = await change("pending");
+  assert.equal(pending.claims.find(c => c.id === "review").ev, 120);
+  assert.equal(pending.claims.find(c => c.id === "closed").ev, 0);
+  assert.deepEqual(pending.overview.delivery.ownerQueue.map(row => row.id), ["review"]);
+  assert.match(renderAdmin({ state: pending }), /Example &amp; test<\/a> · accepted/);
+  for (const view of [await change("rejected"), await change("paid", { paidAmount: 90, paidCurrency: "USD" })]) {
+    assert.ok(view.claims.every(c => c.status === "accepted" && c.ev === 0));
+    assert.deepEqual(view.overview.delivery.ownerQueue, []);
+    assert.deepEqual(view.ledger, []);
+  }
+  const paid = await read();
+  assert.equal(paid.outcomes.paidUsdTotal, 90);
+  assert.match(renderAdmin({ state: paid }), /Recorded USD receipts total \$90/);
+  assert.equal((await change("pending")).outcomes.paidUsdTotal, 0);
 });

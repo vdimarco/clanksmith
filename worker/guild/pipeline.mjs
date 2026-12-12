@@ -1,3 +1,4 @@
+import { competitionFields, parseCount } from "./competition.mjs";
 import initialSnapshot from "./pipeline-seed.json" with { type: "json" };
 import { parsePayLine } from "./bounty.mjs";
 
@@ -75,8 +76,8 @@ function issueRow(issue) {
   const row = { number: issue.number, title: issue.title, created_at: issue.created_at };
   // The issue list already includes this count. It is the competing discussion
   // on the issue. Offer value reads it from the job. No separate request.
-  const comments = Number(issue.comments);
-  if (Number.isFinite(comments) && comments >= 0) row.comments = Math.floor(comments);
+  const comments = parseCount(issue.comments);
+  if (comments != null) row.comments = comments;
   return row;
 }
 
@@ -84,9 +85,8 @@ function keepCounts(issues, previous) {
   const prior = new Map((previous?.issues || []).map((row) => [row.number, row.comments]));
   return issues.map((row) => {
     if (Number.isFinite(row.comments)) return row;
-    const comments = Number(prior.get(row.number));
-    if (!Number.isFinite(comments) || comments < 0) return row;
-    return { ...row, comments: Math.floor(comments) };
+    const comments = parseCount(prior.get(row.number));
+    return comments == null ? row : { ...row, comments };
   });
 }
 
@@ -149,7 +149,7 @@ async function backfillComments(fetchImpl, headers, previous, errors) {
   let filled = 0;
   let calls = 0;
   for (const issue of previous.issues) {
-    if (Number.isFinite(Number(issue.comments))) continue;
+    if (parseCount(issue.comments) != null) continue;
     if (calls >= backfillCap) break;
     calls += 1;
     let response;
@@ -169,9 +169,9 @@ async function backfillComments(fetchImpl, headers, previous, errors) {
     }
     let body;
     try { body = await response.json(); } catch { continue; }
-    const comments = Number(body?.comments);
-    if (!Number.isFinite(comments) || comments < 0) continue;
-    issue.comments = Math.floor(comments);
+    const comments = parseCount(body?.comments);
+    if (comments == null) continue;
+    issue.comments = comments;
     filled += 1;
   }
   return filled;
@@ -256,8 +256,7 @@ export async function readPipeline(kv, now = Date.now()) {
     const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
     const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
     const workBrief = reviewedBrief(issue, title);
-    const comments = Number(issue.comments);
-    const crowd = Number.isFinite(comments) && comments >= 0 ? { competingProposals: Math.floor(comments) } : {};
+    const crowd = competitionFields(issue);
     return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, repo: "https://github.com/Expensify/App", branch: "main", url: "https://clanksmith.com/jobs/" + id,
       payerName: "Expensify", payLine, amount: price?.amount || "", currency: price?.currency || "",
       amountLines: ["$" + shown + " for sponsor-approved work"],

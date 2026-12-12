@@ -4,6 +4,7 @@ import { validGuildWorkerId } from "./guild/delivery.mjs";
 // GUILD KV keeps the old waitlist rows and the join rate limit. GUILD_DESK holds claims and sessions.
 
 import { postHogConfig } from "./ads.mjs";
+import { competitionFields } from "./guild/competition.mjs";
 import { closedRounds, readPipeline, readPipelineRefresh, researchJobs } from "./guild/pipeline.mjs";
 import { palomarLookupUrl, proofJobs } from "./guild/proof.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
@@ -538,12 +539,10 @@ export async function guildJobs(env) {
     inbox = durableInbox(env.X_INBOX);
   }
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
-  const offers = pipeline.map((job) => {
-    const offer = { ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) };
-    const comments = Number(job?.competingProposals);
-    if (Number.isFinite(comments) && comments >= 0) offer.competingProposals = Math.floor(comments);
-    return offer;
-  });
+  const offers = pipeline.map((job) => ({
+    ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible,
+    validUntil: job.validUntil, ...listingFacts(job), ...competitionFields(job),
+  }));
   const imported = leads.map(leadOffer);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withRepoBrief).map(withTestMode);
 }
@@ -1283,8 +1282,7 @@ async function adminPage(request, env) {
         payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
         programUrl: String(job?.programUrl || "").slice(0, 300),
         ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
-        ...(Number.isFinite(Number(job?.competingProposals)) && Number(job.competingProposals) >= 0
-          ? { competingProposals: Math.floor(Number(job.competingProposals)) } : {}),
+        ...competitionFields(job),
       }));
     } catch {
       jobs = [];

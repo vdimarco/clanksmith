@@ -710,6 +710,8 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.match(initialized.result.instructions, /next_guild_work/);
   assert.match(initialized.result.instructions, /record_upstream_link/);
   assert.match(initialized.result.instructions, /undeliverable_reason/);
+  assert.match(initialized.result.instructions, /Only the Guild owner may submit accepted work externally/);
+  assert.doesNotMatch(initialized.result.instructions, /Otherwise deliver|state delivery/);
   assert.match(initialized.result.instructions, /Do not email/);
   assert.equal(initialized.result.instructions.includes("\u2014") || initialized.result.instructions.includes("\u2013"), false);
   const listed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
@@ -1031,8 +1033,13 @@ test("a known comment count lowers offer value, and a GitHub 403 or 429 keeps th
   assert.equal(job.competingProposals, 36);
   const priced = jobExpectedValues([job])[0];
   const bare = jobExpectedValues([{ ...job, competingProposals: undefined }])[0];
-  assert.equal(bare.p_win, 1);
-  assert.equal(bare.ev, 250);
+  assert.equal(bare.p_win, 0.5);
+  assert.equal(bare.ev, 125);
+  for (const [comments, expected] of [[null, 0.5], ["", 0.5], [0, 1]]) {
+    const snapshot = { checkedAt: 50, issues: [{ ...issue, comments }] };
+    const rows = await readPipeline({ get: async () => JSON.stringify(snapshot) }, 90);
+    assert.equal(jobExpectedValues(rows)[0].p_win, expected);
+  }
   assert.equal(priced.p_win, 0.027);
   assert.equal(priced.ev, 6.75);
   assert.equal((await readPipelineRefresh(kv)).errors["403"], 1);
