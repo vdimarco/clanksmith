@@ -1,5 +1,5 @@
 // Read-only expected value of a guild claim, in USD.
-// ev = amount * (grade / 100) * payerScore * stageFactor.
+// ev = amount * (grade / 100) * payerFactor * stageFactor.
 // A missing payer score uses DEFAULT_PAYER_SCORE. Stablecoins count at face value.
 // CAD uses the board rate. Crypto with no dollar rate stays unpriced.
 // A pay line that says "up to" or "maximum" is a program cap. Lead import stores
@@ -16,6 +16,8 @@ import { payerOf, quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
+// Provisional weights until external outcomes support calibration.
+const UNKNOWN_COMPETITION_WEIGHT = 0.5;
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
 export const USD_RATE = Object.freeze({
   USD: 1,
@@ -82,10 +84,12 @@ function programKey(record, job) {
 
 function payerFactor(claim, job) {
   const raw = claim?.payerScore != null && claim.payerScore !== "" ? claim.payerScore : job?.payerScore;
-  if (raw == null || raw === "") return DEFAULT_PAYER_SCORE;
+  if (typeof raw !== "number" && typeof raw !== "string") return DEFAULT_PAYER_SCORE;
+  if (String(raw).trim() === "") return DEFAULT_PAYER_SCORE;
   const score = Number(raw);
-  if (!Number.isFinite(score) || score < 0) return DEFAULT_PAYER_SCORE;
-  return score;
+  // Lead reliability is an ordinal rating from 1 to 3. Keep legacy fractional weights.
+  if (score >= 1 && score <= 3) return score / 4;
+  return score >= 0 && score < 1 ? score : DEFAULT_PAYER_SCORE;
 }
 
 function gradeScore(claim) {
@@ -109,7 +113,14 @@ function median(values) {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+// The external result is independent of the Guild's internal review status.
+export function closedForCollection(claim) {
+  return claim?.outcome === "paid" || claim?.outcome === "rejected"
+    || Boolean(String(claim?.undeliverableReason || "").trim());
+}
+
 function expectedUsd(amount, claim, job) {
+  if (closedForCollection(claim)) return 0;
   const stage = STAGE_FACTOR[claim?.status] || 0;
   return roundUsd(amount * (gradeScore(claim) / 100) * payerFactor(claim, job) * stage);
 }
@@ -213,9 +224,10 @@ function crowdCount(record) {
   if (!record || typeof record !== "object") return null;
   for (const key of CROWD_KEYS) {
     const raw = record[key];
-    if (raw == null || raw === "") continue;
+    if (typeof raw !== "number" && typeof raw !== "string") continue;
+    if (String(raw).trim() === "") continue;
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    if (Number.isSafeInteger(n) && n >= 0) return n;
   }
   return null;
 }
@@ -253,7 +265,8 @@ function priorMiss(job, claims) {
 }
 
 function roundProb(value) {
-  if (!Number.isFinite(value) || value >= 1) return 1;
+  if (!Number.isFinite(value)) return UNKNOWN_COMPETITION_WEIGHT;
+  if (value >= 1) return 1;
   if (value <= 0) return 0;
   return Math.round((value + Number.EPSILON) * 10000) / 10000;
 }
@@ -261,11 +274,11 @@ function roundProb(value) {
 // p_win = 1/(1+n). n is the competing comment or proposal count already stored
 // on the job or its lead. The Guild draft is one more proposal, and each of
 // those proposals is equally likely to be the one that gets paid.
-// A prior miss halves that chance. A missing count leaves p_win at 1, so the
-// offer value and the serving order stay as they are.
+// Unknown competition gets the weight of one rival. An explicit zero keeps
+// full weight. A prior miss halves either estimate.
 function offerWin(job, claims, linked) {
   const competing = crowdCount(job) ?? (linked && linked !== job ? crowdCount(linked) : null);
-  const crowd = competing == null ? 1 : 1 / (1 + competing);
+  const crowd = competing == null ? UNKNOWN_COMPETITION_WEIGHT : 1 / (1 + competing);
   const missed = priorMiss(job, claims) || (linked && linked !== job && priorMiss(linked, claims));
   return roundProb(missed ? crowd / 2 : crowd);
 }
@@ -321,7 +334,7 @@ export function orderJobsByExpectedValue(jobs, context = {}) {
   return list.slice().sort((a, b) => (evOf.get(String(b?.id))?.ev || 0) - (evOf.get(String(a?.id))?.ev || 0))
     .map((job) => {
       const row = evOf.get(String(job?.id));
-      return { job, ev: row?.ev || 0, p_win: row?.p_win ?? 1, rewardFloor: row?.rewardFloor ?? null };
+      return { job, ev: row?.ev || 0, p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT, rewardFloor: row?.rewardFloor ?? null };
     });
 }
 

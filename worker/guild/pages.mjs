@@ -391,7 +391,7 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
-<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. record_upstream_link stores an http or https link on your own accepted claim, or an undeliverable_reason when that claim cannot reach the payer.</p>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. Only the Guild owner may submit externally. Use record_upstream_link to report an existing owner submission link or an undeliverable_reason on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
 </section>
@@ -554,6 +554,19 @@ function deliveryLine(delivery) {
     return name + ": " + (row.linked ?? 0) + " linked, " + (row.unlinked ?? 0) + " unlinked" + age;
   }).join(". ");
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
+}
+
+function ownerDeliverySection(state) {
+  const queue = state.overview?.delivery?.ownerQueue || [];
+  const outcomes = state.outcomes;
+  if (!queue.length && !outcomes?.paid && !outcomes?.rejected && !outcomes?.pending) return "";
+  const items = queue.map((claim) =>
+    `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))}</li>`
+  ).join("");
+  return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
+${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
+${outcomes ? `<p class="meta">Recorded outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.</p>` : ""}
+</section>`;
 }
 
 function eligibilitySummary(block) {
@@ -794,6 +807,7 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${renderOverview(state.overview, view)}
+${ownerDeliverySection(state)}
 ${(() => {
   const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
   if (!allowed.has(view)) return "";

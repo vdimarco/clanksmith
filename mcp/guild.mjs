@@ -39,8 +39,7 @@ export const GUILD_INSTRUCTIONS = [
   "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
-  "After a claim is accepted, call record_upstream_link with the http or https link that reached the payer. That stores the link on your own accepted claim. It does not post anywhere or change the claim.",
-  "When next_guild_work returns state delivery, that accepted claim has been unlinked from the payer for more than 24 hours. If the write-up was already delivered, call record_upstream_link with the link. Otherwise deliver it through the program path in the work brief, then call record_upstream_link. If it cannot be delivered, call record_upstream_link with undeliverable_reason and no url.",
+  "Only the Guild owner may submit accepted work externally. Never deliver work to a payer yourself. Use record_upstream_link only to report an existing owner submission link or flag an obstacle with undeliverable_reason and no url.",
   "Pausing stops new assignments. Finish or revise work the Guild returns as already held. Work settings belong to the member.",
   "A pending membership has not opened the email sign-in link. That link activates the membership. Do not wait for a separate approval.",
 ].join(" ");
@@ -82,7 +81,7 @@ export function createGuildServer({ dispatch }) {
   });
 
   register("record_upstream_link", {
-    description: "Record an http or https link on your own accepted claim, or mark that claim undeliverable. Use the link that reached the payer, such as a proposal comment. To mark it undeliverable, pass undeliverable_reason and omit url. This does not post anywhere, email a program, or change the claim status.",
+    description: "Record an existing owner submission link on your own accepted claim, or mark that claim undeliverable. Use the link that reached the payer, such as a proposal comment. To mark it undeliverable, pass undeliverable_reason and omit url. This does not post anywhere, email a program, or change the claim status.",
     inputSchema: {
       claim_id: z.string().uuid(),
       url: z.string().max(500).optional().describe("http or https link that reached the payer. Omit this when the claim cannot be delivered."),
@@ -96,7 +95,7 @@ export function createGuildServer({ dispatch }) {
   });
 
   register("next_guild_work", {
-    description: "Poll for a queued practice draft, an existing claim, a delivery task for accepted work that never reached the payer, or work allowed by the member’s saved settings. Returns a work brief. State delivery means that accepted claim still needs the payer link in its brief. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit a new draft to an outside program, Palomar, Hexagon, or GitHub.",
+    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. Only the Guild owner may submit externally. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit any work to an outside program, Palomar, Hexagon, or GitHub.",
     inputSchema: { worker_id: workerId },
   });
   register("finish_guild_work", {
