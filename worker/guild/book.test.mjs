@@ -2362,3 +2362,158 @@ test("no_eligible_work records why this member missed otherwise-eligible jobs", 
   assert.equal(handed.state, "assigned");
   assert.equal(handed.job.id, death.id);
 });
+
+test("an idle worker gets a low-grade submitted claim back as rework, and eligible work still comes first", async () => {
+  const now = 90_000_000;
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const source = (id, amount) => ({
+    id,
+    title: "Local checkout " + id,
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+    payLine: "$" + amount + " posted reward",
+    amount: String(amount),
+    currency: "USD",
+    payerName: "Expensify",
+  });
+  const submitted = (id, memberId, owner, job, score, flags, rationale) => ({
+    id,
+    memberId,
+    workerId: owner,
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    title: "Proposal draft: " + job.title,
+    claimedAt: now - 2 * hour,
+    expiresAt: now + day,
+    submittedAt: now - hour,
+    reviewBrief: job.workBrief,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: "Reviewed the local checkout. The note names a file.",
+    grade: { score, rationale, flags, source: "model" },
+  });
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const idle = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(idle, { email: "idle@example.com", handle: "idle", skills: "" });
+  await idle.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const worse = source("gh-expensify-worse", 50);
+  const richer = source("gh-expensify-richer", 5000);
+  const passing = source("gh-expensify-passing", 800);
+  idle.state.claims.push(
+    submitted("worse", member.id, "other-worker", worse, 9, ["no PoC", "no tests run"], "The note has no reproduction."),
+    submitted("richer", member.id, workerId, richer, 12, ["kernel pending"], "Kernel is still pending."),
+    submitted("passing", member.id, workerId, passing, 40, ["thin"], "Enough to leave in review."),
+  );
+  const jobs = [decoy, worse, richer, passing];
+  const returned = await idle.nextWork({ memberId: member.id, workerId, now, jobs });
+  assert.equal(returned.state, "assigned");
+  assert.equal(returned.claimId, "worse");
+  assert.match(returned.reworkNote, /no PoC/);
+  assert.match(returned.reworkNote, /no tests run/);
+  assert.match(returned.reworkNote, /The note has no reproduction/);
+  assert.match(returned.job.workBrief, /no PoC/);
+  assert.match(returned.job.workBrief, /no tests run/);
+  assert.match(returned.job.workBrief, /The note has no reproduction/);
+  const claim = idle.state.claims.find((row) => row.id === "worse");
+  assert.equal(claim.status, "open");
+  assert.equal(claim.workerId, workerId);
+  assert.equal(claim.amount, "");
+  assert.equal(idle.state.claims.find((row) => row.id === "richer").status, "submitted");
+  assert.equal(idle.state.claims.find((row) => row.id === "passing").status, "submitted");
+  const view = await idle.adminState({ now, jobs });
+  assert.equal(view.overview.counts.rework, 1);
+  assert.equal(view.overview.inProgress.find((row) => row.id === "worse").rework, true);
+  assert.equal(view.overview.serving.last24h.rework, 1);
+  assert.equal(view.overview.serving.last24h.served, 1);
+  assert.equal(view.overview.serving.recent.find((row) => row.rework === true).jobId, worse.id);
+
+  const again = await idle.nextWork({ memberId: member.id, workerId, now: now + 1, jobs });
+  assert.equal(again.state, "assigned");
+  assert.equal(again.claimId, "worse");
+  assert.match(again.job.workBrief, /no PoC/);
+  const polled = await idle.adminState({ now: now + 1, jobs });
+  assert.equal(polled.overview.serving.last24h.rework, 1);
+  assert.equal(polled.overview.serving.last24h.served, 2);
+
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = await restored.adminState({ now: now + 1, jobs });
+  assert.equal(kept.overview.serving.last24h.rework, 1);
+  assert.equal(kept.overview.serving.recent.find((row) => row.rework === true).jobId, worse.id);
+  assert.equal(restored.state.claims.find((row) => row.id === "worse").status, "open");
+
+  const tied = book();
+  const tiedMember = await activeMember(tied, { email: "tied@example.com", handle: "tied", skills: "" });
+  await tied.setWorkLimit({ memberId: tiedMember.id, limit: "continuous", now });
+  const small = source("gh-expensify-small", 100);
+  const big = source("gh-expensify-big", 4000);
+  tied.state.claims.push(
+    submitted("aaa-small", tiedMember.id, workerId, small, 22, ["static only"], "Static reading only."),
+    submitted("zzz-big", tiedMember.id, workerId, big, 22, ["no PoC"], "No proof of concept."),
+  );
+  const higher = await tied.nextWork({ memberId: tiedMember.id, workerId, now, jobs: [decoy, small, big] });
+  assert.equal(higher.state, "assigned");
+  assert.equal(higher.claimId, "zzz-big");
+  assert.match(higher.reworkNote, /no PoC/);
+  assert.equal(tied.state.claims.find((row) => row.id === "aaa-small").status, "submitted");
+
+  const openJob = source("gh-expensify-open", 250);
+  const busy = book();
+  const busyMember = await activeMember(busy, { email: "busy@example.com", handle: "busy", skills: "" });
+  await busy.setWorkLimit({ memberId: busyMember.id, limit: "continuous", now });
+  const heldLow = source("gh-expensify-held", 9000);
+  busy.state.claims.push(
+    submitted("held-low", busyMember.id, workerId, heldLow, 8, ["no PoC"], "No proof of concept."),
+  );
+  const fresh = await busy.nextWork({ memberId: busyMember.id, workerId, now, jobs: [openJob, heldLow, decoy] });
+  assert.equal(fresh.state, "assigned");
+  assert.equal(fresh.job.id, openJob.id);
+  assert.equal(fresh.reworkNote, undefined);
+  assert.equal(busy.state.claims.find((row) => row.id === "held-low").status, "submitted");
+  const busyView = await busy.adminState({ now, jobs: [openJob, heldLow, decoy] });
+  assert.equal(busyView.overview.serving.last24h.rework, undefined);
+  assert.equal(busyView.overview.serving.last24h.served, 1);
+
+  const none = book();
+  const quiet = await activeMember(none, { email: "quiet@example.com", handle: "quiet", skills: "" });
+  const stranger = await activeMember(none, { email: "stranger@example.com", handle: "stranger", skills: "" });
+  await none.setWorkLimit({ memberId: quiet.id, limit: "continuous", now });
+  const high = source("gh-expensify-high", 2000);
+  const foreign = source("gh-expensify-foreign", 7000);
+  none.state.claims.push(
+    submitted("high", quiet.id, workerId, high, 55, ["style"], "Clear enough."),
+    submitted("border", quiet.id, workerId, source("gh-expensify-border", 10), 40, ["thin"], "Leave it."),
+    submitted("foreign", stranger.id, workerId, foreign, 5, ["no PoC"], "Someone else's draft."),
+  );
+  const waiting = await none.nextWork({
+    memberId: quiet.id, workerId, now, jobs: [decoy, high, foreign, source("gh-expensify-border", 10)],
+  });
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.reason, "no_eligible_work");
+  assert.equal(none.state.claims.find((row) => row.id === "high").status, "submitted");
+  assert.equal(none.state.claims.find((row) => row.id === "border").status, "submitted");
+  assert.equal(none.state.claims.find((row) => row.id === "foreign").status, "submitted");
+  const quietView = await none.adminState({ now, jobs: [decoy] });
+  assert.equal(quietView.overview.serving.last24h.no_eligible, 1);
+  assert.equal(quietView.overview.serving.last24h.rework, undefined);
+});
