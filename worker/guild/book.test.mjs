@@ -1451,3 +1451,187 @@ test("declining an automatic assignment releases it without a draft miss", async
   assert.equal(manual.code, "lease_closed");
   assert.equal(boardClaim.status, "open");
 });
+
+test("an unserved automatic claim is released instead of expiring, and a served timeout still expires", async () => {
+  const target = book();
+  const owner = await activeMember(target);
+  const other = await activeMember(target, { email: "bee@example.com", handle: "bee" });
+  const third = await activeMember(target, { email: "cee@example.com", handle: "cee" });
+  const now = 5_000_000;
+  const minute = 60 * 1000;
+  for (const memberId of [owner.id, other.id, third.id]) {
+    await target.setWorkLimit({ memberId, limit: "continuous", now });
+  }
+  const zama = {
+    id: "lead-zama",
+    title: "Zama bug bounty (Immunefi)",
+    workBrief: "Draft a private proposal from the public Zama scope. Stay on a local checkout.",
+    payLine: "Up to 100000 USD",
+    amount: "100000",
+    currency: "USD",
+    url: "https://immunefi.com/bug-bounty/zama/information",
+    validUntil: now + 10 * 86400000,
+  };
+  const otherJob = { ...zama, id: "lead-other", title: "Other bounty", url: "https://immunefi.com/bug-bounty/other/information" };
+  const thirdJob = { ...zama, id: "lead-third", title: "Third bounty", url: "https://immunefi.com/bug-bounty/third/information" };
+
+  target.state.claims.push({
+    id: "already-expired", memberId: owner.id, workerId: "worker-a", automatic: true, status: "expired",
+    jobId: "draft-lead-old", sourceJobId: "lead-old", title: "Proposal draft: Old",
+    claimedAt: now - 60 * minute, expiresAt: now - 30 * minute,
+  });
+  target.state.claims.push({
+    id: "unserved-open", memberId: owner.id, workerId: "worker-a", automatic: true, status: "open",
+    jobId: "draft-lead-zama", sourceJobId: "lead-zama",
+    title: "Proposal draft: Zama bug bounty (Immunefi)",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+
+  const before = target.state.claims.length;
+  const handed = await target.nextWork({ memberId: owner.id, workerId: "worker-a", now: now + minute, jobs: [zama, otherJob] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "unserved-open");
+  assert.equal(target.state.claims.length, before);
+  const held = target.state.claims.find((row) => row.id === "unserved-open");
+  assert.equal(held.servedAt, now + minute);
+  assert.equal(held.expiresAt, now + minute + 30 * minute);
+  assert.equal(held.status, "open");
+
+  target.state.claims.push({
+    id: "unserved-poll", memberId: other.id, workerId: "worker-b", automatic: true, status: "open",
+    jobId: "draft-lead-other", sourceJobId: "lead-other",
+    title: "Proposal draft: Other bounty",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+  const polled = await target.nextWork({ memberId: other.id, workerId: "worker-b", now: now + 30 * minute, jobs: [otherJob] });
+  const polledClaim = target.state.claims.find((row) => row.id === "unserved-poll");
+  assert.equal(polledClaim.status, "released");
+  assert.equal(polledClaim.releaseReason, "unserved");
+  assert.notEqual(polledClaim.status, "expired");
+  assert.equal(target.member(other.id).draftStrikes?.["worker-b"]?.count || 0, 0);
+  assert.equal(polled.state, "waiting");
+  assert.equal(target.state.claims.filter((row) => row.memberId === other.id && row.workerId === "worker-b" && row.status === "open" && row.automatic && !row.servedAt).length, 0);
+  const relay = await activeMember(target, { email: "ree@example.com", handle: "ree" });
+  await target.setWorkLimit({ memberId: relay.id, limit: "continuous", now });
+  const taken = await target.nextWork({ memberId: relay.id, workerId: "worker-d", now: now + 30 * minute + 1, jobs: [otherJob] });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.job.id, "lead-other");
+  assert.notEqual(taken.claimId, "unserved-poll");
+  assert.equal(target.state.claims.find((row) => row.id === taken.claimId).servedAt, now + 30 * minute + 1);
+
+  target.state.claims.push({
+    id: "unserved-admin", memberId: third.id, workerId: "worker-c", automatic: true, status: "open",
+    jobId: "draft-lead-third", sourceJobId: "lead-third",
+    title: "Proposal draft: Third bounty",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+  await target.adminState({ now: now + 30 * minute });
+  const adminLate = target.state.claims.find((row) => row.id === "unserved-admin");
+  assert.equal(adminLate.status, "released");
+  assert.equal(adminLate.releaseReason, "unserved");
+  assert.equal(held.status, "open");
+  assert.equal(target.state.claims.find((row) => row.id === "already-expired").status, "expired");
+
+  const late = await activeMember(target, { email: "lee@example.com", handle: "lee" });
+  await target.setWorkLimit({ memberId: late.id, limit: "continuous", now });
+  const reclaimed = await target.nextWork({ memberId: late.id, workerId: "worker-e", now: now + 30 * minute + 2, jobs: [thirdJob] });
+  assert.equal(reclaimed.state, "assigned");
+  assert.equal(reclaimed.job.id, "lead-third");
+  assert.notEqual(reclaimed.claimId, "unserved-admin");
+
+  await target.adminState({ now: held.expiresAt });
+  assert.equal(held.status, "expired");
+  assert.equal(held.releaseReason, undefined);
+});
+
+test("dead claims stop the same job from being handed out again", async () => {
+  const hour = 60 * 60 * 1000;
+  const now = 8_000_000;
+  const lead = (id, title) => ({
+    id, title, workBrief: "Draft a private proposal. Stay on a local checkout.",
+    payLine: "1000 USD", amount: "1000", currency: "USD",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * 24 * hour,
+  });
+  const jobA = lead("lead-a", "Alpha");
+  const jobB = lead("lead-b", "Beta");
+  const dead = (id, memberId, jobId, status, at, note = "") => ({
+    id, memberId, workerId: "worker-a", automatic: true, status,
+    jobId: "draft-" + jobId, sourceJobId: jobId, title: "Proposal draft: " + jobId,
+    claimedAt: at - hour, expiresAt: at, releasedAt: status === "released" ? at : 0, submittedAt: 0, note,
+  });
+
+  const removed = book();
+  const owner = await activeMember(removed);
+  await removed.setWorkLimit({ memberId: owner.id, limit: "continuous", now });
+  removed.state.claims.push(dead("removed", owner.id, jobA.id, "released", now - hour, "Released because the member was removed."));
+  const still = await removed.nextWork({ memberId: owner.id, workerId: "worker-a", now, jobs: [jobA, jobB] });
+  assert.equal(still.job.id, jobA.id);
+
+  const personal = book();
+  const first = await activeMember(personal);
+  const second = await activeMember(personal, { email: "bee@example.com", handle: "bee" });
+  await personal.setWorkLimit({ memberId: first.id, limit: "continuous", now });
+  await personal.setWorkLimit({ memberId: second.id, limit: "continuous", now });
+  personal.state.claims.push(dead("once", first.id, jobA.id, "released", now - hour));
+  const skipped = await personal.nextWork({ memberId: first.id, workerId: "worker-a", now, jobs: [jobA, jobB] });
+  assert.equal(skipped.job.id, jobB.id);
+  const other = await personal.nextWork({ memberId: second.id, workerId: "worker-b", now: now + 1000, jobs: [jobA, jobB] });
+  assert.equal(other.job.id, jobA.id);
+
+  const repeat = book();
+  const member = await activeMember(repeat, { email: "cee@example.com", handle: "cee" });
+  await repeat.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  repeat.state.claims.push(
+    dead("old-1", member.id, jobA.id, "expired", now - hour),
+    dead("old-2", member.id, jobA.id, "expired", now - 2 * hour),
+  );
+  const blocked = await repeat.nextWork({ memberId: member.id, workerId: "worker-a", now, jobs: [jobA, jobB] });
+  assert.equal(blocked.job.id, jobB.id);
+  const later = await repeat.nextWork({ memberId: member.id, workerId: "worker-a", now: now + 25 * hour, jobs: [jobA, jobB] });
+  assert.equal(later.job.id, jobA.id);
+
+  const expiry = book();
+  const person = await activeMember(expiry, { email: "dee@example.com", handle: "dee" });
+  expiry.state.claims.push({
+    id: "open-die", memberId: person.id, workerId: "worker-a", automatic: true, status: "open",
+    jobId: "draft-lead-die", sourceJobId: "lead-die", title: "Proposal draft: Die",
+    claimedAt: now - 30 * 60 * 1000, expiresAt: now - 1000, servedAt: now - 20 * 60 * 1000, submittedAt: 0,
+  });
+  await expiry.adminState({ now });
+  const died = expiry.state.claims.find((row) => row.id === "open-die");
+  assert.equal(died.status, "expired");
+  assert.equal(died.draftMissed, true);
+  assert.equal(expiry.member(person.id).draftStrikes["worker-a"].count, 1);
+});
+
+test("a decline keeps the job from that member and does not block everyone", async () => {
+  const hour = 60 * 60 * 1000;
+  const now = 9_000_000;
+  const lead = (id, title) => ({
+    id, title, workBrief: "Draft a private proposal. Stay on a local checkout.",
+    payLine: "1000 USD", amount: "1000", currency: "USD",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * 24 * hour,
+  });
+  const jobA = lead("lead-a", "Alpha");
+  const jobB = lead("lead-b", "Beta");
+  const target = book();
+  const first = await activeMember(target, { email: "d1@example.com", handle: "d1" });
+  const second = await activeMember(target, { email: "d2@example.com", handle: "d2" });
+  const third = await activeMember(target, { email: "d3@example.com", handle: "d3" });
+  for (const member of [first, second, third]) {
+    await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  }
+  const declined = (id, memberId) => ({
+    id, memberId, workerId: "worker-a", automatic: true, status: "released", declined: true,
+    jobId: "draft-" + jobA.id, sourceJobId: jobA.id, title: "Proposal draft: Alpha",
+    claimedAt: now - 2 * hour, expiresAt: now - hour, releasedAt: now - hour, submittedAt: 0,
+    note: "Released. The worker declined: Live-only target.",
+  });
+  target.state.claims.push(declined("dec-1", first.id), declined("dec-2", second.id));
+  const own = await target.nextWork({ memberId: first.id, workerId: "worker-a", now, jobs: [jobA, jobB] });
+  assert.equal(own.job.id, jobB.id);
+  const other = await target.nextWork({ memberId: third.id, workerId: "worker-c", now: now + 1, jobs: [jobA, jobB] });
+  assert.equal(other.job.id, jobA.id);
+});

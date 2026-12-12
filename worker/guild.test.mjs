@@ -2009,7 +2009,8 @@ test("checking in does not earn a 4 hour extension without draft progress", asyn
   const stillOpen = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 60 * 1000, jobs: [DRAFT_JOB] });
   assert.equal(stillOpen.claimId, claim.id);
   assert.equal(stillOpen.expiresAt, claim.expiresAt);
-  const again = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 4 * 60 * 1000, jobs: [DRAFT_JOB] });
+  const followUp = { ...DRAFT_JOB, id: "lead-follow", title: "Follow bounty" };
+  const again = await book.nextWork({ memberId: person.id, workerId: claim.workerId, now: now + 4 * 60 * 1000, jobs: [DRAFT_JOB, followUp] });
   assert.equal(claim.status, "released");
   assert.equal(claim.extendedOnce, undefined);
   assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
@@ -2117,24 +2118,26 @@ test("three unsubmitted drafts in a row cool a worker down, and a submit clears 
   const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
   let now = 12_000_000;
   const ids = [];
+  const drafts = [0, 1, 2].map((i) => ({ ...DRAFT_JOB, id: "lead-draft-" + i, title: "Draft " + i }));
   for (let i = 0; i < 3; i += 1) {
-    const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [DRAFT_JOB] });
+    const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [drafts[i]] });
     assert.equal(assigned.state, "assigned");
     ids.push(assigned.claimId);
     now += DRAFT_IDLE_MS;
   }
-  const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [DRAFT_JOB] });
+  const nextJob = { ...DRAFT_JOB, id: "lead-ticko", title: "Ticko bug bounty" };
+  const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [nextJob] });
   assert.equal(cooled.state, "waiting");
   assert.equal(cooled.reason, "draft_cooldown");
   assert.equal(ids.length, 3);
-  const other = await book.nextWork({ memberId: person.id, workerId: "hourly-routine", now: now + 1000, jobs: [DRAFT_JOB] });
+  const otherJob = { ...DRAFT_JOB, id: "lead-other-worker", title: "Other worker" };
+  const other = await book.nextWork({ memberId: person.id, workerId: "hourly-routine", now: now + 1000, jobs: [otherJob] });
   assert.equal(other.state, "assigned");
   const finding = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.";
   const submitted = await book.finishWork({ memberId: person.id, claimId: other.claimId, result: finding, now: now + 2000, workerId: "hourly-routine" });
   assert.equal(submitted.ok, true);
   const after = person.draftCooldown[workerId].until;
   assert.ok(after > now);
-  const nextJob = { ...DRAFT_JOB, id: "lead-ticko", title: "Ticko bug bounty" };
   const still = await book.nextWork({ memberId: person.id, workerId, now: after - 1000, jobs: [nextJob] });
   assert.equal(still.state, "waiting");
   assert.equal(still.reason, "draft_cooldown");
@@ -2214,14 +2217,15 @@ test("three unsubmitted proofs cool the worker down, and a 48 hour claim is left
   const person = await draftMember(book, "missproof");
   person.allowResearch = true;
   const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
-  const proof = proofJobs[0];
+  const proofs = proofJobs.slice(0, 3);
   let now = 40_000_000;
   for (let i = 0; i < 3; i += 1) {
-    const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [proof] });
+    const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [proofs[i]] });
     assert.equal(assigned.state, "assigned");
     now += PROOF_IDLE_MS;
   }
-  const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [proof] });
+  const freshProof = proofJobs[3];
+  const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [freshProof] });
   assert.equal(cooled.state, "waiting");
   assert.equal(cooled.reason, "draft_cooldown");
   const board = await book.claim({
@@ -2232,10 +2236,10 @@ test("three unsubmitted proofs cool the worker down, and a 48 hour claim is left
   const held = book.state.claims.find((row) => row.id === board.claim.id);
   held.claimedAt = now - PROOF_IDLE_MS - 1000;
   held.expiresAt = now + 24 * 60 * 60 * 1000;
-  await book.nextWork({ memberId: person.id, workerId: "hourly-routine", now: now + 1000, jobs: [proof] });
+  await book.nextWork({ memberId: person.id, workerId: "hourly-routine", now: now + 1000, jobs: [proofs[0]] });
   assert.equal(held.status, "open");
   assert.equal(held.extendedOnce, undefined);
-  const later = await book.nextWork({ memberId: person.id, workerId, now: person.draftCooldown[workerId].until + 1000, jobs: [proof] });
+  const later = await book.nextWork({ memberId: person.id, workerId, now: person.draftCooldown[workerId].until + 1000, jobs: [freshProof] });
   assert.equal(later.state, "assigned");
 });
 
