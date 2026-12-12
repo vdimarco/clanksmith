@@ -2,6 +2,10 @@
 // ev = amount * (grade / 100) * payerScore * stageFactor.
 // A missing payer score uses DEFAULT_PAYER_SCORE. Stablecoins count at face value.
 // CAD uses the board rate. Crypto with no dollar rate stays unpriced.
+// A pay line that says "up to" or "maximum" is a program cap. Lead import stores
+// that figure on the job amount, and a proposal draft leaves its own amount empty.
+// The cap is reported as maxReward and is not the ev amount. With only a cap, ev
+// uses the program's median posted reward when one exists, otherwise 0.
 // Nothing here changes a grade, a status, or a payout.
 
 import { CAD_TO_USD } from "../x/rank.mjs";
@@ -22,13 +26,20 @@ function roundUsd(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function usdPrice(record) {
-  if (!record || typeof record !== "object") return null;
+const CAP_PHRASE = /\b(?:up\s+to|max(?:imum)?)\b/i;
+
+function rewardReading(record) {
+  if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
   const price = quotedBounty(record);
-  const rate = USD_RATE[String(price?.currency || "").toUpperCase()];
   const amount = Number(price?.amount);
-  if (rate == null || !Number.isFinite(amount) || amount <= 0) return null;
-  return amount * rate;
+  const currency = price?.currency ? String(price.currency).toUpperCase() : null;
+  const finite = Number.isFinite(amount) && amount > 0;
+  if (finite && CAP_PHRASE.test(String(record.payLine || ""))) {
+    return { postedUsd: null, maxReward: amount, currency };
+  }
+  const rate = USD_RATE[currency || ""];
+  if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
+  return { postedUsd: amount * rate, maxReward: null, currency };
 }
 
 function linkedJob(claim, jobs) {
@@ -97,7 +108,7 @@ export function annotateExpectedValues(claims, jobs = []) {
   };
   const covered = new Set();
   rows.forEach((claim, index) => {
-    const usd = usdPrice(claim);
+    const usd = rewardReading(claim).postedUsd;
     if (usd == null) return;
     const job = links[index];
     add(programKey(claim, job), usd);
@@ -105,18 +116,31 @@ export function annotateExpectedValues(claims, jobs = []) {
   });
   for (const job of catalog) {
     if (!job?.id || covered.has(String(job.id))) continue;
-    const usd = usdPrice(job);
+    const usd = rewardReading(job).postedUsd;
     if (usd == null) continue;
     add(programKey(job, job), usd);
   }
   return rows.map((claim, index) => {
     const job = links[index];
-    let amount = usdPrice(claim);
+    const own = rewardReading(claim);
+    const fromJob = job ? rewardReading(job) : null;
+    let amount = own.postedUsd;
+    let maxReward = own.maxReward;
+    let maxCurrency = own.maxReward != null ? own.currency : null;
+    if (amount == null && maxReward == null && fromJob) {
+      if (fromJob.postedUsd != null) amount = fromJob.postedUsd;
+      else if (fromJob.maxReward != null) {
+        maxReward = fromJob.maxReward;
+        maxCurrency = fromJob.currency;
+      }
+    }
     let evBasis = "priced";
-    if (amount == null && job) amount = usdPrice(job);
     if (amount == null) {
       const typical = median(pool.get(programKey(claim, job)));
-      if (typical == null) {
+      if (maxReward != null) {
+        amount = typical == null ? 0 : typical;
+        evBasis = "program_max";
+      } else if (typical == null) {
         amount = 0;
         evBasis = "unpriced";
       } else {
@@ -124,7 +148,12 @@ export function annotateExpectedValues(claims, jobs = []) {
         evBasis = "program_median";
       }
     }
-    return { ...claim, ev: expectedUsd(amount, claim, job), evBasis };
+    const annotated = { ...claim, ev: expectedUsd(amount, claim, job), evBasis };
+    if (maxReward != null) {
+      annotated.maxReward = maxReward;
+      if (!annotated.currency && maxCurrency) annotated.currency = maxCurrency;
+    }
+    return annotated;
   });
 }
 
@@ -142,6 +171,8 @@ export function compareByExpectedValue(a, b) {
   if (evDelta) return evDelta;
   const gradeDelta = gradeRank(b) - gradeRank(a);
   if (gradeDelta) return gradeDelta;
+  const maxDelta = (Number(b?.maxReward) || 0) - (Number(a?.maxReward) || 0);
+  if (maxDelta) return maxDelta;
   return String(a?.id || "").localeCompare(String(b?.id || ""));
 }
 

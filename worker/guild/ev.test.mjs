@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { claimExpectedValue } from "./ev.mjs";
+import { claimExpectedValue, compareByExpectedValue } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -160,4 +160,109 @@ test("expected value prices a claim, falls back to the program median, and ranks
   assert.match(queue, /Expected value 400 USD/);
   assert.match(html, /Review queue expected value 745 USD/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+});
+
+test("a program maximum is a cap, not the expected payout", async () => {
+  const now = Date.parse("2026-12-12T07:20:00.000Z");
+  const book = new GuildBook();
+  book.state.claims.push(
+    {
+      id: "cap-grade-25",
+      status: "submitted",
+      title: "Proposal draft: Sky bug bounty (Immunefi)",
+      jobId: "draft-lead-sky",
+      sourceJobId: "lead-sky",
+      payLine: "Private draft for review",
+      amount: null,
+      grade: { score: 25 },
+      submittedAt: 1,
+    },
+    {
+      id: "cap-grade-80",
+      status: "submitted",
+      title: "Proposal draft: Metric bug bounty",
+      jobId: "draft-lead-metric",
+      sourceJobId: "lead-metric",
+      payLine: "Private draft for review",
+      amount: null,
+      grade: { score: 80 },
+      submittedAt: 2,
+    },
+    {
+      id: "posted-250",
+      status: "submitted",
+      title: "Proposal draft: Widget posted reward",
+      jobId: "draft-gh-widget-1",
+      sourceJobId: "gh-widget-1",
+      payLine: "Private draft for review",
+      amount: null,
+      grade: { score: 80 },
+      submittedAt: 3,
+    },
+    {
+      id: "cap-median",
+      status: "submitted",
+      title: "Proposal draft: Widget cap",
+      jobId: "draft-lead-widget-cap",
+      sourceJobId: "lead-widget-cap",
+      payLine: "Private draft for review",
+      amount: null,
+      payer: "Widget",
+      grade: { score: 100 },
+      submittedAt: 4,
+    },
+  );
+  const jobs = [
+    { id: "lead-sky", payerName: "Sky", payLine: "up to $10,000,000", amount: "10000000", currency: "USD", payerScore: 3 },
+    { id: "lead-metric", payerName: "Metric", payLine: "up to $500,000", amount: "500000", currency: "USD", payerScore: 3 },
+    { id: "gh-widget-1", payerName: "Widget", payLine: "$250 posted reward", amount: "250", currency: "USD", payerScore: 1 },
+    { id: "lead-widget-cap", payerName: "Widget", payLine: "up to $10,000,000", amount: "10000000", currency: "USD", payerScore: 1 },
+  ];
+  const view = await book.adminState({ now, jobs });
+  const row = (id) => view.claims.find((claim) => claim.id === id);
+
+  const sky = row("cap-grade-25");
+  assert.equal(sky.amount, null);
+  assert.equal(sky.evBasis, "program_max");
+  assert.equal(sky.maxReward, 10000000);
+  assert.equal(sky.currency, "USD");
+  assert.equal(sky.ev, 0);
+
+  const metric = row("cap-grade-80");
+  assert.equal(metric.evBasis, "program_max");
+  assert.equal(metric.maxReward, 500000);
+  assert.equal(metric.ev, 0);
+
+  const posted = row("posted-250");
+  assert.equal(posted.evBasis, "priced");
+  // $250 posted reward, grade 80, payer score 1, submitted: 250 * 0.8 * 1 * 0.5.
+  assert.equal(posted.ev, 100);
+  assert.equal(posted.maxReward, undefined);
+
+  const median = row("cap-median");
+  assert.equal(median.evBasis, "program_max");
+  assert.equal(median.maxReward, 10000000);
+  // Same program's posted $250, grade 100, payer score 1, submitted: 250 * 1 * 1 * 0.5.
+  assert.equal(median.ev, 125);
+
+  assert.equal(book.state.claims.find((claim) => claim.id === "cap-grade-25").amount, null);
+  assert.equal(book.state.claims.find((claim) => claim.id === "cap-grade-25").ev, undefined);
+  assert.equal(book.state.claims.find((claim) => claim.id === "cap-grade-25").maxReward, undefined);
+
+  assert.deepEqual(view.overview.reviewQueue, {
+    count: 4,
+    totalEv: 225,
+    top: [
+      { id: "cap-median", ev: 125, grade: 100 },
+      { id: "posted-250", ev: 100, grade: 80 },
+      { id: "cap-grade-80", ev: 0, grade: 80 },
+      { id: "cap-grade-25", ev: 0, grade: 25 },
+    ],
+  });
+
+  const tied = [
+    { id: "smaller-cap", ev: 0, grade: { score: 80 }, maxReward: 1000 },
+    { id: "larger-cap", ev: 0, grade: { score: 80 }, maxReward: 5000 },
+  ].sort(compareByExpectedValue);
+  assert.deepEqual(tied.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
 });
