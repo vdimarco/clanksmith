@@ -6,6 +6,7 @@ import { isProofJobId, verificationLabel } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
+import { compareByExpectedValue } from "./ev.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -603,6 +604,7 @@ ${renderProofOverview(overview.proof)}
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
 <p>${esc(action.review ?? 0)} waiting for the Guild owner. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
+${renderReviewQueue(overview.reviewQueue)}
 <p><a class="btn" href="#queue">Open the review queue</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
 ${recent}
@@ -637,8 +639,7 @@ export function renderAdmin({ state, notice, view = "" }) {
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
   const payoutFor = (memberId) => (state.members || []).find((member) => member.id === memberId) || {};
-  const gradeScore = (claim) => Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : -1;
-  const pending = submitted.filter(ownerReview).sort((a, b) => gradeScore(b) - gradeScore(a));
+  const pending = submitted.filter(ownerReview).sort(compareByExpectedValue);
   const automatic = submitted.filter(claim => !ownerReview(claim));
   const payoutText = (memberId) => {
     const member = payoutFor(memberId);
@@ -675,6 +676,7 @@ export function renderAdmin({ state, notice, view = "" }) {
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this claim</a></p>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
+<p class="meta">Expected value ${esc(Number.isFinite(Number(claim.ev)) ? claim.ev : 0)} USD (${esc(claim.evBasis || "unpriced")}).</p>
 <p class="meta">${esc(payoutText(claim.memberId))}</p>
 ${gradeText(claim)}
 ${regradeHistory(claim)}
@@ -766,6 +768,7 @@ ${(() => {
   const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
   if (!allowed.has(view)) return "";
   const rows = (state.claims || []).filter((claim) => !isRoutineSatReceipt(claim) && claimView(claim) === view);
+  if (view === "submitted") rows.sort(compareByExpectedValue);
   const shown = rows.slice(0, 40);
   const body = shown.map((claim) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(claim.id)}">${esc(claim.title || claim.jobId || "Claim")}</a> <span class="meta">${esc(claim.handle || "")} · ${esc(claim.status)}${claim.workerId ? " · worker " + esc(claim.workerId) : ""}</span></span></div>`).join("") || `<p class="meta">Nothing in this filter.</p>`;
   const more = rows.length > shown.length ? `<p class="meta">Showing 40 of ${esc(rows.length)}.</p>` : "";
@@ -810,11 +813,20 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
 }
 
 function reviewOrder(claims) {
-  const score = (claim) => Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : -1;
   return (claims || [])
     .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim))
     .slice()
-    .sort((a, b) => score(b) - score(a) || Number(a.submittedAt || 0) - Number(b.submittedAt || 0));
+    .sort(compareByExpectedValue);
+}
+
+function renderReviewQueue(queue) {
+  if (!queue?.count) return "";
+  const noun = queue.count === 1 ? "claim" : "claims";
+  const items = (queue.top || []).map((item) => {
+    const grade = item.grade == null ? "none" : item.grade;
+    return `<li><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.id)}</a> ${esc(item.ev)} USD, grade ${esc(grade)}</li>`;
+  }).join("");
+  return `<p class="meta">Review queue expected value ${esc(queue.totalEv)} USD across ${esc(queue.count)} ${noun}.</p>${items ? `<ol>${items}</ol>` : ""}`;
 }
 
 function jobFor(claim, jobs) {
