@@ -37,11 +37,18 @@ export const STALE_HOLDER_MS = 10 * 60 * 1000;
 export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_IDLE_MS = 45 * 60 * 1000;
 export const PROOF_IDLE_MS = 45 * 60 * 1000;
+// A returned board claim keeps the original window, which is 48 hours and grows
+// on each return. Polling rewrites servedAt and workerSeenAt, so that claim
+// never looks idle and nextWork hands it back ahead of every other job.
+// Four hours is one claim extension: long enough to revise a write-up, and
+// shorter than the 6 hour personal death cooldown that follows the release.
+export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
+const REWORK_STALL_NOTE = "Released. This rework was served with no new progress, so it is back in the queue.";
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
@@ -684,6 +691,33 @@ function currentReworkAt(claim) {
   return Number(claim.reworkAt) || (review?.action === "rework" && review.applied && !review.undone ? Number(review.at) || 0 : 0);
 }
 
+function reworkProgressAt(claim) {
+  const returned = currentReworkAt(claim);
+  const progress = Number(claim.progressAt) || 0;
+  return progress > returned ? progress : 0;
+}
+
+// First handoff after a return starts the stall clock. A claim already on the
+// poll loop keeps the return time, because servedAt is rewritten every poll.
+function noteReworkServed(claim, now) {
+  const returned = currentReworkAt(claim);
+  if (!returned || Number(claim.reworkServedAt) >= returned) return;
+  if (claim.servedAt) return;
+  claim.reworkServedAt = now;
+}
+
+function reworkIsStalled(claim, now) {
+  const returned = currentReworkAt(claim);
+  if (!returned || claim.status !== "open") return false;
+  const takeover = Number(claim.takenOverAt) || 0;
+  const moved = Math.max(reworkProgressAt(claim), takeover > returned ? takeover : 0);
+  if (moved && now - moved < REWORK_STALL_MS) return false;
+  const marked = Number(claim.reworkServedAt) || 0;
+  if (marked >= returned) return now - Math.max(marked, moved || 0) >= REWORK_STALL_MS;
+  if (!claim.servedAt) return false;
+  return now - Math.max(returned, moved || 0) >= REWORK_STALL_MS;
+}
+
 function passingWriteup(claim) {
   const text = claim?.workResult;
   if (typeof text !== "string" || !submissionQuality(text).ok) return "";
@@ -942,6 +976,7 @@ function unservedAutomatic(claim) {
 function serveAutomatic(claim, now) {
   if (!claim?.automatic || claim.servedAt) return;
   const fresh = !String(claim.note || "").trim() && !Number(claim.progressAt);
+  noteReworkServed(claim, now);
   claim.servedAt = now;
   if (!fresh) return;
   claim.expiresAt = now + (isProofResearch(claim) ? PROOF_WINDOW_MS : 30 * 60 * 1000);
@@ -954,6 +989,14 @@ function releaseUnserved(state, claim, now) {
   releaseToQueue(state, claim, now, UNSERVED_NOTE, { email: false });
   claim.releaseReason = "unserved";
   return true;
+}
+
+function releaseStalledRework(state, claim, now) {
+  const bare = String(claim.jobId || "");
+  // Death cooldown matches drafts by sourceJobId. A board claim's job id is the job.
+  if (!claim.sourceJobId && bare && !bare.startsWith("draft-")) claim.sourceJobId = bare;
+  releaseToQueue(state, claim, now, REWORK_STALL_NOTE, { miss: true, email: false });
+  claim.releaseReason = "rework_stalled";
 }
 
 function releaseToQueue(state, claim, now, message, options = {}) {
@@ -995,6 +1038,11 @@ function settleExpiringClaims(state, now) {
     }
     if (trackedIsIdle(claim, now)) {
       releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
+      released.push(claim.id);
+      continue;
+    }
+    if (reworkIsStalled(claim, now)) {
+      releaseStalledRework(state, claim, now);
       released.push(claim.id);
       continue;
     }
@@ -1993,7 +2041,10 @@ export class GuildBook {
         const listed = catalog.find(row => row.id === held.jobId);
         const others = heldQueue.slice(1);
         clearWait(member);
-        if (held.note) held.servedAt = now;
+        if (held.note) {
+          noteReworkServed(held, now);
+          held.servedAt = now;
+        }
         return answer({
           ok: true, state: "assigned", claimId: held.id, expiresAt: held.expiresAt,
           otherHeldClaims: others.length,

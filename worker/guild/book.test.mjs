@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue } from "./book.mjs";
+import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS } from "./book.mjs";
 import { performGuildTool } from "./tools.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
@@ -1634,4 +1634,94 @@ test("a decline keeps the job from that member and does not block everyone", asy
   assert.equal(own.job.id, jobB.id);
   const other = await target.nextWork({ memberId: third.id, workerId: "worker-c", now: now + 1, jobs: [jobA, jobB] });
   assert.equal(other.job.id, jobA.id);
+});
+
+test("a stalled rework claim is released so the worker can take other work", async () => {
+  const hour = 60 * 60 * 1000;
+  const stall = REWORK_STALL_MS;
+  const now = 12_000_000_000;
+  const note = "Returned automatically. score 10 is at or below 40. quality gate: This write-up says the submission tool was unavailable.";
+  const board = (id, title) => ({
+    id, title,
+    workBrief: "Read the public repository and draft a private fix. Stay on a local checkout.",
+    payLine: "250 USD", amount: "250", currency: "USD",
+    url: "https://github.com/Expensify/App/issues/106782",
+    validUntil: now + 30 * 24 * hour,
+  });
+  const stalledJob = board("gh-expensify-106782", "App does not go through the sign on page after Invalidate");
+  const otherJob = board("gh-expensify-200", "Fix the public list height");
+  const reworkClaim = (id, memberId, progressAt) => ({
+    id, memberId, workerId: "worker-a", automatic: false, status: "open",
+    jobId: stalledJob.id, title: stalledJob.title, note, submittedAt: 0,
+    claimedAt: now - 115 * hour, expiresAt: now + 6 * 24 * hour,
+    reworkAt: now - stall - hour, servedAt: now - 60 * 1000, workerSeenAt: now - 60 * 1000,
+    progressAt, progressBytes: progressAt ? 400 : null,
+  });
+
+  const blocked = book();
+  const member = await activeMember(blocked, { email: "stall@example.com", handle: "stall" });
+  const second = await activeMember(blocked, { email: "next@example.com", handle: "next" });
+  await blocked.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await blocked.setWorkLimit({ memberId: second.id, limit: "continuous", now });
+  blocked.state.claims.push(reworkClaim("rework-stalled", member.id, null));
+  const handed = await blocked.nextWork({
+    memberId: member.id, workerId: "worker-a", now, jobs: [stalledJob, otherJob],
+  });
+  const released = blocked.state.claims.find((row) => row.id === "rework-stalled");
+  assert.equal(released.status, "released");
+  assert.equal(released.releaseReason, "rework_stalled");
+  assert.equal(released.submittedAt || 0, 0);
+  assert.notEqual(released.declined, true);
+  assert.equal(handed.state, "assigned");
+  assert.notEqual(handed.claimId, "rework-stalled");
+  assert.equal(handed.job.id, otherJob.id);
+  assert.equal(blocked.startBlock(stalledJob.id, now, [], member.id), "death_cooldown");
+  const taken = await blocked.nextWork({
+    memberId: second.id, workerId: "worker-b", now: now + 1, jobs: [stalledJob],
+  });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.job.id, stalledJob.id);
+
+  const moving = book();
+  const writer = await activeMember(moving, { email: "progress@example.com", handle: "progress" });
+  await moving.setWorkLimit({ memberId: writer.id, limit: "continuous", now });
+  moving.state.claims.push(reworkClaim("rework-moving", writer.id, now - 30 * 60 * 1000));
+  const kept = await moving.nextWork({
+    memberId: writer.id, workerId: "worker-a", now, jobs: [stalledJob, otherJob],
+  });
+  assert.equal(kept.state, "assigned");
+  assert.equal(kept.claimId, "rework-moving");
+  assert.equal(moving.state.claims.find((row) => row.id === "rework-moving").status, "open");
+
+  const fresh = book();
+  const early = await activeMember(fresh, { email: "early@example.com", handle: "early" });
+  await fresh.setWorkLimit({ memberId: early.id, limit: "continuous", now });
+  fresh.state.claims.push({
+    ...reworkClaim("rework-fresh", early.id, null),
+    reworkAt: now - hour, servedAt: now - 60 * 1000,
+  });
+  const still = await fresh.nextWork({
+    memberId: early.id, workerId: "worker-a", now, jobs: [stalledJob, otherJob],
+  });
+  assert.equal(still.state, "assigned");
+  assert.equal(still.claimId, "rework-fresh");
+  assert.equal(fresh.state.claims.find((row) => row.id === "rework-fresh").status, "open");
+  assert.equal(fresh.state.claims.find((row) => row.id === "rework-fresh").releaseReason, undefined);
+
+  const relay = book();
+  const owner = await activeMember(relay, { email: "relay@example.com", handle: "relay" });
+  await relay.setWorkLimit({ memberId: owner.id, limit: "continuous", now });
+  relay.state.claims.push({
+    id: "rework-relay", memberId: owner.id, workerId: "old-worker", automatic: true, status: "open",
+    jobId: "draft-" + stalledJob.id, sourceJobId: stalledJob.id, title: stalledJob.title, note,
+    submittedAt: 0, claimedAt: now - 6 * hour, expiresAt: now + 6 * 24 * hour,
+    reworkAt: now - stall - hour, servedAt: now - 2 * hour, workerSeenAt: now - 2 * hour,
+  });
+  const took = await relay.nextWork({
+    memberId: owner.id, workerId: "new-worker", now, jobs: [stalledJob, otherJob],
+  });
+  assert.equal(took.state, "assigned");
+  assert.equal(took.claimId, "rework-relay");
+  assert.equal(relay.state.claims.find((row) => row.id === "rework-relay").status, "open");
+  assert.equal(relay.state.claims.find((row) => row.id === "rework-relay").workerId, "new-worker");
 });
