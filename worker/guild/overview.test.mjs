@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { eligibilityReason, GuildBook, RESEARCH_DAILY_CAP } from "./book.mjs";
+import { RESEARCH_CAP_REVIEW_HOLD_MS } from "./research-cap.mjs";
 import { handleGuild } from "../guild.mjs";
 import { renderAdmin } from "./pages.mjs";
 import { RESEARCH_CAP, buildGuildOverview } from "./overview.mjs";
@@ -505,8 +506,10 @@ test("admin eligibility counts each exclusion and keeps the same accept decision
 });
 
 // A start is an automatic claim whose sourceJobId is a proof target or a 3-SAT batch
-// and whose claimedAt falls on the current UTC day. Later status does not remove it.
-// The count resets at the next midnight UTC, not when review finishes.
+// and whose claimedAt falls on the current UTC day. Open, accepted, rejected, released,
+// expired, and a submission still inside the review hold all count. A submitted draft
+// that has been awaiting review longer than the hold does not. The count resets at
+// the next midnight UTC.
 test("research_cap counts today's automatic research starts and frees at midnight UTC", async () => {
   const now = Date.parse("2026-12-12T12:51:00.000Z");
   const day = 86400000;
@@ -673,6 +676,180 @@ test("research_cap counts today's automatic research starts and frees at midnigh
   assert.match(html, /Research 8 of 8/);
   assert.match(html, /frees 2026-12-13 00:00 UTC/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+});
+
+// Submitted research that has been waiting on review is not the member's open work.
+// Counting it toward the daily cap leaves nextWork with no_eligible_work once the
+// board is mostly research. A live listing keeps explainWait from reporting the
+// daily cap itself, so the poll is no_eligible and research_cap is the only reason.
+const REVIEW_HOLD_MS = RESEARCH_CAP_REVIEW_HOLD_MS;
+
+function researchClaim(memberId, fields) {
+  const sourceJobId = fields.sourceJobId;
+  return {
+    id: fields.id,
+    memberId,
+    workerId: "worker",
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-" + sourceJobId,
+    sourceJobId,
+    claimedAt: fields.claimedAt,
+    submittedAt: fields.submittedAt,
+    expiresAt: fields.expiresAt,
+    title: fields.id,
+  };
+}
+
+test("submitted research awaiting review does not bench the member with research_cap", async () => {
+  assert.equal(RESEARCH_CAP_REVIEW_HOLD_MS, 2 * 60 * 60 * 1000);
+  const now = Date.parse("2026-12-12T20:46:00.000Z");
+  const day = 86400000;
+  const book = new GuildBook();
+  const member = await joinedMember(book, { email: "stuck@example.com", handle: "stuck" });
+  await book.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const submittedAt = now - REVIEW_HOLD_MS - 60 * 1000;
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    book.state.claims.push(researchClaim(member.id, {
+      id: "stuck-" + i,
+      sourceJobId: "math-3sat-8-24-" + i,
+      claimedAt: submittedAt,
+      submittedAt,
+      expiresAt: now + day,
+    }));
+  }
+  const fresh = {
+    id: "math-3sat-10-50-4",
+    title: "3-SAT benchmark",
+    research: true,
+    testMode: "local",
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const live = {
+    id: "lead-live-web",
+    title: "Live web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$1000 posted reward",
+    amount: "1000",
+    currency: "USD",
+  };
+  const before = await book.adminState({ now, jobs: [fresh, live] });
+  const person = before.overview.people.find((row) => row.handle === "stuck");
+  assert.equal(person.researchToday, 0);
+  assert.equal(person.eligibility.reasons.research_cap, undefined);
+  assert.equal(person.eligibility.eligible, 1);
+  const assigned = await book.nextWork({ memberId: member.id, workerId: "worker-stuck", now, jobs: [fresh, live] });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, fresh.id);
+  assert.notEqual(assigned.reason, "no_eligible_work");
+
+  const revising = await joinedMember(book, { email: "revise@example.com", handle: "revise" });
+  await book.setWorkLimit({ memberId: revising.id, limit: "continuous", research: true, now });
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    const claim = researchClaim(revising.id, {
+      id: "revise-" + i,
+      sourceJobId: "math-3sat-6-18-" + i,
+      claimedAt: submittedAt,
+      submittedAt,
+      expiresAt: now + day,
+    });
+    claim.revisionRequest = { queuedAt: submittedAt };
+    book.state.claims.push(claim);
+  }
+  const stillCapped = await book.nextWork({
+    memberId: revising.id, workerId: "worker-revise", now: now + 1, jobs: [fresh, live],
+  });
+  assert.equal(stillCapped.state, "waiting");
+  assert.equal(stillCapped.reason, "no_eligible_work");
+  const reviseView = await book.adminState({ now: now + 1, jobs: [fresh, live] });
+  const revisePerson = reviseView.overview.people.find((row) => row.handle === "revise");
+  assert.equal(revisePerson.researchToday, RESEARCH_DAILY_CAP);
+  assert.equal(revisePerson.eligibility.reasons.research_cap, 1);
+});
+
+test("new low-value research drafts still fill the daily cap", async () => {
+  const now = Date.parse("2026-12-12T20:46:00.000Z");
+  const day = 86400000;
+  const book = new GuildBook();
+  const member = await joinedMember(book, { email: "flood@example.com", handle: "flood" });
+  await book.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const submittedAt = now - 60 * 1000;
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    book.state.claims.push(researchClaim(member.id, {
+      id: "fresh-" + i,
+      sourceJobId: "math-3sat-8-24-" + i,
+      claimedAt: submittedAt,
+      submittedAt,
+      expiresAt: now + day,
+    }));
+  }
+  const fresh = {
+    id: "math-3sat-10-50-4",
+    title: "3-SAT benchmark",
+    research: true,
+    testMode: "local",
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const live = {
+    id: "lead-live-web",
+    title: "Live web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$1000 posted reward",
+    amount: "1000",
+    currency: "USD",
+  };
+  const declined = {
+    id: "lead-declined-priced",
+    title: "Priced lead",
+    workBrief: "Review the local patch.",
+    testMode: "local",
+    validUntil: now + day,
+    payLine: "$1000 reward floor",
+    amount: "1000",
+    currency: "USD",
+    rewardFloor: "1000",
+  };
+  const capped = await book.nextWork({ memberId: member.id, workerId: "worker-flood", now, jobs: [fresh, live] });
+  assert.equal(capped.state, "waiting");
+  assert.equal(capped.reason, "no_eligible_work");
+  book.state.claims.push({
+    id: "gave-up",
+    memberId: member.id,
+    workerId: "worker-flood",
+    automatic: true,
+    status: "released",
+    declined: true,
+    jobId: "draft-" + declined.id,
+    sourceJobId: declined.id,
+    claimedAt: now - 60 * 60 * 1000,
+    releasedAt: now - 60 * 60 * 1000,
+    submittedAt: 0,
+    expiresAt: now,
+    title: "gave-up",
+  });
+  const mixed = await book.nextWork({
+    memberId: member.id, workerId: "worker-flood", now: now + 1, jobs: [fresh, live, declined],
+  });
+  assert.equal(mixed.state, "waiting");
+  assert.equal(mixed.reason, "no_eligible_work");
+  const view = await book.adminState({ now: now + 1, jobs: [fresh, live, declined] });
+  const person = view.overview.people.find((row) => row.handle === "flood");
+  assert.equal(person.researchToday, RESEARCH_DAILY_CAP);
+  assert.equal(person.eligibility.reasons.research_cap, 1);
+  assert.equal(view.overview.serving.recent[0].reasons.research_cap, 1);
+  assert.equal(view.overview.serving.recent[0].reasons.declined, 1);
+  assert.equal(view.overview.serving.research_cap_blocked_24h, 2);
+  assert.equal(view.overview.serving.research_cap_only_no_eligible_24h, 1);
 });
 
 test("overview.delivery counts accepted links and a member records one only on their own accepted claim", async () => {

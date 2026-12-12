@@ -248,11 +248,20 @@ function servingOverview(serving, now) {
   const recent = Array.isArray(serving?.recent) ? serving.recent.slice(-SERVE_LOG_LIMIT) : [];
   const cutoff = Number(now) - SERVE_DAY_MS;
   const last24h = {};
+  let research_cap_blocked_24h = 0;
+  let research_cap_only_no_eligible_24h = 0;
   for (const row of recent) {
     if (Number(row?.at) < cutoff) continue;
     const key = SERVE_OUTCOMES.has(row.outcome) ? row.outcome : "error";
     last24h[key] = (last24h[key] || 0) + 1;
     if (row.rework === true) last24h.rework = (last24h.rework || 0) + 1;
+    const cap = Number(row?.reasons?.research_cap);
+    if (!Number.isInteger(cap) || cap < 1) continue;
+    research_cap_blocked_24h += cap;
+    const reasonKeys = Object.keys(row.reasons);
+    if (row.outcome === "no_eligible" && reasonKeys.length === 1 && reasonKeys[0] === "research_cap") {
+      research_cap_only_no_eligible_24h += 1;
+    }
   }
   const lastRequestAt = Number(serving?.lastRequestAt) || null;
   const lastServedAt = Number(serving?.lastServedAt) || null;
@@ -262,6 +271,9 @@ function servingOverview(serving, now) {
     last24h,
     recent: recent.slice().reverse(),
     skipped_recent_release: skipTally(serving?.skipped_recent_release),
+    // Jobs research_cap refused on polls in this window, and polls where that was the only reason for no_eligible.
+    research_cap_blocked_24h,
+    research_cap_only_no_eligible_24h,
   };
 }
 
