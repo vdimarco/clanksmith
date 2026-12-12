@@ -16,7 +16,7 @@
     "test:mcp": "node test/mcp-read.test.mjs",
     "test:market": "node market/test/all.mjs && node market/test/live.mjs",
     "test:relay": "node relay/test/all.mjs",
-    "test:site": "node --test worker/state-store.test.mjs site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/guild/bounty.test.mjs worker/guild/ev.test.mjs worker/guild/signup-alert.test.mjs worker/guild/agent-copy.test.mjs worker/guild/grade.test.mjs worker/guild/leads.test.mjs worker/guild/flow.test.mjs worker/guild/overview.test.mjs worker/guild/proof.test.mjs worker/guild/auto-review.test.mjs worker/guild/hold.test.mjs worker/guild/test-mode.test.mjs worker/guild/deadjobs.test.mjs worker/guild/privy.test.mjs worker/guild/analytics.test.mjs worker/x/*.test.mjs",
+    "test:site": "node --test worker/state-store.test.mjs site/request.test.mjs site/oaiq.test.mjs worker/index.test.mjs worker/ads.test.mjs worker/guild.test.mjs worker/guild/book.test.mjs worker/guild/bounty.test.mjs worker/guild/ev.test.mjs worker/guild/hours.test.mjs worker/guild/signup-alert.test.mjs worker/guild/agent-copy.test.mjs worker/guild/grade.test.mjs worker/guild/leads.test.mjs worker/guild/flow.test.mjs worker/guild/overview.test.mjs worker/guild/proof.test.mjs worker/guild/auto-review.test.mjs worker/guild/hold.test.mjs worker/guild/test-mode.test.mjs worker/guild/deadjobs.test.mjs worker/guild/privy.test.mjs worker/guild/analytics.test.mjs worker/x/*.test.mjs",
     "demo:relay": "node relay/demo.mjs",
     "deploy:dry": "wrangler deploy --dry-run --config worker/wrangler.jsonc",
     "deploy": "wrangler deploy --config worker/wrangler.jsonc"

@@ -15,6 +15,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
 import { annotateExpectedValues } from "./ev.mjs";
+import { claimWorkHours } from "./hours.mjs";
 
 export { formatDue };
 
@@ -3372,7 +3373,11 @@ export class GuildBook {
           ...outsidePayoutView(claim),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
-      }), catalog);
+      }), catalog).map((claim) => ({
+        ...claim,
+        // Computed for this read. The stored claim is unchanged.
+        workHours: claimWorkHours(claim, now),
+      }));
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,
