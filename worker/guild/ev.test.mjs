@@ -266,3 +266,152 @@ test("a program maximum is a cap, not the expected payout", async () => {
   ].sort(compareByExpectedValue);
   assert.deepEqual(tied.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
 });
+
+test("claim EV prices a posted reward or pool, and a lead amount is only a cap", async () => {
+  const now = Date.parse("2026-12-12T07:49:00.000Z");
+  const book = new GuildBook();
+  const draft = (row) => ({
+    status: "submitted",
+    payLine: "Private draft for review",
+    amount: null,
+    currency: null,
+    ...row,
+  });
+  book.state.claims.push(
+    draft({
+      id: "f2c0d228-93a9-479f-8ed9-90c380d85c95",
+      title: "Proposal draft: Scroll bug bounty",
+      jobId: "draft-lead-8286daa92b0737cb",
+      sourceJobId: "lead-8286daa92b0737cb",
+      payer: "Scroll",
+      grade: { score: 35 },
+      submittedAt: 1,
+    }),
+    draft({
+      id: "5ab50f7e-bfc3-4e70-a1c2-1192a53ec321",
+      title: "Proposal draft: Zama Bug Bounty",
+      jobId: "draft-lead-9afd9fa71fe5c5e9",
+      sourceJobId: "lead-9afd9fa71fe5c5e9",
+      payer: "Immunefi",
+      grade: { score: 25 },
+      submittedAt: 2,
+    }),
+    draft({
+      id: "5fc64c6f-6077-4fb2-a5aa-4c6a6c35e105",
+      title: "Proposal draft: CoW Swap Bug Bounty Program",
+      jobId: "draft-lead-c8619c24bfad477d",
+      sourceJobId: "lead-c8619c24bfad477d",
+      payer: "Immunefi",
+      grade: { score: 15 },
+      submittedAt: 3,
+    }),
+    draft({
+      id: "90e4c55b-9a83-4dfc-ba58-c91c70032a92",
+      title: "Proposal draft: Tenstorrent tt-metal #69167: fix ttnn.linear",
+      jobId: "draft-lead-fb076916042f38a0",
+      sourceJobId: "lead-fb076916042f38a0",
+      payer: "Tenstorrent",
+      grade: { score: 90 },
+      submittedAt: 4,
+    }),
+    draft({
+      id: "posted-250",
+      title: "Proposal draft: Expensify sort",
+      jobId: "draft-gh-expensify-102630",
+      sourceJobId: "gh-expensify-102630",
+      payer: "Expensify",
+      grade: { score: 100 },
+      submittedAt: 5,
+    }),
+    draft({
+      id: "posted-pool",
+      title: "Proposal draft: Paraloom pool",
+      jobId: "draft-x2124329425684791409",
+      sourceJobId: "x2124329425684791409",
+      payer: "Paraloom",
+      grade: { score: 100 },
+      submittedAt: 6,
+    }),
+    draft({
+      id: "widget-cap",
+      title: "Proposal draft: Widget program pool",
+      jobId: "draft-lead-widget-pool",
+      sourceJobId: "lead-widget-pool",
+      payer: "Widget",
+      grade: { score: 100 },
+      submittedAt: 7,
+    }),
+  );
+  const jobs = [
+    { id: "lead-8286daa92b0737cb", payerName: "Scroll", payLine: "$250,000 pool USD", amount: "250000", currency: "USD" },
+    { id: "lead-9afd9fa71fe5c5e9", payerName: "Immunefi", payLine: "$250K, paid in Confidential USDC (cUSDC)", amount: "250000", currency: "USD" },
+    { id: "lead-c8619c24bfad477d", payerName: "Immunefi", payLine: "Up to $1,000,000 USDC pool", amount: "1000000", currency: "USDC" },
+    { id: "lead-fb076916042f38a0", payerName: "Tenstorrent", payLine: "$3,000 USD", amount: "3000", currency: "USD" },
+    { id: "gh-expensify-102630", payerName: "Expensify", payLine: "$250 posted reward", amount: "250", currency: "USD", payerScore: 1 },
+    { id: "x2124329425684791409", payerName: "Paraloom", payLine: "3000 USDC pool", amount: "3000", currency: "USDC", payerScore: 1 },
+    { id: "lead-widget-pool", payerName: "Widget", payLine: "$250,000 pool USD", amount: "250000", currency: "USD", payerScore: 1 },
+    { id: "gh-widget-1", payerName: "Widget", payLine: "$250 posted reward", amount: "250", currency: "USD", payerScore: 1 },
+  ];
+  const view = await book.adminState({ now, jobs });
+  const row = (id) => view.claims.find((claim) => claim.id === id);
+
+  const scroll = row("f2c0d228-93a9-479f-8ed9-90c380d85c95");
+  assert.equal(scroll.amount, null);
+  assert.equal(scroll.evBasis, "program_max");
+  assert.equal(scroll.maxReward, 250000);
+  assert.equal(scroll.ev, 0);
+  assert.equal(scroll.evAmountSource, "unpriced");
+
+  const zama = row("5ab50f7e-bfc3-4e70-a1c2-1192a53ec321");
+  assert.equal(zama.amount, null);
+  assert.equal(zama.evBasis, "program_max");
+  assert.equal(zama.maxReward, 250000);
+  assert.equal(zama.ev, 0);
+  assert.equal(zama.evAmountSource, "unpriced");
+
+  const cow = row("5fc64c6f-6077-4fb2-a5aa-4c6a6c35e105");
+  assert.equal(cow.amount, null);
+  assert.equal(cow.evBasis, "program_max");
+  assert.equal(cow.maxReward, 1000000);
+  assert.equal(cow.currency, "USDC");
+  assert.equal(cow.ev, 0);
+  assert.equal(cow.evAmountSource, "unpriced");
+
+  const tenstorrent = row("90e4c55b-9a83-4dfc-ba58-c91c70032a92");
+  assert.equal(tenstorrent.amount, null);
+  assert.equal(tenstorrent.evBasis, "program_max");
+  assert.equal(tenstorrent.maxReward, 3000);
+  assert.equal(tenstorrent.ev, 0);
+  assert.equal(tenstorrent.evAmountSource, "unpriced");
+
+  const posted = row("posted-250");
+  assert.equal(posted.evBasis, "priced");
+  assert.equal(posted.evAmountSource, "job:$250 posted reward");
+  // Grade 100, payer score 1, submitted: ev is half the posted 250.
+  assert.equal(posted.ev, 125);
+  assert.equal(posted.ev / 0.5, 250);
+  assert.equal(posted.maxReward, undefined);
+
+  const pool = row("posted-pool");
+  assert.equal(pool.evBasis, "priced");
+  assert.equal(pool.evAmountSource, "job:3000 USDC pool");
+  // Grade 100, payer score 1, submitted: ev is half the posted 3000.
+  assert.equal(pool.ev, 1500);
+  assert.equal(pool.ev / 0.5, 3000);
+  assert.equal(pool.maxReward, undefined);
+
+  const median = row("widget-cap");
+  assert.equal(median.evBasis, "program_max");
+  assert.equal(median.maxReward, 250000);
+  assert.equal(median.evAmountSource, "program_median");
+  // The Widget median is the $250 posted reward. The $250,000 lead pool is not in it.
+  assert.equal(median.ev, 125);
+  assert.equal(median.ev / 0.5, 250);
+
+  const stored = book.state.claims.find((claim) => claim.id === "f2c0d228-93a9-479f-8ed9-90c380d85c95");
+  assert.equal(stored.amount, null);
+  assert.equal(stored.ev, undefined);
+  assert.equal(stored.evBasis, undefined);
+  assert.equal(stored.maxReward, undefined);
+  assert.equal(stored.evAmountSource, undefined);
+});
