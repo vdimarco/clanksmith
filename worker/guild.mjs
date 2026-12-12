@@ -12,7 +12,8 @@ import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
-import { importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { presentJob } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
@@ -494,6 +495,27 @@ function bookApi(env, member) {
   };
 }
 
+// presentJob writes the clone and fork brief for a public repository. It used to run only
+// after nextWork had already rejected an empty workBrief, so those jobs never became offers.
+// A listing with no repository still has nothing to brief, and stays empty.
+function withRepoBrief(job) {
+  if (!job || String(job.workBrief || "").trim()) return job;
+  const presented = presentJob(job);
+  const repo = String(presented?.repo || "");
+  const generated = String(presented?.workBrief || "").trim();
+  if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return job;
+  if (!generated.includes("github.com/")) return job;
+  const title = String(job.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const workBrief = (title && !generated.includes(title) ? title + ". " + generated : generated).slice(0, 4000);
+  return {
+    ...job,
+    repo: job.repo || repo,
+    workBrief,
+    draftCompatible: true,
+    validUntil: Number(job.validUntil) > 0 ? Number(job.validUntil) : LEAD_OPEN_UNTIL,
+  };
+}
+
 export async function guildJobs(env) {
   let inbox = env.jobsInbox || null;
   if (!inbox && env?.X_INBOX) {
@@ -503,7 +525,7 @@ export async function guildJobs(env) {
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
   const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) }));
   const imported = leads.map(leadOffer);
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withTestMode);
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withRepoBrief).map(withTestMode);
 }
 
 function listingFacts(job) {

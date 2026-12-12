@@ -4,10 +4,10 @@ import test from "node:test";
 import { satTrial } from "../lib/sat-trial.mjs";
 import { exampleProofReceipt } from "./guild/proof.mjs";
 import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
-import { GuildBook, DRAFT_IDLE_MS, DRAFT_COOLDOWN_MS, CLAIM_EXTEND_MS, PROOF_IDLE_MS } from "./guild/book.mjs";
+import { GuildBook, eligibilityReason, DRAFT_IDLE_MS, DRAFT_COOLDOWN_MS, CLAIM_EXTEND_MS, PROOF_IDLE_MS } from "./guild/book.mjs";
 import { buildGuildOverview } from "./guild/overview.mjs";
 import { proofJobs } from "./guild/proof.mjs";
-import { GUILD_RATE_LIMIT, handleGuild, listSignups, retryPayoutNotes } from "./guild.mjs";
+import { GUILD_RATE_LIMIT, guildJobs, handleGuild, listSignups, retryPayoutNotes } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 
 const TOKEN = "review-secret";
@@ -926,6 +926,59 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
   assert.deepEqual(await readPipeline(kv, 141), []);
 });
 
+test("a public repo without a reviewed brief gets one, and a thin listing stays no_work_brief", async () => {
+  const now = Date.parse("2026-12-12T05:48:00Z");
+  const { env, book } = world();
+  await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({
+    checkedAt: now,
+    issues: [
+      { number: 103875, title: "[$250] Pressing Delete while selecting text inside a composer duplicates the content instead of clearing it.", created_at: "2026-10-13T13:02:56Z" },
+      { number: 106106, title: "[$250] Navigating via link causes app to freeze", created_at: "2026-11-05T14:22:35Z" },
+    ],
+  }));
+  await env.GUILD.put("guild:leads:v1", JSON.stringify({ jobs: [] }));
+  const jobs = await guildJobs(env);
+  const reviewed = jobs.find((job) => job.id === "gh-expensify-103875");
+  const missing = jobs.find((job) => job.id === "gh-expensify-106106");
+  const repoBoard = jobs.find((job) => job.id === "x2121989097954697556");
+  const thin = jobs.find((job) => job.id === "x2127809834158604789-1");
+  assert.match(reviewed.workBrief, /editor regression/);
+  assert.match(missing.workBrief, /Navigating via link causes app to freeze/);
+  assert.match(missing.workBrief, /github\.com\/Expensify\/App/);
+  assert.match(missing.workBrief, /finish_guild_work/);
+  assert.equal(missing.draftCompatible, true);
+  assert.ok(missing.validUntil > now);
+  assert.doesNotMatch(missing.workBrief, /send the program/i);
+  assert.equal(missing.workBrief.includes("\u2014") || missing.workBrief.includes("\u2013"), false);
+  assert.match(repoBoard.workBrief, /github\.com\/aktionariat\/contracts/);
+  assert.match(repoBoard.workBrief, /anvil --fork-url/);
+  assert.equal(repoBoard.draftCompatible, true);
+  assert.ok(repoBoard.validUntil > now);
+  assert.equal(thin.workBrief || "", "");
+
+  const live = {
+    id: "job-live", title: "Live site", workBrief: "Read the live website only.",
+    programUrl: "https://app.example.com", validUntil: now + 86400000, testMode: "live",
+  };
+  const unresolved = {
+    id: "job-x", title: "Post only", workBrief: "Read https://x.com/i/status/111.",
+    programUrl: "https://x.com/i/status/111", sourceUrl: "https://x.com/i/status/111",
+    validUntil: now + 86400000, testMode: "unresolved",
+  };
+  book.state.members.push({ id: "m-brief", status: "active", email: "brief@example.com", handle: "brief", workLimit: "continuous", allowResearch: false });
+  const assigned = await book.nextWork({
+    memberId: "m-brief", workerId: "hourly", now, draftOnly: true,
+    jobs: [live, unresolved, thin, missing],
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, missing.id);
+  const gates = { liveIds: new Set(["job-live"]), now, allowResearch: true, isClosed: () => false };
+  assert.equal(eligibilityReason(live, gates), "live");
+  assert.equal(eligibilityReason(unresolved, gates), "unresolved");
+  assert.equal(eligibilityReason(thin, gates), "no_work_brief");
+  assert.equal(eligibilityReason(missing, gates), "");
+});
+
 test("a pipeline 403 or network error keeps the last snapshot", async () => {
   const { refreshPipeline, readPipeline } = await import("./guild/pipeline.mjs");
   let raw = JSON.stringify({ checkedAt: 50, issues: [{ number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", created_at: "2026-10-13T13:02:56Z" }] });
@@ -994,7 +1047,7 @@ test("a member enables allocation, their worker delivers privately, and the desk
   const { refreshPipeline } = await import("./guild/pipeline.mjs");
   await refreshPipeline(env.GUILD, async () => Response.json([{ number: 70080, title: "[$250] Back button returns to a different scroll position",
     created_at: "2026-11-01T00:00:00Z", state:"open", labels:[{name:"External"},{name:"Help Wanted"}] }]));
-  const { cookie } = await signIn(env);
+  const { cookie } = await signIn(env, { skills: "" });
   const desk = () => handleGuild(new Request("https://clanksmith.com/guild", { headers: {cookie:"guild_session="+cookie} }),env).then(r=>r.text());
   const token = (await desk()).match(/id="agent-token">([^<]+)</)[1];
   const api = (action, body, auth = token) => handleGuild(new Request("https://clanksmith.com/guild/work/"+action,{
@@ -1243,6 +1296,11 @@ test("approving a worker requires a separate research opt-in", async () => {
   const { createHash } = await import("node:crypto");
   const { env, book } = world({ dev: true });
   await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({ checkedAt: 1, issues: [] }));
+  // Public-repo board listings now carry a work brief. Close them so this check still sees only research.
+  book.state.closedJobs = {
+    x2121989097954697556: { reason: "deadline", at: 1 },
+    x2124329425684791409: { reason: "deadline", at: 1 },
+  };
   const { cookie } = await signIn(env);
   const headers = { cookie: "guild_session=" + cookie };
   const token = "gwr_" + "6".repeat(64);
