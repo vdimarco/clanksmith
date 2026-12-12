@@ -11,6 +11,7 @@
 // otherwise 0. The median is built only from posted rewards, never from caps.
 // Nothing here changes a grade, a status, or a payout.
 
+import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
@@ -216,20 +217,6 @@ function uniqueById(jobs) {
     out.push(job);
   }
   return out;
-}
-
-const CROWD_KEYS = ["competingProposals", "proposalCount", "proposals", "comments"];
-
-function crowdCount(record) {
-  if (!record || typeof record !== "object") return null;
-  for (const key of CROWD_KEYS) {
-    const raw = record[key];
-    if (typeof raw !== "number" && typeof raw !== "string") continue;
-    if (String(raw).trim() === "") continue;
-    const n = Number(raw);
-    if (Number.isSafeInteger(n) && n >= 0) return n;
-  }
-  return null;
 }
 
 function issueKey(value) {

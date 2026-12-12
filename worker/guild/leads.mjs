@@ -1,3 +1,4 @@
+import { competitionFields } from "./competition.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
@@ -325,19 +326,8 @@ export async function importLeads(existing, leads, now = Date.now()) {
   return { created, skipped, rejected, jobs };
 }
 
-function storedCrowd(job) {
-  for (const key of ["competingProposals", "proposalCount", "proposals", "comments"]) {
-    const raw = job?.[key];
-    if (raw == null || raw === "") continue;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
-  }
-  return null;
-}
-
 export function leadOffer(job) {
   const price = quotedBounty(job);
-  const crowd = storedCrowd(job);
   return {
     id: String(job?.id || ""),
     title: String(job?.title || "Guild assignment").slice(0, 160),
@@ -356,7 +346,7 @@ export function leadOffer(job) {
     scope: job?.scope || "",
     kind: job?.kind || "",
     testMode: classifyTestMode(job),
-    ...(crowd == null ? {} : { competingProposals: crowd }),
+    ...competitionFields(job),
     ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
     rewardFloor: statedRewardFloor(job),
     open: true,

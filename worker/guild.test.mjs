@@ -1035,6 +1035,11 @@ test("a known comment count lowers offer value, and a GitHub 403 or 429 keeps th
   const bare = jobExpectedValues([{ ...job, competingProposals: undefined }])[0];
   assert.equal(bare.p_win, 0.5);
   assert.equal(bare.ev, 125);
+  for (const [comments, expected] of [[null, 0.5], ["", 0.5], [0, 1]]) {
+    const snapshot = { checkedAt: 50, issues: [{ ...issue, comments }] };
+    const rows = await readPipeline({ get: async () => JSON.stringify(snapshot) }, 90);
+    assert.equal(jobExpectedValues(rows)[0].p_win, expected);
+  }
   assert.equal(priced.p_win, 0.027);
   assert.equal(priced.ev, 6.75);
   assert.equal((await readPipelineRefresh(kv)).errors["403"], 1);
