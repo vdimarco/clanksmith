@@ -3067,3 +3067,211 @@ test("declining a rework hold with a prior draft returns it to submitted and a f
   assert.equal(saved.status, "submitted");
   assert.equal(savedOther.status, "submitted");
 });
+
+test("a no-progress release or a decline is not served back to that member until the backoff ends or the job changes", async () => {
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const now = 30_000_000_000;
+  const lead = (id, title, extra = {}) => ({
+    id,
+    title,
+    workBrief: "Draft a private proposal for " + title + ". Stay on a local checkout.",
+    payLine: "1000 USD posted reward",
+    amount: "1000",
+    currency: "USD",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    ...extra,
+  });
+  const notSame = (result, id) => {
+    assert.notEqual(result?.job?.id, id);
+  };
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "hold@example.com", handle: "hold" });
+  const other = await activeMember(desk, { email: "else@example.com", handle: "else" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now });
+  const job = lead("lead-repeat", "Repeat");
+  const first = await desk.nextWork({ memberId: member.id, workerId: "hourly", now, jobs: [job] });
+  assert.equal(first.state, "assigned");
+  assert.equal(first.job.id, job.id);
+  const claim = desk.state.claims.find((row) => row.id === first.claimId);
+  claim.expiresAt = now + 4 * hour;
+  const releasedAt = now + DRAFT_IDLE_MS;
+  const dropped = await desk.nextWork({ memberId: member.id, workerId: "hourly", now: releasedAt, jobs: [job] });
+  assert.equal(claim.status, "released");
+  assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  notSame(dropped, job.id);
+  assert.ok(claim.giveUp && claim.giveUp.until > releasedAt && claim.giveUp.until <= releasedAt + day);
+
+  const later = releasedAt + 7 * hour;
+  const again = await desk.nextWork({ memberId: member.id, workerId: "hourly", now: later, jobs: [job] });
+  notSame(again, job.id);
+  const view = await desk.adminState({ now: later, jobs: [job] });
+  assert.ok(view.overview.serving.skipped_recent_release >= 1);
+
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = restored.state.claims.find((row) => row.id === claim.id);
+  assert.equal(kept.giveUp.mark, claim.giveUp.mark);
+  const afterRestart = await restored.nextWork({ memberId: member.id, workerId: "hourly", now: later + 1, jobs: [job] });
+  notSame(afterRestart, job.id);
+  const sibling = await desk.nextWork({ memberId: member.id, workerId: "routine", now: later + 2, jobs: [job] });
+  notSame(sibling, job.id);
+  const outsider = await desk.nextWork({ memberId: other.id, workerId: "outsider", now: later + 3, jobs: [job] });
+  assert.equal(outsider.state, "assigned");
+  assert.equal(outsider.job.id, job.id);
+
+  const briefDesk = book();
+  const reader = await activeMember(briefDesk, { email: "brief@example.com", handle: "brief" });
+  await briefDesk.setWorkLimit({ memberId: reader.id, limit: "continuous", now });
+  const briefJob = lead("lead-brief", "Brief");
+  const briefFirst = await briefDesk.nextWork({ memberId: reader.id, workerId: "hourly", now, jobs: [briefJob] });
+  const briefClaim = briefDesk.state.claims.find((row) => row.id === briefFirst.claimId);
+  briefClaim.expiresAt = now + 4 * hour;
+  const briefReleased = now + DRAFT_IDLE_MS;
+  await briefDesk.nextWork({ memberId: reader.id, workerId: "hourly", now: briefReleased, jobs: [briefJob] });
+  assert.equal(briefClaim.status, "released");
+  const unchanged = await briefDesk.nextWork({
+    memberId: reader.id, workerId: "hourly", now: briefReleased + 7 * hour, jobs: [briefJob],
+  });
+  notSame(unchanged, briefJob.id);
+  const revised = {
+    ...briefJob,
+    workBrief: "Draft a private proposal for Brief. The program published a new scope. Stay on a local checkout.",
+  };
+  const refreshed = await briefDesk.nextWork({
+    memberId: reader.id, workerId: "routine", now: briefReleased + 7 * hour + 1, jobs: [revised],
+  });
+  assert.equal(refreshed.state, "assigned");
+  assert.equal(refreshed.job.id, briefJob.id);
+
+  const declineDesk = book();
+  const decliner = await activeMember(declineDesk, { email: "pass@example.com", handle: "pass" });
+  const someone = await activeMember(declineDesk, { email: "next@example.com", handle: "next" });
+  await declineDesk.setWorkLimit({ memberId: decliner.id, limit: "continuous", now });
+  await declineDesk.setWorkLimit({ memberId: someone.id, limit: "continuous", now });
+  const declinedJob = lead("lead-decline", "Decline");
+  const taken = await declineDesk.nextWork({ memberId: decliner.id, workerId: "hourly", now, jobs: [declinedJob] });
+  const declined = await declineDesk.declineWork({
+    memberId: decliner.id,
+    claimId: taken.claimId,
+    workerId: "hourly",
+    attemptId: taken.attemptId,
+    reason: "Needs live testnet testing.",
+    now: now + 1,
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.released, true);
+  const declinedClaim = declineDesk.state.claims.find((row) => row.id === taken.claimId);
+  assert.equal(declinedClaim.declined, true);
+  const declinedAt = now + 1;
+  const stillDeclined = await declineDesk.nextWork({
+    memberId: decliner.id, workerId: "routine", now: declinedAt + 7 * hour, jobs: [declinedJob],
+  });
+  notSame(stillDeclined, declinedJob.id);
+  const otherTakes = await declineDesk.nextWork({
+    memberId: someone.id, workerId: "outsider", now: declinedAt + 7 * hour + 1, jobs: [declinedJob],
+  });
+  assert.equal(otherTakes.job.id, declinedJob.id);
+
+  const rewardDesk = book();
+  const rewarded = await activeMember(rewardDesk, { email: "reward@example.com", handle: "reward" });
+  await rewardDesk.setWorkLimit({ memberId: rewarded.id, limit: "continuous", now });
+  const rewardJob = lead("lead-reward", "Reward");
+  const rewardTake = await rewardDesk.nextWork({ memberId: rewarded.id, workerId: "hourly", now, jobs: [rewardJob] });
+  await rewardDesk.declineWork({
+    memberId: rewarded.id,
+    claimId: rewardTake.claimId,
+    workerId: "hourly",
+    attemptId: rewardTake.attemptId,
+    reason: "Reward is not worth a draft.",
+    now: now + 1,
+  });
+  const richer = { ...rewardJob, payLine: "5000 USD posted reward", amount: "5000" };
+  const worthIt = await rewardDesk.nextWork({
+    memberId: rewarded.id, workerId: "hourly", now: now + 1 + 7 * hour, jobs: [richer],
+  });
+  assert.equal(worthIt.state, "assigned");
+  assert.equal(worthIt.job.id, rewardJob.id);
+
+  const windowDesk = book();
+  const patient = await activeMember(windowDesk, { email: "later@example.com", handle: "later" });
+  await windowDesk.setWorkLimit({ memberId: patient.id, limit: "continuous", now });
+  const windowJob = lead("lead-window", "Window");
+  const windowTake = await windowDesk.nextWork({ memberId: patient.id, workerId: "hourly", now, jobs: [windowJob] });
+  await windowDesk.declineWork({
+    memberId: patient.id,
+    claimId: windowTake.claimId,
+    workerId: "hourly",
+    attemptId: windowTake.attemptId,
+    reason: "Not this week.",
+    now: now + 1,
+  });
+  const afterWindow = await windowDesk.nextWork({
+    memberId: patient.id, workerId: "hourly", now: now + 1 + day + hour, jobs: [windowJob],
+  });
+  assert.equal(afterWindow.state, "assigned");
+  assert.equal(afterWindow.job.id, windowJob.id);
+
+  const reworkDesk = book();
+  const editor = await activeMember(reworkDesk, { email: "rework@example.com", handle: "rework", skills: "" });
+  await reworkDesk.setWorkLimit({ memberId: editor.id, limit: "continuous", now });
+  const reworkJob = lead("gh-expensify-106782", "Expensify sign-on", {
+    workBrief: "Check the public issue on a local checkout.",
+    payLine: "$250 posted reward",
+    amount: "250",
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+  });
+  const decoy = lead("lead-live-web", "Production web", {
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    payLine: "$3000 posted reward",
+    amount: "3000",
+  });
+  const grade = { score: 11, rationale: "No reproduction.", flags: ["no PoC"], source: "model" };
+  reworkDesk.state.claims.push({
+    id: "rework-loop",
+    memberId: editor.id,
+    workerId: "hourly",
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-" + reworkJob.id,
+    sourceJobId: reworkJob.id,
+    title: "Proposal draft: " + reworkJob.title,
+    claimedAt: now - hour,
+    expiresAt: now + day,
+    submittedAt: now - hour,
+    reviewBrief: reworkJob.workBrief,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: "Reviewed the local checkout. The note names a file and a failing test.",
+    grade,
+  });
+  const handed = await reworkDesk.nextWork({
+    memberId: editor.id, workerId: "hourly", now, jobs: [decoy, reworkJob],
+  });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "rework-loop");
+  const loop = reworkDesk.state.claims.find((row) => row.id === "rework-loop");
+  const idleAt = now + DRAFT_IDLE_MS;
+  const rested = await reworkDesk.nextWork({
+    memberId: editor.id, workerId: "hourly", now: idleAt, jobs: [decoy, reworkJob],
+  });
+  notSame(rested, reworkJob.id);
+  assert.notEqual(rested.claimId, "rework-loop");
+  assert.equal(loop.status, "submitted");
+  loop.grade = { ...grade, score: 12, rationale: "A new review asked for a local reproduction." };
+  const reviewed = await reworkDesk.nextWork({
+    memberId: editor.id, workerId: "routine", now: idleAt + 1, jobs: [decoy, reworkJob],
+  });
+  assert.equal(reviewed.state, "assigned");
+  assert.equal(reviewed.claimId, "rework-loop");
+  assert.equal((await reworkDesk.adminState({ now: idleAt + 1, jobs: [decoy, reworkJob] })).overview.serving.skipped_recent_release >= 1, true);
+  assert.equal(emptyBook().serving.skipped_recent_release, 0);
+});
