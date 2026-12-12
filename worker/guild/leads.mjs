@@ -322,8 +322,19 @@ export async function importLeads(existing, leads, now = Date.now()) {
   return { created, skipped, rejected, jobs };
 }
 
+function storedCrowd(job) {
+  for (const key of ["competingProposals", "proposalCount", "proposals", "comments"]) {
+    const raw = job?.[key];
+    if (raw == null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  return null;
+}
+
 export function leadOffer(job) {
   const price = quotedBounty(job);
+  const crowd = storedCrowd(job);
   return {
     id: String(job?.id || ""),
     title: String(job?.title || "Guild assignment").slice(0, 160),
@@ -342,6 +353,7 @@ export function leadOffer(job) {
     scope: job?.scope || "",
     kind: job?.kind || "",
     testMode: classifyTestMode(job),
+    ...(crowd == null ? {} : { competingProposals: crowd }),
     open: true,
     openToAll: true,
     createdAt: Number(job?.createdAt) || 0,

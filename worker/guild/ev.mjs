@@ -206,27 +206,97 @@ function uniqueById(jobs) {
   return out;
 }
 
+const CROWD_KEYS = ["competingProposals", "proposalCount", "proposals", "comments"];
+
+function crowdCount(record) {
+  if (!record || typeof record !== "object") return null;
+  for (const key of CROWD_KEYS) {
+    const raw = record[key];
+    if (raw == null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  return null;
+}
+
+function issueKey(value) {
+  return String(value || "").replace(/^draft-/, "");
+}
+
+function claimOnIssue(claim, jobId) {
+  if (!jobId) return false;
+  return issueKey(claim?.sourceJobId) === jobId || issueKey(claim?.jobId) === jobId;
+}
+
+function duplicativeClaim(claim) {
+  const grade = claim?.grade || {};
+  const flags = Array.isArray(grade.flags) ? grade.flags.join("\n") : "";
+  const reasons = Array.isArray(claim?.autoReview?.reasons) ? claim.autoReview.reasons.join("\n") : "";
+  return /duplicat/i.test([flags, grade.rationale, claim?.note, claim?.releaseReason, reasons].join("\n"));
+}
+
+// A released Guild draft on this issue, or a grade that calls the work duplicative.
+// A decline is the member's choice. A release caused by removing the member is not
+// about the issue. Those two do not change the offer.
+function priorMiss(job, claims) {
+  const jobId = issueKey(job?.id);
+  if (!jobId) return false;
+  for (const claim of claims || []) {
+    if (!claimOnIssue(claim, jobId)) continue;
+    if (duplicativeClaim(claim)) return true;
+    if (claim?.status !== "released" || claim.declined === true) continue;
+    if (/member was removed/i.test(String(claim?.note || ""))) continue;
+    return true;
+  }
+  return false;
+}
+
+function roundProb(value) {
+  if (!Number.isFinite(value) || value >= 1) return 1;
+  if (value <= 0) return 0;
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
+}
+
+// p_win = 1/(1+n). n is the competing comment or proposal count already stored
+// on the job or its lead. The Guild draft is one more proposal, and each of
+// those proposals is equally likely to be the one that gets paid.
+// A prior miss halves that chance. A missing count leaves p_win at 1, so the
+// offer value and the serving order stay as they are.
+function offerWin(job, claims, linked) {
+  const competing = crowdCount(job) ?? (linked && linked !== job ? crowdCount(linked) : null);
+  const crowd = competing == null ? 1 : 1 / (1 + competing);
+  const missed = priorMiss(job, claims) || (linked && linked !== job && priorMiss(linked, claims));
+  return roundProb(missed ? crowd / 2 : crowd);
+}
+
 // Value of a job before anyone claims it. The figure is the posted reward, or
-// the program's typical posted reward when the listing is only a cap. Grade,
-// payer score, and stage do not exist yet, so they are not applied. A cap with
-// no typical reward is 0, and unpaid practice work is 0.
+// the program's typical posted reward when the listing is only a cap, times
+// p_win. Grade, payer score, and stage do not exist yet, so they are not
+// applied. A cap with no typical reward is 0, and unpaid practice work is 0.
+// This is the offer value used to serve work. A submitted claim's review EV
+// is unchanged.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];
   const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const { pool } = rewardPool(peers, catalog);
   return list.map((job) => {
-    const basis = pricedAmount(job, linkedJob(job, catalog) || job, pool);
-    return { id: job?.id, ev: roundUsd(basis.amount), evBasis: basis.evBasis };
+    const source = linkedJob(job, catalog) || job;
+    const basis = pricedAmount(job, source, pool);
+    const p_win = offerWin(job, peers, source);
+    return { id: job?.id, ev: roundUsd(basis.amount * p_win), evBasis: basis.evBasis, p_win };
   });
 }
 
 // Higher offer value first. Equal values, including every zero, keep their incoming order.
 export function orderJobsByExpectedValue(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
-  const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), Number(row.ev) || 0]));
-  return list.slice().sort((a, b) => (evOf.get(String(b?.id)) || 0) - (evOf.get(String(a?.id)) || 0))
-    .map((job) => ({ job, ev: evOf.get(String(job?.id)) || 0 }));
+  const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), row]));
+  return list.slice().sort((a, b) => (evOf.get(String(b?.id))?.ev || 0) - (evOf.get(String(a?.id))?.ev || 0))
+    .map((job) => {
+      const row = evOf.get(String(job?.id));
+      return { job, ev: row?.ev || 0, p_win: row?.p_win ?? 1 };
+    });
 }
 
 export function claimExpectedValue(claim, context = {}) {

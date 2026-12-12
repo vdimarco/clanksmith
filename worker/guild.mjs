@@ -523,7 +523,12 @@ export async function guildJobs(env) {
     inbox = durableInbox(env.X_INBOX);
   }
   const [board, pipeline, leads] = await Promise.all([collectJobs(inbox), readPipeline(env.GUILD), readLeadJobs(env.GUILD)]);
-  const offers = pipeline.map(job => ({ ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) }));
+  const offers = pipeline.map((job) => {
+    const offer = { ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible, validUntil: job.validUntil, ...listingFacts(job) };
+    const comments = Number(job?.competingProposals);
+    if (Number.isFinite(comments) && comments >= 0) offer.competingProposals = Math.floor(comments);
+    return offer;
+  });
   const imported = leads.map(leadOffer);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withRepoBrief).map(withTestMode);
 }

@@ -3360,7 +3360,7 @@ export class GuildBook {
     }
     const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
       .slice(0, 5)
-      .map(({ job, ev }) => ({ id: job.id, ev }));
+      .map(({ job, ev, p_win }) => ({ id: job.id, ev, p_win }));
     return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder };
   }
 

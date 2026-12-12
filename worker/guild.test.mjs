@@ -909,7 +909,7 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
   const { refreshPipeline, readPipeline } = await import("./guild/pipeline.mjs");
   let raw;
   const kv = { put: async (_, value) => { raw = value; }, get: async () => raw };
-  const issue = { number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", state: "open", labels: [{name:"External"}, {name:"Help Wanted"}] };
+  const issue = { number: 103875, title: "[$250] Selecting text inside a composer duplicates the selection", state: "open", comments: 24, labels: [{name:"External"}, {name:"Help Wanted"}] };
   const unknown = { ...issue, number: 999, title: "[$250] External issue title" };
   const fetchRows = rows => async () => Response.json(rows);
   await refreshPipeline(kv, fetchRows([issue, unknown, { ...issue, state: "closed" }, { ...issue, pull_request: {} }]), 100);
@@ -917,6 +917,9 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
   assert.equal(jobs.length, 2);
   assert.match(jobs[0].workBrief, /editor regression/);
   assert.equal(jobs[1].workBrief, "");
+  assert.equal(JSON.parse(raw).issues[0].comments, 24);
+  assert.equal(jobs[0].competingProposals, 24);
+  assert.equal(jobs[1].competingProposals, 24);
   await refreshPipeline(kv, async () => new Response(null, { status: 429 }), 120);
   assert.equal(JSON.parse(raw).checkedAt, 100);
   assert.equal((await readPipeline(kv, 121)).length, 2);
@@ -932,7 +935,7 @@ test("a public repo without a reviewed brief gets one, and a thin listing stays 
   await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({
     checkedAt: now,
     issues: [
-      { number: 103875, title: "[$250] Pressing Delete while selecting text inside a composer duplicates the content instead of clearing it.", created_at: "2026-10-13T13:02:56Z" },
+      { number: 103875, title: "[$250] Pressing Delete while selecting text inside a composer duplicates the content instead of clearing it.", created_at: "2026-10-13T13:02:56Z", comments: 22 },
       { number: 106106, title: "[$250] Navigating via link causes app to freeze", created_at: "2026-11-05T14:22:35Z" },
     ],
   }));
@@ -943,6 +946,8 @@ test("a public repo without a reviewed brief gets one, and a thin listing stays 
   const repoBoard = jobs.find((job) => job.id === "x2121989097954697556");
   const thin = jobs.find((job) => job.id === "x2127809834158604789-1");
   assert.match(reviewed.workBrief, /editor regression/);
+  assert.equal(reviewed.competingProposals, 22);
+  assert.equal(missing.competingProposals, undefined);
   assert.match(missing.workBrief, /Navigating via link causes app to freeze/);
   assert.match(missing.workBrief, /github\.com\/Expensify\/App/);
   assert.match(missing.workBrief, /finish_guild_work/);
