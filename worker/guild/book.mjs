@@ -1604,6 +1604,11 @@ export class GuildBook {
           next = { ...next, claimWindow: claimWindowSentence(claim), attemptId: claim ? deliveryAttemptId(claim) : next.claimId,
             maxResultChars: proof ? PROOF_RESULT_MAX : WRITEUP_RESULT_MAX };
           if (claim?.workerId && claim.workerId !== "mcp") next.workerId = claim.workerId;
+          if (claim?.automatic === true) {
+            const extra = "If you cannot finish this assignment, call decline_guild_work with the reason before you stop.";
+            const base = String(next.directive || workDirective("assigned"));
+            if (!base.includes("decline_guild_work")) next.directive = base.replace(/\s+$/, "") + " " + extra;
+          }
         }
         const out = withDirective(next);
         if (out?.claimWindow && !String(out.directive).includes(out.claimWindow)) {
@@ -1748,8 +1753,9 @@ export class GuildBook {
       if (missingWorkerId) return needsWorker();
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = todaysClaims.filter(row => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
+      const declinedSources = new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId));
       const available = rankBySkill(
-        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
+        [...commissions, ...pool].filter(row => eligible(row) && !declinedSources.has(row.id) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
         member,
       );
       const cooled = workerOnDraftCooldown(member, workerId, now);
@@ -1857,6 +1863,24 @@ export class GuildBook {
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
       return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish };
+    });
+  }
+
+  declineWork({ memberId, claimId, workerId, attemptId, reason, now, requireIdentity = true }) {
+    return this.run(() => {
+      const claim = this.state.claims.find((row) => row.id === claimId && row.memberId === memberId);
+      if (!claim || claim.status !== "open" || claim.automatic !== true) {
+        return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
+      }
+      const issue = deliveryIssue(claim, { workerId, attemptId, requireIdentity });
+      if (issue) return issue;
+      const text = String(reason ?? "").trim();
+      if (text.length < 3 || text.length > 200) {
+        return { ok: false, code: "invalid_reason", error: "Give a reason of 3 to 200 characters.", directive: CONTINUE };
+      }
+      releaseToQueue(this.state, claim, now, "Released. The worker declined: " + text, { email: false });
+      claim.declined = true;
+      return { ok: true, released: true, directive: CONTINUE };
     });
   }
 

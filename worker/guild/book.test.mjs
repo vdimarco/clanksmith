@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue } from "./book.mjs";
+import { performGuildTool } from "./tools.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -1367,4 +1368,86 @@ test("approving a draft that already closed a board job can be reopened", async 
   assert.equal(replay.replayed, true);
   const denied = await target.reopenJob({ jobId: "../secret", now: now + 3 });
   assert.equal(denied.ok, false);
+});
+
+test("declining an automatic assignment releases it without a draft miss", async () => {
+  const target = book();
+  const member = await activeMember(target, { email: "decline@example.com", handle: "decline" });
+  const person = target.state.members.find((row) => row.id === member.id);
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: false });
+  const now = 1_700_000_000_000;
+  const workerId = "hourly-routine";
+  const jobs = [
+    { id: "job-live", title: "Live only", url: "/jobs/job-live", payLine: "0", amount: "", currency: "", workBrief: "Read the private repository.", validUntil: now + 86400000 },
+    { id: "job-next", title: "Public patch", url: "/jobs/job-next", payLine: "0", amount: "", currency: "", workBrief: "Review the public patch.", validUntil: now + 86400000 },
+  ];
+  const assigned = await target.nextWork({ memberId: member.id, now, workerId, jobs });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, "job-live");
+  assert.match(assigned.directive, /If you cannot finish this assignment, call decline_guild_work with the reason before you stop/);
+  const claim = target.state.claims.find((row) => row.id === assigned.claimId);
+  const decline = (extra) => target.declineWork({
+    memberId: member.id, claimId: assigned.claimId, workerId, attemptId: assigned.attemptId, now, ...extra,
+  });
+
+  const wrongWorker = await decline({ workerId: "other-worker", reason: "Live-only target." });
+  assert.equal(wrongWorker.ok, false);
+  assert.equal(wrongWorker.code, "lease_owned");
+  const wrongAttempt = await decline({ attemptId: crypto.randomUUID(), reason: "Live-only target." });
+  assert.equal(wrongAttempt.ok, false);
+  assert.equal(wrongAttempt.code, "obsolete_attempt");
+  const short = await decline({ reason: "  no  " });
+  assert.equal(short.ok, false);
+  const long = await decline({ reason: "x".repeat(201) });
+  assert.equal(long.ok, false);
+  assert.equal(claim.status, "open");
+  assert.equal(person.draftStrikes, undefined);
+
+  const released = await performGuildTool({
+    desk: target, member, jobs, name: "decline_guild_work", now,
+    args: {
+      claim_id: assigned.claimId, worker_id: workerId, attempt_id: assigned.attemptId,
+      reason: "  Live-only target, no public source.  ",
+    },
+  });
+  assert.equal(released.ok, true);
+  assert.equal(released.released, true);
+  assert.match(released.directive, /next_guild_work/);
+  assert.equal(claim.status, "released");
+  assert.equal(claim.declined, true);
+  assert.equal(claim.draftMissed, undefined);
+  assert.equal(claim.note, "Released. The worker declined: Live-only target, no public source.");
+  assert.equal(person.draftStrikes, undefined);
+  assert.equal(person.pendingReleases, undefined);
+
+  const closed = await decline({ reason: "Already released.", now: now + 1 });
+  assert.equal(closed.ok, false);
+  assert.equal(closed.code, "lease_closed");
+
+  const again = await target.nextWork({ memberId: member.id, now: now + 2, workerId, jobs });
+  assert.notEqual(again.claimId, assigned.claimId);
+  assert.ok(again.state === "waiting" || again.job.id !== assigned.job.id);
+  if (again.state === "assigned") {
+    const second = await target.declineWork({
+      memberId: member.id, claimId: again.claimId, workerId, attemptId: again.attemptId,
+      reason: "No public source for this one either.", now: now + 3,
+    });
+    assert.equal(second.ok, true);
+    assert.equal(target.state.claims.find((row) => row.id === again.claimId).draftMissed, undefined);
+  }
+  const waiting = await target.nextWork({ memberId: member.id, now: now + 4, workerId, jobs });
+  assert.equal(waiting.state, "waiting");
+
+  const board = await target.claim({
+    memberId: member.id,
+    job: { id: "job-board", title: "Board claim", url: "/jobs/job-board", payLine: "1 ETH", amount: "1", currency: "ETH" },
+    now: now + 5,
+  });
+  const boardClaim = target.state.claims.find((row) => row.id === board.claim.id);
+  const manual = await target.declineWork({
+    memberId: member.id, claimId: board.claim.id, workerId, attemptId: boardClaim.id, reason: "Not this one.", now: now + 5,
+  });
+  assert.equal(manual.ok, false);
+  assert.equal(manual.code, "lease_closed");
+  assert.equal(boardClaim.status, "open");
 });

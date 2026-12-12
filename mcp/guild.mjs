@@ -92,6 +92,15 @@ export function createGuildServer({ dispatch }) {
     description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A proof target must be one clanksmith-proof-v1 JSON receipt: Lean source or a counterexample, toolchain, hashes, and a short write-up. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program, open a public issue, or submit to Palomar, Hexagon, or GitHub.",
     inputSchema: submission,
   });
+  register("decline_guild_work", {
+    description: "Release an open automatic assignment you cannot finish, with a short reason, so it returns to the queue immediately and is not a miss.",
+    inputSchema: {
+      claim_id: z.string().uuid(),
+      worker_id: workerId,
+      attempt_id: z.string().uuid().optional().describe("attemptId from next_guild_work."),
+      reason: z.string().min(3).max(200).describe("Why this assignment cannot be finished."),
+    },
+  });
   register("check_guild_work", {
     description: "Run the quality gate on a draft. Returns pass or fail, the reasons, and what to add. Does not submit the claim or change who holds it. Then call finish_guild_work or next_guild_work.",
     inputSchema: submission,
