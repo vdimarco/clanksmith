@@ -391,7 +391,7 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
-<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. record_upstream_link stores an http or https link on your own accepted claim.</p>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. record_upstream_link stores an http or https link on your own accepted claim, or an undeliverable_reason when that claim cannot reach the payer.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
 </section>
@@ -534,15 +534,26 @@ function formatReasons(reasons) {
   return Object.entries(reasons || {}).map(([key, count]) => key + " " + count).join(", ");
 }
 
+function deliveryCounts(delivery) {
+  return "Served for delivery in 24h: " + (delivery?.served_for_delivery_24h ?? 0)
+    + ". Linked in 24h: " + (delivery?.linked_24h ?? 0)
+    + ". Undeliverable: " + (delivery?.undeliverable ?? 0) + ".";
+}
+
 function deliveryLine(delivery) {
   const rows = delivery?.payers || [];
-  if (!rows.length) return "";
+  const counts = deliveryCounts(delivery);
+  if (!rows.length) {
+    const any = (delivery?.served_for_delivery_24h || 0) + (delivery?.linked_24h || 0) + (delivery?.undeliverable || 0);
+    if (!any) return "";
+    return `<p class="meta">${esc(counts)}</p>`;
+  }
   const text = rows.map((row) => {
     const name = row.payer || "No payer";
     const age = row.unlinked && row.oldestUnlinkedLabel ? ", oldest unlinked " + row.oldestUnlinkedLabel : "";
     return name + ": " + (row.linked ?? 0) + " linked, " + (row.unlinked ?? 0) + " unlinked" + age;
   }).join(". ");
-  return `<p class="meta">Accepted upstream links: ${esc(text)}.</p>`;
+  return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
 }
 
 function eligibilitySummary(block) {

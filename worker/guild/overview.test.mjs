@@ -693,6 +693,9 @@ test("overview.delivery counts accepted links and a member records one only on t
       { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
       { payer: null, linked: 0, unlinked: 2, oldestUnlinkedMs: 16 * minute, oldestUnlinkedLabel: "16m" },
     ],
+    served_for_delivery_24h: 0,
+    linked_24h: 0,
+    undeliverable: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
