@@ -39,6 +39,7 @@ export const GUILD_INSTRUCTIONS = [
   "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
   "An open claim is already yours. Its workBrief is the assignment.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
+  "After a claim is accepted, call record_upstream_link with the http or https link that reached the payer. That stores the link on your own accepted claim. It does not post anywhere or change the claim.",
   "Pausing stops new assignments. Finish or revise work the Guild returns as already held. Work settings belong to the member.",
   "A pending membership has not opened the email sign-in link. That link activates the membership. Do not wait for a separate approval.",
 ].join(" ");
@@ -76,6 +77,14 @@ export function createGuildServer({ dispatch }) {
     inputSchema: {
       job_id: jobId,
       deliverable_url: z.string().min(8).max(500).describe("https link to the work, such as a pull request."),
+    },
+  });
+
+  register("record_upstream_link", {
+    description: "Record an http or https link on your own accepted claim. Use the link that reached the payer, such as a proposal comment. This does not post anywhere, email a program, or change the claim status.",
+    inputSchema: {
+      claim_id: z.string().uuid(),
+      url: z.string().min(8).max(500).describe("http or https link that reached the payer."),
     },
   });
 

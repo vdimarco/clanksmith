@@ -5,6 +5,7 @@ import { handleGuild } from "../guild.mjs";
 import { renderAdmin } from "./pages.mjs";
 import { RESEARCH_CAP, buildGuildOverview } from "./overview.mjs";
 import { renderMarkdown } from "./markdown.mjs";
+import { performGuildTool } from "./tools.mjs";
 
 const NOW = Date.parse("2026-12-10T18:00:00Z");
 const TOKEN = "review-secret";
@@ -672,4 +673,130 @@ test("research_cap counts today's automatic research starts and frees at midnigh
   assert.match(html, /Research 8 of 8/);
   assert.match(html, /frees 2026-12-13 00:00 UTC/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+});
+
+test("overview.delivery counts accepted links and a member records one only on their own accepted claim", async () => {
+  const minute = 60 * 1000;
+  const claims = [
+    { id: "ex-old", status: "accepted", payer: "Expensify", reviewedAt: NOW - 15 * minute, deliverableUrl: "", outcomeUrl: "" },
+    { id: "ex-pr", status: "accepted", payer: "Expensify", reviewedAt: NOW - minute, deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-9" },
+    { id: "ex-outcome", status: "accepted", payer: "Expensify", reviewedAt: NOW - 2 * 60 * minute, deliverableUrl: "", outcomeUrl: "https://github.com/Expensify/App/issues/2" },
+    { id: "blank-old", status: "accepted", payer: "  ", reviewedAt: NOW - 16 * minute, deliverableUrl: "  ", outcomeUrl: "" },
+    { id: "blank-unstamped", status: "accepted", payer: null, deliverableUrl: "", outcomeUrl: "" },
+    { id: "open-linked", status: "open", payer: "Expensify", reviewedAt: NOW - 60 * minute, deliverableUrl: "https://example.com/open" },
+    { id: "submitted-linked", status: "submitted", payer: "Expensify", submittedAt: NOW - minute, deliverableUrl: "https://example.com/submitted" },
+    { id: "rejected", status: "rejected", payer: "Expensify", reviewedAt: NOW - 60 * minute, deliverableUrl: "" },
+  ];
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(overview.delivery, {
+    payers: [
+      { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+      { payer: null, linked: 0, unlinked: 2, oldestUnlinkedMs: 16 * minute, oldestUnlinkedLabel: "16m" },
+    ],
+  });
+  const html = renderAdmin({
+    state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
+    notice: "",
+    view: "",
+  });
+  assert.match(html, /Accepted upstream links: Expensify: 2 linked, 1 unlinked, oldest unlinked 15m\. No payer: 0 linked, 2 unlinked, oldest unlinked 16m\./);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+
+  const book = new GuildBook();
+  book.state.members.push(
+    { id: "ada", email: "ada@example.com", handle: "ada", status: "active" },
+    { id: "bea", email: "bea@example.com", handle: "bea", status: "active" },
+  );
+  book.state.claims.push(
+    {
+      id: "claim-ada",
+      status: "accepted",
+      memberId: "ada",
+      handle: "ada",
+      jobId: "job-accepted",
+      title: "Accepted draft",
+      payer: "Expensify",
+      deliverableUrl: "",
+      reviewedAt: NOW - 15 * minute,
+      amount: "",
+      currency: "",
+      note: "",
+    },
+    {
+      id: "claim-open",
+      status: "open",
+      memberId: "ada",
+      jobId: "job-open",
+      deliverableUrl: "",
+      expiresAt: Date.now() + 60 * minute,
+    },
+  );
+  const stored = () => book.state.claims.find((row) => row.id === "claim-ada");
+  const bps = book.state.settings.memberBps;
+
+  const viaSubmit = await performGuildTool({
+    desk: book,
+    member: { id: "ada" },
+    name: "submit_work",
+    args: { job_id: "job-accepted", deliverable_url: "https://github.com/Expensify/App/issues/1#issuecomment-2" },
+  });
+  assert.equal(viaSubmit.ok, false);
+  assert.equal(stored().status, "accepted");
+  assert.equal(stored().deliverableUrl, "");
+
+  const denied = await book.recordUpstreamLink({
+    memberId: "bea",
+    claimId: "claim-ada",
+    url: "https://github.com/Expensify/App/issues/1#issuecomment-1",
+  });
+  assert.equal(denied.ok, false);
+  const missing = await book.recordUpstreamLink({ memberId: "ada", claimId: "missing", url: "https://example.com/a" });
+  assert.equal(missing.ok, false);
+  const open = await book.recordUpstreamLink({ memberId: "ada", claimId: "claim-open", url: "https://example.com/open" });
+  assert.equal(open.ok, false);
+  assert.equal(book.state.claims.find((row) => row.id === "claim-open").status, "open");
+  assert.equal(book.state.claims.find((row) => row.id === "claim-open").deliverableUrl, "");
+  for (const url of ["", "notaurl", "javascript:alert(1)", "ftp://example.com/a", "https://user:pass@example.com/a"]) {
+    const bad = await book.recordUpstreamLink({ memberId: "ada", claimId: "claim-ada", url });
+    assert.equal(bad.ok, false, url);
+  }
+  assert.equal(stored().deliverableUrl, "");
+  assert.equal(stored().status, "accepted");
+
+  const http = await book.recordUpstreamLink({ memberId: "ada", claimId: "claim-ada", url: " http://example.com/proposal " });
+  assert.equal(http.ok, true);
+  assert.equal(stored().deliverableUrl, "http://example.com/proposal");
+  assert.equal(stored().status, "accepted");
+  assert.equal(stored().reviewedAt, NOW - 15 * minute);
+  assert.equal(stored().note, "");
+  assert.equal(book.state.ledger.length, 0);
+  assert.equal(book.state.settings.memberBps, bps);
+
+  const toolDenied = await performGuildTool({
+    desk: book,
+    member: { id: "bea" },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-ada", url: "https://example.com/other" },
+  });
+  assert.equal(toolDenied.ok, false);
+  assert.equal(stored().deliverableUrl, "http://example.com/proposal");
+
+  const toolOk = await performGuildTool({
+    desk: book,
+    member: { id: "ada" },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-ada", deliverable_url: "https://github.com/Expensify/App/issues/1#issuecomment-9" },
+  });
+  assert.equal(toolOk.ok, true);
+  assert.equal(stored().status, "accepted");
+  assert.equal(stored().deliverableUrl, "https://github.com/Expensify/App/issues/1#issuecomment-9");
+  assert.equal(book.state.ledger.length, 0);
+  assert.equal(book.state.settings.memberBps, bps);
+
+  const view = await book.adminState({ now: NOW, jobs: [] });
+  const row = view.overview.delivery.payers.find((payer) => payer.payer === "Expensify");
+  assert.equal(row.linked, 1);
+  assert.equal(row.unlinked, 0);
+  assert.equal(row.oldestUnlinkedMs, null);
+  assert.equal(view.claims.find((claim) => claim.id === "claim-ada").status, "accepted");
 });

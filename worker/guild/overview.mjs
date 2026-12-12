@@ -62,6 +62,54 @@ function sumMoney(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: fromUnits(units) }));
 }
 
+function payerName(claim) {
+  const name = String(claim?.payer || "").replace(/\s+/g, " ").trim();
+  return name ? name.slice(0, 80) : null;
+}
+
+function hasUpstreamLink(claim) {
+  return Boolean(String(claim?.deliverableUrl || "").trim() || String(claim?.outcomeUrl || "").trim());
+}
+
+function acceptedStamp(claim) {
+  for (const key of ["reviewedAt", "submittedAt", "claimedAt"]) {
+    const value = Number(claim?.[key]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return 0;
+}
+
+function deliveryOverview(claims, now) {
+  const groups = new Map();
+  for (const claim of claims) {
+    if (claim?.status !== "accepted") continue;
+    const payer = payerName(claim);
+    let row = groups.get(payer || "");
+    if (!row) {
+      row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
+      groups.set(payer || "", row);
+    }
+    if (hasUpstreamLink(claim)) {
+      row.linked += 1;
+      continue;
+    }
+    row.unlinked += 1;
+    const stamp = acceptedStamp(claim);
+    if (!stamp) continue;
+    const age = Math.max(0, Number(now) - stamp);
+    if (row.oldestUnlinkedMs == null || age > row.oldestUnlinkedMs) {
+      row.oldestUnlinkedMs = age;
+      row.oldestUnlinkedLabel = heldLabel(age);
+    }
+  }
+  const payers = [...groups.values()].sort((a, b) => {
+    if (!a.payer && b.payer) return 1;
+    if (a.payer && !b.payer) return -1;
+    return String(a.payer).localeCompare(String(b.payer));
+  });
+  return { payers };
+}
+
 function modeOf(job) {
   if (job?.testMode === "local" || job?.testMode === "live" || job?.testMode === "unknown") return job.testMode;
   return classifyTestMode(job);
@@ -207,6 +255,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     },
     reviewQueue,
     workerHours: summarizeWorkerHours({ claims: visible, members, now }),
+    delivery: deliveryOverview(visible, now),
     money: { owed, paid },
     proof: {
       open: proofClaims.filter((claim) => claim.status === "open").length,

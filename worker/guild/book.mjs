@@ -319,6 +319,16 @@ export function httpsUrl(value) {
   }
 }
 
+function upstreamUrl(value) {
+  try {
+    const url = new URL(String(value || "").trim());
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return "";
+    return url.toString().slice(0, 500);
+  } catch {
+    return "";
+  }
+}
+
 function cleanHandle(value) {
   let handle = String(value || "").trim();
   if (handle.startsWith("@")) handle = handle.slice(1);
@@ -2716,6 +2726,25 @@ export class GuildBook {
       recordTaskMilestone(submitter, "guild_board_task_submitted", now, jobId);
       queueAnalytics(submitter, "first_submission", { claim_id: claim.id, job_id: jobId }, true);
       return { ok: true, claim: publicClaim(claim) };
+    });
+  }
+
+  // Where an accepted claim reached the payer. Own claims only.
+  // No status, grade, eligibility, ledger, or split change.
+  recordUpstreamLink({ memberId, claimId, url }) {
+    return this.run(() => {
+      const id = String(claimId || "").trim();
+      const claim = id ? this.state.claims.find((row) => row.id === id && row.memberId === memberId) : null;
+      if (!claim) return { ok: false, error: "That claim was not found." };
+      if (claim.status !== "accepted") return { ok: false, error: "Only an accepted claim can record an upstream link." };
+      const link = upstreamUrl(url);
+      if (!link) return { ok: false, error: "Enter an http or https link." };
+      claim.deliverableUrl = link;
+      return {
+        ok: true,
+        claim: { id: claim.id, status: claim.status, deliverableUrl: claim.deliverableUrl },
+        directive: "The upstream link is stored on this accepted claim. Nothing was posted and the claim status is unchanged. Call next_guild_work again.",
+      };
     });
   }
 
