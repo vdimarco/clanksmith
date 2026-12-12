@@ -3,13 +3,13 @@
 
 import { formatDue } from "./time.mjs";
 import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
-import { isCappedResearchId, verificationLabel } from "./proof.mjs";
+import { verificationLabel } from "./proof.mjs";
+import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const SCALE = 100000000n;
 export const RESEARCH_CAP = 8;
 
@@ -78,7 +78,6 @@ function offerable(job, closed, now) {
 export function buildGuildOverview({ members = [], claims = [], ledger = [], jobs = [], closedIds = [], now = Date.now() } = {}) {
   const closed = new Set((closedIds || []).map((id) => String(id)));
   const visible = (claims || []).filter((claim) => !isRoutineSatReceipt(claim));
-  const day = Math.floor(Number(now) / DAY_MS);
   const memberById = new Map((members || []).map((member) => [member.id, member]));
 
   const inProgress = visible
@@ -152,19 +151,23 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     .filter((member) => member.status === "active" || member.status === "pending")
     .map((member) => {
       const last = Math.max(Number(member.lastWorkPoll) || 0, Number(member.lastMcpRequest) || 0, Number(member.lastPairedWorkPoll) || 0);
-      const researchToday = (claims || []).filter((claim) => (
-        claim.memberId === member.id
-        && Math.floor(Number(claim.claimedAt) / DAY_MS) === day
-        && isCappedResearchId(claim.sourceJobId || claim.jobId)
-      )).length;
+      // Computed for this read. The same starts the daily cap uses. Nothing is stored.
+      const counted = researchCapStarts(claims, member.id, now);
       const reason = member.lastWait?.reason || "";
       return {
         id: member.id,
         handle: member.handle || "",
         status: member.status,
         lastLabel: last ? formatDue(last) : "",
-        researchToday,
+        researchToday: counted.length,
         researchCap: RESEARCH_CAP,
+        researchCounted: counted.map((claim) => ({
+          id: claim.id,
+          jobId: String(claim.sourceJobId || ""),
+          status: String(claim.status || ""),
+          claimedAt: Number(claim.claimedAt) || 0,
+        })),
+        researchFreesAt: researchCapFreesAt(now, counted.length),
         paused: member.workLimit === 0,
         waiting: WAITING[reason] || "",
         working: member.workLimit === "continuous" || Number(member.workLimit) > 0,

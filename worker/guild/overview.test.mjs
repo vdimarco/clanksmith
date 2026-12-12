@@ -67,6 +67,7 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
       {
         id: "c-research",
         status: "open",
+        automatic: true,
         memberId: "m1",
         sourceJobId: "math-3sat-6-18-1",
         claimedAt: NOW - 1000,
@@ -102,6 +103,13 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.equal(overview.people[0].paused, true);
   assert.equal(overview.people[0].researchToday, 1);
   assert.equal(overview.people[0].researchCap, 8);
+  assert.deepEqual(overview.people[0].researchCounted, [{
+    id: "c-research",
+    jobId: "math-3sat-6-18-1",
+    status: "open",
+    claimedAt: NOW - 1000,
+  }]);
+  assert.equal(overview.people[0].researchFreesAt, Date.parse("2026-12-11T00:00:00.000Z"));
   assert.match(overview.people[0].waiting, /taken/);
   assert.equal(overview.recent[0].score, 81);
   assert.equal(overview.recent[0].source, "heuristic");
@@ -130,6 +138,7 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.match(html, /next_guild_work/);
   assert.match(html, /Owed: 2 ETH/);
   assert.match(html, /Research 1 of 8/);
+  assert.match(html, /frees 2026-12-11 00:00 UTC/);
   assert.match(html, /Paused/);
   assert.match(html, /Imported leads: 1/);
   assert.match(html, /id="queue"/);
@@ -492,4 +501,175 @@ test("admin eligibility counts each exclusion and keeps the same accept decision
   const taken = await book.nextWork({ memberId: bee.id, workerId: "mcp", now: now + 1, jobs });
   assert.equal(taken.state, "assigned");
   assert.equal(taken.job.id, "lead-open");
+});
+
+// A start is an automatic claim whose sourceJobId is a proof target or a 3-SAT batch
+// and whose claimedAt falls on the current UTC day. Later status does not remove it.
+// The count resets at the next midnight UTC, not when review finishes.
+test("research_cap counts today's automatic research starts and frees at midnight UTC", async () => {
+  const now = Date.parse("2026-12-12T12:51:00.000Z");
+  const day = 86400000;
+  const freesAt = Date.parse("2026-12-13T00:00:00.000Z");
+  const book = new GuildBook();
+  const mix = await joinedMember(book, { email: "mix@example.com", handle: "mix" });
+  const review = await joinedMember(book, { email: "review@example.com", handle: "review" });
+  const dropped = await joinedMember(book, { email: "dropped@example.com", handle: "dropped" });
+  const under = await joinedMember(book, { email: "under@example.com", handle: "under" });
+  const stale = await joinedMember(book, { email: "stale@example.com", handle: "stale" });
+  for (const member of [mix, review, dropped, under, stale]) {
+    await book.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  }
+
+  const push = (memberId, fields) => {
+    const sourceJobId = fields.sourceJobId || "";
+    const claim = {
+      id: fields.id,
+      memberId,
+      workerId: "worker",
+      automatic: fields.automatic !== false,
+      status: fields.status || "submitted",
+      jobId: fields.jobId || (sourceJobId ? "draft-" + sourceJobId : ""),
+      claimedAt: fields.claimedAt,
+      expiresAt: now + day,
+      submittedAt: fields.submittedAt || 0,
+      releasedAt: fields.releasedAt || 0,
+      title: fields.id,
+    };
+    if (sourceJobId) claim.sourceJobId = sourceJobId;
+    if (fields.declined) claim.declined = true;
+    book.state.claims.push(claim);
+  };
+
+  const today = now - 60 * 1000;
+  const dayStart = Date.parse("2026-12-12T00:00:00.000Z");
+  const yesterdayEvening = Date.parse("2026-12-11T23:50:00.000Z");
+  push(mix.id, { id: "open-proof", sourceJobId: "math-proof-append-nil", status: "open", claimedAt: dayStart });
+  push(mix.id, { id: "submitted-review", sourceJobId: "math-3sat-6-18-2", status: "submitted", claimedAt: today, submittedAt: today });
+  push(mix.id, { id: "accepted-batch", sourceJobId: "math-3sat-6-18-3", status: "accepted", claimedAt: today, submittedAt: today });
+  push(mix.id, { id: "rejected-proof", sourceJobId: "math-proof-double-add", status: "rejected", claimedAt: today, submittedAt: today });
+  push(mix.id, { id: "released-batch", sourceJobId: "math-3sat-8-32-1", status: "released", claimedAt: today, releasedAt: today });
+  push(mix.id, { id: "released-again", sourceJobId: "math-3sat-8-32-1", status: "released", claimedAt: today, releasedAt: today });
+  push(mix.id, { id: "expired-batch", sourceJobId: "math-3sat-8-32-2", status: "expired", claimedAt: today });
+  push(mix.id, { id: "declined-batch", sourceJobId: "math-3sat-8-34-1", status: "released", claimedAt: today, releasedAt: today, declined: true });
+  push(mix.id, { id: "yesterday-evening", sourceJobId: "math-3sat-6-18-4", status: "submitted", claimedAt: yesterdayEvening, submittedAt: yesterdayEvening });
+  push(mix.id, { id: "ten-days-ago", sourceJobId: "math-3sat-6-18-5", status: "submitted", claimedAt: now - 10 * day, submittedAt: now - 10 * day });
+  push(mix.id, { id: "paid-draft", sourceJobId: "lead-paid", status: "submitted", claimedAt: today, submittedAt: today });
+  push(mix.id, { id: "manual-research", sourceJobId: "math-3sat-6-18-6", status: "submitted", claimedAt: today, submittedAt: today, automatic: false });
+  push(mix.id, { id: "job-id-only", jobId: "draft-math-3sat-6-18-7", status: "submitted", claimedAt: today, submittedAt: today });
+
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    push(review.id, {
+      id: "awaiting-" + i,
+      sourceJobId: "math-3sat-8-24-" + i,
+      status: "submitted",
+      claimedAt: today,
+      submittedAt: today,
+    });
+  }
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    push(dropped.id, {
+      id: "dropped-" + i,
+      sourceJobId: "math-3sat-10-30-" + i,
+      status: "released",
+      claimedAt: today,
+      releasedAt: today,
+      declined: i === 1,
+    });
+  }
+  for (let i = 1; i < RESEARCH_DAILY_CAP; i += 1) {
+    push(under.id, {
+      id: "under-" + i,
+      sourceJobId: "math-3sat-10-43-" + i,
+      status: "submitted",
+      claimedAt: today,
+      submittedAt: today,
+    });
+  }
+  for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
+    push(stale.id, {
+      id: "stale-" + i,
+      sourceJobId: "math-3sat-5-15-" + i,
+      status: "submitted",
+      claimedAt: yesterdayEvening,
+      submittedAt: yesterdayEvening,
+    });
+  }
+
+  const { researchJobs } = await import("./pipeline.mjs");
+  const fresh = researchJobs.find((job) => job.id === "math-3sat-10-50-4");
+  const other = researchJobs.find((job) => job.id === "math-3sat-10-50-3");
+  const paid = {
+    id: "lead-open",
+    title: "Paid draft",
+    workBrief: "Review the local patch.",
+    testMode: "local",
+    validUntil: now + day,
+  };
+  const view = await book.adminState({ now, jobs: [fresh, other, paid] });
+  const person = (handle) => view.overview.people.find((row) => row.handle === handle);
+  const countedIds = (handle) => person(handle).researchCounted.map((row) => row.id);
+
+  assert.deepEqual(countedIds("mix"), [
+    "open-proof",
+    "submitted-review",
+    "accepted-batch",
+    "rejected-proof",
+    "released-batch",
+    "released-again",
+    "expired-batch",
+    "declined-batch",
+  ]);
+  assert.equal(person("mix").researchToday, 8);
+  assert.equal(person("mix").researchCounted[0].status, "open");
+  assert.equal(person("mix").researchCounted[0].jobId, "math-proof-append-nil");
+  assert.equal(person("mix").researchCounted[1].status, "submitted");
+  assert.equal(person("mix").researchFreesAt, freesAt);
+  assert.equal(person("mix").eligibility.reasons.research_cap, 2);
+  assert.equal(person("mix").eligibility.eligible, 1);
+
+  assert.equal(person("review").researchToday, RESEARCH_DAILY_CAP);
+  assert.deepEqual(countedIds("review"), Array.from({ length: RESEARCH_DAILY_CAP }, (_, i) => "awaiting-" + (i + 1)));
+  assert.equal(person("review").researchCounted.every((row) => row.status === "submitted"), true);
+  assert.equal(person("review").researchFreesAt, freesAt);
+  assert.equal(person("review").eligibility.reasons.research_cap, 2);
+
+  assert.equal(person("dropped").researchToday, RESEARCH_DAILY_CAP);
+  assert.equal(person("dropped").researchCounted[0].id, "dropped-1");
+  assert.equal(person("dropped").researchCounted[0].status, "released");
+  assert.equal(person("dropped").researchFreesAt, freesAt);
+
+  assert.equal(person("under").researchToday, RESEARCH_DAILY_CAP - 1);
+  assert.equal(person("under").researchFreesAt, freesAt);
+  assert.equal(person("under").eligibility.reasons.research_cap, undefined);
+  assert.equal(person("under").eligibility.eligible, 3);
+
+  assert.deepEqual(person("stale").researchCounted, []);
+  assert.equal(person("stale").researchToday, 0);
+  assert.equal(person("stale").researchFreesAt, null);
+  assert.equal(person("stale").eligibility.reasons.research_cap, undefined);
+  assert.equal(person("stale").eligibility.eligible, 3);
+
+  const before = book.state.claims.length;
+  const capped = await book.nextWork({ memberId: review.id, workerId: "worker-review", now, jobs: [fresh] });
+  assert.equal(capped.state, "waiting");
+  assert.equal(capped.reason, "research_daily_cap");
+  const releasedCap = await book.nextWork({ memberId: dropped.id, workerId: "worker-dropped", now, jobs: [fresh] });
+  assert.equal(releasedCap.reason, "research_daily_cap");
+  assert.equal(book.state.claims.length, before);
+
+  const started = await book.nextWork({ memberId: under.id, workerId: "worker-under", now, jobs: [fresh] });
+  assert.equal(started.state, "assigned");
+  assert.equal(started.job.id, fresh.id);
+  const resumed = await book.nextWork({ memberId: stale.id, workerId: "worker-stale", now, jobs: [other] });
+  assert.equal(resumed.state, "assigned");
+  assert.equal(resumed.job.id, other.id);
+
+  const html = renderAdmin({
+    state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview: view.overview },
+    notice: "",
+    view: "",
+  });
+  assert.match(html, /Research 8 of 8/);
+  assert.match(html, /frees 2026-12-13 00:00 UTC/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
 });
