@@ -100,8 +100,9 @@ test("member and agent finish practice, explicitly start work, resubmit, and tra
   assert.match(await (await request("/guild#claims")).text(), /Practice draft complete/);
   assert.equal(book.state.ledger.length, 0);
 
+  // Above the seeded 3000 USDC board job, so this agreed fee is the assignment the rest of the flow uses.
   const commission = await asOwner("commission", {
-    brief: "ui-70080", agreement: "https://example.test/agreement-layout", amount: "10", currency: "USD",
+    brief: "ui-70080", agreement: "https://example.test/agreement-layout", amount: "4000", currency: "USD",
     deadline: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
   });
   assert.equal(commission.status, 200);
@@ -128,9 +129,9 @@ test("member and agent finish practice, explicitly start work, resubmit, and tra
   const approved = await asOwner("review", { claim_id: assigned.claimId, decision: "accept" });
   assert.equal(approved.status, 200);
   const owed = (await approved.json()).ledger;
-  assert.equal(owed.memberAmount, "8");
+  assert.equal(owed.memberAmount, "3200");
   assert.equal(owed.currency, "USD");
-  assert.match(await (await request("/guild/dashboard")).text(), /8 USD/);
+  assert.match(await (await request("/guild/dashboard")).text(), /3200 USD/);
   const paid = await asOwner("paid", { ledger_id: owed.id, reference: "fixture-payment-reference" });
   assert.equal(paid.status, 200);
   const receipt = (await rpc("my_status")).payouts.find(row => row.claimId === assigned.claimId);
