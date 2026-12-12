@@ -120,6 +120,25 @@ test("an outside payout outcome on a claim survives a desk restart", async () =>
   assert.equal(view.claims[0].paidAmount, 250);
 });
 
+test("a serve log survives a desk restart", async () => {
+  const disk = storage();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const noted = await book.noteServe({
+    kind: "next", outcome: "no_eligible", reason: "no_jobs", memberId: "m1", workerId: "hourly", now: 50,
+  });
+  assert.equal(noted.ok, true);
+  const restart = new StateStore(disk, emptyBook, () => { throw Error("unexpected legacy read"); });
+  const again = new GuildBook(restart.state);
+  const view = await again.adminState({ now: 60, jobs: [] });
+  assert.equal(view.overview.serving.lastRequestAt, 50);
+  assert.equal(view.overview.serving.lastServedAt, null);
+  assert.deepEqual(view.overview.serving.recent[0], {
+    at: 50, kind: "next", outcome: "no_eligible", reason: "no_jobs", memberId: "m1", workerId: "hourly",
+  });
+  assert.equal(restart.state.serving.recent.length, 1);
+});
+
 test("a store saved before liveTargets existed still loads", () => {
   const disk = storage();
   const legacy = () => { const state = emptyBook(); delete state.liveTargets; return state; };

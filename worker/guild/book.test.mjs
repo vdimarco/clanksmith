@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { GuildBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS } from "./book.mjs";
 import { performGuildTool } from "./tools.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
@@ -1969,4 +1969,109 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   ]);
   const next = await missed.nextWork({ memberId: reader.id, workerId: "mcp", now, jobs: [released, duplicative, fresh] });
   assert.equal(next.job.id, fresh.id);
+});
+
+test("next and claim requests record a bounded serve log with the outcome reason", async () => {
+  const now = 60_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const job = {
+    id: "gh-expensify-106782",
+    title: "Invalidate sign-on",
+    workBrief: "Check the public issue on a local checkout.",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const target = book();
+  const member = await activeMember(target, { email: "serve@example.com", handle: "serve", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: 1, now });
+
+  const denied = await target.nextWork({ memberId: "missing", workerId: "hourly", now, jobs: [job] });
+  assert.equal(denied.ok, false);
+
+  const assigned = await target.nextWork({ memberId: member.id, workerId: "hourly", now, jobs: [job] });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, job.id);
+  target.state.claims.find((row) => row.id === assigned.claimId).status = "submitted";
+
+  const capped = await target.nextWork({ memberId: member.id, workerId: "hourly", now: now + 1, jobs: [job] });
+  assert.equal(capped.state, "daily_limit");
+
+  const quiet = book();
+  const paused = await activeMember(quiet, { email: "paused@example.com", handle: "paused", skills: "" });
+  const held = await quiet.nextWork({ memberId: paused.id, workerId: "hourly", now, jobs: [job] });
+  assert.equal(held.state, "paused");
+
+  const cooled = book();
+  const worker = await activeMember(cooled, { email: "cool@example.com", handle: "cool", skills: "" });
+  await cooled.setWorkLimit({ memberId: worker.id, limit: "continuous", now });
+  cooled.state.members.find((row) => row.id === worker.id).draftCooldown = { hourly: { until: now + 60_000 } };
+  const waiting = await cooled.nextWork({ memberId: worker.id, workerId: "hourly", now, jobs: [job] });
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.reason, "draft_cooldown");
+
+  const empty = book();
+  const open = await activeMember(empty, { email: "empty@example.com", handle: "empty", skills: "" });
+  await empty.setWorkLimit({ memberId: open.id, limit: "continuous", now });
+  const none = await empty.nextWork({ memberId: open.id, workerId: "hourly", now, jobs: [] });
+  assert.equal(none.state, "waiting");
+
+  const races = book();
+  const first = await activeMember(races, { email: "first@example.com", handle: "first", skills: "" });
+  const second = await activeMember(races, { email: "second@example.com", handle: "second", skills: "" });
+  const claimed = await races.claim({ memberId: first.id, job, now });
+  assert.equal(claimed.ok, true);
+  const taken = await races.claim({ memberId: second.id, job, now: now + 1 });
+  assert.equal(taken.ok, false);
+
+  const view = await target.adminState({ now: now + 1, jobs: [job] });
+  assert.equal(view.overview.serving.lastRequestAt, now + 1);
+  assert.equal(view.overview.serving.lastServedAt, now);
+  assert.equal(view.overview.serving.last24h.auth, 1);
+  assert.equal(view.overview.serving.last24h.served, 1);
+  assert.equal(view.overview.serving.last24h.per_member_cap, 1);
+  assert.deepEqual(view.overview.serving.recent[0], {
+    at: now + 1,
+    kind: "next",
+    outcome: "per_member_cap",
+    reason: "daily_limit",
+    memberId: member.id,
+    workerId: "hourly",
+  });
+  assert.equal(view.overview.serving.recent.find((row) => row.outcome === "served").jobId, job.id);
+
+  const coolView = await cooled.adminState({ now, jobs: [job] });
+  assert.equal(coolView.overview.serving.last24h.cooldown, 1);
+  assert.equal(coolView.overview.serving.recent[0].reason, "draft_cooldown");
+  assert.equal((await quiet.adminState({ now, jobs: [job] })).overview.serving.last24h.paused, 1);
+  assert.equal((await empty.adminState({ now, jobs: [] })).overview.serving.last24h.no_eligible, 1);
+  const raceView = await races.adminState({ now: now + 1, jobs: [job] });
+  assert.equal(raceView.overview.serving.last24h.served, 1);
+  assert.equal(raceView.overview.serving.last24h.already_claimed, 1);
+  assert.equal(raceView.overview.serving.recent[0].kind, "claim");
+  assert.equal(raceView.overview.serving.recent[0].outcome, "already_claimed");
+
+  const staleAt = now - 25 * 60 * 60 * 1000;
+  await empty.noteServe({ kind: "next", outcome: "error", reason: "exception", memberId: open.id, workerId: "hourly", now: staleAt });
+  const aged = await empty.adminState({ now, jobs: [] });
+  assert.equal(aged.overview.serving.last24h.error, undefined);
+  assert.equal(aged.overview.serving.last24h.no_eligible, 1);
+  assert.equal(aged.overview.serving.recent[0].reason, "exception");
+  assert.equal(aged.overview.serving.lastRequestAt > staleAt, true);
+
+  const ring = book();
+  for (let i = 0; i < 60; i += 1) {
+    await ring.noteServe({ kind: "next", outcome: "no_eligible", reason: "no_jobs", memberId: "m", workerId: "hourly", now: now + i });
+  }
+  const bounded = await ring.adminState({ now: now + 59, jobs: [] });
+  assert.equal(bounded.overview.serving.recent.length, 50);
+  assert.equal(ring.state.serving.recent.length, 50);
+  assert.equal(bounded.overview.serving.recent[0].at, now + 59);
+  assert.equal(bounded.overview.serving.recent[49].at, now + 10);
+  assert.equal(bounded.overview.serving.last24h.no_eligible, 50);
+  assert.equal(Object.hasOwn(emptyBook(), "serving"), true);
 });
