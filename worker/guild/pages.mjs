@@ -540,6 +540,12 @@ function eligibilitySummary(block) {
   return `<p class="meta">Eligible for a working member: ${esc(block.eligible ?? 0)} of ${esc(block.total ?? 0)}.${reasons ? " " + esc(reasons) + "." : ""}</p>`;
 }
 
+function utcMinute(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return new Date(n).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
 function renderOverview(overview, view) {
   if (!overview) return "";
   const counts = overview.counts || {};
@@ -579,6 +585,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
     if (row.lastLabel) bits.push("Last seen " + row.lastLabel);
     else bits.push("Not seen yet");
     bits.push("Research " + row.researchToday + " of " + row.researchCap);
+    if (row.researchFreesAt) bits.push("frees " + utcMinute(row.researchFreesAt));
     if (row.eligibility) {
       const excluded = formatReasons(row.eligibility.reasons);
       bits.push("Eligible " + row.eligibility.eligible + (excluded ? " (" + excluded + ")" : ""));

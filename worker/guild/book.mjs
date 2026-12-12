@@ -10,7 +10,8 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
-import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
+import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
+import { researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
@@ -662,6 +663,7 @@ export function saveBook(sql, state) {
   else sql.exec("UPDATE book SET doc = ? WHERE id = 1", doc);
 }
 
+// Automatic proof and 3-SAT starts per membership per UTC day. researchCapStarts is the count.
 export const RESEARCH_DAILY_CAP = 8;
 
 const WAITING_COPY = {
@@ -2292,7 +2294,7 @@ export class GuildBook {
       }
       if (missingWorkerId) return needsWorker();
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
-      const researchCapped = todaysClaims.filter(row => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
+      const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId));
       const available = orderJobsByExpectedValue(rankBySkill(
         [...commissions, ...pool].filter(row => eligible(row) && !declinedSources.has(row.id) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
@@ -3559,7 +3561,7 @@ export class GuildBook {
           allowResearch: member.allowResearch,
           now,
           declined: new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId)),
-          researchCapped: todays.filter((row) => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP,
+          researchCapped: researchCapStarts(this.state.claims, member.id, now).length >= RESEARCH_DAILY_CAP,
           // MCP next_guild_work. A paired worker also requires a compatible brief.
           draftOnly: false,
           compatible: (job) => job?.draftCompatible === true || Boolean(job?.research && job.experiment),
