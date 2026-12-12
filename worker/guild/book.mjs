@@ -72,7 +72,8 @@ export function emptyBook() {
     // or StateStore refuses to load it after a restart.
     liveTargets: {},
     // Next-job and claim request outcomes. recent is the last 50. Timestamps stay after the ring rolls.
-    serving: { lastRequestAt: 0, lastServedAt: 0, recent: [] },
+    // skipped_recent_release counts jobs withheld because this member just released or declined them.
+    serving: { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0 },
     settings: { memberBps: DEFAULT_MEMBER_BPS },
   };
 }
@@ -182,12 +183,24 @@ function serveRow(input) {
   return row;
 }
 
+function skipTally(value) {
+  const count = Number(value);
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Math.min(Math.floor(count), 1000000000);
+}
+
 function ensureServing(state) {
   if (!state.serving || typeof state.serving !== "object" || Array.isArray(state.serving)) {
-    state.serving = { lastRequestAt: 0, lastServedAt: 0, recent: [] };
+    state.serving = { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0 };
   }
   if (!Array.isArray(state.serving.recent)) state.serving.recent = [];
+  if (!Number.isFinite(Number(state.serving.skipped_recent_release))) state.serving.skipped_recent_release = 0;
   return state.serving;
+}
+
+function noteRecentReleaseSkip(state) {
+  const serving = ensureServing(state);
+  serving.skipped_recent_release = skipTally(serving.skipped_recent_release) + 1;
 }
 
 function recordServe(state, input) {
@@ -223,6 +236,7 @@ function normalizeServing(value) {
     lastRequestAt: Number(source?.lastRequestAt) || (recent.length ? Math.max(...recent.map((row) => row.at)) : 0),
     lastServedAt: Number(source?.lastServedAt) || 0,
     recent,
+    skipped_recent_release: skipTally(source?.skipped_recent_release),
   };
 }
 
@@ -238,7 +252,13 @@ function servingOverview(serving, now) {
   }
   const lastRequestAt = Number(serving?.lastRequestAt) || null;
   const lastServedAt = Number(serving?.lastServedAt) || null;
-  return { lastRequestAt, lastServedAt, last24h, recent: recent.slice().reverse() };
+  return {
+    lastRequestAt,
+    lastServedAt,
+    last24h,
+    recent: recent.slice().reverse(),
+    skipped_recent_release: skipTally(serving?.skipped_recent_release),
+  };
 }
 
 function clampBps(value) {
@@ -578,6 +598,8 @@ function publicClaim(claim, member, now = Date.now()) {
   };
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   delete view.workHolds;
+  delete view.giveUp;
+  delete view.offerMark;
   return view;
 }
 
@@ -909,7 +931,7 @@ function lowGradeReworkNote(claim) {
 }
 
 // Lowest grade first. Equal grades take the higher posted program reward.
-function pickLowGradeRework(claims, memberId, jobs, accept) {
+function pickLowGradeRework(claims, memberId, jobs, accept, now, onSkip) {
   const rows = [];
   for (const claim of claims || []) {
     if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
@@ -919,6 +941,11 @@ function pickLowGradeRework(claims, memberId, jobs, accept) {
     const score = gradeNumber(claim);
     if (score == null || score >= LOW_GRADE_REWORK) continue;
     if (accept && !accept(claim)) continue;
+    const listed = catalogJob(claim, jobs);
+    if (listed && claimBlocksJob(claim, listed, now)) {
+      if (onSkip) onSkip();
+      continue;
+    }
     rows.push(claim);
   }
   rows.sort((a, b) => {
@@ -1181,6 +1208,9 @@ function workerOnDraftCooldown(member, workerId, now) {
 
 const DEATH_ALL_MS = 24 * 60 * 60 * 1000;
 const DEATH_MINE_MS = 6 * 60 * 60 * 1000;
+// A member who released a job with no progress, or declined it, does not see that
+// job again until this window ends or the reward, review, or brief changes.
+const GIVE_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 function recentDeaths(claims, jobId, memberId, now) {
   const draftId = "draft-" + jobId;
@@ -1292,6 +1322,84 @@ function declinedReworkReason(claim) {
   return note.slice(DECLINE_NOTE_PREFIX.length).trim().slice(0, 200);
 }
 
+function offerPart(value, max) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+// Reward, brief, and review as the worker was offered them. A later difference lifts the backoff.
+function offerMark(job, claim) {
+  const reward = [offerPart(job?.payLine, 120), offerPart(job?.amount, 40), offerPart(job?.currency, 12)].join("|");
+  const brief = offerPart(job?.workBrief || claim?.reviewBrief || "", 2000);
+  const grade = claim?.grade;
+  const flags = Array.isArray(grade?.flags) ? grade.flags.map((flag) => offerPart(flag, 40)).filter(Boolean).join(",") : "";
+  const review = grade
+    ? [offerPart(grade.score, 8), offerPart(grade.source, 20), offerPart(grade.rationale, 180), flags].join("|")
+    : offerPart(claim?.reviewText, 180);
+  return reward + "\n" + brief + "\n" + review;
+}
+
+function gaveUpRelease(claim) {
+  if (claim?.declined === true) return true;
+  const note = String(claim?.note || "");
+  if (note.startsWith(DECLINE_NOTE_PREFIX)) return true;
+  if (note === NO_PROGRESS_NOTE || note === NO_PROOF_PROGRESS_NOTE || note === REWORK_STALL_NOTE) return true;
+  if (claim?.releaseReason === "rework_stalled") return true;
+  return note.startsWith("Released after 24 hours with no progress");
+}
+
+function rememberGiveUp(claim, now) {
+  const mark = String(claim?.offerMark || "");
+  if (!mark) return;
+  claim.giveUp = { at: now, until: now + GIVE_UP_WINDOW_MS, mark };
+}
+
+function offerChanged(claim, job) {
+  if (!job) return false;
+  const mark = String(claim?.giveUp?.mark || "");
+  if (mark) return mark !== offerMark(job, claim);
+  const seen = String(claim?.reviewBrief || "").trim();
+  const brief = String(job?.workBrief || "").trim();
+  return Boolean(seen && brief && seen !== brief);
+}
+
+function sameSource(claim, jobId) {
+  const id = String(jobId || "");
+  if (!id) return false;
+  if (claim?.sourceJobId === id || claim?.jobId === id || claim?.jobId === "draft-" + id) return true;
+  const bare = String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
+  return bare === id || bare === id.replace(/^draft-/, "");
+}
+
+// True while this claim should keep its job from the member who gave it up.
+function claimBlocksJob(claim, job, now) {
+  const recordedAt = Number(claim?.giveUp?.at) || 0;
+  if (recordedAt > 0) {
+    if (!(now - recordedAt < GIVE_UP_WINDOW_MS)) return false;
+    return !offerChanged(claim, job);
+  }
+  if (!gaveUpRelease(claim)) return false;
+  const released = Number(claim?.releasedAt) || 0;
+  if (released > 0 && !(now - released < GIVE_UP_WINDOW_MS)) return false;
+  if (!(released > 0) && claim?.declined !== true) return false;
+  return !offerChanged(claim, job);
+}
+
+function memberSkippedJob(claims, memberId, job, now) {
+  const id = String(job?.id || "");
+  for (const claim of claims || []) {
+    if (claim?.memberId !== memberId || !sameSource(claim, id)) continue;
+    if (claimBlocksJob(claim, job, now)) return true;
+  }
+  return false;
+}
+
+function declinedSourceActive(claim, now) {
+  if (!claim?.declined || !claim.sourceJobId) return false;
+  const at = Number(claim.giveUp?.at) || Number(claim.releasedAt) || 0;
+  if (!(at > 0)) return true;
+  return now - at < GIVE_UP_WINDOW_MS;
+}
+
 // An open rework hold, or the same hold after a worker decline released it.
 // A newer submission deletes reworkPrior. A released hold with its own submittedAt is not this case.
 function canRestoreSubmittedRework(claim) {
@@ -1304,6 +1412,9 @@ function canRestoreSubmittedRework(claim) {
 
 function restoreSubmittedRework(claim, now) {
   if (!canRestoreSubmittedRework(claim)) return false;
+  // The prior draft stays submitted. The same member does not pick this rework up again
+  // until the backoff ends or the reward, review, or brief changes.
+  rememberGiveUp(claim, now);
   rememberWorkHold(claim, now, "rework_restored");
   const prior = claim.reworkPrior;
   claim.status = "submitted";
@@ -1386,6 +1497,7 @@ function releaseToQueue(state, claim, now, message, options = {}) {
   claim.releasedAt = now;
   claim.note = text;
   recordClaimEvent(claim, text, now);
+  if (gaveUpRelease(claim)) rememberGiveUp(claim, now);
   if (options.miss) noteDraftMiss(state, claim, now);
   const member = state.members.find((row) => row.id === claim.memberId);
   if (!member) return;
@@ -2518,17 +2630,25 @@ export class GuildBook {
       if (missingWorkerId) return needsWorker();
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
-      const declinedSources = new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId));
+      const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId));
+      const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now);
       const ranked = orderJobsByExpectedValue(rankBySkill(
-        [...commissions, ...pool].filter(row => eligible(row) && !declinedSources.has(row.id) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
+        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
         member,
       ), { claims: this.state.claims, jobs: catalog });
       const available = ranked.map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
       const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
       // Cooldown still withholds paying drafts. Unpaid practice does not fill that wait.
-      const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && isCooldownJob(row.job));
-      job = available.find((row) => canStart(row) && !(cooled && isCooldownJob(row)) && !(payingHeld && isUnpaidPractice(row)));
+      const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && !declinedSources.has(row.job.id) && isCooldownJob(row.job));
+      job = available.find((row) => {
+        if (!canStart(row) || (cooled && isCooldownJob(row)) || (payingHeld && isUnpaidPractice(row))) return false;
+        if (skippedRelease(row)) {
+          noteRecentReleaseSkip(this.state);
+          return false;
+        }
+        return true;
+      });
       if (!job) {
         const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
         const reason = skippedDraft ? "draft_cooldown" : draftOnly && !available.length && [...commissions, ...pool].some(eligible)
@@ -2556,7 +2676,7 @@ export class GuildBook {
             compatibleClaim(claim)
             && !claimMatchesLive(claim, liveIds)
             && !this.isClosedJob(claim.sourceJobId || claim.jobId)
-          ));
+          ), now, () => noteRecentReleaseSkip(this.state));
           if (picked) {
             const prior = submittedHold(picked);
             const returned = this.reworkClaim({ claimId: picked.id, note: lowGradeReworkNote(picked), now });
@@ -2581,6 +2701,7 @@ export class GuildBook {
                 ? (claim.reviewBrief || listed?.workBrief || claim.title || "Held claim")
                 : (draftOnly ? listed?.workBrief || claim.reviewBrief || claim.title : claimWorkBrief(claim, listed));
               const workBrief = (String(brief || "") + " Rework note: " + claim.note).slice(0, 4000);
+              claim.offerMark = offerMark(listed || base, claim);
               idleRework = true;
               const handedJob = claim.automatic
                 ? present({ ...base, workBrief })
@@ -2611,6 +2732,7 @@ export class GuildBook {
       });
       const stored = this.state.claims.find((row) => row.id === claim.id);
       serveAutomatic(stored, now);
+      stored.offerMark = offerMark(job, stored);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
     });
   }
@@ -3290,6 +3412,7 @@ export class GuildBook {
       claim.status = "released";
       claim.releasedAt = now;
       claim.note = "Released after 24 hours with no progress. The job is back in the pool.";
+      rememberGiveUp(claim, now);
       if (!member) continue;
       const note = {
         claimId: claim.id,
@@ -3858,7 +3981,7 @@ export class GuildBook {
           isClosed,
           allowResearch: member.allowResearch,
           now,
-          declined: new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId)),
+          declined: new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId)),
           researchCapped: researchCapStarts(this.state.claims, member.id, now).length >= RESEARCH_DAILY_CAP,
           // MCP next_guild_work. A paired worker also requires a compatible brief.
           draftOnly: false,
