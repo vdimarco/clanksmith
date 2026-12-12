@@ -7,6 +7,7 @@ import { verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
+import { statedRewardFloor } from "./reward-floor.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
@@ -222,6 +223,17 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       };
     });
 
+  const leadRows = [];
+  const seenLeads = new Set();
+  for (const job of jobs || []) {
+    const id = String(job?.id || "");
+    if (!id.startsWith("lead-") || seenLeads.has(id)) continue;
+    seenLeads.add(id);
+    leadRows.push(job);
+  }
+  const leads_with_reward_floor = leadRows.filter((job) => statedRewardFloor(job)).length;
+  const leads_total = leadRows.length;
+
   const owed = sumMoney((ledger || []).filter((row) => row.status === "owed"));
   const paid = sumMoney((ledger || []).filter((row) => row.status === "paid"));
   const proofClaims = (claims || []).filter((claim) => /^math-proof-/.test(researchId(claim)) && !["expired", "failed"].includes(claim.status));
@@ -256,6 +268,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     reviewQueue,
     workerHours: summarizeWorkerHours({ claims: visible, members, now }),
     delivery: deliveryOverview(visible, now),
+    leads_with_reward_floor,
+    leads_total,
     money: { owed, paid },
     proof: {
       open: proofClaims.filter((claim) => claim.status === "open").length,

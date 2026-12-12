@@ -64,6 +64,31 @@ function programLabel(value) {
   return "";
 }
 
+// Every stated amount, in order. A dollar amount hides a token amount inside it.
+// parsePayLine still returns only the first. Nothing here chooses a cap or a floor.
+export function payAmounts(text) {
+  const source = String(text ?? "");
+  const found = [];
+  const dollar = new RegExp(DOLLAR.source, "gi");
+  const token = new RegExp(TOKEN.source, "gi");
+  for (const match of source.matchAll(dollar)) {
+    const amount = canonicalAmount(match[2], scaleOf(match[3]));
+    if (!amount) continue;
+    const prefix = String(match[1] || "").toUpperCase();
+    const currency = match[4] ? match[4].toUpperCase() : (prefix === "C$" || prefix === "CA$" ? "CAD" : "USD");
+    found.push({ amount, currency, index: match.index, end: match.index + match[0].length });
+  }
+  for (const match of source.matchAll(token)) {
+    const index = match.index;
+    if (found.some((row) => index >= row.index && index < row.end)) continue;
+    const amount = canonicalAmount(match[1], scaleOf(match[2]));
+    if (!amount) continue;
+    found.push({ amount, currency: match[3].toUpperCase(), index, end: index + match[0].length });
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found;
+}
+
 export function parsePayLine(text) {
   const source = String(text ?? "");
   const dollar = DOLLAR.exec(source);

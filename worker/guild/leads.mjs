@@ -1,5 +1,6 @@
 import { classifyTestMode } from "./test-mode.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
+import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 
 // Scout leads become open Guild jobs.
 // A lead is stored once. The same program URL, or the same normalized title, does not create a second job.
@@ -261,7 +262,7 @@ async function buildJob(lead, verdict, now) {
     url: program,
     platform: escrowPlatform(lead),
   });
-  return {
+  const job = {
     id,
     keys,
     kind: verdict.kind,
@@ -283,6 +284,8 @@ async function buildJob(lead, verdict, now) {
     payerScore: lead?.payerScore == null || lead.payerScore === "" ? null : Number(lead.payerScore),
     createdAt: now,
   };
+  job.rewardFloor = rewardFloorOf(job);
+  return job;
 }
 
 function stampMode(job) {
@@ -354,6 +357,7 @@ export function leadOffer(job) {
     kind: job?.kind || "",
     testMode: classifyTestMode(job),
     ...(crowd == null ? {} : { competingProposals: crowd }),
+    rewardFloor: statedRewardFloor(job),
     open: true,
     openToAll: true,
     createdAt: Number(job?.createdAt) || 0,
