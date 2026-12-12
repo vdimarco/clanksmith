@@ -1451,3 +1451,90 @@ test("declining an automatic assignment releases it without a draft miss", async
   assert.equal(manual.code, "lease_closed");
   assert.equal(boardClaim.status, "open");
 });
+
+test("an unserved automatic claim is released instead of expiring, and a served timeout still expires", async () => {
+  const target = book();
+  const owner = await activeMember(target);
+  const other = await activeMember(target, { email: "bee@example.com", handle: "bee" });
+  const third = await activeMember(target, { email: "cee@example.com", handle: "cee" });
+  const now = 5_000_000;
+  const minute = 60 * 1000;
+  for (const memberId of [owner.id, other.id, third.id]) {
+    await target.setWorkLimit({ memberId, limit: "continuous", now });
+  }
+  const zama = {
+    id: "lead-zama",
+    title: "Zama bug bounty (Immunefi)",
+    workBrief: "Draft a private proposal from the public Zama scope. Stay on a local checkout.",
+    payLine: "Up to 100000 USD",
+    amount: "100000",
+    currency: "USD",
+    url: "https://immunefi.com/bug-bounty/zama/information",
+    validUntil: now + 10 * 86400000,
+  };
+  const otherJob = { ...zama, id: "lead-other", title: "Other bounty", url: "https://immunefi.com/bug-bounty/other/information" };
+  const thirdJob = { ...zama, id: "lead-third", title: "Third bounty", url: "https://immunefi.com/bug-bounty/third/information" };
+
+  target.state.claims.push({
+    id: "already-expired", memberId: owner.id, workerId: "worker-a", automatic: true, status: "expired",
+    jobId: "draft-lead-old", sourceJobId: "lead-old", title: "Proposal draft: Old",
+    claimedAt: now - 60 * minute, expiresAt: now - 30 * minute,
+  });
+  target.state.claims.push({
+    id: "unserved-open", memberId: owner.id, workerId: "worker-a", automatic: true, status: "open",
+    jobId: "draft-lead-zama", sourceJobId: "lead-zama",
+    title: "Proposal draft: Zama bug bounty (Immunefi)",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+
+  const before = target.state.claims.length;
+  const handed = await target.nextWork({ memberId: owner.id, workerId: "worker-a", now: now + minute, jobs: [zama, otherJob] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "unserved-open");
+  assert.equal(target.state.claims.length, before);
+  const held = target.state.claims.find((row) => row.id === "unserved-open");
+  assert.equal(held.servedAt, now + minute);
+  assert.equal(held.expiresAt, now + minute + 30 * minute);
+  assert.equal(held.status, "open");
+
+  target.state.claims.push({
+    id: "unserved-poll", memberId: other.id, workerId: "worker-b", automatic: true, status: "open",
+    jobId: "draft-lead-other", sourceJobId: "lead-other",
+    title: "Proposal draft: Other bounty",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+  const polled = await target.nextWork({ memberId: other.id, workerId: "worker-b", now: now + 30 * minute, jobs: [otherJob] });
+  const polledClaim = target.state.claims.find((row) => row.id === "unserved-poll");
+  assert.equal(polledClaim.status, "released");
+  assert.equal(polledClaim.releaseReason, "unserved");
+  assert.notEqual(polledClaim.status, "expired");
+  assert.equal(target.member(other.id).draftStrikes?.["worker-b"]?.count || 0, 0);
+  assert.equal(polled.state, "assigned");
+  assert.equal(polled.job.id, "lead-other");
+  assert.notEqual(polled.claimId, "unserved-poll");
+  const replacement = target.state.claims.find((row) => row.id === polled.claimId);
+  assert.equal(replacement.servedAt, now + 30 * minute);
+  assert.equal(target.state.claims.filter((row) => row.memberId === other.id && row.workerId === "worker-b" && row.status === "open" && row.automatic && !row.servedAt).length, 0);
+
+  target.state.claims.push({
+    id: "unserved-admin", memberId: third.id, workerId: "worker-c", automatic: true, status: "open",
+    jobId: "draft-lead-third", sourceJobId: "lead-third",
+    title: "Proposal draft: Third bounty",
+    claimedAt: now, expiresAt: now + 30 * minute,
+  });
+  await target.adminState({ now: now + 30 * minute });
+  const adminLate = target.state.claims.find((row) => row.id === "unserved-admin");
+  assert.equal(adminLate.status, "released");
+  assert.equal(adminLate.releaseReason, "unserved");
+  assert.equal(held.status, "open");
+  assert.equal(target.state.claims.find((row) => row.id === "already-expired").status, "expired");
+
+  const reclaimed = await target.nextWork({ memberId: third.id, workerId: "worker-c", now: now + 30 * minute + 1, jobs: [thirdJob] });
+  assert.equal(reclaimed.state, "assigned");
+  assert.equal(reclaimed.job.id, "lead-third");
+  assert.notEqual(reclaimed.claimId, "unserved-admin");
+
+  await target.adminState({ now: held.expiresAt });
+  assert.equal(held.status, "expired");
+  assert.equal(held.releaseReason, undefined);
+});

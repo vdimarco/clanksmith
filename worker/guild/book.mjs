@@ -803,6 +803,33 @@ function releaseLiveHolds(state, live, now) {
   }
 }
 
+function claimEngaged(claim) {
+  return Boolean(claim?.servedAt) || Number(claim?.progressAt) > 0;
+}
+
+// servedAt is the handoff. A first assignment used to leave it empty, so the 30 minute
+// clock ran from claimedAt and expire() recorded a miss before the worker was served.
+function unservedAutomatic(claim) {
+  return Boolean(claim?.automatic) && !claimEngaged(claim);
+}
+
+function serveAutomatic(claim, now) {
+  if (!claim?.automatic || claim.servedAt) return;
+  const fresh = !String(claim.note || "").trim() && !Number(claim.progressAt);
+  claim.servedAt = now;
+  if (!fresh) return;
+  claim.expiresAt = now + (isProofResearch(claim) ? PROOF_WINDOW_MS : 30 * 60 * 1000);
+}
+
+const UNSERVED_NOTE = "Released. This automatic claim was never served.";
+
+function releaseUnserved(state, claim, now) {
+  if (claim.status !== "open" || !unservedAutomatic(claim)) return false;
+  releaseToQueue(state, claim, now, UNSERVED_NOTE, { email: false });
+  claim.releaseReason = "unserved";
+  return true;
+}
+
 function releaseToQueue(state, claim, now, message, options = {}) {
   const text = String(message || "Released back to the queue.").slice(0, 280);
   claim.status = "released";
@@ -836,6 +863,10 @@ function settleExpiringClaims(state, now) {
   const extended = [];
   for (const claim of state.claims) {
     if (claim.status !== "open") continue;
+    if (unservedAutomatic(claim)) {
+      if (Number(claim.expiresAt) <= now) releaseUnserved(state, claim, now);
+      continue;
+    }
     if (trackedIsIdle(claim, now)) {
       releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
       released.push(claim.id);
@@ -1086,7 +1117,10 @@ export class GuildBook {
 
   expire(now) {
     for (const claim of this.state.claims) {
-      if (claim.status === "open" && now >= claim.expiresAt) claim.status = "expired";
+      if (claim.status === "open" && now >= claim.expiresAt) {
+        if (unservedAutomatic(claim)) releaseUnserved(this.state, claim, now);
+        else claim.status = "expired";
+      }
       const request = claim.revisionRequest;
       if (claim.status === "submitted" && request?.startedAt && !request.failure && !activeRevision(claim, now))
         request.failure = "interrupted";
@@ -1664,7 +1698,14 @@ export class GuildBook {
       const liveIds = liveTargetIds(this.state, catalog);
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
-      const open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
+      let open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
+      if (!open) {
+        for (const row of claims) {
+          if (row.workerId !== workerId || row.status !== "open" || !unservedAutomatic(row)) continue;
+          if (this.isClosedJob(row.sourceJobId || row.jobId)) releaseUnserved(this.state, row, now);
+          else if (!open) open = row;
+        }
+      }
       const eligible = job => job.workBrief && job.testMode !== "unresolved" && !liveIds.has(job.id) && !liveIds.has(String(job.id || "").replace(/^draft-/, "")) && !this.isClosedJob(job.id) && (job.research ? member.allowResearch : job.validUntil > now);
       let job;
       if (open) {
@@ -1682,7 +1723,7 @@ export class GuildBook {
           open.workerSeenAt = now;
         }
         clearWait(member);
-        if (open.note) open.servedAt = now;
+        serveAutomatic(open, now);
         const sourceId = open.sourceJobId || open.jobId;
         const listed = catalog.find(row => row.id === sourceId);
         const base = listed || { id: sourceId, title: open.title, payLine: open.payLine, amount: open.amount,
@@ -1779,7 +1820,9 @@ export class GuildBook {
         ...(proof ? { researchKind: "proof" } : {}),
         ...(job.experiment ? { experiment: job.experiment } : {}),
       });
-      return answer({ ok: true, state: "assigned", claimId: claim.id, job: present(job), expiresAt: claim.expiresAt });
+      const stored = this.state.claims.find((row) => row.id === claim.id);
+      serveAutomatic(stored, now);
+      return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
     });
   }
 
