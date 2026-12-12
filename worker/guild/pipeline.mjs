@@ -64,7 +64,14 @@ export async function refreshPipeline(env, fetchImpl = env?.GUILD_FETCH || fetch
   if (!response.ok) throw new Error("Pipeline source returned " + response.status);
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error("Invalid issue feed");
-  const issues = rows.filter(eligibleIssue).map(({number, title, created_at}) => ({number, title, created_at}));
+  const issues = rows.filter(eligibleIssue).map((issue) => {
+    const row = { number: issue.number, title: issue.title, created_at: issue.created_at };
+    // The issue list already includes this count. It is the competing discussion
+    // on the issue. Offer value reads it from the job. No separate request.
+    const comments = Number(issue.comments);
+    if (Number.isFinite(comments) && comments >= 0) row.comments = Math.floor(comments);
+    return row;
+  });
   await kv.put(key, JSON.stringify({ checkedAt: now, issues }));
   return issues.length;
 }
@@ -85,13 +92,15 @@ export async function readPipeline(kv, now = Date.now()) {
     const sourceUrl = "https://github.com/Expensify/App/issues/" + issue.number;
     const title = issue.title.replace(/^\[\$[\d,]+\]\s+/, "").slice(0, 160);
     const workBrief = reviewedBrief(issue, title);
+    const comments = Number(issue.comments);
+    const crowd = Number.isFinite(comments) && comments >= 0 ? { competingProposals: Math.floor(comments) } : {};
     return { id, sourcePostId: id, title, sourceUrl, programUrl: sourceUrl, repo: "https://github.com/Expensify/App", branch: "main", url: "https://clanksmith.com/jobs/" + id,
       payerName: "Expensify", payLine, amount: price?.amount || "", currency: price?.currency || "",
       amountLines: ["$" + shown + " for sponsor-approved work"],
       amounts: price ? [{ amount: price.amount, currency: price.currency, tier: "" }] : [],
       task: title, submit: "Read the current issue discussion and contributor terms before proposing work.",
       paymentNote: "The sponsor selects contributors. Preparing a proposal earns no fee. A Guild claim reserves work only inside the Guild.",
-      createdAt: issue.created_at, workBrief, draftCompatible: Boolean(workBrief), validUntil: snapshot.checkedAt + ttl };
+      createdAt: issue.created_at, workBrief, draftCompatible: Boolean(workBrief), validUntil: snapshot.checkedAt + ttl, ...crowd };
   });
 }
 
