@@ -54,6 +54,9 @@ export function emptyBook() {
     claims: [],
     ledger: [],
     closedJobs: {},
+    // Live-only targets found by scope review. Every top-level section must be listed here,
+    // or StateStore refuses to load it after a restart.
+    liveTargets: {},
     settings: { memberBps: DEFAULT_MEMBER_BPS },
   };
 }
@@ -69,6 +72,7 @@ function normalize(state) {
     claims: Array.isArray(state.claims) ? state.claims : [],
     ledger: Array.isArray(state.ledger) ? state.ledger : [],
     closedJobs: state.closedJobs && typeof state.closedJobs === "object" && !Array.isArray(state.closedJobs) ? state.closedJobs : {},
+    liveTargets: state.liveTargets && typeof state.liveTargets === "object" && !Array.isArray(state.liveTargets) ? state.liveTargets : {},
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
     },
