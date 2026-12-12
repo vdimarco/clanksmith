@@ -5,6 +5,7 @@ import { formatDue } from "./time.mjs";
 import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
+import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -108,8 +109,12 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     .sort((a, b) => b.heldMs - a.heldMs);
 
   const submitted = visible.filter((claim) => claim.status === "submitted");
-  const ownerCount = submitted.filter((claim) =>
-    (claim.reviewStatus || submissionReviewStatus(claim, memberById.get(claim.memberId), now))?.owner === "owner").length;
+  const ownerReview = (claim) =>
+    (claim.reviewStatus || submissionReviewStatus(claim, memberById.get(claim.memberId), now))?.owner === "owner";
+  const ownerCount = submitted.filter(ownerReview).length;
+  const hasValue = visible.length > 0 && visible.every((claim) => typeof claim?.ev === "number" && typeof claim?.evBasis === "string");
+  const valued = new Map((hasValue ? visible : annotateExpectedValues(visible, jobs)).map((claim) => [claim.id, claim]));
+  const reviewQueue = reviewQueueSummary(submitted.filter(ownerReview).map((claim) => valued.get(claim.id) || claim));
   const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
   const liveTargets = (jobs || [])
@@ -196,6 +201,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       regrade: submitted.filter((claim) => claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,
       held: inProgress.length,
     },
+    reviewQueue,
     money: { owed, paid },
     proof: {
       open: proofClaims.filter((claim) => claim.status === "open").length,

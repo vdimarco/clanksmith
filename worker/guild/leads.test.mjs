@@ -294,6 +294,8 @@ test("a code-only member and a member with no skills both see bug bounty and con
     amounts: [{ amount: "1", currency: "USD" }],
   };
   assert.equal(leadOffer(stored).openToAll, true);
+  assert.equal(leadOffer({ ...stored, payerScore: null }).payerScore, undefined);
+  assert.equal(leadOffer({ ...stored, payerScore: 2 }).payerScore, 2);
   const codeJob = {
     id: "gh-expensify-1",
     title: "Editor regression",

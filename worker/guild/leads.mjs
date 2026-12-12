@@ -332,6 +332,7 @@ export function leadOffer(job) {
     amount: price.amount,
     currency: price.currency,
     payer: price.payer,
+    ...(job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? {} : { payerScore: Number(job.payerScore) }),
     workBrief: String(job?.workBrief || ""),
     validUntil: Number(job?.validUntil) || 0,
     repo: job?.repo || "",

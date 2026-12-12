@@ -14,6 +14,7 @@ import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } f
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
+import { annotateExpectedValues } from "./ev.mjs";
 
 export { formatDue };
 
@@ -3363,15 +3364,15 @@ export class GuildBook {
         .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
-      const claims = this.state.claims.map((claim) => {
+      const catalog = Array.isArray(jobs) ? jobs : [];
+      const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
         return {
           ...view,
           ...outsidePayoutView(claim),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
-      });
-      const catalog = Array.isArray(jobs) ? jobs : [];
+      }), catalog);
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,

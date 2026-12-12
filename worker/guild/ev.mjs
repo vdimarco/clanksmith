@@ -1,0 +1,159 @@
+// Read-only expected value of a guild claim, in USD.
+// ev = amount * (grade / 100) * payerScore * stageFactor.
+// A missing payer score uses DEFAULT_PAYER_SCORE. Stablecoins count at face value.
+// CAD uses the board rate. Crypto with no dollar rate stays unpriced.
+// Nothing here changes a grade, a status, or a payout.
+
+import { CAD_TO_USD } from "../x/rank.mjs";
+import { payerOf, quotedBounty } from "./bounty.mjs";
+
+export const DEFAULT_PAYER_SCORE = 0.5;
+export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
+export const USD_RATE = Object.freeze({
+  USD: 1,
+  USDC: 1,
+  USDT: 1,
+  DAI: 1,
+  CAD: CAD_TO_USD,
+});
+
+function roundUsd(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function usdPrice(record) {
+  if (!record || typeof record !== "object") return null;
+  const price = quotedBounty(record);
+  const rate = USD_RATE[String(price?.currency || "").toUpperCase()];
+  const amount = Number(price?.amount);
+  if (rate == null || !Number.isFinite(amount) || amount <= 0) return null;
+  return amount * rate;
+}
+
+function linkedJob(claim, jobs) {
+  const ids = new Set();
+  for (const value of [claim?.sourceJobId, claim?.jobId]) {
+    const id = String(value || "");
+    if (!id) continue;
+    ids.add(id);
+    ids.add(id.replace(/^draft-/, ""));
+  }
+  if (!ids.size) return null;
+  return (jobs || []).find((job) => ids.has(String(job?.id || ""))) || null;
+}
+
+function programKey(record, job) {
+  const payer = String(record?.payer || job?.payer || payerOf(record) || payerOf(job) || "").trim().toLowerCase();
+  if (payer) return "payer:" + payer;
+  const program = String(job?.programUrl || record?.programUrl || "").trim().toLowerCase().replace(/\/+$/, "");
+  return program ? "program:" + program : "";
+}
+
+function payerFactor(claim, job) {
+  const raw = claim?.payerScore != null && claim.payerScore !== "" ? claim.payerScore : job?.payerScore;
+  if (raw == null || raw === "") return DEFAULT_PAYER_SCORE;
+  const score = Number(raw);
+  if (!Number.isFinite(score) || score < 0) return DEFAULT_PAYER_SCORE;
+  return score;
+}
+
+function gradeScore(claim) {
+  const score = Number(claim?.grade?.score);
+  if (!Number.isFinite(score)) return 0;
+  if (score < 0) return 0;
+  if (score > 100) return 100;
+  return score;
+}
+
+function gradeRank(claim) {
+  const score = Number(claim?.grade?.score);
+  return Number.isFinite(score) ? score : -1;
+}
+
+function median(values) {
+  if (!values?.length) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function expectedUsd(amount, claim, job) {
+  const stage = STAGE_FACTOR[claim?.status] || 0;
+  return roundUsd(amount * (gradeScore(claim) / 100) * payerFactor(claim, job) * stage);
+}
+
+export function annotateExpectedValues(claims, jobs = []) {
+  const rows = Array.isArray(claims) ? claims : [];
+  const catalog = Array.isArray(jobs) ? jobs : [];
+  const links = rows.map((claim) => linkedJob(claim, catalog));
+  const pool = new Map();
+  const add = (key, usd) => {
+    if (!key || usd == null) return;
+    const list = pool.get(key);
+    if (list) list.push(usd);
+    else pool.set(key, [usd]);
+  };
+  const covered = new Set();
+  rows.forEach((claim, index) => {
+    const usd = usdPrice(claim);
+    if (usd == null) return;
+    const job = links[index];
+    add(programKey(claim, job), usd);
+    if (job?.id) covered.add(String(job.id));
+  });
+  for (const job of catalog) {
+    if (!job?.id || covered.has(String(job.id))) continue;
+    const usd = usdPrice(job);
+    if (usd == null) continue;
+    add(programKey(job, job), usd);
+  }
+  return rows.map((claim, index) => {
+    const job = links[index];
+    let amount = usdPrice(claim);
+    let evBasis = "priced";
+    if (amount == null && job) amount = usdPrice(job);
+    if (amount == null) {
+      const typical = median(pool.get(programKey(claim, job)));
+      if (typical == null) {
+        amount = 0;
+        evBasis = "unpriced";
+      } else {
+        amount = typical;
+        evBasis = "program_median";
+      }
+    }
+    return { ...claim, ev: expectedUsd(amount, claim, job), evBasis };
+  });
+}
+
+export function claimExpectedValue(claim, context = {}) {
+  const peers = Array.isArray(context.claims) ? context.claims : [];
+  const included = peers.some((row) => row === claim || (claim?.id && row?.id === claim.id));
+  const rows = included ? peers : [claim, ...peers];
+  const annotated = annotateExpectedValues(rows, context.jobs || []);
+  const found = annotated.find((row) => row?.id === claim?.id) || annotated[0];
+  return { ev: found?.ev ?? 0, evBasis: found?.evBasis || "unpriced" };
+}
+
+export function compareByExpectedValue(a, b) {
+  const evDelta = (Number(b?.ev) || 0) - (Number(a?.ev) || 0);
+  if (evDelta) return evDelta;
+  const gradeDelta = gradeRank(b) - gradeRank(a);
+  if (gradeDelta) return gradeDelta;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
+}
+
+export function reviewQueueSummary(claims) {
+  const rows = (claims || []).slice().sort(compareByExpectedValue);
+  return {
+    count: rows.length,
+    totalEv: roundUsd(rows.reduce((sum, claim) => sum + (Number(claim.ev) || 0), 0)),
+    top: rows.slice(0, 5).map((claim) => ({
+      id: claim.id,
+      ev: Number(claim.ev) || 0,
+      grade: Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : null,
+    })),
+  };
+}

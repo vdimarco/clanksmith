@@ -1239,6 +1239,13 @@ async function adminPage(request, env) {
         research: job?.research === true,
         createdAt: Number(job?.createdAt) || 0,
         testMode: job?.testMode === "local" || job?.testMode === "live" || job?.testMode === "unknown" || job?.testMode === "unresolved" ? job.testMode : "",
+        amount: job?.amount ?? null,
+        currency: job?.currency || "",
+        payLine: String(job?.payLine || "").slice(0, 120),
+        payer: job?.payer || "",
+        payerName: job?.payerName || "",
+        payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
+        programUrl: String(job?.programUrl || "").slice(0, 300),
       }));
     } catch {
       jobs = [];
