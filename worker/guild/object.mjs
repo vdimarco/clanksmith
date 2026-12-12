@@ -39,6 +39,7 @@ const METHODS = new Set([
   "claim",
   "noteServe",
   "submit",
+  "recordUpstreamLink",
   "review",
   "markPaid",
   "recordPayoutOutcome",

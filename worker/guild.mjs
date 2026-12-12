@@ -503,6 +503,7 @@ function bookApi(env, member) {
     claim: (args) => deskCall(env, "claim", args),
     noteServe: (args) => deskCall(env, "noteServe", args),
     submit: (args) => deskCall(env, "submit", args),
+    recordUpstreamLink: (args) => deskCall(env, "recordUpstreamLink", args),
     checkWork: (args) => deskCall(env, "checkWork", args),
     agentView: (args) => deskCall(env, "agentView", args),
   };

@@ -708,6 +708,7 @@ test("the worker serves the join page, the desk, and the guild MCP tools", async
   assert.equal(initialized.result.serverInfo.version, "1.2.0");
   assert.match(initialized.result.instructions, /check_guild_work/);
   assert.match(initialized.result.instructions, /next_guild_work/);
+  assert.match(initialized.result.instructions, /record_upstream_link/);
   assert.match(initialized.result.instructions, /Do not email/);
   assert.equal(initialized.result.instructions.includes("\u2014") || initialized.result.instructions.includes("\u2013"), false);
   const listed = await handleGuild(new Request("https://clanksmith.com/guild/mcp", {
@@ -1731,6 +1732,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   const toolList = (await listed.json()).result.tools;
   assert.ok(toolList.map((tool) => tool.name).includes("check_guild_work"));
   assert.ok(toolList.map((tool) => tool.name).includes("decline_guild_work"));
+  assert.ok(toolList.map((tool) => tool.name).includes("record_upstream_link"));
   assert.match(toolList.find((tool) => tool.name === "finish_guild_work").description, /check_guild_work/);
   assert.match(toolList.find((tool) => tool.name === "decline_guild_work").description, /reason/);
   await book.setWorkLimit({ memberId: book.state.members[0].id, limit: 1, research: true });

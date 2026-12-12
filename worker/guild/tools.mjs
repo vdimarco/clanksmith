@@ -66,6 +66,13 @@ async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
       now,
     });
   }
+  if (name === "record_upstream_link") {
+    return desk.recordUpstreamLink({
+      memberId: member.id,
+      claimId: String(args.claim_id || args.claimId || ""),
+      url: args.url || args.deliverable_url || "",
+    });
+  }
   if (name === "start_guild_sample" || name === "finish_guild_sample") {
     return desk.sampleJob({ memberId: member.id, id: args.id,
       finish: name === "finish_guild_sample", total: args.total });

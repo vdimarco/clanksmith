@@ -391,7 +391,7 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 <p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
 ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
-<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status. check_guild_work checks a draft before you submit.</p>
+<p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. record_upstream_link stores an http or https link on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
 </section>
@@ -534,6 +534,17 @@ function formatReasons(reasons) {
   return Object.entries(reasons || {}).map(([key, count]) => key + " " + count).join(", ");
 }
 
+function deliveryLine(delivery) {
+  const rows = delivery?.payers || [];
+  if (!rows.length) return "";
+  const text = rows.map((row) => {
+    const name = row.payer || "No payer";
+    const age = row.unlinked && row.oldestUnlinkedLabel ? ", oldest unlinked " + row.oldestUnlinkedLabel : "";
+    return name + ": " + (row.linked ?? 0) + " linked, " + (row.unlinked ?? 0) + " unlinked" + age;
+  }).join(". ");
+  return `<p class="meta">Accepted upstream links: ${esc(text)}.</p>`;
+}
+
 function eligibilitySummary(block) {
   if (!block) return "";
   const reasons = formatReasons(block.reasons);
@@ -604,6 +615,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${deliveryLine(overview.delivery)}
 ${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
