@@ -57,6 +57,9 @@ const REWORK_STALL_NOTE = "Released. This rework was served with no new progress
 const SWEEP_RELEASE_NOTES = new Set([NO_PROGRESS_NOTE, NO_PROOF_PROGRESS_NOTE, CHECKIN_RELEASE_NOTE]);
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
+// Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
+const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
+const DELIVERY_DIRECTIVE = "This accepted claim has been unlinked from the payer for more than 24 hours. If the write-up was already delivered to the payer, for example posted as a proposal on the GitHub issue, call record_upstream_link with that http or https link. Otherwise deliver it through the program's normal submission path in the work brief, then call record_upstream_link with the link that reached the payer. If it cannot be delivered because the issue is closed or already assigned to someone else, call record_upstream_link with undeliverable_reason and no url. Do not call finish_guild_work. Call next_guild_work again after the link or the reason is recorded.";
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 
 export function emptyBook() {
@@ -129,7 +132,9 @@ function classifyServeResult(result, fallbackJobId = "") {
     return { outcome: "error", reason: clipServe(result.code || text), jobId };
   }
   const state = result.state;
-  if (state === "assigned" || state === "revision") return { outcome: "served", reason: "", jobId };
+  if (state === "assigned" || state === "revision" || state === "delivery") {
+    return { outcome: "served", reason: state === "delivery" ? "delivery" : "", jobId };
+  }
   if (state === "daily_limit") return { outcome: "per_member_cap", reason: "daily_limit", jobId: "" };
   if (state === "paused") return { outcome: "paused", reason: "paused", jobId: "" };
   if (state === "busy") return { outcome: "busy", reason: result.reason || "other_worker", jobId: "" };
@@ -754,6 +759,7 @@ function draftCooldownWait(member, workerId) {
 }
 
 export function workDirective(state) {
+  if (state === "delivery") return DELIVERY_DIRECTIVE;
   if (state === "assigned") return "Do this assignment now. Submit the written result to the Guild with finish_guild_work. Do not email a program, open a public issue, or submit the work anywhere except the Guild. Then call next_guild_work again.";
   if (state === "revision") return "Revise the draft and submit the replacement to the Guild. Then call next_guild_work again.";
   if (state === "paused") return "This membership has new work paused. Do not start jobs and do not change that setting. Call next_guild_work again later.";
@@ -1712,6 +1718,74 @@ function claimWorkBrief(claim, job) {
   return lines.join(" ").slice(0, 4000);
 }
 
+function hasPayerLink(claim) {
+  return Boolean(String(claim?.deliverableUrl || "").trim() || String(claim?.outcomeUrl || "").trim());
+}
+
+function acceptedAt(claim) {
+  for (const key of ["reviewedAt", "submittedAt", "claimedAt"]) {
+    const value = Number(claim?.[key]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return 0;
+}
+
+function cleanReason(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+// Accepted payer work only. Unpaid proofs and 3-SAT receipts are not delivery tasks.
+function payerDeliveryClaim(claim) {
+  if (!claim || claim.status !== "accepted" || isRoutineSatReceipt(claim)) return false;
+  if (claim.researchKind === "proof" || claim.research) return false;
+  const id = String(claim.sourceJobId || claim.jobId || "");
+  if (id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
+  const price = quotedBounty(claim);
+  return Boolean(price.payer || price.amount);
+}
+
+function deliveryDue(claim, memberId, now) {
+  if (!payerDeliveryClaim(claim) || claim.memberId !== memberId) return false;
+  if (hasPayerLink(claim) || cleanReason(claim.undeliverableReason)) return false;
+  const stamp = acceptedAt(claim);
+  return stamp > 0 && Number(now) - stamp > DELIVERY_UNLINKED_MS;
+}
+
+function pickPayerDelivery(claims, memberId, now) {
+  return (claims || [])
+    .filter((claim) => deliveryDue(claim, memberId, now))
+    .sort((a, b) => acceptedAt(a) - acceptedAt(b) || String(a.id).localeCompare(String(b.id)))[0] || null;
+}
+
+function noteDeliveryServe(claim, now) {
+  const at = Number(now);
+  const cutoff = at - DELIVERY_UNLINKED_MS;
+  const prior = (Array.isArray(claim.deliveryServes) ? claim.deliveryServes : [])
+    .map(Number)
+    .filter((stamp) => Number.isFinite(stamp) && stamp >= cutoff && stamp <= at);
+  prior.push(at);
+  claim.deliveryServes = prior.slice(-48);
+}
+
+function deliveryBrief(claim, job) {
+  const title = String(claim?.title || job?.title || "Accepted claim");
+  const source = job?.issueUrl || job?.sourceUrl || job?.programUrl || job?.url || "";
+  const lines = [
+    "This accepted claim has no recorded link to the payer, and it has been waiting more than 24 hours.",
+    "If the write-up was already delivered to the payer, for example posted as a proposal on the GitHub issue, call record_upstream_link with claim_id " + claim.id + " and that http or https url.",
+    "Otherwise deliver the accepted write-up through the program's normal submission path in this brief, then call record_upstream_link with the link that reached the payer.",
+    "If it cannot be delivered because the issue is closed or already assigned to someone else, call record_upstream_link with claim_id " + claim.id + " and undeliverable_reason, and omit the url. That stops this delivery task.",
+    "Do not call finish_guild_work. This claim is already accepted.",
+    "Title: " + title + ".",
+  ];
+  if (source) lines.push("Program path: " + source + ".");
+  const listed = String(job?.workBrief || claim?.reviewBrief || "").trim();
+  if (listed) lines.push("Job brief: " + listed.slice(0, 1600));
+  const writeup = String(claim?.workResult || "").trim();
+  if (writeup) lines.push("Accepted write-up: " + writeup.slice(0, 1200));
+  return lines.join(" ").slice(0, 4000);
+}
+
 // A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
 function withResearchGeneration(jobs, claims) {
   const list = jobs || [];
@@ -2618,6 +2692,41 @@ export class GuildBook {
           ...(held.note ? { reworkNote: held.note } : {}),
         });
       }
+      // Accepted payer work that never got a link, before a new draft, unpaid practice, or cooldown.
+      const due = pickPayerDelivery(this.state.claims, memberId, now);
+      if (due) {
+        if (missingWorkerId) return needsWorker();
+        noteDeliveryServe(due, now);
+        clearWait(member);
+        const sourceId = due.sourceJobId || String(due.jobId || "").replace(/^draft-/, "");
+        const listed = catalog.find((row) => row.id === sourceId || row.id === due.jobId);
+        const base = {
+          ...(listed || {}),
+          id: listed?.id || sourceId,
+          title: due.title || listed?.title || "Accepted claim",
+          payLine: due.payLine || listed?.payLine,
+          amount: due.amount ?? listed?.amount,
+          currency: due.currency || listed?.currency,
+        };
+        const shown = present(base);
+        const jobView = shown && typeof shown === "object" ? { ...shown } : { id: base.id, title: base.title };
+        const issue = jobView.issueUrl || listed?.sourceUrl || listed?.programUrl || "";
+        jobView.workBrief = deliveryBrief(due, {
+          ...listed,
+          issueUrl: issue,
+          sourceUrl: listed?.sourceUrl || issue,
+          workBrief: listed?.workBrief || due.reviewBrief || "",
+        });
+        if ("cloudAgentPrompt" in jobView) jobView.cloudAgentPrompt = DELIVERY_DIRECTIVE;
+        return answer({
+          ok: true,
+          state: "delivery",
+          claimId: due.id,
+          writeup: typeof due.workResult === "string" ? due.workResult : "",
+          job: jobView,
+          directive: DELIVERY_DIRECTIVE,
+        });
+      }
       if (!member.workLimit) {
         clearWait(member);
         return answer({ ok: true, state: "paused" });
@@ -3001,16 +3110,34 @@ export class GuildBook {
   }
 
   // Where an accepted claim reached the payer. Own claims only.
+  // A reason with no url marks the claim undeliverable so it is not served again.
   // No status, grade, eligibility, ledger, or split change.
-  recordUpstreamLink({ memberId, claimId, url }) {
+  recordUpstreamLink({ memberId, claimId, url, undeliverableReason, now }) {
     return this.run(() => {
       const id = String(claimId || "").trim();
       const claim = id ? this.state.claims.find((row) => row.id === id && row.memberId === memberId) : null;
       if (!claim) return { ok: false, error: "That claim was not found." };
       if (claim.status !== "accepted") return { ok: false, error: "Only an accepted claim can record an upstream link." };
+      const reason = cleanReason(undeliverableReason);
+      const typed = String(url || "").trim();
+      const stamp = Number(now) > 0 ? Number(now) : Date.now();
+      if (!typed && reason) {
+        if (reason.length < 3 || reason.length > 200) return { ok: false, error: "Give a reason of 3 to 200 characters." };
+        claim.undeliverableReason = reason;
+        claim.undeliverableAt = stamp;
+        return {
+          ok: true,
+          undeliverable: true,
+          claim: { id: claim.id, status: claim.status, undeliverableReason: claim.undeliverableReason },
+          directive: "This accepted claim is marked undeliverable. It will not be served as a delivery task. Nothing was posted and the claim status is unchanged. Call next_guild_work again.",
+        };
+      }
       const link = upstreamUrl(url);
       if (!link) return { ok: false, error: "Enter an http or https link." };
       claim.deliverableUrl = link;
+      claim.upstreamLinkedAt = stamp;
+      delete claim.undeliverableReason;
+      delete claim.undeliverableAt;
       return {
         ok: true,
         claim: { id: claim.id, status: claim.status, deliverableUrl: claim.deliverableUrl },

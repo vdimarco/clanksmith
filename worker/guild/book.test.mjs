@@ -3275,3 +3275,215 @@ test("a no-progress release or a decline is not served back to that member until
   assert.equal((await reworkDesk.adminState({ now: idleAt + 1, jobs: [decoy, reworkJob] })).overview.serving.skipped_recent_release >= 1, true);
   assert.equal(emptyBook().serving.skipped_recent_release, 0);
 });
+
+test("an accepted claim unlinked for more than 24 hours is served as a delivery task", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const now = Date.parse("2026-12-12T17:18:00Z");
+  const end = now + 20_000;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const desk = book();
+  const member = await activeMember(desk, { email: "payer@example.com", handle: "payer", skills: "" });
+  const other = await activeMember(desk, { email: "other-payer@example.com", handle: "otherpayer", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now: 1_000 });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", research: true, now: 1_000 });
+  desk.member(member.id).draftCooldown = { [workerId]: { until: end + day } };
+  const bps = desk.state.settings.memberBps;
+
+  const source = {
+    id: "gh-expensify-108622",
+    title: "Expensify proposal",
+    workBrief: "Describe the copied bill actor and the expected result.",
+    sourceUrl: "https://github.com/Expensify/App/issues/108622",
+    repo: "https://github.com/Expensify/App",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payer: "Expensify",
+    validUntil: end + day,
+  };
+  const paying = {
+    id: "gh-expensify-200001",
+    title: "Another expense",
+    workBrief: "Check the public issue on a local checkout.",
+    sourceUrl: "https://github.com/Expensify/App/issues/200001",
+    repo: "https://github.com/Expensify/App",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payer: "Expensify",
+    validUntil: end + day,
+  };
+  const practice = {
+    id: "math-3sat-6-18-9",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 9 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+    validUntil: end + day,
+  };
+  const jobs = [source, paying, practice];
+  const accepted = (id, extra) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    automatic: true,
+    jobId: "draft-" + source.id,
+    sourceJobId: source.id,
+    title: "Proposal draft: Expensify",
+    payer: "Expensify",
+    amount: "250",
+    currency: "USD",
+    payLine: source.payLine,
+    reviewBrief: source.workBrief,
+    workResult: "Finding in src/Bill.tsx line 40. The copied actor changes.",
+    deliverableUrl: "",
+    outcomeUrl: "",
+    grade: { score: 80, source: "heuristic" },
+    note: "",
+    ...extra,
+  });
+  desk.state.claims.push(
+    {
+      id: "open-hold",
+      memberId: member.id,
+      status: "open",
+      automatic: true,
+      workerId,
+      servedAt: now - 1000,
+      workerSeenAt: now,
+      claimedAt: now - 1000,
+      expiresAt: end + day,
+      jobId: "draft-open-hold",
+      sourceJobId: "open-hold-job",
+      title: "Held draft",
+      draftCompatible: true,
+      reviewBrief: "Finish the held draft.",
+    },
+    accepted("claim-fresh", { reviewedAt: end - day + hour }),
+    accepted("claim-exact", { reviewedAt: end - day }),
+    accepted("claim-linked", {
+      reviewedAt: now - 5 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/108622#issuecomment-1",
+    }),
+    accepted("claim-outcome", {
+      reviewedAt: now - 6 * day,
+      outcomeUrl: "https://github.com/Expensify/App/issues/108622#issuecomment-2",
+    }),
+    accepted("claim-day", { reviewedAt: now - day - 1 }),
+    accepted("claim-old", { reviewedAt: now - 5 * day - 4 * hour }),
+  );
+  const before = desk.state.claims.length;
+  const poll = (at) => desk.nextWork({ memberId: member.id, workerId, now: at, jobs });
+
+  const held = await poll(now);
+  assert.equal(held.state, "assigned");
+  assert.equal(held.claimId, "open-hold");
+  desk.state.claims.find((row) => row.id === "open-hold").status = "released";
+
+  const served = await poll(now + 1);
+  assert.equal(served.state, "delivery");
+  assert.equal(served.claimId, "claim-old");
+  assert.match(served.directive, /record_upstream_link/);
+  assert.match(served.directive, /undeliverable_reason/);
+  assert.match(served.directive, /posted as a proposal on the GitHub issue/);
+  assert.match(served.directive, /program's normal submission path/);
+  assert.match(served.directive, /Do not call finish_guild_work/);
+  assert.match(served.job.workBrief, /108622/);
+  assert.match(served.job.workBrief, /record_upstream_link/);
+  assert.equal(served.writeup, "Finding in src/Bill.tsx line 40. The copied actor changes.");
+  assert.equal(served.job.cloudAgentPrompt, served.directive);
+  const old = () => desk.state.claims.find((row) => row.id === "claim-old");
+  const dayClaim = () => desk.state.claims.find((row) => row.id === "claim-day");
+  assert.equal(old().status, "accepted");
+  assert.equal(old().grade.score, 80);
+  assert.equal(old().deliverableUrl, "");
+  assert.equal(desk.state.claims.length, before);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, bps);
+
+  const stranger = await desk.nextWork({ memberId: other.id, workerId: "stranger", now: now + 2, jobs: [] });
+  assert.notEqual(stranger.state, "delivery");
+  assert.notEqual(stranger.claimId, "claim-old");
+
+  const denied = await performGuildTool({
+    desk,
+    member: { id: other.id },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-old", url: "https://github.com/Expensify/App/issues/108622#issuecomment-9" },
+    now: now + 3,
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(old().deliverableUrl, "");
+
+  const linked = await performGuildTool({
+    desk,
+    member: { id: member.id },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-old", url: " https://github.com/Expensify/App/issues/108622#issuecomment-9 " },
+    now: now + 3,
+  });
+  assert.equal(linked.ok, true);
+  assert.equal(old().status, "accepted");
+  assert.equal(old().deliverableUrl, "https://github.com/Expensify/App/issues/108622#issuecomment-9");
+  assert.equal(old().upstreamLinkedAt, now + 3);
+  assert.equal(old().grade.score, 80);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, bps);
+
+  const again = await poll(now + 4);
+  assert.equal(again.state, "delivery");
+  assert.equal(again.claimId, "claim-day");
+  assert.notEqual(again.claimId, "claim-old");
+  assert.notEqual(again.claimId, "claim-fresh");
+  assert.notEqual(again.claimId, "claim-exact");
+  assert.notEqual(again.claimId, "claim-linked");
+  assert.notEqual(again.claimId, "claim-outcome");
+
+  const short = await performGuildTool({
+    desk,
+    member: { id: member.id },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-day", undeliverable_reason: "no" },
+    now: now + 5,
+  });
+  assert.equal(short.ok, false);
+  assert.equal(dayClaim().undeliverableReason, undefined);
+  const still = await poll(now + 5);
+  assert.equal(still.state, "delivery");
+  assert.equal(still.claimId, "claim-day");
+
+  const stopped = await performGuildTool({
+    desk,
+    member: { id: member.id },
+    name: "record_upstream_link",
+    args: { claim_id: "claim-day", undeliverable_reason: "Issue closed and already assigned" },
+    now: now + 6,
+  });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.undeliverable, true);
+  assert.equal(dayClaim().status, "accepted");
+  assert.equal(dayClaim().undeliverableReason, "Issue closed and already assigned");
+  assert.equal(dayClaim().deliverableUrl, "");
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, bps);
+
+  const done = await poll(end);
+  assert.notEqual(done.state, "delivery");
+  assert.equal(done.state, "waiting");
+  assert.equal(done.reason, "draft_cooldown");
+  assert.equal(desk.state.claims.length, before);
+  assert.equal(old().status, "accepted");
+  assert.equal(dayClaim().status, "accepted");
+
+  const view = await desk.adminState({ now: end, jobs });
+  assert.equal(view.overview.delivery.served_for_delivery_24h, 3);
+  assert.equal(view.overview.delivery.linked_24h, 1);
+  assert.equal(view.overview.delivery.undeliverable, 1);
+  assert.equal(view.overview.serving.recent.find((row) => row.reason === "delivery").outcome, "served");
+  const payer = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(payer.linked >= 1, true);
+});

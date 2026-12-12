@@ -81,8 +81,22 @@ function acceptedStamp(claim) {
 
 function deliveryOverview(claims, now) {
   const groups = new Map();
+  let served_for_delivery_24h = 0;
+  let linked_24h = 0;
+  let undeliverable = 0;
+  const atNow = Number(now);
+  const cutoff = atNow - 24 * 60 * 60 * 1000;
   for (const claim of claims) {
     if (claim?.status !== "accepted") continue;
+    if (Array.isArray(claim.deliveryServes)) {
+      for (const stamp of claim.deliveryServes) {
+        const at = Number(stamp);
+        if (at >= cutoff && at <= atNow) served_for_delivery_24h += 1;
+      }
+    }
+    const linkedAt = Number(claim.upstreamLinkedAt);
+    if (linkedAt >= cutoff && linkedAt <= atNow) linked_24h += 1;
+    if (String(claim.undeliverableReason || "").trim()) undeliverable += 1;
     const payer = payerName(claim);
     let row = groups.get(payer || "");
     if (!row) {
@@ -107,7 +121,7 @@ function deliveryOverview(claims, now) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable };
 }
 
 function modeOf(job) {

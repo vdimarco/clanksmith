@@ -71,6 +71,8 @@ async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
       memberId: member.id,
       claimId: String(args.claim_id || args.claimId || ""),
       url: args.url || args.deliverable_url || "",
+      undeliverableReason: args.undeliverable_reason || "",
+      now,
     });
   }
   if (name === "start_guild_sample" || name === "finish_guild_sample") {
