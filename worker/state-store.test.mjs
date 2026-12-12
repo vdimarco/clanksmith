@@ -69,3 +69,21 @@ test("large multilingual drafts survive chunking, replacement, and removal", () 
   assert.equal(disk.sql.exec("SELECT part FROM state_chunks").toArray().length, 0);
   assert.deepEqual(restart(), book);
 });
+
+test("Guild desk restarts after a scope review marks a live target", () => {
+  const disk = storage();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: state => store.save(state) });
+  book.state.liveTargets["lead-lansweeper"] = { at: 1, reason: "scope-review" };
+  store.save(book.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw Error("unexpected legacy read"); });
+  assert.deepEqual(restart.state.liveTargets, { "lead-lansweeper": { at: 1, reason: "scope-review" } });
+});
+
+test("a store saved before liveTargets existed still loads", () => {
+  const disk = storage();
+  const legacy = () => { const state = emptyBook(); delete state.liveTargets; return state; };
+  new StateStore(disk, legacy, legacy);
+  const restart = new StateStore(disk, emptyBook, () => { throw Error("unexpected legacy read"); });
+  assert.deepEqual(restart.state.liveTargets, {});
+});

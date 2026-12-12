@@ -66,7 +66,8 @@ export class StateStore {
       this.saved.set(JSON.stringify([section, position]), { hash: fingerprint(doc), chunked: parts > 0 });
     }
     for (const section of Object.keys(state)) {
-      if (counts[section] !== (actual[section] || 0)) throw new Error("Incomplete storage section: " + section);
+      // A section added after this manifest was written starts empty.
+      if ((counts[section] ?? 0) !== (actual[section] || 0)) throw new Error("Incomplete storage section: " + section);
     }
     this.manifest = meta.manifest;
     this.state = state;
