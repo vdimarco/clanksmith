@@ -15,6 +15,7 @@ import { researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
+import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours } from "./hours.mjs";
 
@@ -175,6 +176,7 @@ function serveRow(input) {
   if (cause) row.cause = cause;
   const reasons = outcome === "no_eligible" && reason === "no_eligible_work" ? boundReasons(input.reasons) : null;
   if (reasons) row.reasons = reasons;
+  if (input.rework === true) row.rework = true;
   return row;
 }
 
@@ -212,6 +214,7 @@ function normalizeServing(value) {
       cooldownUntil: row.cooldownUntil,
       cause: row.cause,
       reasons: row.reasons,
+      rework: row.rework,
     }));
   }
   return {
@@ -229,6 +232,7 @@ function servingOverview(serving, now) {
     if (Number(row?.at) < cutoff) continue;
     const key = SERVE_OUTCOMES.has(row.outcome) ? row.outcome : "error";
     last24h[key] = (last24h[key] || 0) + 1;
+    if (row.rework === true) last24h.rework = (last24h.rework || 0) + 1;
   }
   const lastRequestAt = Number(serving?.lastRequestAt) || null;
   const lastServedAt = Number(serving?.lastServedAt) || null;
@@ -834,6 +838,77 @@ function repairLegacyReview(claim) {
   startSubmission(claim, claim.submittedAt);
   // Earlier releases kept the old draft's grade on an in-place revision.
   if (revised && !claim.proof) claim.grade = heuristicGrade(claim.workResult || "");
+}
+
+const LOW_GRADE_REWORK = 40;
+const REWARD_USD = { USD: 1, USDC: 1, USDT: 1, DAI: 1, CAD: CAD_TO_USD };
+const REWARD_CAP = /\b(?:up\s+to|max(?:imum)?)\b/i;
+
+function catalogJob(claim, jobs) {
+  const ids = new Set();
+  for (const value of [claim?.sourceJobId, claim?.jobId]) {
+    const id = String(value || "");
+    if (!id) continue;
+    ids.add(id);
+    ids.add(id.replace(/^draft-/, ""));
+  }
+  if (!ids.size) return null;
+  return (jobs || []).find((job) => ids.has(String(job?.id || ""))) || null;
+}
+
+function statedRewardUsd(record) {
+  if (!record) return 0;
+  const line = String(record.payLine || "");
+  if (REWARD_CAP.test(line)) return 0;
+  if (/^(?:draft-)?lead-/.test(String(record.id || "")) && !/posted reward/i.test(line)) return 0;
+  const price = quotedBounty(record);
+  const amount = Number(price?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const rate = REWARD_USD[String(price.currency || "").toUpperCase()];
+  return rate ? amount * rate : 0;
+}
+
+function programRewardUsd(claim, jobs) {
+  const fromJob = statedRewardUsd(catalogJob(claim, jobs));
+  return fromJob || statedRewardUsd(claim);
+}
+
+function gradeNumber(claim) {
+  const score = Number(claim?.grade?.score);
+  return Number.isFinite(score) ? score : null;
+}
+
+function lowGradeReworkNote(claim) {
+  const grade = claim?.grade || {};
+  const flags = (Array.isArray(grade.flags) ? grade.flags : []).map((item) => String(item).trim()).filter(Boolean);
+  const rationale = String(grade.rationale || "").replace(/\s+/g, " ").trim();
+  const score = Math.round(Number(grade.score));
+  const parts = ["Returned for rework. Grade " + score + " is below 40."];
+  if (flags.length) parts.push("Flags: " + flags.join(", ") + ".");
+  if (rationale) parts.push(rationale);
+  parts.push("Fix the flagged gaps and submit the revised write-up with finish_guild_work.");
+  return parts.join(" ").slice(0, 280);
+}
+
+// Lowest grade first. Equal grades take the higher posted program reward.
+function pickLowGradeRework(claims, memberId, jobs, accept) {
+  const rows = [];
+  for (const claim of claims || []) {
+    if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
+    if (isRoutineSatReceipt(claim)) continue;
+    const score = gradeNumber(claim);
+    if (score == null || score >= LOW_GRADE_REWORK) continue;
+    if (accept && !accept(claim)) continue;
+    rows.push(claim);
+  }
+  rows.sort((a, b) => {
+    const gradeDelta = gradeNumber(a) - gradeNumber(b);
+    if (gradeDelta) return gradeDelta;
+    const rewardDelta = programRewardUsd(b, jobs) - programRewardUsd(a, jobs);
+    if (rewardDelta) return rewardDelta;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+  return rows[0] || null;
 }
 
 function holdForRework(claim, note, now) {
@@ -2118,6 +2193,7 @@ export class GuildBook {
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false }) {
     return this.run(() => {
       let serveReasons = null;
+      let idleRework = false;
       const answer = (result) => {
         let next = result;
         if (next?.state === "assigned") {
@@ -2139,6 +2215,7 @@ export class GuildBook {
         recordServe(this.state, {
           kind: "next", memberId, workerId, now, result: delivered,
           reasons: delivered?.reason === "no_eligible_work" ? serveReasons : null,
+          rework: idleRework,
         });
         return delivered;
       };
@@ -2326,6 +2403,49 @@ export class GuildBook {
             cooled,
             neutralStart: (id) => this.startBlock(id, now, [], ""),
           });
+          const picked = pickLowGradeRework(this.state.claims, memberId, catalog, (claim) => (
+            compatibleClaim(claim)
+            && !claimMatchesLive(claim, liveIds)
+            && !this.isClosedJob(claim.sourceJobId || claim.jobId)
+          ));
+          if (picked) {
+            const returned = this.reworkClaim({ claimId: picked.id, note: lowGradeReworkNote(picked), now });
+            const claim = returned.ok ? this.state.claims.find((row) => row.id === picked.id) : null;
+            if (claim?.status === "open") {
+              claim.workerId = workerId;
+              claim.workerSeenAt = now;
+              clearWait(member);
+              if (claim.automatic) serveAutomatic(claim, now);
+              else {
+                noteReworkServed(claim, now);
+                claim.servedAt = now;
+              }
+              const sourceId = claim.sourceJobId || claim.jobId;
+              const listed = catalog.find((row) => row.id === sourceId);
+              const base = listed || {
+                id: sourceId, title: claim.title, payLine: claim.payLine, amount: claim.amount,
+                currency: claim.currency, research: Boolean(claim.experiment), experiment: claim.experiment,
+              };
+              const brief = claim.automatic
+                ? (claim.reviewBrief || listed?.workBrief || claim.title || "Held claim")
+                : (draftOnly ? listed?.workBrief || claim.reviewBrief || claim.title : claimWorkBrief(claim, listed));
+              const workBrief = (String(brief || "") + " Rework note: " + claim.note).slice(0, 4000);
+              idleRework = true;
+              const handedJob = claim.automatic
+                ? present({ ...base, workBrief })
+                : present({
+                  id: claim.jobId, title: claim.title, payLine: claim.payLine, amount: claim.amount, currency: claim.currency,
+                  url: absoluteListingUrl(claim, listed),
+                  repo: listed?.repo, sourceUrl: listed?.sourceUrl, programUrl: listed?.programUrl,
+                  branch: listed?.branch, commit: listed?.commit, task: listed?.task, scope: listed?.scope,
+                  workBrief,
+                });
+              return answer({
+                ok: true, state: "assigned", claimId: claim.id, expiresAt: claim.expiresAt,
+                job: handedJob, reworkNote: claim.note,
+              });
+            }
+          }
         }
         return answer(waiting(member, reason));
       }
