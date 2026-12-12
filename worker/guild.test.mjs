@@ -2298,3 +2298,108 @@ test("MCP advertises structured results and transports long proof inputs to vali
   assert.equal(structuredContent.code, "fixture_check");
   assert.deepEqual(JSON.parse(content[0].text), structuredContent);
 });
+
+test("admin records outside payout outcomes without changing the ledger", async () => {
+  const { env, book } = world();
+  const ledger = {
+    id: "owed-1", claimId: "c-paid", status: "owed", gross: "80", currency: "USDC",
+    memberAmount: "64", guildAmount: "16", memberBps: 8000, guildBps: 2000,
+  };
+  book.state.ledger.push(ledger);
+  book.state.claims.push(
+    { id: "c-paid", status: "accepted", title: "Expensify", amount: "100", currency: "USD", note: "Accepted by the Guild." },
+    { id: "c-no", status: "submitted", title: "HackenProof", amount: "40", currency: "USD" },
+    { id: "c-wait", status: "accepted", title: "Bugcrowd", amount: "10", currency: "USD" },
+    { id: "c-eth", status: "accepted", title: "Immunefi", amount: "2", currency: "ETH" },
+    { id: "c-more", status: "accepted", title: "Expensify again", amount: "25.5", currency: "USD" },
+  );
+  const ledgerBefore = structuredClone(book.state.ledger);
+  const settingsBefore = structuredClone(book.state.settings);
+  const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const postOutcome = (body, headers = auth) => handleGuild(new Request("https://clanksmith.com/guild/admin/outcome", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  }), env);
+
+  const anon = await postOutcome({ claim_id: "c-paid", outcome: "paid", paid_amount: 100 }, { accept: "application/json", "content-type": "application/json" });
+  assert.equal(anon.status, 401);
+  const wrong = await postOutcome({ claim_id: "c-paid", outcome: "paid" }, { ...auth, authorization: "Bearer wrong" });
+  assert.equal(wrong.status, 401);
+  const invalid = await postOutcome({ claim_id: "c-paid", outcome: "won", paid_amount: 100 });
+  assert.equal(invalid.status, 400);
+  assert.match((await invalid.json()).error, /paid, rejected, or pending/);
+  const badAmount = await postOutcome({ claim_id: "c-paid", outcome: "paid", paid_amount: -3 });
+  assert.equal(badAmount.status, 400);
+  assert.equal(book.state.claims.find((row) => row.id === "c-paid").outcome, undefined);
+  assert.deepEqual(book.state.ledger, ledgerBefore);
+
+  const paid = await postOutcome({
+    claim_id: "c-paid",
+    outcome: "paid",
+    paid_amount: 100,
+    paid_currency: "usd",
+    paid_at: "2026-12-01T00:00:00.000Z",
+    note: "Expensify paid the report",
+    url: "https://github.com/Expensify/App/issues/1",
+  });
+  assert.equal(paid.status, 200);
+  const paidBody = await paid.json();
+  assert.equal(paidBody.ok, true);
+  assert.equal(paidBody.claim.outcome, "paid");
+  assert.equal(paidBody.claim.paidAmount, 100);
+  assert.equal(paidBody.claim.paidCurrency, "USD");
+  assert.equal(paidBody.claim.paidAt, "2026-12-01T00:00:00.000Z");
+  assert.equal(paidBody.claim.outcomeNote, "Expensify paid the report");
+  assert.equal(paidBody.claim.outcomeUrl, "https://github.com/Expensify/App/issues/1");
+
+  const rejected = await postOutcome({
+    claim_id: "c-no",
+    outcome: "rejected",
+    paid_amount: 999,
+    paid_currency: "USD",
+    note: "Program closed the report",
+  });
+  assert.equal(rejected.status, 200);
+  assert.equal((await rejected.json()).claim.outcome, "rejected");
+  const pending = await postOutcome({ claim_id: "c-wait", outcome: "pending", note: "Waiting on Immunefi" });
+  assert.equal(pending.status, 200);
+  const eth = await postOutcome({ claim_id: "c-eth", outcome: "paid", paid_amount: 2, paid_currency: "ETH" });
+  assert.equal(eth.status, 200);
+  const more = await postOutcome({ claim_id: "c-more", outcome: "paid", paid_amount: "25.5", paid_currency: "USD" });
+  assert.equal(more.status, 200);
+
+  const kept = await postOutcome({ claim_id: "c-paid", outcome: "won" });
+  assert.equal(kept.status, 400);
+  assert.equal(book.state.claims.find((row) => row.id === "c-paid").outcome, "paid");
+  assert.equal(book.state.claims.find((row) => row.id === "c-paid").note, "Accepted by the Guild.");
+  assert.equal(book.state.claims.find((row) => row.id === "c-paid").amount, "100");
+  assert.equal(book.state.claims.find((row) => row.id === "c-paid").status, "accepted");
+
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json" },
+  }), env);
+  assert.equal(admin.status, 200);
+  const body = await admin.json();
+  assert.deepEqual(body.outcomes, { paid: 3, rejected: 1, pending: 1, paidUsdTotal: 125.5 });
+  const row = body.claims.find((claim) => claim.id === "c-paid");
+  assert.equal(row.outcome, "paid");
+  assert.equal(row.paidAmount, 100);
+  assert.equal(row.paidCurrency, "USD");
+  assert.equal(row.paidAt, "2026-12-01T00:00:00.000Z");
+  assert.equal(row.outcomeNote, "Expensify paid the report");
+  assert.equal(row.outcomeUrl, "https://github.com/Expensify/App/issues/1");
+  assert.equal(row.amount, "100");
+  assert.equal(row.currency, "USD");
+  const turnedDown = body.claims.find((claim) => claim.id === "c-no");
+  assert.equal(turnedDown.outcome, "rejected");
+  assert.equal(turnedDown.paidAmount, 999);
+  assert.equal(body.claims.find((claim) => claim.id === "c-wait").outcome, "pending");
+  assert.equal(body.settings.memberBps, 8000);
+  assert.equal(body.settings.guildBps, 2000);
+  assert.deepEqual(book.state.ledger, ledgerBefore);
+  assert.deepEqual(book.state.settings, settingsBefore);
+  assert.equal(body.ledger.length, 1);
+  assert.equal(body.ledger[0].status, "owed");
+  assert.equal(body.ledger[0].id, "owed-1");
+});

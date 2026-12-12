@@ -291,11 +291,113 @@ function fileReviewedWork(claim, member, now) {
   claim.reviewedAt = now;
 }
 
+const OUTSIDE_OUTCOMES = new Set(["paid", "rejected", "pending"]);
+
+// Member and worker views stay free of this record. Admin JSON adds it back.
+function omitOutsidePayout(claim) {
+  const view = { ...claim };
+  delete view.outcome;
+  delete view.paidAmount;
+  delete view.paidCurrency;
+  delete view.paidAt;
+  delete view.outcomeNote;
+  delete view.outcomeUrl;
+  return view;
+}
+
+function outsidePayoutView(claim) {
+  const outcome = OUTSIDE_OUTCOMES.has(claim?.outcome) ? claim.outcome : null;
+  return {
+    outcome,
+    paidAmount: outcome && Number.isFinite(claim.paidAmount) ? claim.paidAmount : null,
+    paidCurrency: outcome && claim.paidCurrency ? claim.paidCurrency : null,
+    paidAt: outcome && claim.paidAt ? claim.paidAt : null,
+    outcomeNote: outcome && claim.outcomeNote ? claim.outcomeNote : null,
+    outcomeUrl: outcome && claim.outcomeUrl ? claim.outcomeUrl : null,
+  };
+}
+
+function outsidePayoutSummary(claims) {
+  const summary = { paid: 0, rejected: 0, pending: 0, paidUsdTotal: 0 };
+  for (const claim of claims || []) {
+    if (!OUTSIDE_OUTCOMES.has(claim?.outcome)) continue;
+    summary[claim.outcome] += 1;
+    if (claim.outcome === "paid" && claim.paidCurrency === "USD" && Number.isFinite(claim.paidAmount)) {
+      summary.paidUsdTotal += claim.paidAmount;
+    }
+  }
+  summary.paidUsdTotal = Math.round(summary.paidUsdTotal * 1e8) / 1e8;
+  return summary;
+}
+
+function outsideAmount(value) {
+  if (value == null || value === "") return { ok: true, value: undefined };
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value < 0 || value > 1e12) return { ok: false, error: "Enter a paid amount as a non-negative number." };
+    return { ok: true, value: Math.round(value * 1e8) / 1e8 };
+  }
+  const text = String(value).replace(/,/g, "").trim();
+  if (!/^\d+(?:\.\d{1,8})?$/.test(text)) return { ok: false, error: "Enter a paid amount as a non-negative number." };
+  const n = Number(text);
+  if (!(n >= 0) || n > 1e12) return { ok: false, error: "Enter a paid amount as a non-negative number." };
+  return { ok: true, value: n };
+}
+
+function outsideWhen(value) {
+  if (value == null || value === "") return { ok: true, value: undefined };
+  const ms = typeof value === "number" ? value : Date.parse(String(value).trim());
+  if (!Number.isFinite(ms) || ms < 0) return { ok: false, error: "Enter a valid paidAt time." };
+  return { ok: true, value: new Date(ms).toISOString() };
+}
+
+function outsideNote(value) {
+  if (value == null || value === "") return { ok: true, value: undefined };
+  const note = String(value).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 280);
+  if (!note) return { ok: false, error: "Enter a short outcome note." };
+  return { ok: true, value: note };
+}
+
+function outsideLink(value) {
+  if (value == null || value === "") return { ok: true, value: undefined };
+  const url = httpsUrl(value);
+  if (!url) return { ok: false, error: "Enter an https link for the outcome." };
+  return { ok: true, value: url };
+}
+
+function setOutside(claim, key, value) {
+  if (value == null || value === "") delete claim[key];
+  else claim[key] = value;
+}
+
+// A note of what the outside program did. It does not touch the ledger or the split.
+function writeOutsidePayout(claim, input) {
+  const outcome = String(input.outcome ?? "").trim();
+  if (!OUTSIDE_OUTCOMES.has(outcome)) return { ok: false, error: "Outcome must be paid, rejected, or pending." };
+  const amount = outsideAmount(input.paidAmount);
+  if (!amount.ok) return amount;
+  const typedCurrency = input.paidCurrency == null ? "" : String(input.paidCurrency).trim();
+  const currency = typedCurrency ? payoutCurrency(typedCurrency) : "";
+  if (typedCurrency && !currency) return { ok: false, error: "Enter a paid currency like USD." };
+  const when = outsideWhen(input.paidAt);
+  if (!when.ok) return when;
+  const note = outsideNote(input.note);
+  if (!note.ok) return note;
+  const link = outsideLink(input.url);
+  if (!link.ok) return link;
+  claim.outcome = outcome;
+  setOutside(claim, "paidAmount", amount.value);
+  setOutside(claim, "paidCurrency", currency);
+  setOutside(claim, "paidAt", when.value);
+  setOutside(claim, "outcomeNote", note.value);
+  setOutside(claim, "outcomeUrl", link.value);
+  return { ok: true };
+}
+
 function publicClaim(claim, member, now = Date.now()) {
   const price = quotedBounty(claim);
   const revisionExpired = Boolean(claim.revisionRequest && !claim.revisionRequest.failure && !activeRevision(claim, now));
   return {
-    ...claim,
+    ...omitOutsidePayout(claim),
     amount: price.amount,
     currency: price.currency,
     payer: price.payer,
@@ -2215,6 +2317,19 @@ export class GuildBook {
     });
   }
 
+  // Outside program result for a claim. Stored on the claim only.
+  // No ledger row, balance, commission, or memberBps/guildBps change.
+  recordPayoutOutcome({ claimId, outcome, paidAmount, paidCurrency, paidAt, note, url }) {
+    return this.run(() => {
+      const id = String(claimId || "").trim();
+      const claim = id ? this.state.claims.find((row) => row.id === id) : null;
+      if (!claim) return { ok: false, error: "That claim was not found." };
+      const written = writeOutsidePayout(claim, { outcome, paidAmount, paidCurrency, paidAt, note, url });
+      if (!written.ok) return written;
+      return { ok: true, claim: { id: claim.id, ...outsidePayoutView(claim) } };
+    });
+  }
+
   claimDuePayoutNotes({ ledgerId = "", now = Date.now() } = {}) {
     return this.run(() => {
       const due = [];
@@ -3044,7 +3159,11 @@ export class GuildBook {
         .slice(0, 40);
       const claims = this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
-        return { ...view, inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)) };
+        return {
+          ...view,
+          ...outsidePayoutView(claim),
+          inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
+        };
       });
       const overview = buildGuildOverview({
         members: this.state.members,
@@ -3061,6 +3180,7 @@ export class GuildBook {
         ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,
+        outcomes: outsidePayoutSummary(this.state.claims),
         overview,
       };
     });

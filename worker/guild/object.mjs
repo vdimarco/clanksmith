@@ -40,6 +40,7 @@ const METHODS = new Set([
   "submit",
   "review",
   "markPaid",
+  "recordPayoutOutcome",
   "claimDuePayoutNotes",
   "finishPayoutNote",
   "setSplit",

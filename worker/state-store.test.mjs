@@ -80,6 +80,46 @@ test("Guild desk restarts after a scope review marks a live target", () => {
   assert.deepEqual(restart.state.liveTargets, { "lead-lansweeper": { at: 1, reason: "scope-review" } });
 });
 
+test("an outside payout outcome on a claim survives a desk restart", async () => {
+  const disk = storage();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: state => store.save(state) });
+  book.state.claims.push({ id: "c-paid", status: "accepted", amount: "100", currency: "USD", note: "Accepted by the Guild." });
+  book.state.ledger.push({ id: "owed", status: "owed", gross: "80", memberBps: 8000, guildBps: 2000 });
+  const ledger = structuredClone(book.state.ledger);
+  const settings = structuredClone(book.state.settings);
+  const paid = await book.recordPayoutOutcome({
+    claimId: "c-paid",
+    outcome: "paid",
+    paidAmount: 250,
+    paidCurrency: "usd",
+    paidAt: "2026-12-01T00:00:00.000Z",
+    note: "Immunefi paid the report",
+    url: "https://immunefi.com/bug-bounty/acme/reports/1",
+  });
+  assert.equal(paid.ok, true);
+  assert.equal(paid.claim.paidCurrency, "USD");
+  const rejected = await book.recordPayoutOutcome({ claimId: "missing", outcome: "rejected" });
+  assert.equal(rejected.ok, false);
+  const restart = new StateStore(disk, emptyBook, () => { throw Error("unexpected legacy read"); });
+  const claim = restart.state.claims[0];
+  assert.equal(claim.outcome, "paid");
+  assert.equal(claim.paidAmount, 250);
+  assert.equal(claim.paidCurrency, "USD");
+  assert.equal(claim.paidAt, "2026-12-01T00:00:00.000Z");
+  assert.equal(claim.outcomeNote, "Immunefi paid the report");
+  assert.equal(claim.outcomeUrl, "https://immunefi.com/bug-bounty/acme/reports/1");
+  assert.equal(claim.note, "Accepted by the Guild.");
+  assert.equal(claim.status, "accepted");
+  assert.deepEqual(restart.state.ledger, ledger);
+  assert.deepEqual(restart.state.settings, settings);
+  const again = new GuildBook(restart.state);
+  const view = await again.adminState({ now: 1_700_000_000_000, jobs: [] });
+  assert.deepEqual(view.outcomes, { paid: 1, rejected: 0, pending: 0, paidUsdTotal: 250 });
+  assert.equal(view.claims[0].outcome, "paid");
+  assert.equal(view.claims[0].paidAmount, 250);
+});
+
 test("a store saved before liveTargets existed still loads", () => {
   const disk = storage();
   const legacy = () => { const state = emptyBook(); delete state.liveTargets; return state; };
