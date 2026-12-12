@@ -33,6 +33,7 @@ async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
     workerId, attemptId: args.attempt_id, requireIdentity: true };
   if (name === "next_guild_work") return desk.nextWork({ memberId: member.id, jobs, now, workerId, requireWorkerId: true, catalogAvailable: jobs !== null, fromConnector: true });
   if (name === "finish_guild_work") return desk.finishWork(delivery);
+  if (name === "decline_guild_work") return desk.declineWork({ ...delivery, reason: args.reason });
   if (name === "check_guild_work") return desk.checkWork(delivery);
   if (name === "list_guild_jobs") {
     const view = await desk.agentView({ memberId: member.id, jobs, now });

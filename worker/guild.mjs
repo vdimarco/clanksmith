@@ -485,6 +485,7 @@ function bookApi(env, member) {
   return {
     nextWork: args => nextAuthenticatedWork(env, member, args),
     finishWork: args => finishAndGrade(env, args),
+    declineWork: (args) => deskCall(env, "declineWork", args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
     submit: (args) => deskCall(env, "submit", args),

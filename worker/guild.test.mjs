@@ -1561,7 +1561,9 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   }), env);
   const toolList = (await listed.json()).result.tools;
   assert.ok(toolList.map((tool) => tool.name).includes("check_guild_work"));
+  assert.ok(toolList.map((tool) => tool.name).includes("decline_guild_work"));
   assert.match(toolList.find((tool) => tool.name === "finish_guild_work").description, /check_guild_work/);
+  assert.match(toolList.find((tool) => tool.name === "decline_guild_work").description, /reason/);
   await book.setWorkLimit({ memberId: book.state.members[0].id, limit: 1, research: true });
   const work = await rpc("next_guild_work");
   const claimId = work.claimId;
