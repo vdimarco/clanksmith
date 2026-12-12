@@ -275,6 +275,18 @@ function byCreated(a, b) {
   return String(a.createdAt).localeCompare(String(b.createdAt));
 }
 
+function rememberServe(env, entry) {
+  return deskCall(env, "noteServe", { ...entry, now: entry.now || Date.now() }).catch(() => {});
+}
+
+async function rememberMcpServeAuth(request, env) {
+  try {
+    const name = (await request.clone().json())?.params?.name;
+    if (name !== "next_guild_work" && name !== "claim_job") return;
+    await rememberServe(env, { kind: name === "claim_job" ? "claim" : "next", outcome: "auth", reason: "token" });
+  } catch { /* a body that is not a next or claim call is not a serve */ }
+}
+
 export async function deskCall(env, method, args) {
   if (env?.GUILD_BOOK) return env.GUILD_BOOK[method](args);
   if (!env?.GUILD_DESK?.getByName) {
@@ -489,6 +501,7 @@ function bookApi(env, member) {
     declineWork: (args) => deskCall(env, "declineWork", args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
+    noteServe: (args) => deskCall(env, "noteServe", args),
     submit: (args) => deskCall(env, "submit", args),
     checkWork: (args) => deskCall(env, "checkWork", args),
     agentView: (args) => deskCall(env, "agentView", args),
@@ -843,7 +856,10 @@ async function memberPost(request, env) {
 
 async function postClaim(request, env) {
   const ready = await memberPost(request, env);
-  if (ready instanceof Response) return ready;
+  if (ready instanceof Response) {
+    if (ready.status === 401) await rememberServe(env, { kind: "claim", outcome: "auth", reason: "sign_in" });
+    return ready;
+  }
   try {
     const result = await performGuildTool({
       desk: bookApi(env),
@@ -1011,9 +1027,15 @@ async function capacityRequest(request, env, action) {
   const member = pairedWorker
     ? await deskCall(env, "findWorker", { tokenHash: await sha256(token) })
     : await memberFromAgent(request, env);
-  if (!member) return json({ error: "Connect your Guild token." }, 401);
+  if (!member) {
+    if (action === "next") await rememberServe(env, { kind: "next", outcome: "auth", reason: "token" });
+    return json({ error: "Connect your Guild token." }, 401);
+  }
   let input;
-  try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch { return json({ error: "Invalid result." }, 400); }
+  try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch {
+    if (action === "next") await rememberServe(env, { kind: "next", outcome: "error", reason: "invalid_body", memberId: member.id });
+    return json({ error: "Invalid result." }, 400);
+  }
   const workerId = validGuildWorkerId(input.worker_id) ? input.worker_id : undefined;
   const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true };
   if (action === "check") {
@@ -1055,8 +1077,13 @@ async function capacityRequest(request, env, action) {
   } else {
     let jobs;
     try { jobs = await guildJobs(env); } catch { jobs = null; }
-    result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
-      revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true });
+    try {
+      result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
+        revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true });
+    } catch (error) {
+      await rememberServe(env, { kind: "next", outcome: "error", reason: "exception", memberId: member.id, workerId, now: Date.now() });
+      throw error;
+    }
   }
   return json(result, result.ok ? 200 : 400);
 }
@@ -1790,7 +1817,10 @@ async function guildMcp(request, env) {
   }
   let member = null;
   try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
-  if (!member) return json({ error: "Connect with your guild agent token." }, 401);
+  if (!member) {
+    await rememberMcpServeAuth(request, env);
+    return json({ error: "Connect with your guild agent token." }, 401);
+  }
   return handleMcp(request, {
     createServer: createGuildServer,
     async dispatch(name, args) {
@@ -1810,6 +1840,9 @@ async function guildMcp(request, env) {
           catalogAvailable = false;
           if (name === "next_guild_work") jobs = null;
           else if (name !== "my_status") {
+            if (name === "claim_job") {
+              await rememberServe(env, { kind: "claim", outcome: "error", reason: "catalog_unavailable", memberId: member.id });
+            }
             return { ok: false, error: "The job catalog is temporarily unavailable. Try again later.", code: "catalog_unavailable" };
           }
         }

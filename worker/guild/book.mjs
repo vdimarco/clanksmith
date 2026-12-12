@@ -67,6 +67,8 @@ export function emptyBook() {
     // Live-only targets found by scope review. Every top-level section must be listed here,
     // or StateStore refuses to load it after a restart.
     liveTargets: {},
+    // Next-job and claim request outcomes. recent is the last 50. Timestamps stay after the ring rolls.
+    serving: { lastRequestAt: 0, lastServedAt: 0, recent: [] },
     settings: { memberBps: DEFAULT_MEMBER_BPS },
   };
 }
@@ -83,10 +85,128 @@ function normalize(state) {
     ledger: Array.isArray(state.ledger) ? state.ledger : [],
     closedJobs: state.closedJobs && typeof state.closedJobs === "object" && !Array.isArray(state.closedJobs) ? state.closedJobs : {},
     liveTargets: state.liveTargets && typeof state.liveTargets === "object" && !Array.isArray(state.liveTargets) ? state.liveTargets : {},
+    serving: normalizeServing(state.serving),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
     },
   };
+}
+
+const SERVE_LOG_LIMIT = 50;
+const SERVE_DAY_MS = 24 * HOUR_MS;
+const SERVE_OUTCOMES = new Set([
+  "served", "no_eligible", "per_member_cap", "cooldown", "already_claimed", "paused", "busy", "auth", "error",
+]);
+
+function clipServe(value, max = 80) {
+  return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function serveKind(kind) {
+  if (kind === "claim" || kind === "mcp") return kind;
+  return "next";
+}
+
+function classifyServeResult(result, fallbackJobId = "") {
+  if (!result || typeof result !== "object") return { outcome: "error", reason: "empty", jobId: fallbackJobId };
+  const jobId = result.job?.id || result.claim?.sourceJobId || result.claim?.jobId || fallbackJobId || "";
+  if (result.ok === false) {
+    const text = String(result.error || result.code || "error");
+    if (/already claimed/i.test(text)) return { outcome: "already_claimed", reason: "already_claimed", jobId };
+    if (/join the guild|sign in|connect with your guild|unauthorized|token/i.test(text)) return { outcome: "auth", reason: "auth", jobId: "" };
+    if (/closed/i.test(text)) return { outcome: "no_eligible", reason: "closed", jobId };
+    if (/not found/i.test(text)) return { outcome: "error", reason: "not_found", jobId };
+    return { outcome: "error", reason: clipServe(result.code || text), jobId };
+  }
+  const state = result.state;
+  if (state === "assigned" || state === "revision") return { outcome: "served", reason: "", jobId };
+  if (state === "daily_limit") return { outcome: "per_member_cap", reason: "daily_limit", jobId: "" };
+  if (state === "paused") return { outcome: "paused", reason: "paused", jobId: "" };
+  if (state === "busy") return { outcome: "busy", reason: result.reason || "other_worker", jobId: "" };
+  if (state === "worker_id_required") return { outcome: "error", reason: "worker_id_required", jobId: "" };
+  if (state === "waiting") {
+    const reason = String(result.reason || "no_eligible_work");
+    if (reason === "draft_cooldown" || reason === "death_cooldown") return { outcome: "cooldown", reason, jobId: "" };
+    if (reason === "research_daily_cap" || reason === "research_cap") return { outcome: "per_member_cap", reason, jobId: "" };
+    if (reason === "all_claimed" || reason === "already_claimed") return { outcome: "already_claimed", reason, jobId: "" };
+    return { outcome: "no_eligible", reason, jobId: "" };
+  }
+  if (result.claim) return { outcome: "served", reason: "", jobId };
+  return { outcome: "error", reason: clipServe(state || "unknown"), jobId: "" };
+}
+
+function serveRow(input) {
+  const at = Number(input.now);
+  const when = Number.isFinite(at) ? at : Date.now();
+  const classified = input.outcome
+    ? { outcome: String(input.outcome), reason: input.reason || "", jobId: input.jobId || "" }
+    : classifyServeResult(input.result, input.jobId || "");
+  let outcome = classified.outcome;
+  let reason = classified.reason || "";
+  if (!SERVE_OUTCOMES.has(outcome)) {
+    if (!reason) reason = clipServe(outcome);
+    outcome = "error";
+  }
+  const row = { at: when, kind: serveKind(input.kind), outcome };
+  if (reason) row.reason = clipServe(reason);
+  if (classified.jobId) row.jobId = clipServe(classified.jobId);
+  if (input.memberId) row.memberId = clipServe(input.memberId);
+  if (input.workerId) row.workerId = clipServe(input.workerId);
+  return row;
+}
+
+function ensureServing(state) {
+  if (!state.serving || typeof state.serving !== "object" || Array.isArray(state.serving)) {
+    state.serving = { lastRequestAt: 0, lastServedAt: 0, recent: [] };
+  }
+  if (!Array.isArray(state.serving.recent)) state.serving.recent = [];
+  return state.serving;
+}
+
+function recordServe(state, input) {
+  const row = serveRow(input);
+  const serving = ensureServing(state);
+  serving.lastRequestAt = Math.max(Number(serving.lastRequestAt) || 0, row.at);
+  if (row.outcome === "served") serving.lastServedAt = Math.max(Number(serving.lastServedAt) || 0, row.at);
+  serving.recent.push(row);
+  if (serving.recent.length > SERVE_LOG_LIMIT) serving.recent.splice(0, serving.recent.length - SERVE_LOG_LIMIT);
+}
+
+function normalizeServing(value) {
+  const source = Array.isArray(value) ? { recent: value } : value;
+  const recent = [];
+  const rows = Array.isArray(source?.recent) ? source.recent : [];
+  for (const row of rows.slice(-SERVE_LOG_LIMIT)) {
+    if (!row || typeof row !== "object") continue;
+    recent.push(serveRow({
+      now: row.at,
+      kind: row.kind,
+      outcome: row.outcome,
+      reason: row.reason,
+      jobId: row.jobId,
+      memberId: row.memberId,
+      workerId: row.workerId,
+    }));
+  }
+  return {
+    lastRequestAt: Number(source?.lastRequestAt) || (recent.length ? Math.max(...recent.map((row) => row.at)) : 0),
+    lastServedAt: Number(source?.lastServedAt) || 0,
+    recent,
+  };
+}
+
+function servingOverview(serving, now) {
+  const recent = Array.isArray(serving?.recent) ? serving.recent.slice(-SERVE_LOG_LIMIT) : [];
+  const cutoff = Number(now) - SERVE_DAY_MS;
+  const last24h = {};
+  for (const row of recent) {
+    if (Number(row?.at) < cutoff) continue;
+    const key = SERVE_OUTCOMES.has(row.outcome) ? row.outcome : "error";
+    last24h[key] = (last24h[key] || 0) + 1;
+  }
+  const lastRequestAt = Number(serving?.lastRequestAt) || null;
+  const lastServedAt = Number(serving?.lastServedAt) || null;
+  return { lastRequestAt, lastServedAt, last24h, recent: recent.slice().reverse() };
 }
 
 function clampBps(value) {
@@ -1709,21 +1829,32 @@ export class GuildBook {
     });
   }
 
+  noteServe({ kind, outcome, reason, jobId, memberId, workerId, now } = {}) {
+    return this.run(() => {
+      recordServe(this.state, { kind, outcome, reason, jobId, memberId, workerId, now: now ?? this.clock() });
+      return { ok: true };
+    });
+  }
+
   claim({ memberId, job, now, windowMs = CLAIM_WINDOW_MS }) {
     return this.run(() => {
+      const done = (result) => {
+        recordServe(this.state, { kind: "claim", memberId, now, result, jobId: job?.id });
+        return result;
+      };
       this.expire(now);
       const member = this.member(memberId);
-      if (!member || member.status !== "active") return { ok: false, error: "Join the guild before claiming a job." };
-      if (!job?.id) return { ok: false, error: "That job was not found." };
-      if (this.isClosedJob(job.id)) return { ok: false, error: "That job is closed." };
+      if (!member || member.status !== "active") return done({ ok: false, error: "Join the guild before claiming a job." });
+      if (!job?.id) return done({ ok: false, error: "That job was not found." });
+      if (this.isClosedJob(job.id)) return done({ ok: false, error: "That job is closed." });
       const mine = this.state.claims.find((claim) => (
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
-      if (mine) return claimResult(mine, true);
-      if (this.blocker(job.id, now)) return { ok: false, error: "This job is already claimed." };
+      if (mine) return done(claimResult(mine, true));
+      if (this.blocker(job.id, now)) return done({ ok: false, error: "This job is already claimed." });
       const created = this.createClaim(member, job, now, windowMs);
       const stored = this.state.claims.find((row) => row.id === created.claim.id);
-      return claimResult(stored, false);
+      return done(claimResult(stored, false));
     });
   }
 
@@ -1919,13 +2050,18 @@ export class GuildBook {
           }
         }
         const out = withDirective(next);
-        if (out?.claimWindow && !String(out.directive).includes(out.claimWindow)) {
-          return { ...out, directive: out.claimWindow + " " + out.directive };
-        }
-        return out;
+        const delivered = out?.claimWindow && !String(out.directive).includes(out.claimWindow)
+          ? { ...out, directive: out.claimWindow + " " + out.directive }
+          : out;
+        recordServe(this.state, { kind: "next", memberId, workerId, now, result: delivered });
+        return delivered;
       };
       const member = this.member(memberId);
-      if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      if (member?.status !== "active") {
+        const denied = { ok: false, error: "Join the Guild first." };
+        recordServe(this.state, { kind: "next", memberId, workerId, now, result: denied });
+        return denied;
+      }
       const list = (jobs || []).map(ensureTestMode);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims);
@@ -3399,6 +3535,7 @@ export class GuildBook {
       }
       overview.eligibility = eligibility.summary;
       overview.nextJobOrder = eligibility.nextJobOrder;
+      overview.serving = servingOverview(this.state.serving, now);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),

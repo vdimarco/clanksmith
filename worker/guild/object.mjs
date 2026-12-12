@@ -37,6 +37,7 @@ const METHODS = new Set([
   "nextDraftReview",
   "saveDraftReview",
   "claim",
+  "noteServe",
   "submit",
   "review",
   "markPaid",

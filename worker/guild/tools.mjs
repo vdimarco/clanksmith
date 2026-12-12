@@ -22,7 +22,12 @@ export function asGuildJob(job) {
 }
 
 export async function performGuildTool({ desk, member, jobs, name, args = {}, now = Date.now() }) {
-  if (!member?.id) return ensureDirective({ ok: false, error: "Connect with your guild agent token." });
+  if (!member?.id) {
+    if ((name === "next_guild_work" || name === "claim_job") && typeof desk?.noteServe === "function") {
+      await desk.noteServe({ kind: name === "claim_job" ? "claim" : "next", outcome: "auth", reason: "token", now });
+    }
+    return ensureDirective({ ok: false, error: "Connect with your guild agent token." });
+  }
   const result = await dispatchGuildTool({ desk, member, jobs, name, args, now });
   return ensureDirective(result);
 }
@@ -42,7 +47,15 @@ async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
   }
   if (name === "claim_job") {
     const job = (jobs || []).find((row) => !row.research && row.id === String(args.job_id || ""));
-    if (!job) return { ok: false, error: "That job was not found." };
+    if (!job) {
+      if (typeof desk.noteServe === "function") {
+        await desk.noteServe({
+          kind: "claim", memberId: member.id, now, outcome: "error",
+          reason: jobs == null ? "catalog_unavailable" : "not_found", jobId: String(args.job_id || ""),
+        });
+      }
+      return { ok: false, error: "That job was not found." };
+    }
     return desk.claim({ memberId: member.id, job, now });
   }
   if (name === "submit_work") {
