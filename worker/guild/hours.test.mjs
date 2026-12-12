@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { GuildBook } from "./book.mjs";
+import { StateStore } from "../state-store.mjs";
+import { GuildBook, emptyBook } from "./book.mjs";
 import { WORK_CAP_MS, WORK_IDLE_MS, claimWorkHours } from "./hours.mjs";
 
 const HOUR = 60 * 60 * 1000;
@@ -171,6 +173,7 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         accepted: 1,
         ev: 100,
         evPerHour: 66.67,
+        hours24hByEnd: { submitted: 1, rework_restored: 0, released: 0, expired: 0, open: 0.5 },
       },
       {
         workerId: "mcp",
@@ -181,6 +184,7 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
         accepted: 0,
         ev: 50,
         evPerHour: 8.33,
+        hours24hByEnd: { submitted: 0, rework_restored: 0, released: 2, expired: 0, open: 0 },
       },
     ],
     members: [
@@ -217,4 +221,138 @@ test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async (
       evPerHour: 20,
     },
   });
+});
+
+function memoryDisk() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try { fn(); db.exec("COMMIT"); }
+      catch (err) { db.exec("ROLLBACK"); throw err; }
+    },
+  };
+}
+
+async function activeMember(target, fields) {
+  const joined = await target.upsertJoin({
+    email: fields.email,
+    handle: fields.handle,
+    skills: "",
+    agent: "claude-code",
+    payout: "member.near",
+    now: 1,
+  });
+  await target.saveLink({ memberId: joined.member.id, tokenHash: "hash-" + joined.member.id, expiresAt: 10_000, now: 1 });
+  const entered = await target.consumeLink({
+    tokenHash: "hash-" + joined.member.id,
+    sessionHash: "session-" + joined.member.id,
+    sessionExpires: 50_000,
+    agentTokenHash: "agent-hash-" + joined.member.id,
+    agentToken: "gld_secret_" + joined.member.id,
+    now: 2,
+  });
+  return entered.member;
+}
+
+function endHours(row) {
+  return Object.values(row.hours24hByEnd).reduce((sum, hours) => sum + hours, 0);
+}
+
+test("a declined rework hold keeps its worked time once and the outcome split sums to the total", async () => {
+  const servedAt = NOW - 3 * HOUR;
+  const submittedAt = NOW - 2 * HOUR;
+  const reworkAt = NOW - 30 * MIN;
+  const workerId = "hourly-rework";
+  const draft = "Reviewed the local checkout. The note names a file and a failing test.";
+  const grade = { score: 25, rationale: "No reproduction.", flags: ["no PoC"], source: "model" };
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: NOW + 24 * HOUR,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(book, { email: "hours@example.com", handle: "hours" });
+  await book.setWorkLimit({ memberId: member.id, limit: "continuous", now: reworkAt });
+  book.state.claims.push({
+    id: "rework-hours",
+    memberId: member.id,
+    workerId: "other-worker",
+    automatic: true,
+    status: "submitted",
+    jobId: "draft-gh-expensify-hours",
+    sourceJobId: "gh-expensify-hours",
+    title: "Proposal draft: Hours",
+    claimedAt: servedAt,
+    servedAt,
+    expiresAt: NOW + 24 * HOUR,
+    submittedAt,
+    reviewQueued: true,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: draft,
+    grade,
+  });
+
+  const handed = await book.nextWork({ memberId: member.id, workerId, now: reworkAt, jobs: [decoy] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "rework-hours");
+
+  const openView = await book.adminState({ now: NOW, jobs: [decoy] });
+  const openWorker = openView.overview.workerHours.workers.find((row) => row.workerId === workerId);
+  assert.equal(openWorker.hours24h, 1.5);
+  assert.equal(openWorker.hours24hByEnd.submitted, 1);
+  assert.equal(openWorker.hours24hByEnd.open, 0.5);
+  assert.equal(Math.round(endHours(openWorker) * 100) / 100, openWorker.hours24h);
+
+  const declined = await book.declineWork({
+    memberId: member.id,
+    claimId: handed.claimId,
+    workerId,
+    attemptId: handed.attemptId,
+    reason: "I won't fabricate a bug.",
+    now: NOW,
+  });
+  assert.equal(declined.restored, true);
+  const claim = book.state.claims.find((row) => row.id === "rework-hours");
+  assert.equal(claim.status, "submitted");
+  assert.equal(claim.submittedAt, submittedAt);
+
+  const view = await book.adminState({ now: NOW, jobs: [decoy] });
+  const worker = view.overview.workerHours.workers.find((row) => row.workerId === workerId);
+  assert.equal(view.claims.find((row) => row.id === "rework-hours").workHours, 1.5);
+  assert.equal(worker.hours24h, 1.5);
+  assert.equal(worker.hours24hByEnd.submitted, 1);
+  assert.equal(worker.hours24hByEnd.rework_restored, 0.5);
+  assert.equal(worker.hours24hByEnd.released, 0);
+  assert.equal(worker.hours24hByEnd.expired, 0);
+  assert.equal(worker.hours24hByEnd.open, 0);
+  assert.equal(Math.round(endHours(worker) * 100) / 100, worker.hours24h);
+
+  const again = await book.adminState({ now: NOW, jobs: [decoy] });
+  const againWorker = again.overview.workerHours.workers.find((row) => row.workerId === workerId);
+  assert.equal(againWorker.hours24h, 1.5);
+  assert.equal(againWorker.hours24hByEnd.rework_restored, 0.5);
+
+  const restarted = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  const saved = await restarted.adminState({ now: NOW, jobs: [decoy] });
+  const savedWorker = saved.overview.workerHours.workers.find((row) => row.workerId === workerId);
+  assert.equal(savedWorker.hours24h, 1.5);
+  assert.equal(savedWorker.hours24hByEnd.submitted, 1);
+  assert.equal(savedWorker.hours24hByEnd.rework_restored, 0.5);
+  assert.equal(Math.round(endHours(savedWorker) * 100) / 100, savedWorker.hours24h);
 });
