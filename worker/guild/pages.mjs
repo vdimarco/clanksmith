@@ -529,6 +529,16 @@ function claimView(claim) {
   return "";
 }
 
+function formatReasons(reasons) {
+  return Object.entries(reasons || {}).map(([key, count]) => key + " " + count).join(", ");
+}
+
+function eligibilitySummary(block) {
+  if (!block) return "";
+  const reasons = formatReasons(block.reasons);
+  return `<p class="meta">Eligible for a working member: ${esc(block.eligible ?? 0)} of ${esc(block.total ?? 0)}.${reasons ? " " + esc(reasons) + "." : ""}</p>`;
+}
+
 function renderOverview(overview, view) {
   if (!overview) return "";
   const counts = overview.counts || {};
@@ -568,6 +578,11 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
     if (row.lastLabel) bits.push("Last seen " + row.lastLabel);
     else bits.push("Not seen yet");
     bits.push("Research " + row.researchToday + " of " + row.researchCap);
+    if (row.eligibility) {
+      const excluded = formatReasons(row.eligibility.reasons);
+      bits.push("Eligible " + row.eligibility.eligible + (excluded ? " (" + excluded + ")" : ""));
+      if (row.eligibility.hold === "daily_limit") bits.push("Daily limit");
+    }
     if (row.waiting) bits.push(row.waiting);
     return `<div class="row"><span>${esc(row.handle || "Member")}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
   }).join("") || `<p class="meta">No active members yet.</p>`;
@@ -581,6 +596,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>

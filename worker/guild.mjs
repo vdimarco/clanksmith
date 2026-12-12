@@ -1216,6 +1216,7 @@ async function adminPage(request, env) {
         validUntil: Number(job?.validUntil) || 0,
         research: job?.research === true,
         createdAt: Number(job?.createdAt) || 0,
+        testMode: job?.testMode === "local" || job?.testMode === "live" || job?.testMode === "unknown" || job?.testMode === "unresolved" ? job.testMode : "",
       }));
     } catch {
       jobs = [];
