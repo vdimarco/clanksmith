@@ -1604,3 +1604,34 @@ test("dead claims stop the same job from being handed out again", async () => {
   assert.equal(died.draftMissed, true);
   assert.equal(expiry.member(person.id).draftStrikes["worker-a"].count, 1);
 });
+
+test("a decline keeps the job from that member and does not block everyone", async () => {
+  const hour = 60 * 60 * 1000;
+  const now = 9_000_000;
+  const lead = (id, title) => ({
+    id, title, workBrief: "Draft a private proposal. Stay on a local checkout.",
+    payLine: "1000 USD", amount: "1000", currency: "USD",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * 24 * hour,
+  });
+  const jobA = lead("lead-a", "Alpha");
+  const jobB = lead("lead-b", "Beta");
+  const target = book();
+  const first = await activeMember(target, { email: "d1@example.com", handle: "d1" });
+  const second = await activeMember(target, { email: "d2@example.com", handle: "d2" });
+  const third = await activeMember(target, { email: "d3@example.com", handle: "d3" });
+  for (const member of [first, second, third]) {
+    await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  }
+  const declined = (id, memberId) => ({
+    id, memberId, workerId: "worker-a", automatic: true, status: "released", declined: true,
+    jobId: "draft-" + jobA.id, sourceJobId: jobA.id, title: "Proposal draft: Alpha",
+    claimedAt: now - 2 * hour, expiresAt: now - hour, releasedAt: now - hour, submittedAt: 0,
+    note: "Released. The worker declined: Live-only target.",
+  });
+  target.state.claims.push(declined("dec-1", first.id), declined("dec-2", second.id));
+  const own = await target.nextWork({ memberId: first.id, workerId: "worker-a", now, jobs: [jobA, jobB] });
+  assert.equal(own.job.id, jobB.id);
+  const other = await target.nextWork({ memberId: third.id, workerId: "worker-c", now: now + 1, jobs: [jobA, jobB] });
+  assert.equal(other.job.id, jobA.id);
+});

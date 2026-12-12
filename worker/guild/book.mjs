@@ -787,7 +787,9 @@ function recentDeaths(claims, jobId, memberId, now) {
     if (!Number.isFinite(at)) continue;
     const age = now - at;
     if (age < 0 || age > DEATH_ALL_MS) continue;
-    all += 1;
+    // A decline is that member's choice. It keeps the job away from them, and it does not
+    // count toward the pool-wide block.
+    if (claim.declined !== true) all += 1;
     if (claim.memberId === memberId && age <= DEATH_MINE_MS) mine += 1;
   }
   return { all, mine };
