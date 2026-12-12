@@ -14,7 +14,7 @@ import { isCappedResearchId, isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } f
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
-import { annotateExpectedValues } from "./ev.mjs";
+import { annotateExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours } from "./hours.mjs";
 
 export { formatDue };
@@ -2074,10 +2074,10 @@ export class GuildBook {
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = todaysClaims.filter(row => isCappedResearchId(row.sourceJobId)).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => row.declined && row.sourceJobId).map((row) => row.sourceJobId));
-      const available = rankBySkill(
+      const available = orderJobsByExpectedValue(rankBySkill(
         [...commissions, ...pool].filter(row => eligible(row) && !declinedSources.has(row.id) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
         member,
-      );
+      ), { claims: this.state.claims, jobs: catalog }).map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
       const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
       job = available.find(row => canStart(row) && !(cooled && isCooldownJob(row)));
@@ -3338,10 +3338,13 @@ export class GuildBook {
     };
     const boardBag = {};
     let eligible = 0;
+    const eligibleJobs = [];
     for (const job of pool) {
       const reasons = working.map((member) => eligibilityReason(job, contexts.get(member.id).ctx));
-      if (reasons.some((reason) => reason === "")) eligible += 1;
-      else tallyReason(working.length ? majorityReason(reasons) : (eligibilityReason(job, neutral) || "no_working_member"), boardBag);
+      if (reasons.some((reason) => reason === "")) {
+        eligible += 1;
+        eligibleJobs.push(job);
+      } else tallyReason(working.length ? majorityReason(reasons) : (eligibilityReason(job, neutral) || "no_working_member"), boardBag);
     }
     const byMember = new Map();
     for (const member of active) {
@@ -3355,7 +3358,10 @@ export class GuildBook {
       }
       byMember.set(member.id, { workerId, eligible: open, reasons: packReasons(bag), hold });
     }
-    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) } };
+    const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
+      .slice(0, 5)
+      .map(({ job, ev }) => ({ id: job.id, ev }));
+    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder };
   }
 
   adminState({ now, jobs }) {
@@ -3392,6 +3398,7 @@ export class GuildBook {
         if (row) person.eligibility = row;
       }
       overview.eligibility = eligibility.summary;
+      overview.nextJobOrder = eligibility.nextJobOrder;
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members: this.state.members.map(publicMember),

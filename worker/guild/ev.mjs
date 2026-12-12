@@ -113,7 +113,7 @@ function expectedUsd(amount, claim, job) {
   return roundUsd(amount * (gradeScore(claim) / 100) * payerFactor(claim, job) * stage);
 }
 
-export function annotateExpectedValues(claims, jobs = []) {
+function rewardPool(claims, jobs) {
   const rows = Array.isArray(claims) ? claims : [];
   const catalog = Array.isArray(jobs) ? jobs : [];
   const links = rows.map((claim) => linkedJob(claim, catalog));
@@ -138,47 +138,95 @@ export function annotateExpectedValues(claims, jobs = []) {
     if (usd == null) continue;
     add(programKey(job, job), usd);
   }
+  return { links, pool };
+}
+
+function pricedAmount(record, job, pool) {
+  const own = rewardReading(record);
+  const fromJob = job ? rewardReading(job) : null;
+  let amount = own.postedUsd;
+  let evAmountSource = amount != null ? amountSource("claim", record) : "";
+  let maxReward = own.maxReward;
+  let maxCurrency = own.maxReward != null ? own.currency : null;
+  if (amount == null && maxReward == null && fromJob) {
+    if (fromJob.postedUsd != null) {
+      amount = fromJob.postedUsd;
+      evAmountSource = amountSource("job", job);
+    } else if (fromJob.maxReward != null) {
+      maxReward = fromJob.maxReward;
+      maxCurrency = fromJob.currency;
+    }
+  }
+  let evBasis = "priced";
+  if (amount == null) {
+    const typical = median(pool.get(programKey(record, job)));
+    if (maxReward != null) {
+      amount = typical == null ? 0 : typical;
+      evBasis = "program_max";
+      evAmountSource = typical == null ? "unpriced" : "program_median";
+    } else if (typical == null) {
+      amount = 0;
+      evBasis = "unpriced";
+      evAmountSource = "unpriced";
+    } else {
+      amount = typical;
+      evBasis = "program_median";
+      evAmountSource = "program_median";
+    }
+  }
+  return { amount, evBasis, evAmountSource, maxReward, maxCurrency };
+}
+
+export function annotateExpectedValues(claims, jobs = []) {
+  const rows = Array.isArray(claims) ? claims : [];
+  const { links, pool } = rewardPool(rows, jobs);
   return rows.map((claim, index) => {
     const job = links[index];
-    const own = rewardReading(claim);
-    const fromJob = job ? rewardReading(job) : null;
-    let amount = own.postedUsd;
-    let evAmountSource = amount != null ? amountSource("claim", claim) : "";
-    let maxReward = own.maxReward;
-    let maxCurrency = own.maxReward != null ? own.currency : null;
-    if (amount == null && maxReward == null && fromJob) {
-      if (fromJob.postedUsd != null) {
-        amount = fromJob.postedUsd;
-        evAmountSource = amountSource("job", job);
-      } else if (fromJob.maxReward != null) {
-        maxReward = fromJob.maxReward;
-        maxCurrency = fromJob.currency;
-      }
-    }
-    let evBasis = "priced";
-    if (amount == null) {
-      const typical = median(pool.get(programKey(claim, job)));
-      if (maxReward != null) {
-        amount = typical == null ? 0 : typical;
-        evBasis = "program_max";
-        evAmountSource = typical == null ? "unpriced" : "program_median";
-      } else if (typical == null) {
-        amount = 0;
-        evBasis = "unpriced";
-        evAmountSource = "unpriced";
-      } else {
-        amount = typical;
-        evBasis = "program_median";
-        evAmountSource = "program_median";
-      }
-    }
-    const annotated = { ...claim, ev: expectedUsd(amount, claim, job), evBasis, evAmountSource };
-    if (maxReward != null) {
-      annotated.maxReward = maxReward;
-      if (!annotated.currency && maxCurrency) annotated.currency = maxCurrency;
+    const basis = pricedAmount(claim, job, pool);
+    const annotated = { ...claim, ev: expectedUsd(basis.amount, claim, job), evBasis: basis.evBasis, evAmountSource: basis.evAmountSource };
+    if (basis.maxReward != null) {
+      annotated.maxReward = basis.maxReward;
+      if (!annotated.currency && basis.maxCurrency) annotated.currency = basis.maxCurrency;
     }
     return annotated;
   });
+}
+
+function uniqueById(jobs) {
+  const seen = new Set();
+  const out = [];
+  for (const job of jobs || []) {
+    const id = String(job?.id || "");
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(job);
+  }
+  return out;
+}
+
+// Value of a job before anyone claims it. The figure is the posted reward, or
+// the program's typical posted reward when the listing is only a cap. Grade,
+// payer score, and stage do not exist yet, so they are not applied. A cap with
+// no typical reward is 0, and unpaid practice work is 0.
+export function jobExpectedValues(jobs, context = {}) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const peers = Array.isArray(context.claims) ? context.claims : [];
+  const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
+  const { pool } = rewardPool(peers, catalog);
+  return list.map((job) => {
+    const basis = pricedAmount(job, linkedJob(job, catalog) || job, pool);
+    return { id: job?.id, ev: roundUsd(basis.amount), evBasis: basis.evBasis };
+  });
+}
+
+// Higher offer value first. Equal values, including every zero, keep their incoming order.
+export function orderJobsByExpectedValue(jobs, context = {}) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), Number(row.ev) || 0]));
+  return list.slice().sort((a, b) => (evOf.get(String(b?.id)) || 0) - (evOf.get(String(a?.id)) || 0))
+    .map((job) => ({ job, ev: evOf.get(String(job?.id)) || 0 }));
 }
 
 export function claimExpectedValue(claim, context = {}) {

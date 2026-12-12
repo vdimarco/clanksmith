@@ -1058,7 +1058,8 @@ test("a member enables allocation, their worker delivers privately, and the desk
   const enable = await post(env, {limit:"1"}, {url:"https://clanksmith.com/guild/work-limit",headers:{cookie:"guild_session="+cookie}});
   assert.equal(enable.status,200);
   const claim = await (await api("next",{worker_id:"fixture"})).json();
-  assert.equal(claim.job.id,"gh-expensify-70080");
+  // Seeded Paraloom is a 3000 USDC posted reward, so it comes ahead of the $250 pipeline issue.
+  assert.equal(claim.job.id,"x2124329425684791409");
   const result = "Mock proposal: record the first visible item in src/App.tsx and compare after back navigation.";
   assert.equal((await api("finish",{claim_id:claim.claimId,worker_id:claim.workerId,attempt_id:claim.attemptId,result})).status,200);
   assert.equal((await (await api("next",{})).json()).state,"daily_limit");

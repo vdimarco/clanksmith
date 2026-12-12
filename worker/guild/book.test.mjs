@@ -390,10 +390,11 @@ test("work volume estimates use the next eligible commissions, remaining starts 
   assert.deepEqual(estimates[1].potential, [{amount: "24", currency: "CAD"}, {amount: "4", currency: "USD"}]);
   assert.deepEqual(estimates[2].potential, [{amount: "48", currency: "CAD"}, {amount: "4", currency: "USD"}]);
   assert.deepEqual(estimates[3].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
-  await target.nextWork({memberId, jobs: [], now: 20});
+  const started = await target.nextWork({memberId, jobs: [], now: 20});
+  assert.equal(target.state.claims.find((row) => row.id === started.claimId).amount, "30");
   const afterStart = await snapshot();
   assert.deepEqual(afterStart[0].potential, []);
-  assert.deepEqual(afterStart[1].potential, [{amount: "4", currency: "USD"}, {amount: "16", currency: "CAD"}]);
+  assert.deepEqual(afterStart[1].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
 });
 
 test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
@@ -1724,4 +1725,139 @@ test("a stalled rework claim is released so the worker can take other work", asy
   assert.equal(took.claimId, "rework-relay");
   assert.equal(relay.state.claims.find((row) => row.id === "rework-relay").status, "open");
   assert.equal(relay.state.claims.find((row) => row.id === "rework-relay").workerId, "new-worker");
+});
+
+test("next work serves an EV-positive job before a zero-value math job", async () => {
+  const now = 60_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const math = (id) => ({
+    id,
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 1 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  });
+  const posted = {
+    id: "gh-expensify-106264",
+    title: "Sort expenses",
+    workBrief: "Check sorting on a local checkout.",
+    validUntil: now + day,
+    sourceUrl: "https://github.com/Expensify/App/issues/106264",
+    repo: "https://github.com/Expensify/App",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const cap = {
+    id: "lead-sky",
+    title: "Sky bug bounty",
+    workBrief: "Draft from the public scope. Stay on a local checkout.",
+    validUntil: now + day,
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    payerName: "Sky",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    url: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const live = {
+    id: "lead-live-web",
+    title: "Live web",
+    workBrief: "Do not touch production.",
+    validUntil: now + day,
+    testMode: "live",
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+    payerName: "Expensify",
+    programUrl: "https://new.expensify.com",
+    url: "https://new.expensify.com",
+  };
+  const target = book();
+  const member = await activeMember(target, { email: "ev@example.com", handle: "ev", skills: "research" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const jobs = [math("math-3sat-6-18-1"), cap, live, posted];
+  const preview = await target.adminState({ now, jobs });
+  assert.deepEqual(preview.overview.nextJobOrder, [
+    { id: posted.id, ev: 250 },
+    { id: "math-3sat-6-18-1", ev: 0 },
+    { id: cap.id, ev: 0 },
+  ]);
+  const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
+  assert.equal(first.state, "assigned");
+  assert.equal(first.job.id, posted.id);
+
+  const zeros = book();
+  const plain = await activeMember(zeros, { email: "zero@example.com", handle: "zero", skills: "" });
+  await zeros.setWorkLimit({ memberId: plain.id, limit: "continuous", research: true, now });
+  const onlyZero = await zeros.nextWork({
+    memberId: plain.id, workerId: "mcp", now,
+    jobs: [math("math-3sat-6-18-1"), math("math-3sat-6-18-2")],
+  });
+  assert.equal(onlyZero.job.id, "math-3sat-6-18-1");
+
+  const skilled = book();
+  const coder = await activeMember(skilled, { email: "coder@example.com", handle: "coder", skills: "code" });
+  await skilled.setWorkLimit({ memberId: coder.id, limit: "continuous", research: true, now });
+  const unpaidCode = {
+    id: "gh-expensify-1",
+    title: "Unpriced issue",
+    workBrief: "Read the repo.",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/1",
+    payLine: "thanks",
+    amount: "",
+    currency: "",
+  };
+  const skillOrder = await skilled.nextWork({
+    memberId: coder.id, workerId: "mcp", now,
+    jobs: [math("math-3sat-6-18-1"), unpaidCode],
+  });
+  assert.equal(skillOrder.job.id, unpaidCode.id);
+
+  const guarded = book();
+  const guard = await activeMember(guarded, { email: "guard@example.com", handle: "guard", skills: "" });
+  await guarded.setWorkLimit({ memberId: guard.id, limit: "continuous", research: true, now });
+  const notLive = await guarded.nextWork({
+    memberId: guard.id, workerId: "mcp", now,
+    jobs: [live, math("math-3sat-6-18-1")],
+  });
+  assert.equal(notLive.job.id, "math-3sat-6-18-1");
+
+  const medianBook = book();
+  const medianMember = await activeMember(medianBook, { email: "median@example.com", handle: "median", skills: "research" });
+  await medianBook.setWorkLimit({ memberId: medianMember.id, limit: "continuous", research: true, now });
+  const hiddenPosted = {
+    id: "gh-widget-9",
+    title: "Widget posted",
+    workBrief: "",
+    validUntil: now + day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Widget",
+    repo: "https://github.com/widget/app",
+  };
+  const capWithMedian = {
+    id: "lead-widget-cap",
+    title: "Widget pool",
+    workBrief: "Draft a private proposal from the public scope.",
+    validUntil: now + day,
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    payerName: "Widget",
+    programUrl: "https://immunefi.com/bug-bounty/widget/information",
+    url: "https://immunefi.com/bug-bounty/widget/information",
+  };
+  const typical = await medianBook.nextWork({
+    memberId: medianMember.id, workerId: "mcp", now,
+    jobs: [math("math-3sat-6-18-1"), capWithMedian, hiddenPosted],
+  });
+  assert.equal(typical.job.id, capWithMedian.id);
 });
