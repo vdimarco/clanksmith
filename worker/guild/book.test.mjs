@@ -2618,6 +2618,94 @@ test("a rework claim that times out returns to submitted with its draft and grad
   assert.equal(fresh.note, "Released back to the queue. No draft progress, so nobody has to act.");
 });
 
+test("a served rework timeout does not start draft cooldown, and an abandoned fresh draft still does", async () => {
+  const minute = 60 * 1000;
+  const day = 24 * 60 * minute;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const now = 90_000_000;
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + 30 * day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const source = (id) => ({
+    id,
+    title: "Local checkout " + id,
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + 30 * day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  });
+  const draft = "Reviewed worker/guild/book.mjs at commit abc1234. The note names a file.";
+  const desk = book();
+  const person = await activeMember(desk, { email: "rework-cool@example.com", handle: "reworkcool", skills: "" });
+  await desk.setWorkLimit({ memberId: person.id, limit: "continuous", now });
+  const reworkIds = ["gh-expensify-106782", "gh-expensify-108867", "gh-expensify-108622"];
+  for (const id of reworkIds) {
+    desk.state.claims.push({
+      id: "claim-" + id,
+      memberId: person.id,
+      workerId,
+      automatic: true,
+      status: "open",
+      jobId: "draft-" + id,
+      sourceJobId: id,
+      title: "Proposal draft: " + id,
+      claimedAt: now - 60 * minute,
+      expiresAt: now - 1000,
+      servedAt: now - 30 * minute,
+      workerSeenAt: now - 30 * minute,
+      reworkAt: now - 30 * minute,
+      submittedAt: 0,
+      reviewBrief: source(id).workBrief,
+      payLine: "Private draft for review",
+      amount: "",
+      currency: "",
+      workResult: draft,
+      note: "Returned for rework. Grade 11 is below 40.",
+      grade: { score: 11, rationale: "No reproduction.", flags: ["no PoC"], source: "model" },
+    });
+  }
+  const paying = source("gh-expensify-paying");
+  const next = await desk.nextWork({ memberId: person.id, workerId, now, jobs: [decoy, paying] });
+  for (const id of reworkIds) {
+    assert.equal(desk.state.claims.find((row) => row.id === "claim-" + id).draftMissed, undefined);
+  }
+  assert.equal(next.state, "assigned");
+  assert.equal(next.job.id, paying.id);
+  assert.equal(desk.member(person.id).draftCooldown, undefined);
+  assert.equal(desk.member(person.id).draftStrikes?.[workerId]?.count || 0, 0);
+
+  const freshDesk = book();
+  const dropper = await activeMember(freshDesk, { email: "fresh-drop@example.com", handle: "freshdrop", skills: "" });
+  await freshDesk.setWorkLimit({ memberId: dropper.id, limit: "continuous", now });
+  let freshAt = now;
+  for (let i = 0; i < 3; i += 1) {
+    const assigned = await freshDesk.nextWork({
+      memberId: dropper.id, workerId, now: freshAt, jobs: [source("gh-expensify-fresh-" + i)],
+    });
+    assert.equal(assigned.state, "assigned");
+    freshAt += DRAFT_IDLE_MS;
+  }
+  const cooled = await freshDesk.nextWork({
+    memberId: dropper.id, workerId, now: freshAt, jobs: [source("gh-expensify-fresh-pay")],
+  });
+  assert.equal(cooled.state, "waiting");
+  assert.equal(cooled.reason, "draft_cooldown");
+  assert.equal(cooled.cause, "draft_cooldown");
+  assert.ok(freshDesk.member(dropper.id).draftCooldown[workerId].until > freshAt);
+});
+
 test("a released low-grade rework draft is restored once, and other releases stay released", async () => {
   const now = 91_000_000;
   const minute = 60 * 1000;
