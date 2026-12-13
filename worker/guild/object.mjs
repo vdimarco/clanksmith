@@ -60,6 +60,8 @@ const METHODS = new Set([
   "saveGrade",
   "attachWriteupGrade",
   "recordKernel",
+  "listProximityPending",
+  "recordProximityVerdict",
   "recordPublishIntent",
   "recordPalomarLookup",
   "claimsToRegrade",

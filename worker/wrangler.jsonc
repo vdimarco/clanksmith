@@ -21,6 +21,10 @@
   // Magic links need RESEND_API_KEY and GUILD_MAIL_FROM, or JOB_FORWARD_FROM if GUILD_MAIL_FROM is unset. Admin reuses X_REVIEW_TOKEN.
   // The 30 minute cron also closes dead Guild jobs: GitHub issue state for gh-* jobs, and known deadlines.
   // GITHUB_TOKEN is optional. Without it the issue refresh and the dead-job check are unauthenticated and rate limited.
+  // GUILD_PROXIMITY_JOBS and GUILD_PROXIMITY_EV_USD are optional. Leave both unset.
+  // Unset GUILD_PROXIMITY_JOBS keeps the Proximity Prize catalog off until POST /guild/admin/proximity-seed.
+  // Set GUILD_PROXIMITY_JOBS to true to serve that catalog without the seed call.
+  // GUILD_PROXIMITY_EV_USD is the offer value in USD. Unset means 0, so the jobs do not add to Guild EV.
   // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout.
   // A missing key or a refused Nous call uses the Workers AI binding, then the heuristic.
   // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. Missing key is a no-op.

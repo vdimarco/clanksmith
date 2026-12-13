@@ -7,6 +7,7 @@ import { verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
+import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
 
@@ -285,6 +286,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     leads_with_reward_floor,
     leads_total,
     money: { owed, paid },
+    proximity: proximityOverview({ jobs, claims: valued.size ? [...valued.values()] : visible }),
     proof: {
       open: proofClaims.filter((claim) => claim.status === "open").length,
       submitted: proofSubmitted.length,

@@ -11,6 +11,7 @@ import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
+import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
@@ -600,6 +601,7 @@ function publicClaim(claim, member, now = Date.now()) {
     receiptUrl: guildReceiptPath(claim.id),
     reviewStatus: submissionReviewStatus(claim, member, now),
   };
+  if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   delete view.workHolds;
   delete view.giveUp;
@@ -1971,7 +1973,7 @@ export class GuildBook {
   blocker(jobId, now) {
     return this.state.claims.find((claim) => {
       if (claim.jobId !== jobId) return false;
-      if (claim.status === "submitted" || claim.status === "accepted") return true;
+      if (claim.status === "submitted" || claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return true;
       return claim.status === "open" && claim.expiresAt > now;
     }) || null;
   }
@@ -2497,8 +2499,9 @@ export class GuildBook {
         if (next?.state === "assigned") {
           const claim = this.state.claims.find((row) => row.id === next.claimId);
           const proof = claim?.researchKind === "proof" || isProofJobId(claim?.sourceJobId || claim?.jobId);
+          const proximity = claim?.researchKind === "proximity" || isProximityJobId(claim?.sourceJobId || claim?.jobId);
           next = { ...next, claimWindow: claimWindowSentence(claim), attemptId: claim ? deliveryAttemptId(claim) : next.claimId,
-            maxResultChars: proof ? PROOF_RESULT_MAX : WRITEUP_RESULT_MAX };
+            maxResultChars: proximity ? PROXIMITY_RESULT_MAX : (proof ? PROOF_RESULT_MAX : WRITEUP_RESULT_MAX) };
           if (claim?.workerId && claim.workerId !== "mcp") next.workerId = claim.workerId;
           if (claim?.automatic === true) {
             const extra = "If you cannot finish this assignment, call decline_guild_work with the reason before you stop.";
@@ -2525,7 +2528,7 @@ export class GuildBook {
       }
       const list = (jobs || []).map(ensureTestMode);
       const commissions = this.commissionJobs(memberId, now);
-      const pool = withResearchGeneration(list, this.state.claims);
+      const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims));
       const catalog = [...commissions, ...pool, ...list];
       const compatibleJob = job => job?.draftCompatible === true || Boolean(job?.research && job.experiment);
       const compatibleClaim = claim => !draftOnly || claim.draftCompatible === true ||
@@ -2765,9 +2768,11 @@ export class GuildBook {
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
         payLine: "Private draft for review", amount: "", currency: "" };
       const proof = job.researchKind === "proof";
-      const { claim } = this.createClaim(member, draft, now, proof ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
+      const proximity = job.researchKind === "proximity";
+      const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
         automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
         ...(proof ? { researchKind: "proof" } : {}),
+        ...(proximity ? { researchKind: "proximity", proximityKind: job.proximityKind, proximityTrack: job.track } : {}),
         ...(job.experiment ? { experiment: job.experiment } : {}),
       });
       const stored = this.state.claims.find((row) => row.id === claim.id);
@@ -2800,7 +2805,7 @@ export class GuildBook {
       if (issue) return issue;
       const receipt = () => ({ claimId, attemptId: deliveryAttemptId(claim), revision: claim.submissionRevision || 0, status: claim.status });
       // An identical retry after intake is idempotent. A new attempt must pass the gate.
-      if (["submitted", "accepted"].includes(claim?.status) && claim.workResult === result && typeof result === "string" && claim.submittedAt) {
+      if (["submitted", "accepted", "pending_verification", "verified"].includes(claim?.status) && claim.workResult === result && typeof result === "string" && claim.submittedAt) {
         return { ok: true, replayed: true, receipt: receipt(), directive: CONTINUE };
       }
       if (!claim || claim.status !== "open") return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
@@ -2823,6 +2828,33 @@ export class GuildBook {
         };
       }
       if (!gate.ok) return rejectSubmission(gate);
+      if (gate.proximity) {
+        claim.hasPrivateResult = false;
+        claim.proximity = gate.proximity.record;
+        claim.grade = gate.proximity.grade;
+        claim.researchKind = "proximity";
+        claim.note = "";
+        delete claim.proof;
+        delete claim.reviewQueued;
+        delete claim.revisionRequest;
+        claim.submissionRevision = (claim.submissionRevision || 0) + 1;
+        claim.status = "pending_verification";
+        claim.submittedAt = now;
+        claim.workResult = result;
+        claim.deliverableUrl = "";
+        queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
+        clearDraftStrikes(member, claim.workerId);
+        recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
+        return {
+          ok: true,
+          pendingVerification: true,
+          status: "pending_verification",
+          sent: false,
+          directive: "The receipt is stored for the owner box. Status is pending_verification. Nothing was submitted to better.codes, GitHub, or any public registry. Call next_guild_work again.",
+          submissionRevision: claim.submissionRevision,
+          receipt: receipt(),
+        };
+      }
       // Only a passing write-up may set submitted. finish_guild_work and POST /guild/work/finish both land here.
       // A new result must be written again. hasPrivateResult skips the SQL row once it is set.
       claim.hasPrivateResult = false;
@@ -3854,6 +3886,76 @@ export class GuildBook {
     });
   }
 
+  // Receipts waiting for the owner box. File bytes come from the stored result.
+  listProximityPending() {
+    return this.run(() => {
+      const submissions = [];
+      for (const claim of this.state.claims) {
+        if (claim.status !== "pending_verification") continue;
+        if (claim.researchKind !== "proximity" && !isProximityJobId(claim.sourceJobId || claim.jobId)) continue;
+        const meta = claim.proximity || {};
+        submissions.push({
+          claimId: claim.id,
+          jobId: meta.jobId || String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, ""),
+          kind: meta.kind || claim.proximityKind || "",
+          track: meta.track || claim.proximityTrack || "",
+          status: "pending_verification",
+          submittedAt: claim.submittedAt || 0,
+          submissionRevision: claim.submissionRevision || 0,
+          family: meta.family || "",
+          parameters: meta.parameters || null,
+          counting: meta.counting || "",
+          pin: meta.pin || "",
+          toolchain: meta.toolchain || "",
+          files: proximityFilesFromResult(claim.workResult),
+        });
+      }
+      return { ok: true, submissions };
+    });
+  }
+
+  // Owner-box verdict. Pass stores verified. Fail returns the same claim to the worker.
+  // This does not accept the claim, write a ledger row, or contact an external registry.
+  recordProximityVerdict({ claimId, verdict, now }) {
+    return this.run(() => {
+      const parsed = readProximityVerdict(verdict);
+      if (!parsed.ok) return { ok: false, sent: false, error: parsed.error };
+      const claim = this.state.claims.find((row) => row.id === String(claimId || ""));
+      if (!claim) return { ok: false, sent: false, error: "That claim was not found." };
+      if (claim.researchKind !== "proximity" && !isProximityJobId(claim.sourceJobId || claim.jobId)) {
+        return { ok: false, sent: false, error: "This claim is not a Proximity Prize submission." };
+      }
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      if (claim.status === "verified" && parsed.pass) return { ok: true, sent: false, replayed: true, status: "verified" };
+      if (claim.status === "open" && claim.proximity?.verdict?.pass === false && !parsed.pass) {
+        return { ok: true, sent: false, replayed: true, status: "open" };
+      }
+      if (claim.status !== "pending_verification") return { ok: false, sent: false, error: "This submission is not awaiting verification." };
+      claim.proximity = {
+        ...(claim.proximity || {}),
+        verdict: {
+          pass: parsed.pass,
+          reasons: parsed.reasons,
+          axioms: parsed.axioms,
+          buildSeconds: parsed.buildSeconds,
+          logExcerpt: parsed.logExcerpt,
+          bits: parsed.bits,
+          at,
+        },
+      };
+      if (parsed.pass) {
+        claim.status = "verified";
+        claim.reviewedAt = at;
+        claim.note = "";
+        return { ok: true, sent: false, status: "verified", bits: parsed.bits };
+      }
+      claim.status = "open";
+      claim.expiresAt = Math.max(Number(claim.expiresAt) || 0, at + PROOF_WINDOW_MS);
+      claim.note = ("Verifier: " + parsed.reasons.join(" ")).slice(0, 280);
+      return { ok: true, sent: false, status: "open", reasons: parsed.reasons };
+    });
+  }
+
   // Public submission stays off. This records the click and does not contact a registry.
   recordPublishIntent({ claimId, now }) {
     return this.run(() => {
@@ -4019,7 +4121,7 @@ export class GuildBook {
   // Read-only. Counts why each board job is outside the set nextWork would assign.
   buildEligibility(jobs, now) {
     const list = (Array.isArray(jobs) ? jobs : []).map(offerJob);
-    const pool = withResearchGeneration(list, this.state.claims);
+    const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims));
     const liveIds = liveTargetIds(this.state, [...pool, ...list]);
     const isClosed = (id) => this.isClosedJob(id);
     const active = this.state.members.filter((member) => member.status === "active");

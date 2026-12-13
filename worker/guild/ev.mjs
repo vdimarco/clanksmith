@@ -15,6 +15,7 @@ import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
+import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
 // Provisional weights until external outcomes support calibration.
@@ -139,6 +140,7 @@ function rewardPool(claims, jobs) {
   };
   const covered = new Set();
   rows.forEach((claim, index) => {
+    if (isProximityRecord(claim)) return;
     const usd = rewardReading(claim).postedUsd;
     if (usd == null) return;
     const job = links[index];
@@ -146,7 +148,7 @@ function rewardPool(claims, jobs) {
     if (job?.id) covered.add(String(job.id));
   });
   for (const job of catalog) {
-    if (!job?.id || covered.has(String(job.id))) continue;
+    if (!job?.id || covered.has(String(job.id)) || isProximityRecord(job)) continue;
     const usd = rewardReading(job).postedUsd;
     if (usd == null) continue;
     add(programKey(job, job), usd);
@@ -195,6 +197,16 @@ export function annotateExpectedValues(claims, jobs = []) {
   const { links, pool } = rewardPool(rows, jobs);
   return rows.map((claim, index) => {
     const job = links[index];
+    if (isProximityRecord(claim) || isProximityRecord(job)) {
+      const pinned = proximityOfferUsd(job) ?? proximityOfferUsd(claim) ?? 0;
+      const ev = claim?.status === "verified" ? pinned : 0;
+      return {
+        ...claim,
+        ev,
+        evBasis: ev > 0 ? "proximity" : "unpriced",
+        evAmountSource: "proximity",
+      };
+    }
     const basis = pricedAmount(claim, job, pool);
     const annotated = { ...claim, ev: expectedUsd(basis.amount, claim, job), evBasis: basis.evBasis, evAmountSource: basis.evAmountSource };
     if (basis.maxReward != null) {
@@ -295,6 +307,16 @@ export function jobExpectedValues(jobs, context = {}) {
   const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const { pool } = rewardPool(peers, catalog);
   return list.map((job) => {
+    const pinned = proximityOfferUsd(job);
+    if (pinned != null) {
+      return {
+        id: job?.id,
+        ev: roundUsd(pinned),
+        evBasis: pinned > 0 ? "proximity" : "unpriced",
+        p_win: 1,
+        rewardFloor: null,
+      };
+    }
     const source = linkedJob(job, catalog) || job;
     const basis = pricedAmount(job, source, pool);
     const floor = rankingFloor(job, source);
