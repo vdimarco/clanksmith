@@ -1,0 +1,129 @@
+// The first request owns the source. Subsequent sign-in links cannot reassign a member.
+export const guildAds = new Map([
+  ["ad_12c9e2ee0c04819c81e7605b9bff68e1", "Autopilot"],
+  ["ad_b87c864392b081959833669018b1040c", "Spare Capacity"],
+]);
+
+const DAY = 86400000;
+const open = row => row.state === "queued" || row.state === "sending";
+
+export function privacySignal(request) {
+  return request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1";
+}
+
+export function firstTouch(utm, onboarding, measurement, now) {
+  if (onboarding.onboardingPreview && !onboarding.onboardingPaid && !onboarding.onboardingOrganic) return null;
+  const paid = !onboarding.onboardingOrganic && utm.source === "chatgpt" &&
+    utm.medium === "paid" && utm.campaign === "guild_d";
+  const ad = paid && guildAds.has(utm.content) ? utm.content : "";
+  const test = Boolean(measurement?.testAddress);
+  const allowed = Boolean(paid && !test && measurement?.allowed);
+  const ref = measurement?.oppref;
+  return {
+    requested: now, utm: { ...utm }, ad, paid, allowed, test, paidForm: Boolean(onboarding.onboardingPaid),
+    ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),
+    events: {},
+  };
+}
+
+export function suppressReporting(member) {
+  const touch = member.funnel;
+  if (!touch) return;
+  touch.allowed = false;
+  delete touch.oppref;
+  for (const row of Object.values(touch.events)) if (open(row)) row.state = "suppressed";
+}
+
+export function milestone(member, stage, now, id = crypto.randomUUID()) {
+  const touch = member.funnel;
+  if (!touch || touch[stage] != null) return;
+  touch[stage] = now;
+  if (!touch.paid) return;
+  touch.events[stage] = {
+    id, at: now, state: touch.allowed ? "queued" : "suppressed", attempts: 0, next: now,
+  };
+}
+
+// All leases and receipts are updated inside the same serialized GuildBook as the milestones.
+export function leaseEvents(members, now, enabled) {
+  const batch = [];
+  for (const member of members) {
+    const touch = member.funnel;
+    if (!touch?.paid) continue;
+    if (member.status === "removed") suppressReporting(member);
+    if (now - touch.requested >= 30 * DAY) delete touch.oppref;
+    for (const [stage, row] of Object.entries(touch.events)) {
+      if (!open(row)) continue;
+      if (now - row.at >= 7 * DAY) { row.state = "expired"; continue; }
+      if (!enabled || !touch.allowed || member.status !== "active" || row.next > now || batch.length >= 10) continue;
+      row.attempts++;
+      row.state = "sending";
+      row.next = now + 120000;
+      batch.push({ memberId: member.id, stage, id: row.id, at: row.at, attempt: row.attempts,
+        email: member.email, oppref: touch.oppref });
+    }
+    if (touch.agent_added && Object.values(touch.events).every(item => !open(item))) delete touch.oppref;
+  }
+  return batch;
+}
+
+export function finishEvent(member, { stage, id, attempt, status, now }) {
+  const touch = member?.funnel;
+  const row = touch?.events[stage];
+  if (!row || !open(row) || row.id !== id || row.attempts !== attempt || row.state !== "sending") return false;
+  row.httpStatus = status;
+  if (status >= 200 && status < 300) {
+    row.state = "accepted";
+    row.acceptedAt = now;
+  } else if ([400, 413, 422].includes(status)) {
+    row.state = "invalid";
+  } else {
+    row.state = "queued";
+    row.next = now + Math.min(6 * 3600000, 60000 * 2 ** Math.min(attempt, 9));
+  }
+  if (touch.agent_added && Object.values(touch.events).every(item => !open(item))) delete touch.oppref;
+  return true;
+}
+
+// Owner-only rollup. External receipts and member ledger payouts are different cash flows.
+export function attributionReport({ members, claims, ledger }, sum) {
+  const groups = new Map(), byMember = new Map();
+  for (const member of members) {
+    const t = member.funnel;
+    if (!t || t.test) continue;
+    const key = t.ad || (t.paid ? "unknown" : "other");
+    if (!groups.has(key)) groups.set(key, {
+      source: guildAds.get(key) || (key === "unknown" ? "Paid · unknown ad" : key === "other" ? "Other / organic" : key),
+      ad: t.ad, paid: t.paid, requested: 0, verified: 0, agents: 0, claims: 0, accepted: 0, externalPayments: 0,
+      receipts: [], guildSplit: [], membersPaid: [], reporting: {},
+    });
+    const group = groups.get(key);
+    byMember.set(member.id, group);
+    group.requested++;
+    if (t.verified != null) group.verified++;
+    if (t.agent_added != null) group.agents++;
+    for (const item of Object.values(t.events)) {
+      const k = item.state;
+      group.reporting[k] = (group.reporting[k] || 0) + 1;
+    }
+  }
+  for (const claim of claims) {
+    const g = byMember.get(claim.memberId);
+    if (!g) continue;
+    g.claims++;
+    if (claim.status === "accepted") g.accepted++;
+    if (claim.outcome === "paid" && claim.paidCurrency !== "TESTFAKE") {
+      g.externalPayments++;
+      if (claim.paidCurrency && Number.isFinite(claim.paidAmount)) {
+        g.receipts.push({ amount: claim.paidAmount.toFixed(8), currency: claim.paidCurrency });
+      }
+    }
+  }
+  for (const row of ledger) {
+    const g = byMember.get(row.memberId);
+    if (!g || row.currency === "TESTFAKE") continue;
+    g.guildSplit.push({ amount: row.guildAmount, currency: row.currency });
+    if (row.status === "paid") g.membersPaid.push({ amount: row.memberAmount, currency: row.currency });
+  }
+  return Array.from(groups.values(), g => ({ ...g, receipts: sum(g.receipts), guildSplit: sum(g.guildSplit), membersPaid: sum(g.membersPaid) }));
+}

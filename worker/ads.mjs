@@ -2,7 +2,7 @@ import { PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.
 
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
 // Its sha256 is in the CSP in site.mjs. debug stays true until events are checked in Ads Manager.
-// Server-side Conversions API is not wired. There is no API key yet.
+// Consented Guild milestones use this same pixel ID server-side in guild/conversions.mjs.
 
 export const PIXEL_ID = "5qspFS1psFkULHwaXneXrA";
 export const PIXEL_SDK = "https://bzrcdn.openai.com/sdk/oaiq.min.js";

@@ -1,3 +1,4 @@
+import { attributionReport, finishEvent, firstTouch, leaseEvents, milestone, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
 import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -33,7 +34,7 @@ const SCALE = 100000000n;
 const HOUR_MS = 60 * 60 * 1000;
 const LINK_LIMIT = 5;
 const ALERT_LOCK_MS = 2 * 60 * 1000;
-const ALERT_STAGES = ["requested", "verified"];
+const ALERT_STAGES = ["requested", "verified", "agent_added"];
 const NUDGE_LOCK_MS = 2 * 60 * 1000;
 const NEAR_EXPIRY_MS = 6 * 60 * 60 * 1000;
 const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
@@ -372,7 +373,7 @@ function openSignupAlert(at, origin) {
 }
 
 function alertUtm(member, stage) {
-  const utm = stage === "verified" ? (member.acquisition || {}) : null;
+  const utm = member.funnel?.utm || (stage === "verified" ? (member.acquisition || {}) : null);
   return {
     source: utm ? (utm.source || "") : (member.utmSource || ""),
     medium: utm ? (utm.medium || "") : (member.utmMedium || ""),
@@ -391,10 +392,20 @@ function connectionState(member) {
   };
 }
 
-function recordAgentAdded(member) {
+function recordAgentAdded(member, now, blocked) {
   // Existing connections and acknowledged events do not count as new activations.
-  if (member.previewActivation || member.agentAddedEventId !== undefined || member.workerKey || member.lastMcpRequest || member.lastWorkPoll) return;
-  member.agentAddedEventId = crypto.randomUUID();
+  if (blocked) suppressReporting(member);
+  if (member.previewOnly || member.agentAddedEventId !== undefined || member.workerKey || member.lastMcpRequest) return;
+  if (member.lastWorkPoll && !member.funnel) return;
+  const eventId = crypto.randomUUID();
+  if (!member.previewActivation) member.agentAddedEventId = eventId;
+  if (!member.funnel?.verified) return;
+  milestone(member, "agent_added", now, eventId);
+  if (member.funnel.paid) {
+    queueAnalytics(member, "guild_agent_added", {}, true);
+    member.signupAlerts ??= {};
+    member.signupAlerts.agent_added ??= openSignupAlert(new Date(now).toISOString(), "https://clanksmith.com");
+  }
 }
 
 function clearSignupAttribution(member) {
@@ -1672,6 +1683,7 @@ function queueAnalytics(member, event, properties = {}, once = false) {
     if (/@/.test(text)) continue;
     safe[key] = text.slice(0, 80);
   }
+  if (member.funnel?.allowed && member.funnel.ad) safe.guild_ad_id = member.funnel.ad;
   member.analytics.queue = [...member.analytics.queue, { event, memberId: member.id, properties: safe }].slice(-30);
 }
 
@@ -2003,7 +2015,7 @@ export class GuildBook {
     });
   }
 
-  upsertJoin({ email, handle, skills, agent, payout, utm = {}, origin = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
+  upsertJoin({ email, handle, skills, agent, payout, utm = {}, measurement, origin = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const cleanEmail = String(email || "").trim().toLowerCase();
       const nowIso = new Date(now).toISOString();
@@ -2045,7 +2057,12 @@ export class GuildBook {
         if (utm.content) member.utmContent = utm.content;
         member.updatedAt = nowIso;
       }
-      if (created || wasInvited) queueAnalytics(member, "signup_started", {}, true);
+      if (created || wasInvited) {
+        member.funnel = firstTouch(utm, { onboardingPreview, onboardingPaid, onboardingOrganic }, measurement, now);
+        queueAnalytics(member, "signup_started", {}, true);
+      } else if (member.status === "pending" && (measurement?.blocked || (onboardingPaid && !measurement?.allowed))) {
+        suppressReporting(member);
+      }
       return { member: publicMember(member) };
     });
   }
@@ -2074,7 +2091,7 @@ export class GuildBook {
     });
   }
 
-  consumeLink({ tokenHash, sessionHash, sessionExpires, agentTokenHash, agentToken, origin = "", now }) {
+  consumeLink({ tokenHash, sessionHash, sessionExpires, agentTokenHash, agentToken, origin = "", blocked = false, now }) {
     return this.run(() => {
       const link = this.state.links.find((row) => row.tokenHash === tokenHash);
       if (!link || link.usedAt || now >= link.expiresAt) {
@@ -2086,10 +2103,13 @@ export class GuildBook {
       link.usedAt = now;
       const nowIso = new Date(now).toISOString();
       const excludeAds = link.onboardingPreview && !link.onboardingPaid;
+      member.previewOnly = Boolean(excludeAds && !link.onboardingOrganic);
+      if (blocked || (!wasActive && member.previewOnly)) suppressReporting(member);
       if (member.status !== "active") {
         if (excludeAds) member.previewSignup = true;
         if (!excludeAds || link.onboardingOrganic) {
-          member.acquisition = link.utm || {};
+          member.acquisition = member.funnel?.utm || link.utm || {};
+          milestone(member, "verified", now);
           if (!excludeAds) member.signupAttribution = member.acquisition;
           member.signupAlerts = member.signupAlerts || {};
           if (!member.signupAlerts.verified) member.signupAlerts.verified = openSignupAlert(nowIso, origin);
@@ -2115,10 +2135,19 @@ export class GuildBook {
     });
   }
 
+  leaseConversions({ now, enabled }) {
+    return this.run(() => leaseEvents(this.state.members, now, enabled));
+  }
+
+  finishConversion(args) {
+    return this.run(() => finishEvent(this.member(args.memberId), args));
+  }
+
   claimDueSignupAlerts({ now = Date.now() } = {}) {
     return this.run(() => {
       const due = [];
       const at = Number(now) || Date.now();
+      let totals;
       for (const member of this.state.members) {
         const alerts = member.signupAlerts || {};
         for (const stage of ALERT_STAGES) {
@@ -2129,12 +2158,21 @@ export class GuildBook {
           if (!sendEmail && !sendChat) continue;
           if (alert.sendingUntil && alert.sendingUntil > at) continue;
           alert.sendingUntil = at + ALERT_LOCK_MS;
+          const touch = member.funnel;
+          const anonymous = touch?.paid && (touch.paidForm || stage === "agent_added");
+          let counts;
+          if (anonymous && !touch.test) {
+            totals ??= attributionReport({ members: this.state.members, claims: [], ledger: [] }, addAmounts);
+            const group = totals.find(g => g.paid && g.ad === touch.ad);
+            if (group) counts = { requested: group.requested, verified: group.verified, agents: group.agents };
+          }
           due.push({
+            ...(anonymous ? { anonymous: true, test: touch.test, counts } : {}),
             memberId: member.id,
             email: member.email,
             handle: member.handle || "",
             stage,
-            utm: alertUtm(member, stage),
+            utm: anonymous ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: touch.ad } : alertUtm(member, stage),
             at: alert.at,
             origin: alert.origin || "",
             sendEmail,
@@ -2251,7 +2289,7 @@ export class GuildBook {
     });
   }
 
-  findMemberByTokenHash({ tokenHash, mcpRequest = false }) {
+  findMemberByTokenHash({ tokenHash, mcpRequest = false, blocked = false }) {
     return this.run(() => {
       if (!tokenHash) return null;
       const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
@@ -2259,8 +2297,9 @@ export class GuildBook {
       // A connector cannot authorize before then, so pending is not a second approval step.
       if (!member || member.status !== "active") return null;
       if (mcpRequest) {
-        recordAgentAdded(member);
-        member.lastMcpRequest = Date.now();
+        const now = this.clock();
+        recordAgentAdded(member, now, blocked);
+        member.lastMcpRequest = now;
         member.lastMcpCheckin = member.lastMcpRequest;
         queueAnalytics(member, "connector_connected", {}, true);
       }
@@ -2376,7 +2415,7 @@ export class GuildBook {
     return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", previewPair = false, previewSettings = false, now = Date.now() }) {
+  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, previewSettings = false, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
@@ -2396,7 +2435,7 @@ export class GuildBook {
         if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
         if (member.workerKey !== connection.slice(4)) delete member.lastPairedWorkPoll;
-        recordAgentAdded(member);
+        recordAgentAdded(member, now, blocked);
         member.workerKey = connection.slice(4);
       }
       if (limit === 0) {
@@ -3448,6 +3487,7 @@ export class GuildBook {
         claim.note = "Released because the member was removed.";
         released += 1;
       }
+      suppressReporting(member);
       member.status = "removed";
       member.agentTokenHash = "";
       member.revealToken = "";
@@ -4129,6 +4169,7 @@ export class GuildBook {
         ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,
+        attribution: attributionReport(this.state, addAmounts),
         outcomes: outsidePayoutSummary(this.state.claims),
         overview,
       };

@@ -2,6 +2,7 @@
 // Mail uses the existing Resend sender. The chat post uses the existing wake webhook.
 // Sends run after the response. A channel that fails stays due for the 30 minute cron.
 
+import { guildAds } from "./attribution.mjs";
 import { mailFrom } from "./mail.mjs";
 import { postNotify } from "../x/notify.mjs";
 
@@ -14,9 +15,15 @@ export function signupAdminUrl(origin) {
   return base + "/guild/admin";
 }
 
-export function signupAlertLetter({ email, handle, stage, utm = {}, at, adminUrl }) {
-  const lines = ["New Clanksmith Guild signup.", "", "Email: " + email];
-  if (handle) lines.push("Handle: " + handle);
+export function signupAlertLetter({ email, handle, stage, utm = {}, at, adminUrl, anonymous, test, counts }) {
+  const label = (test ? "Test · " : "") + (guildAds.get(utm.content) || "Unknown ad");
+  const lines = ["New Clanksmith Guild signup.", ""];
+  if (!anonymous) lines.push("Email: " + email);
+  if (counts) lines.push("Guild totals · " + counts.requested + " requested · " + counts.verified + " verified · " + counts.agents + " agents added");
+  if (!anonymous && handle) lines.push("Handle: " + handle);
+  if (utm.source === "chatgpt" && utm.medium === "paid" && utm.campaign === "guild_d") {
+    lines.push("First-touch ad: " + (guildAds.get(utm.content) || "Unknown"));
+  }
   lines.push(
     "Stage: " + stage,
     "UTM source: " + (utm.source || ""),
@@ -27,7 +34,7 @@ export function signupAlertLetter({ email, handle, stage, utm = {}, at, adminUrl
     "Review: " + adminUrl,
   );
   return {
-    subject: "New Clanksmith Guild signup: " + email + " (" + stage + ")",
+    subject: "New Clanksmith Guild signup: " + (anonymous ? label : email) + " (" + stage + ")",
     text: lines.join("\n"),
   };
 }
@@ -37,9 +44,9 @@ export function signupNotice(alert) {
   return {
     type: "guild_signup",
     stage: alert.stage,
-    member_id: alert.memberId,
-    email: alert.email,
-    handle: alert.handle || "",
+    ...(alert.anonymous
+      ? { ad: guildAds.get(utm.content) || "Unknown", test: alert.test, counts: alert.counts }
+      : { member_id: alert.memberId, email: alert.email, handle: alert.handle || "" }),
     utm: {
       source: utm.source || "",
       medium: utm.medium || "",
@@ -54,6 +61,7 @@ async function sendSignupAlertEmail({ env, alert, fetchImpl }) {
   const from = mailFrom(env);
   if (!env?.RESEND_API_KEY || !from) return { sent: false };
   const letter = signupAlertLetter({
+    anonymous: alert.anonymous, test: alert.test, counts: alert.counts,
     email: alert.email,
     handle: alert.handle,
     stage: alert.stage,
