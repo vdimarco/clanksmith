@@ -25,6 +25,8 @@ import {
   ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH,
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
 } from "./guild/onboarding.mjs";
+import { dispatchConversions } from "./guild/conversions.mjs";
+import { privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
@@ -300,9 +302,11 @@ export async function deskCall(env, method, args) {
 }
 
 export function retrySignupAlerts(env) {
-  return deliverSignupAlerts(env, {
-    call: (method, args) => deskCall(env, method, args),
-  }).catch(() => {
+  const call = (method, args) => deskCall(env, method, args);
+  return Promise.all([
+    deliverSignupAlerts(env, { call }),
+    dispatchConversions(env, call).catch(() => console.log(JSON.stringify({ event: "guild.conversion", result: "retry" }))),
+  ]).catch(() => {
     console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
   });
 }
@@ -580,7 +584,7 @@ async function memberFromCookie(request, env) {
 async function memberFromAgent(request, env, mcpRequest = false) {
   const token = bearer(request) || (request.headers.get("x-guild-token") || "").trim();
   if (!token.startsWith("gld_")) return null;
-  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token), mcpRequest });
+  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token), mcpRequest, blocked: privacySignal(request) });
 }
 
 function noticeCode(error) {
@@ -656,11 +660,15 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   }
   const announceSignup = !onboarding.onboardingPreview || onboarding.onboardingOrganic || onboarding.onboardingPaid;
   const utm = announceSignup ? readUtm(input, request) : {};
+  const blocked = privacySignal(request) || input.measurement_blocked === "1";
+  const testAddress = /^(?:v(?:\+[^@]+)?@ug\.hn)$|@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
+  const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
+      measurement: { allowed, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -737,6 +745,7 @@ async function enterGuild(request, env, ctx) {
       sessionHash: await sha256(session),
       sessionExpires: now + SESSION_TTL_MS,
       agentTokenHash: await sha256(agentToken),
+      blocked: privacySignal(request),
       agentToken,
       origin: new URL(request.url).origin,
       now,
@@ -934,7 +943,7 @@ async function reviewConnection(request, env) {
   return connectionHelp(request, "Copy the full Clanksmith approval link from your local worker. If you use Grok Bot, open the connector section of your Guild desk.", "/guild#agent-tools");
 }
 
-async function postWorkLimit(request, env) {
+async function postWorkLimit(request, env, ctx) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
@@ -953,7 +962,8 @@ async function postWorkLimit(request, env) {
     ? "" : ready.input.measurement_visit || "";
   const research = Object.hasOwn(ready.input, "research") ? ready.input.research === "on" : undefined;
   const nudges = Object.hasOwn(ready.input, "nudges") ? ready.input.nudges === "on" : undefined;
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection });
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection, blocked: privacySignal(request) });
+  if (connection && result.ok) scheduleSignupAlerts(env, ctx);
   if (!result.ok) return fail(request, result.error, 400);
   const next = ready.input.next === "/guild/dashboard"
     ? "/guild/dashboard?notice=saved"
@@ -1005,7 +1015,8 @@ async function onboardingRequest(request, env, ctx, path) {
   if (action === "pair") {
     const connection = localApprovalCode(String(ready.input.connection || "").trim(), new URL(request.url).origin);
     if (!connection) return json({ error: "Use the full approval link from your local worker." }, 400);
-    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true });
+    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true, blocked: privacySignal(request) });
+    if (result.ok) scheduleSignupAlerts(env, ctx);
   } else if (action === "practice") {
     result = await deskCall(env, "queueOnboardingPractice", { memberId, agent: ready.input.agent });
   } else if (action === "settings") {
@@ -1288,6 +1299,7 @@ async function adminPage(request, env) {
       jobs = [];
     }
     const state = await deskCall(env, "adminState", { now, jobs });
+    state.adsReportingConfigured = Boolean(env.OPENAI_ADS_CAPI_KEY?.trim());
     const pipeline = await readPipelineRefresh(env.GUILD);
     if (pipeline && state?.overview) state.overview.pipeline = pipeline;
     if (wantsJson(request) || new URL(request.url).searchParams.get("format") === "json") return json(state);
@@ -1816,7 +1828,7 @@ async function exportSignups(request, env) {
   return json({ signups, members });
 }
 
-async function guildMcp(request, env) {
+async function guildMcp(request, env, ctx) {
   const { handleMcp } = await import("../mcp/http.mjs");
   const { createGuildServer } = await import("../mcp/guild.mjs");
   if (request.method === "OPTIONS") {
@@ -1833,6 +1845,7 @@ async function guildMcp(request, env) {
     async dispatch(name, args) {
       if (name === "check_guild_connection") {
         const checked = await memberFromAgent(request, env, true);
+        if (checked) scheduleSignupAlerts(env, ctx);
         return checked
           ? { ok: true, connected: true, workLimit: checked.workLimit ?? 0 }
           : { ok: false, error: "Connect with your Guild agent token." };
@@ -1857,6 +1870,7 @@ async function guildMcp(request, env) {
       const result = await performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
       if (result?.ok && name === "my_status") {
         await memberFromAgent(request, env, true);
+        scheduleSignupAlerts(env, ctx);
         return { ...result, catalogAvailable };
       }
       return result;
@@ -1897,7 +1911,7 @@ async function handleGuildRequest(request, env, ctx) {
     try { return await onboardingRequest(request, env, ctx, path); }
     catch (error) { return deskDown(request, error); }
   }
-  if (path === "/guild/mcp") return guildMcp(request, env);
+  if (path === "/guild/mcp") return guildMcp(request, env, ctx);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {
     if (request.method === "POST") {
@@ -1954,7 +1968,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
   if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);

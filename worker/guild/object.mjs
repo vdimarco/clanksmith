@@ -11,6 +11,8 @@ const METHODS = new Set([
   "upsertJoin",
   "saveLink",
   "consumeLink",
+  "leaseConversions",
+  "finishConversion",
   "claimDueSignupAlerts",
   "finishSignupAlert",
   "readSession",

@@ -556,6 +556,23 @@ function deliveryLine(delivery) {
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
 }
 
+function attributionSection(state) {
+  if (!state.attribution) return "";
+  const totals = rows => rows.map(row => esc(row.amount) + " " + esc(row.currency)).join(", ") || "None recorded";
+  const groups = state.attribution.map(g => {
+    const reporting = Object.entries(g.reporting).map(([status, n]) => esc(n) + " " + esc(status)).join(" · ");
+    return `<article class="row"><div><h3>${esc(g.source)}</h3>
+<p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
+<p class="meta">${g.claims} claims · ${g.accepted} accepted · ${g.externalPayments} external payments</p>
+<p class="meta">External receipts · ${totals(g.receipts)}<br>Guild ledger share · ${totals(g.guildSplit)}<br>Member payouts · ${totals(g.membersPaid)}</p>
+${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></article>`;
+  }).join("");
+  return `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2>
+<p class="meta">First signup source for new members since tracking began. API acceptance and ad credit are separate. Ledger shares can include unpaid work.</p>
+<p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p>
+${groups || "<p>Waiting for the first new request.</p>"}</section>`;
+}
+
 function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
   const outcomes = state.outcomes;
@@ -807,6 +824,7 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${renderOverview(state.overview, view)}
+${attributionSection(state)}
 ${ownerDeliverySection(state)}
 ${(() => {
   const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);

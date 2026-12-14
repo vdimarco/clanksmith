@@ -109,6 +109,8 @@ footer { margin-top: 32px; margin-bottom: 26px; border-top: 1px solid var(--line
 .button:disabled { cursor: wait; opacity: .6; }
 .form-field { display: grid; gap: 4px; max-width: 420px; font-weight: 600; }
 .form-field input { min-height: 44px; width: 100%; padding: 6px 10px; background: var(--sheet); border: 1px solid var(--ink); font: inherit; }
+#ads-choice:not([hidden]) { display:flex; align-items:flex-start; gap:9px; max-width:470px; margin-top:14px; font-size:14px; color:var(--muted); cursor:pointer; }
+#ads-choice input { margin-top:2px; }
 #preview-login > .button, .inline-form { margin-top: 15px; }
 .inline-form .button, #preview-login .cf-turnstile { margin-top: 9px; }
 .trap { position: absolute; left: -9999px; }

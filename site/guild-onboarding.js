@@ -31,6 +31,8 @@ async function copy(text, feedback) {
 }
 
 function bindSignIn(form) {
+  const blocked = () => navigator.globalPrivacyControl || navigator.doNotTrack === "1";
+  if (blocked() && byId("ads-choice")) byId("ads-choice").hidden = true;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const button = form.querySelector("button");
@@ -41,6 +43,13 @@ function bindSignIn(form) {
       const fields = Object.fromEntries(new FormData(form));
       if (onboardingPath === ROOT + "/paid" && !Object.keys(fields).some(key => key.startsWith("utm_"))) {
         Object.assign(fields, recentCampaignTags(window));
+      }
+      if (blocked()) {
+        delete fields.ads_consent;
+        fields.measurement_blocked = "1";
+      } else if (fields.ads_consent === "yes") {
+        const ref = new URL(location.href).searchParams.get("oppref");
+        if (ref) fields.oppref = ref;
       }
       const data = await request(form.getAttribute("action"), "POST", fields);
       status.textContent = "Check your email. The link works once and expires in 30 minutes.";

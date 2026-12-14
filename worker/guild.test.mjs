@@ -261,7 +261,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=4"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=5"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);
@@ -934,7 +934,7 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
 });
 
 test("a public repo without a reviewed brief gets one, and a thin listing stays no_work_brief", async () => {
-  const now = Date.parse("2026-12-12T05:48:00Z");
+  const now = Date.now(); // The pipeline reader checks snapshot freshness against the current clock.
   const { env, book } = world();
   await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({
     checkedAt: now,

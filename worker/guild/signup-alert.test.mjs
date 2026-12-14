@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { guildAds, firstTouch, milestone, leaseEvents, finishEvent } from "./attribution.mjs";
+import { endpoint } from "./conversions.mjs";
 import { GuildBook } from "./book.mjs";
 import { handleRequest } from "../site.mjs";
 
@@ -285,4 +287,124 @@ test("the cron retries a failed alert channel and does not resend a channel that
   const desk = readFileSync(new URL("./object.mjs", import.meta.url), "utf8");
   assert.match(desk, /claimDueSignupAlerts/);
   assert.match(desk, /finishSignupAlert/);
+});
+
+const origin = "https://clanksmith.com";
+const paidEnv = { GUILD_ONBOARDING_PREVIEW: "true", GUILD_ONBOARDING_ORGANIC: "true",
+  GUILD_ONBOARDING_PAID: "true", OPENAI_ADS_CAPI_KEY: "mock" };
+const adIds = [...guildAds.keys()];
+
+async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = false, live = false, email = "fixture@clanksmith.com", key = "mock" } = {}) {
+  const { env, calls, book } = harness({ env: { ...paidEnv, OPENAI_ADS_CAPI_KEY: key } });
+  const bg = background();
+  const url = origin + "/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=" + ad;
+  // Optional read-only production check. Every POST still targets the in-memory Worker.
+  const landing = live && process.env.GUILD_CHECK_LIVE_LANDING === "1"
+    ? await fetch(url, { redirect: "error" }) : await handleRequest(new Request(url), env, bg);
+  const html = await landing.text();
+  assert.equal(landing.status, 200);
+  assert.match(html, /action="\/guild\/onboarding\/paid\/join"/);
+  assert.match(html, /name="ads_consent" value="yes">/);
+  const form = Object.fromEntries([...html.matchAll(/name="(utm_[a-z]+)" value="([^"]+)"/g)].map(m => [m[1],m[2]]));
+  assert.equal(form.utm_content, ad);
+  const submit = (path, fields, more = {}) => handleRequest(new Request(origin + path, {
+    method: "POST", headers: { origin, accept: "application/json", "content-type": "application/json", ...headers, ...more },
+    body: JSON.stringify(fields),
+  }), env, bg);
+  async function requestLink(tags) {
+    const response = await submit("/guild/onboarding/paid/join", { email, ...tags, ads_consent: consent, oppref: "fixture-ref" });
+    assert.equal(response.status, 200);
+    await bg.drain();
+    return (await response.json()).devLink;
+  }
+  let link = await requestLink(form);
+  if (resend) link = await requestLink(resend === "untagged" ? {} : { ...form, utm_content: adIds[1] });
+  assert.equal(calls.filter(c => c.url === endpoint).length, 0);
+  const entered = await enter(env, link, bg.ctx);
+  await bg.drain();
+  const cookie = entered.headers.get("set-cookie").match(/guild_session=[^;]+/)[0];
+  const page = await handleRequest(new Request(origin + "/guild/onboarding/paid", { headers: { cookie } }), env, bg);
+  assert.doesNotMatch(await page.text(), /bzrcdn|oaiq\.js|fixture-ref/);
+  const member = book.state.members[0];
+  const pair = () => submit("/guild/onboarding/pair", { connection: "gwc_" + "b".repeat(64) }, { cookie });
+  const connect = () => submit("/guild/mcp", {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_guild_connection", arguments: {} },
+  }, { authorization: "Bearer " + member.revealToken, accept: "application/json, text/event-stream" });
+  for (let i = 0; i < 2; i++) {
+    const response = await (ad === adIds[1] ? connect() : pair());
+    assert.equal(response.status, 200);
+    await bg.drain();
+  }
+  return { book, member, calls, sent: calls.filter(c => c.url === endpoint) };
+}
+
+for (const [ad, label] of guildAds) {
+  test(label + " landing through verification, first connection, notification and earnings", async () => {
+    const { member, book, calls, sent } = await exerciseSignup(ad, { resend: ad === adIds[0], live: true });
+    assert.equal(member.acquisition.content, ad);
+    assert.equal(sent.length, 2);
+    const [signup, activation] = sent.map(c => body(c).events[0]);
+    assert.equal(signup.type, "registration_completed");
+    assert.equal(activation.custom_event_name, "guild_agent_added");
+    assert.equal(activation.id, member.agentAddedEventId);
+    assert.notEqual(signup.id, activation.id);
+    for (const call of sent) {
+      assert.equal(body(call).validate_only, false);
+      const event = body(call).events[0];
+      assert.match(event.user.emails_sha256[0], /^[0-9a-f]{64}$/);
+      assert.equal(event.oppref, "fixture-ref");
+      assert.doesNotMatch(call.init.body, /@|gld_|gwc_/);
+    }
+    assert.equal(member.funnel.oppref, undefined);
+    assert.deepEqual(letters(calls).map(c => body(c).text.match(/Stage: (\w+)/)[1]), ["requested","verified","agent_added"]);
+    for (const call of letters(calls)) assert.ok(body(call).text.includes("UTM content: " + ad));
+    assert.match(body(letters(calls).at(-1)).text, /1 requested · 1 verified · 1 agents added/);
+    for (const call of signupCalls(calls)) {
+      assert.ok(!call.init.body.includes(member.email) && !call.init.body.includes(member.id));
+      assert.doesNotMatch(call.init.body, /fixture-ref/);
+    }
+    book.state.ledger.push({ memberId: member.id, status: "paid", currency: "USD", memberAmount: "8", guildAmount: "2" });
+    book.state.claims.push({ id: "sample", memberId: member.id, status: "accepted", outcome: "paid", paidAmount: 10, paidCurrency: "USD" });
+    const [group] = (await book.adminState({ now: Date.now(), jobs: [] })).attribution;
+    assert.deepEqual([group.source,group.requested,group.verified,group.agents,group.reporting.accepted], [label,1,1,1,2]);
+    assert.deepEqual([group.receipts[0].amount, group.guildSplit[0].amount, group.membersPaid[0].amount], ["10","2","8"]);
+    assert.doesNotMatch(JSON.stringify(group), /@|fixture-ref/);
+  });
+}
+
+test("untagged resends preserve first touch and unknown IDs stay unassigned", async () => {
+  const { member, sent } = await exerciseSignup(adIds[1], { resend: "untagged" });
+  assert.equal(member.funnel.ad, adIds[1]);
+  assert.equal(member.acquisition.content, adIds[1]);
+  assert.equal(sent.length, 2);
+  const unknown = await exerciseSignup("unresolved");
+  const [group] = (await unknown.book.adminState({ now: Date.now(), jobs: [] })).attribution;
+  assert.equal(group.source, "Paid · unknown ad");
+  assert.equal(group.ad, "");
+  assert.equal(group.agents, 1);
+});
+
+test("privacy choices, test accounts and missing key never send, eligible events stay queued", async () => {
+  for (const options of [{ headers: { "sec-gpc":"1" } }, { headers: { dnt: "1" } }, { consent: "" }, { email:"v@ug.hn" }, { key: "" }]) {
+    const { sent, member } = await exerciseSignup(adIds[0], options);
+    assert.equal(sent.length, 0);
+    const queued = options.key === "";
+    for (const event of Object.values(member.funnel.events)) assert.equal(event.state, queued ? "queued" : "suppressed");
+    if (!queued) assert.equal(member.funnel.oppref, undefined);
+  }
+});
+
+test("retry keeps event ID and timestamp, rejects stale receipts, expires and excludes previews", () => {
+  const tags = { source:"chatgpt", medium:"paid", campaign:"guild_d", content:adIds[0] };
+  assert.equal(firstTouch(tags, { onboardingPreview:true }, {}, 1), null);
+  const member = { id:"m", status:"active", funnel:firstTouch(tags, { onboardingPaid:true }, { allowed:true }, 1) };
+  milestone(member, "verified", 2);
+  const [one] = leaseEvents([member], 3, true);
+  assert.equal(leaseEvents([member], 4, true).length, 0);
+  finishEvent(member, { ...one, status:503, now:5 });
+  const [two] = leaseEvents([member], 130000, true);
+  assert.deepEqual([two.id,two.at], [one.id,one.at]);
+  assert.equal(finishEvent(member, { ...one, status:200, now:140000 }), false);
+  assert.deepEqual(leaseEvents([member], 8*86400000, true), []);
+  assert.equal(member.funnel.events.verified.state, "expired");
 });
