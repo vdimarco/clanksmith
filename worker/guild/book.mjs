@@ -19,6 +19,7 @@ import { quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
+import { isTestSignup } from "./signup-audience.mjs";
 
 export { formatDue };
 
@@ -4198,7 +4199,8 @@ export class GuildBook {
       overview.serving = servingOverview(this.state.serving, now);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
-        members: this.state.members.map(publicMember),
+        // isTest is computed for this read. The stored member is unchanged.
+        members: this.state.members.map((member) => ({ ...publicMember(member), isTest: isTestSignup(member) })),
         claims,
         ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },

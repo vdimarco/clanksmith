@@ -7,6 +7,7 @@ import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
+import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -654,19 +655,20 @@ function countSince(members, now, windowMs) {
 
 function renderOverviewCards(state, now) {
   const members = state.members || [];
+  const realMembers = members.filter(isRealSignup);
   const counts = state.overview?.counts || {};
   const open = counts.progress ?? (state.claims || []).filter((claim) => claim.status === "open" && !isRoutineSatReceipt(claim)).length;
   const review = state.overview?.action?.review ?? 0;
   const day = 24 * 60 * 60 * 1000;
-  const fresh = countSince(members, now, day);
-  const week = countSince(members, now, 7 * day);
+  const fresh = countSince(realMembers, now, day);
+  const week = countSince(realMembers, now, 7 * day);
   const leads = (state.overview?.recentLeads || []).map((row) =>
     `<div class="row"><span><a href="/guild/admin/leads">${esc(row.title)}</a></span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`
   ).join("") || `<p class="meta">No imported leads yet.</p>`;
   return `<section class="card" id="overview">
 <h2 class="d">Right now</h2>
 <div class="stats">
-<a class="stat" href="/guild/admin/members"><b>${esc(members.length)}</b>Members</a>
+<a class="stat" href="/guild/admin/members"><b>${esc(realMembers.length)}</b>Real signups<span class="meta">${esc(members.length)} total</span></a>
 <a class="stat${fresh ? " on" : ""}" href="/guild/admin/members"><b>${esc(fresh)}</b>New in 24 hours</a>
 <a class="stat" href="/guild/admin/members"><b>${esc(week)}</b>New in 7 days</a>
 <a class="stat" href="/guild/admin/claims"><b>${esc(open)}</b>Open claims</a>
@@ -696,17 +698,23 @@ function memberActions(member) {
   return `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`;
 }
 
-function renderSignupCards(rows, now) {
+function renderSignupCards(rows, now, showAll) {
   const sorted = (rows || []).slice().sort((a, b) => signupMs(b) - signupMs(a) || String(a.email || a.id).localeCompare(String(b.email || b.id)));
-  if (!sorted.length) return `<p class="meta">No members yet.</p>`;
+  const shown = showAll ? sorted : sorted.filter(isRealSignup);
+  if (!shown.length) return `<p class="meta">${sorted.length ? "No real signups in this view." : "No members yet."}</p>`;
   const day = 24 * 60 * 60 * 1000;
-  return `<div class="signup">${sorted.map((member) => {
+  return `<div class="signup">${shown.map((member) => {
     const at = signupMs(member);
     const fresh = at > 0 && at <= now && now - at <= day;
     const who = [member.handle, member.email].filter(Boolean);
     const connected = member.agentConnected === true ? "yes" : "no";
+    const flags = [
+      fresh ? `<span class="flag">New</span>` : "",
+      showAll && isTestSignup(member) ? `<span class="flag">Test</span>` : "",
+      showAll && member.status === "removed" ? `<span class="flag">Removed</span>` : "",
+    ].filter(Boolean).join("");
     return `<article class="card">
-<div class="row"><span><strong>${esc(who.join(" · ") || "No handle or email")}</strong></span>${fresh ? `<span class="flag">New</span>` : ""}</div>
+<div class="row"><span><strong>${esc(who.join(" · ") || "No handle or email")}</strong></span>${flags ? `<span>${flags}</span>` : ""}</div>
 <p class="meta">Signed up ${esc(at ? utcMinute(at) : "unknown")}</p>
 <p class="meta">${esc(verifiedLabel(member))}</p>
 <p class="meta">Source ${esc(member.source || member.utmSource || "none")} · Campaign ${esc(member.campaign || member.utmCampaign || "none")} · Ad ${esc(member.ad || "none")}</p>
@@ -716,8 +724,20 @@ ${memberActions(member)}
   }).join("")}</div>`;
 }
 
-function renderPeople(overview) {
-  const people = (overview?.people || []).map((row) => {
+function membersToggle(showAll, notice) {
+  const params = new URLSearchParams();
+  if (!showAll) params.set("show", "all");
+  if (notice) params.set("notice", notice);
+  const query = params.toString();
+  const href = "/guild/admin/members" + (query ? "?" + query : "");
+  const label = showAll ? "Show real signups only" : "Show test and removed";
+  return `<nav class="chips" aria-label="Signup filter"><a href="${href}">${label}</a></nav>`;
+}
+
+function renderPeople(overview, showAll, testIds) {
+  const all = overview?.people || [];
+  const shown = all.filter((row) => showAll || !testIds.has(row.id));
+  const people = shown.map((row) => {
     const bits = [row.status];
     if (row.paused) bits.push("Paused");
     else if (row.working) bits.push("Working");
@@ -731,9 +751,16 @@ function renderPeople(overview) {
       if (row.eligibility.hold === "daily_limit") bits.push("Daily limit");
     }
     if (row.waiting) bits.push(row.waiting);
-    return `<div class="row"><span>${esc(row.handle || "Member")}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
-  }).join("") || `<p class="meta">No active members yet.</p>`;
-  return `<section class="card" id="working-members"><h2 class="d">Working members</h2>${people}</section>`;
+    const flags = [
+      showAll && testIds.has(row.id) ? `<span class="flag">Test</span>` : "",
+      showAll && row.status === "removed" ? `<span class="flag">Removed</span>` : "",
+    ].filter(Boolean).join("");
+    return `<div class="row"><span>${esc(row.handle || "Member")}${flags ? " " + flags : ""}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
+  }).join("");
+  const empty = all.length && !shown.length
+    ? `<p class="meta">No real working members in this view.</p>`
+    : `<p class="meta">No active members yet.</p>`;
+  return `<section class="card" id="working-members"><h2 class="d">Working members</h2>${people || empty}</section>`;
 }
 
 function renderMoney(overview) {
@@ -830,7 +857,7 @@ function renderReviewStatus(claim) {
   return `<p class="meta">${esc(review.reason + retry + cutoff)}</p>`;
 }
 
-export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null }) {
+export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
@@ -938,6 +965,10 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure |
 ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></article>`;
   }).join("") || `<p class="meta">No payout rows yet.</p>`;
   const roster = Array.isArray(signups) ? signups : (state.members || []);
+  const showAll = String(show || "").toLowerCase() === "all";
+  const testIds = new Set();
+  for (const row of roster) if (isTestSignup(row)) testIds.add(row.id);
+  for (const row of state.members || []) if (isTestSignup(row)) testIds.add(row.id);
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
@@ -997,7 +1028,7 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
 </section>`;
   const sections = {
     overview: renderOverviewCards(state, now),
-    members: `<section class="card" id="members"><h2 class="d">Signups</h2>${renderSignupCards(roster, now)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview)}`,
+    members: `<section class="card" id="members"><h2 class="d">Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
     ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,

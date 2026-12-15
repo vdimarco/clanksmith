@@ -36,6 +36,7 @@ const MEMBER_KEYS = [
   "email",
   "handle",
   "id",
+  "isTest",
   "payout",
   "payoutSource",
   "skills",
@@ -142,6 +143,8 @@ test("GET /guild/admin JSON shape stays the same for format=json and Accept", as
   const member = formatBody.members.find((row) => row.id === "new");
   assert.deepEqual(Object.keys(member).sort(), MEMBER_KEYS);
   assert.equal(member.email, "new.member@example.com");
+  assert.equal(member.isTest, false);
+  assert.equal(formatBody.members.length, 2);
   assert.equal(member.source, undefined);
   assert.equal(member.ad, undefined);
   assert.equal(member.agentConnected, undefined);
@@ -239,12 +242,90 @@ test("members lists newest signups first with a new badge and attribution", asyn
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   const overview = await home.text();
-  assert.match(overview, /<b>2<\/b>Members/);
+  assert.match(overview, /<b>2<\/b>Real signups/);
+  assert.match(overview, /2 total/);
   assert.match(overview, /<b>1<\/b>New in 24 hours/);
   assert.match(overview, /<b>2<\/b>New in 7 days/);
   assert.match(overview, /<b>1<\/b>Open claims/);
   assert.match(overview, /href="\/guild\/admin\/members"/);
   assert.match(overview, /Open new signups/);
+});
+
+test("members hides test and removed signups until show=all", async () => {
+  const { book, env } = world();
+  const stamp = new Date().toISOString();
+  book.state.members.push(
+    { id: "agentmail", email: "bot@agentmail.to", handle: "bot", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, utmSource: "direct", workLimit: "continuous" },
+    { id: "resend", email: "box@resend.dev", handle: "box", skills: "", agent: "other", payout: "", payoutSource: "", status: "pending", createdAt: stamp, updatedAt: stamp },
+    { id: "owner", email: "v@ug.hn", handle: "vee", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, workLimit: 1 },
+    { id: "plus", email: "v+guild@ug.hn", handle: "veeplus", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp },
+    { id: "staff", email: "ops@clanksmith.com", handle: "ops", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp },
+    { id: "utm", email: "trial@example.com", handle: "trial", skills: "", agent: "other", payout: "", payoutSource: "", status: "pending", createdAt: stamp, updatedAt: stamp, utmSource: "signup-test" },
+    { id: "gone", email: "left@example.com", handle: "left", skills: "", agent: "other", payout: "", payoutSource: "", status: "removed", createdAt: stamp, updatedAt: stamp, utmSource: "newsletter" },
+    { id: "real2", email: "outside@example.org", handle: "out", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, workLimit: "continuous" },
+  );
+  const headers = { authorization: "Bearer " + TOKEN };
+  const hiddenEmails = [
+    "bot@agentmail.to",
+    "box@resend.dev",
+    "v@ug.hn",
+    "v+guild@ug.hn",
+    "ops@clanksmith.com",
+    "trial@example.com",
+    "left@example.com",
+  ];
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/members", { headers }), env);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /3 real signups \(7 hidden\)/);
+  assert.match(html, /href="\/guild\/admin\/members\?show=all"[^>]*>Show test and removed/);
+  assert.match(html, /new\.member@example\.com/);
+  assert.match(html, /older\.member@example\.com/);
+  assert.match(html, /outside@example\.org/);
+  for (const email of hiddenEmails) assert.equal(html.includes(email), false, email);
+  assert.doesNotMatch(html, /flag">Test/);
+  assert.doesNotMatch(html, /flag">Removed/);
+  const working = html.slice(html.indexOf('id="working-members"'));
+  assert.match(working, /older/);
+  assert.match(working, /out/);
+  assert.equal(working.includes("bot"), false);
+  assert.equal(working.includes("vee"), false);
+
+  const all = await handleGuild(new Request("https://clanksmith.com/guild/admin/members?show=all", { headers }), env);
+  const shown = await all.text();
+  assert.match(shown, /3 real signups \(7 hidden\)/);
+  assert.match(shown, /href="\/guild\/admin\/members">Show real signups only/);
+  assert.doesNotMatch(shown, /href="\/guild\/admin\/members\?show=all"/);
+  for (const email of hiddenEmails) assert.ok(shown.includes(email), email);
+  const testCard = shown.slice(shown.indexOf("bot@agentmail.to") - 80, shown.indexOf("bot@agentmail.to") + 400);
+  assert.match(testCard, /flag">Test/);
+  const removedCard = shown.slice(shown.indexOf("left@example.com") - 80, shown.indexOf("left@example.com") + 500);
+  assert.match(removedCard, /flag">Removed/);
+  const realCard = shown.slice(shown.indexOf("outside@example.org") - 80, shown.indexOf("outside@example.org") + 400);
+  assert.doesNotMatch(realCard, /flag">Test/);
+  const workingAll = shown.slice(shown.indexOf('id="working-members"'));
+  assert.match(workingAll, /bot/);
+  assert.match(workingAll, /flag">Test/);
+  assert.match(shown, /min-height:44px/);
+  assert.match(shown, /@media \(max-width:760px\)/);
+
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/admin", { headers }), env);
+  const overview = await home.text();
+  assert.match(overview, /<b>3<\/b>Real signups/);
+  assert.match(overview, /10 total/);
+
+  const body = await (await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", { headers }), env)).json();
+  assert.deepEqual(Object.keys(body).sort(), TOP_KEYS);
+  assert.equal(body.members.length, 10);
+  assert.equal(body.members.find((row) => row.id === "agentmail").isTest, true);
+  assert.equal(body.members.find((row) => row.id === "utm").isTest, true);
+  assert.equal(body.members.find((row) => row.id === "gone").isTest, false);
+  assert.equal(body.members.find((row) => row.id === "gone").status, "removed");
+  assert.equal(body.members.find((row) => row.id === "real2").isTest, false);
+  const stored = book.state.members.find((row) => row.id === "agentmail");
+  assert.equal(stored.email, "bot@agentmail.to");
+  assert.equal(Object.hasOwn(stored, "isTest"), false);
+  assert.equal(book.state.members.find((row) => row.id === "gone").status, "removed");
 });
 
 test("settings GET is the cut form and POST still saves the split", async () => {
