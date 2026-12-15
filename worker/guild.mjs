@@ -41,6 +41,7 @@ import {
 } from "./guild/pages.mjs";
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
+import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
 
 const MAX_BODY = 8192;
 const PROOF_BODY = 128 * 1024;
@@ -996,6 +997,7 @@ async function onboardingRequest(request, env, ctx, path) {
       signedIn, path: landingPath, pair, siteKey: env.TURNSTILE_SITE_KEY,
       utm: organic || paid ? readUtm({}, request) : {}, signupAttribution,
       agentAddedEventId: paid && signedIn ? member.connections.agentAddedEventId : "",
+      downloads: doctorDownloadUrls(env),
     }));
   }
   if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
@@ -1925,6 +1927,64 @@ const ADMIN_PAGES = {
   "/guild/admin/settings": "settings",
 };
 
+async function guildDoctor(request, env, path) {
+  if (path === "/guild/doctor/connect") {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    let member = null;
+    try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+    if (!member) return redirect(new URL("/guild", request.url).toString());
+    const next = memberOnboardingPath(member, env) || "/guild";
+    const url = new URL(next, request.url);
+    if (next === "/guild") url.hash = "agent-tools";
+    return redirect(url.toString());
+  }
+  if (path === "/guild/doctor/download" || path.startsWith("/guild/doctor/download/")) {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    return doctorDownload(request, env, path.slice("/guild/doctor/download/".length));
+  }
+  if (path !== "/guild/doctor") return json({ error: "Not found." }, 404);
+  if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+  return doctorStatusResponse(request, env);
+}
+
+function doctorDownload(request, env, os) {
+  const urls = doctorDownloadUrls(env);
+  if (os !== "mac" && os !== "windows" && os !== "linux") return html(renderDoctorChooser(urls));
+  const target = urls[os];
+  const self = new URL("/guild/doctor/download/" + os, request.url).href;
+  if (target && target !== self) return redirect(target);
+  return html(renderDoctorHolding(os));
+}
+
+async function doctorStatusResponse(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const now = Date.now();
+  let member = null;
+  try {
+    if (bearerToken) {
+      if (!bearerToken.startsWith("gld_")) return json({ error: "Connect with your guild agent token." }, 401);
+      member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+    } else {
+      const raw = readCookie(request, "guild_session");
+      if (!raw) return json({ error: "Connect with your guild agent token." }, 401);
+      member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(raw), now });
+    }
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
+  let jobs = [];
+  try { jobs = await guildJobs(env); } catch { jobs = []; }
+  try {
+    const status = await deskCall(env, "doctorStatus", { memberId: member.id, jobs, now });
+    if (!status) return json({ error: "Connect with your guild agent token." }, 401);
+    return json(status);
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 export async function handleGuild(request, env, ctx) {
   try {
     return await handleGuildRequest(request, env, ctx);
@@ -1941,6 +2001,7 @@ async function handleGuildRequest(request, env, ctx) {
     try { return await onboardingRequest(request, env, ctx, path); }
     catch (error) { return deskDown(request, error); }
   }
+  if (path === "/guild/doctor" || path.startsWith("/guild/doctor/")) return guildDoctor(request, env, path);
   if (path === "/guild/mcp") return guildMcp(request, env, ctx);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {

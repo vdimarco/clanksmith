@@ -6,7 +6,8 @@ const onboarding = byId("onboarding");
 const onboardingPath = onboarding.dataset.onboardingPath || ROOT;
 const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
 const agents = { codex: "Codex", claude: "Claude Code", grok: "Grok Bot", mcp: "your MCP agent" };
-const stages = ["choose", "waiting", "connected", "first-draft"];
+const stages = ["doctor", "choose", "waiting", "connected", "first-draft"];
+const DOCTOR_PORT = 47321;
 
 async function request(path, method = "GET", body) {
   const response = await fetch(path.startsWith("/") ? path : ROOT + "/" + path, {
@@ -94,7 +95,7 @@ function bindDesk() {
     const saved = sessionStorage.getItem("guild-preview-agent");
     if (Object.hasOwn(agents, saved)) selected = saved;
   } catch {}
-  let stage = "choose";
+  let stage = "doctor";
   let state;
   let pair = onboarding.dataset.pair || "";
   let pending = false;
@@ -151,6 +152,7 @@ function bindDesk() {
       show("first-draft", !initial);
       return;
     }
+    if (stage === "doctor") return;
     const ready = channel() === "local" ? state.localReady : state.mcpReady;
     if (stage === "waiting") {
       showPair();
@@ -311,8 +313,95 @@ function bindDesk() {
   refresh({ initial: true }).then(() => {
     if (stage === "connected" && ["queued", "open"].includes(state?.practice?.status)) startPolling();
   }).catch(error => {
-    byId(stage === "waiting" ? "wait-feedback" : "copy-feedback").textContent = error.message;
+    const feedbackId = stage === "waiting" ? "wait-feedback" : stage === "doctor" ? "doctor-feedback" : "copy-feedback";
+    byId(feedbackId).textContent = error.message;
   });
+
+  function doctorOs() {
+    const ua = navigator.userAgent || "";
+    if (/Windows/i.test(ua)) return "windows";
+    if (/Android/i.test(ua)) return "linux";
+    if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
+    return "linux";
+  }
+
+  function paintDownload() {
+    const link = byId("doctor-download");
+    const os = doctorOs();
+    const labels = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
+    const href = link.dataset[os];
+    if (href) link.href = href;
+    link.textContent = labels[os];
+  }
+
+  async function doctorApp() {
+    try {
+      const response = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/status", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(800),
+      });
+      if (!response.ok) return null;
+      return await response.json();
+    } catch {
+      return null;
+    }
+  }
+
+  function showDoctorConnected(on) {
+    byId("doctor-connected").hidden = !on;
+  }
+
+  async function pollDoctor() {
+    const data = await doctorApp();
+    showDoctorConnected(data?.signedIn === true);
+  }
+
+  function launchDoctor() {
+    const link = document.createElement("a");
+    link.href = "clanksmith-guild-doctor://connect";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  paintDownload();
+  pollDoctor();
+  setInterval(pollDoctor, 5000);
+  byId("skip-doctor").addEventListener("click", event => {
+    event.preventDefault();
+    show("choose");
+  });
+  byId("open-doctor").addEventListener("click", event => run(event.target, byId("doctor-feedback"), async () => {
+    let app = await doctorApp();
+    if (!app) {
+      launchDoctor();
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        app = await doctorApp();
+        if (app) break;
+      }
+    }
+    if (!app) {
+      byId("doctor-feedback").textContent = "Open Guild Doctor on this computer after it installs, then click Connect again.";
+      return;
+    }
+    const data = await request("token", "POST", {});
+    if (!data.token) {
+      byId("doctor-feedback").textContent = "This sign-in token was already handed off. If Guild Doctor is open, it keeps the token from the first connect.";
+      await pollDoctor();
+      return;
+    }
+    const posted = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/connect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: data.token, origin: location.origin }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!posted.ok) throw new Error("Guild Doctor did not accept the sign-in.");
+    await pollDoctor();
+    byId("doctor-feedback").textContent = "Guild Doctor has the sign-in token.";
+  }));
 }
 
 byId("copy-preview").addEventListener("click", () => copy(location.origin + onboardingPath, byId("preview-feedback")));

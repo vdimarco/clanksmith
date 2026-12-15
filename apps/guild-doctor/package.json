@@ -1,0 +1,33 @@
+{
+  "name": "guild-doctor-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Menu-bar app that runs Clanksmith Guild Doctor.",
+  "type": "module",
+  "main": "src/main.js",
+  "author": "Clanksmith",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --publish never"
+  },
+  "dependencies": {
+    "clanksmith-guild-doctor": "file:../../packages/guild-doctor"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.clanksmith.guilddoctor",
+    "productName": "Guild Doctor",
+    "directories": { "output": "dist" },
+    "files": ["src/**/*", "build/icon.png", "package.json"],
+    "icon": "build/icon.png",
+    "mac": { "category": "public.app-category.developer-tools", "identity": null, "target": ["dmg"] },
+    "win": { "target": ["nsis"], "signAndEditExecutable": false },
+    "linux": { "target": ["AppImage"], "category": "Development" },
+    "publish": null,
+    "artifactName": "Guild-Doctor-${os}-${arch}.${ext}",
+    "npmRebuild": false
+  }
+}
