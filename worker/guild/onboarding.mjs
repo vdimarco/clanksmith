@@ -48,8 +48,25 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
 </section>`;
 }
 
-function onboardingDesk() {
-  return `<section class="panel" id="choose" aria-labelledby="choose-title">
+function onboardingDesk(downloads) {
+  return `<section class="panel" id="doctor" aria-labelledby="doctor-title">
+  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p>Guild Doctor checks sign-in, the Guild MCP connection, whether your agent has called in, whether work is being picked up, and whether a payout wallet is saved.</p></header>
+  <div class="panel-body">
+    <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
+    <p class="feedback">Or run <code class="command" id="doctor-npx">npx clanksmith-guild-doctor</code></p>
+    <div class="notice" id="doctor-connected" hidden role="status">
+      <strong>Doctor connected</strong>
+      <p>Guild Doctor checked in from this computer.</p>
+    </div>
+    <div class="actions">
+      <button class="button secondary" type="button" id="open-doctor">Connect Guild Doctor</button>
+      <a class="text-button" id="skip-doctor" href="#choose">Skip</a>
+    </div>
+    <p class="feedback" id="doctor-feedback" role="status"></p>
+  </div>
+</section>
+
+<section class="panel" id="choose" aria-labelledby="choose-title" hidden>
   <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2></header>
   <div class="panel-body">
     <fieldset>
@@ -146,7 +163,7 @@ function onboardingDesk() {
 </section>`;
 }
 
-export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "" }) {
+export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" } }) {
   const preview = path === ONBOARDING_PATH;
   const paidSignIn = path === PAID_ONBOARDING_PATH && !signedIn;
   return `<!doctype html>
@@ -159,8 +176,8 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>Connect your agent · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=4">
-  <script type="module" src="/guild-onboarding.js?v=5"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=6">
+  <script type="module" src="/guild-onboarding.js?v=6"></script>
 </head>
 <body>
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -177,11 +194,11 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
       : "Check that your agent is ready, then start a private draft for review."}</p>
     <ol class="progress" aria-label="Setup progress">
       <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>${signedIn ? "Email verified" : "Verify email"}</li>
-      <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Connect agent</li>
+      <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Guild Doctor</li>
       <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
     </ol>
     <div class="layout">
-      <div>${signedIn ? onboardingDesk() : onboardingSignIn({ path, pair, siteKey, utm })}</div>
+      <div>${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}</div>
       <aside class="aside" aria-labelledby="before-title">
         <h2 id="before-title">Before you start</h2>
         <p>Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>

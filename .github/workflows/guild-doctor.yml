@@ -1,0 +1,58 @@
+# Builds Guild Doctor installers for Linux, macOS, and Windows.
+# Artifacts stay on the workflow run. This file does not create a GitHub Release,
+# publish to npm, or upload the binaries anywhere public.
+# Code signing is off. See docs/guild-doctor.md before publishing.
+
+name: Guild Doctor
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guild-doctor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installers:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            args: --linux AppImage
+          - os: macos-latest
+            args: --mac dmg
+          - os: windows-latest
+            args: --win nsis
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the shared checks
+        working-directory: packages/guild-doctor
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Package the installer
+        working-directory: apps/guild-doctor
+        run: |
+          npm ci --no-audit --no-fund
+          npx electron-builder ${{ matrix.args }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guild-doctor-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            apps/guild-doctor/dist/*.AppImage
+            apps/guild-doctor/dist/*.dmg
+            apps/guild-doctor/dist/*.exe

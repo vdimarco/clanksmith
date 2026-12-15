@@ -62,7 +62,7 @@ input[type="radio"], input[type="checkbox"] { width: 17px; height: 17px; flex: n
 .instructions p { margin-top: 5px; color: var(--muted); }
 .command { display: block; margin-top: 10px; padding: 13px 14px; border: 1px solid var(--line); border-left: 4px solid var(--orange); background: var(--paper); font: 400 13px/1.6 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
-.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 8px 15px; background: var(--orange); border: 2px solid var(--ink); color: var(--ink); font-weight: 600; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 8px 15px; background: var(--orange); border: 2px solid var(--ink); color: var(--ink); font-weight: 600; text-decoration: none; }
 .button:hover { background: var(--ink); color: var(--sheet); }
 .button.secondary { background: var(--sheet); }
 .button.secondary:hover { background: var(--paper); color: var(--ink); }
@@ -111,6 +111,10 @@ footer { margin-top: 32px; margin-bottom: 26px; border-top: 1px solid var(--line
 .form-field input { min-height: 44px; width: 100%; padding: 6px 10px; background: var(--sheet); border: 1px solid var(--ink); font: inherit; }
 #ads-choice:not([hidden]) { display:flex; align-items:flex-start; gap:9px; max-width:470px; margin-top:14px; font-size:14px; color:var(--muted); cursor:pointer; }
 #ads-choice input { margin-top:2px; }
+#doctor-download { margin-top: 2px; }
+#doctor .command { margin-top: 8px; }
+#doctor-connected { border-left-color: #1f7a3a; }
+#doctor-connected strong { color: #1f7a3a; }
 #preview-login > .button, .inline-form { margin-top: 15px; }
 .inline-form .button, #preview-login .cf-turnstile { margin-top: 9px; }
 .trap { position: absolute; left: -9999px; }

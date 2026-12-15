@@ -12,7 +12,7 @@ import { heuristicGrade } from "./grade.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
-import { researchCapStarts } from "./research-cap.mjs";
+import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { quotedBounty } from "./bounty.mjs";
@@ -764,6 +764,29 @@ const WAITING_COPY = {
   all_claimed: "Every eligible job is already taken or already submitted.",
   no_eligible_work: "Nothing is eligible right now.",
   draft_cooldown: "This worker let several claims go back to the queue without submitting. It will not take a new draft or proof until the cooldown ends. Call next_guild_work again later.",
+};
+
+// Plain-English lines for the same reason keys nextWork and buildEligibility already use.
+export const ELIGIBILITY_TEXT = {
+  no_work_brief: WAITING_COPY.no_work_brief,
+  unresolved: "A job is still unclassified, so the Guild will not assign it.",
+  live: "Live-only targets are not assigned from this queue.",
+  closed: "That job is closed.",
+  expired: "The open job passed its deadline.",
+  research_opt_out: WAITING_COPY.research_opt_out,
+  declined: "The remaining jobs were declined.",
+  research_cap: WAITING_COPY.research_daily_cap,
+  research_daily_cap: WAITING_COPY.research_daily_cap,
+  no_compatible_work: WAITING_COPY.no_compatible_work,
+  death_cooldown: "A recent failed claim is in cooldown, so that job is skipped.",
+  already_claimed: WAITING_COPY.all_claimed,
+  draft_cooldown: WAITING_COPY.draft_cooldown,
+  no_working_member: "Work is paused or the daily start limit is reached.",
+  no_jobs: WAITING_COPY.no_jobs,
+  catalog_unavailable: WAITING_COPY.catalog_unavailable,
+  worker_incompatible: WAITING_COPY.worker_incompatible,
+  no_eligible_work: WAITING_COPY.no_eligible_work,
+  all_claimed: WAITING_COPY.all_claimed,
 };
 
 function researchKey(id) {
@@ -1984,6 +2007,77 @@ export class GuildBook {
     const next = this.tail.then(exec, exec);
     this.tail = next.then(() => undefined, () => undefined);
     return next;
+  }
+
+  // Serialized with writers, but does not save. Doctor reads use this so a status check cannot rewrite the book.
+  readOnly(fn) {
+    const next = this.tail.then(fn, fn);
+    this.tail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  readMemberByTokenHash({ tokenHash }) {
+    return this.readOnly(() => {
+      if (!tokenHash) return null;
+      const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
+      if (!member || member.status !== "active") return null;
+      return { id: member.id };
+    });
+  }
+
+  readSessionMember({ sessionHash, now }) {
+    return this.readOnly(() => {
+      const session = this.state.sessions.find((row) => row.tokenHash === sessionHash);
+      if (!session || now >= session.expiresAt) return null;
+      const member = this.member(session.memberId);
+      if (!member || member.status !== "active") return null;
+      return { id: member.id };
+    });
+  }
+
+  doctorStatus({ memberId, jobs, now }) {
+    return this.readOnly(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return null;
+      const at = Number(now) || Date.now();
+      const eligibility = this.buildEligibility(Array.isArray(jobs) ? jobs : [], at);
+      const row = eligibility.byMember.get(member.id) || { eligible: 0, reasons: {}, hold: "" };
+      const used = researchCapStarts(this.state.claims, member.id, at).length;
+      const reasons = row.reasons || {};
+      const reasonLines = Object.entries(reasons).map(([reason, count]) => ({
+        reason,
+        count,
+        text: ELIGIBILITY_TEXT[reason] || WAITING_COPY[reason] || reason,
+      }));
+      const waitReason = member.lastWait?.reason || "";
+      return {
+        ok: true,
+        now: at,
+        payoutSet: Boolean(String(member.payout || "").trim()),
+        payoutSource: member.payoutSource || "",
+        agent: {
+          lastMcpRequest: Number(member.lastMcpRequest || member.lastMcpCheckin || 0),
+          lastWorkPoll: Number(member.lastWorkPoll || 0),
+          lastPairedWorkPoll: Number(member.lastPairedWorkPoll || 0),
+          workerPaired: Boolean(member.workerKey),
+        },
+        work: {
+          workLimit: member.workLimit ?? 0,
+          allowResearch: member.allowResearch === true,
+          research: {
+            cap: RESEARCH_DAILY_CAP,
+            used,
+            capped: used >= RESEARCH_DAILY_CAP,
+            freesAt: researchCapFreesAt(at, used),
+          },
+          wait: waitReason ? { reason: waitReason, message: member.lastWait?.message || ELIGIBILITY_TEXT[waitReason] || "" } : null,
+          hold: row.hold || "",
+          eligible: row.eligible || 0,
+          reasons,
+          reasonLines,
+        },
+      };
+    });
   }
 
   member(id) {
