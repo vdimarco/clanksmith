@@ -340,7 +340,7 @@ test("admin can record a kernel result and cannot publish", async () => {
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   assert.equal(html.includes("review-secret"), false);
 
-  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims", {
     headers: { authorization: "Bearer review-secret" },
   }), env);
   const adminHtml = await admin.text();

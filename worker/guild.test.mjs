@@ -560,10 +560,16 @@ test("submit, accept, and mark paid record an 80/20 ledger row and do not move m
   }), env);
   const review = await page.text();
   assert.match(review, /Guild review/);
-  assert.match(review, /80 USDC/);
-  assert.match(review, /Payment recorded/);
+  assert.match(review, /href="\/guild\/admin\/members"/);
+  const ledgerPage = await handleGuild(new Request("https://clanksmith.com/guild/admin/ledger", {
+    headers: { cookie: "guild_admin=" + adminCookie },
+  }), env);
+  const ledgerHtml = await ledgerPage.text();
+  assert.match(ledgerHtml, /80 USDC/);
+  assert.match(ledgerHtml, /Payment recorded/);
   assert.equal(review.includes("\u2014"), false);
-  assert.equal(JSON.stringify(review).includes(TOKEN), false);
+  assert.equal(ledgerHtml.includes("\u2014"), false);
+  assert.equal(JSON.stringify(review + ledgerHtml).includes(TOKEN), false);
 });
 
 test("a rejected submission writes no ledger row", async () => {
@@ -1365,7 +1371,7 @@ test("Guild screens hide completed idle SAT receipts and keep actionable work", 
   const history = renderDashboard({ origin: "https://clanksmith.com", dash: {
     member: {}, sampleShift: { samples: [] }, claims,
   } });
-  const queue = renderAdmin({ state: { members: [], claims } });
+  const queue = renderAdmin({ state: { members: [], claims }, page: "claims" });
   for (const page of [history, queue]) {
     assert.doesNotMatch(page, /Routine benchmark|Accepted benchmark/);
     for (const title of ["Commissioned benchmark", "Bounty proposal", "Incomplete benchmark"]) {
@@ -1566,17 +1572,21 @@ test("admin rework and remove require the review token and a confirm", async () 
   const finding = "No issue found after reviewing contracts/Token.sol at commit abc1234. I read the transfer function.";
   assert.equal((await rpc("finish_guild_work", { claim_id: work.claimId, result: finding })).ok, true);
   const auth = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
-  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
-    headers: { authorization: "Bearer " + TOKEN },
-  }), env);
-  const html = await page.text();
-  assert.match(html, /Rework/);
-  assert.match(html, /action="\/guild\/admin\/regrade"/);
-  assert.match(html, /Regrade all submitted/);
-  assert.match(html, /name="claimId"/);
-  assert.match(html, /Reopen/);
-  assert.match(html, /Remove/);
-  assert.match(html, /Confirm/);
+  const authHeaders = { authorization: "Bearer " + TOKEN };
+  const claimsPage = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims", { headers: authHeaders }), env);
+  const claimsHtml = await claimsPage.text();
+  assert.match(claimsHtml, /Rework/);
+  assert.match(claimsHtml, /action="\/guild\/admin\/regrade"/);
+  assert.match(claimsHtml, /Regrade all submitted/);
+  assert.match(claimsHtml, /name="claimId"/);
+  const outcomesPage = await handleGuild(new Request("https://clanksmith.com/guild/admin/outcomes", { headers: authHeaders }), env);
+  const outcomesHtml = await outcomesPage.text();
+  assert.match(outcomesHtml, /Reopen/);
+  const membersPage = await handleGuild(new Request("https://clanksmith.com/guild/admin/members", { headers: authHeaders }), env);
+  const membersHtml = await membersPage.text();
+  assert.match(membersHtml, /Remove/);
+  assert.match(membersHtml, /Confirm/);
+  const html = claimsHtml + outcomesHtml + membersHtml;
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   assert.equal(html.includes(TOKEN), false);
   const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/rework", {
@@ -1601,7 +1611,7 @@ test("admin rework and remove require the review token and a confirm", async () 
   }), env);
   assert.equal((await repeat.json()).replayed, true);
   book.state.closedJobs["gh-expensify-106264"] = { reason: "approved", at: Date.now() };
-  const listed = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+  const listed = await handleGuild(new Request("https://clanksmith.com/guild/admin/outcomes", {
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   const queue = await listed.text();
@@ -2108,7 +2118,7 @@ test("admin regrade reruns the grader, keeps history, and caps a batch at 25", a
   assert.equal(Number.isFinite(claim.gradeHistory[0].at), true);
   assert.equal(book.state.ledger.length, 0);
   assert.equal(JSON.stringify(body).includes("grade-test-key"), false);
-  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims", {
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   const html = await page.text();

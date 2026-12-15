@@ -51,6 +51,7 @@ const METHODS = new Set([
   "dashboard",
   "agentView",
   "adminState",
+  "signupRoster",
   "returnToRework",
   "repairSubmissions",
   "removeMember",

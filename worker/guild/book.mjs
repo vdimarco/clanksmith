@@ -1,4 +1,4 @@
-import { attributionReport, finishEvent, firstTouch, leaseEvents, milestone, suppressReporting } from "./attribution.mjs";
+import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
 import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -438,6 +438,36 @@ function publicMember(member) {
     status: member.status,
     createdAt: member.createdAt,
     updatedAt: member.updatedAt,
+  };
+}
+
+// Owner desk only. Not part of adminState, so the automation JSON stays the same shape.
+export function memberSignupRow(member) {
+  const funnel = member?.funnel || null;
+  const utm = funnel?.utm || member?.acquisition || {};
+  const adId = funnel?.ad || "";
+  const namedAd = adId ? (guildAds.get(adId) || adId) : "";
+  const content = utm.content || member?.utmContent || "";
+  return {
+    id: member?.id || "",
+    handle: member?.handle || "",
+    email: member?.email || "",
+    status: member?.status || "",
+    createdAt: member?.createdAt || "",
+    verified: member?.status === "active" || (funnel != null && funnel.verified != null),
+    source: utm.source || member?.utmSource || "",
+    medium: utm.medium || member?.utmMedium || "",
+    campaign: utm.campaign || member?.utmCampaign || "",
+    ad: namedAd || content || "",
+    agent: member?.agent || "",
+    agentConnected: Boolean(
+      member?.workerKey ||
+      member?.lastMcpRequest ||
+      member?.lastMcpCheckin ||
+      member?.lastWorkPoll ||
+      member?.lastPairedWorkPoll ||
+      (funnel && funnel.agent_added != null)
+    ),
   };
 }
 
@@ -4120,6 +4150,10 @@ export class GuildBook {
       .slice(0, 5)
       .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null }));
     return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder };
+  }
+
+  signupRoster() {
+    return this.state.members.map(memberSignupRow);
   }
 
   adminState({ now, jobs }) {

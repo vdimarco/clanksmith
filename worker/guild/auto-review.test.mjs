@@ -340,7 +340,7 @@ test("independent review and the manual queue share ownership through quota and 
   assert.equal(status.owner, "independent");
   assert.ok(status.retryAt > now);
   assert.equal((await book.adminState({ now })).overview.action.review, 0);
-  const rendered = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+  const rendered = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims", {
     headers: { authorization: "Bearer fixture" },
   }), { GUILD_BOOK: book, X_REVIEW_TOKEN: "fixture" });
   const html = await rendered.text();
