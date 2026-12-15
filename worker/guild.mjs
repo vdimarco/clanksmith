@@ -481,7 +481,7 @@ async function adminUndoAutoReview(request, env) {
     console.log(JSON.stringify({ event: "guild.auto_review_undo", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, status: result.status } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Nothing to undo.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=undone#overview"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=undone"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1266,7 +1266,7 @@ async function adminClaim(request, env) {
   }
 }
 
-async function adminPage(request, env) {
+async function adminPage(request, env, section = "overview") {
   const auth = await adminAuth(request, env);
   if (!auth.ok && auth.login) return html(renderLogin());
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1302,9 +1302,27 @@ async function adminPage(request, env) {
     state.adsReportingConfigured = Boolean(env.OPENAI_ADS_CAPI_KEY?.trim());
     const pipeline = await readPipelineRefresh(env.GUILD);
     if (pipeline && state?.overview) state.overview.pipeline = pipeline;
-    if (wantsJson(request) || new URL(request.url).searchParams.get("format") === "json") return json(state);
-    const view = new URL(request.url).searchParams.get("view") || "";
-    return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "", view }));
+    const url = new URL(request.url);
+    // Automations read this exact document. Subpages do not get a second JSON shape.
+    if (section === "overview" && (wantsJson(request) || url.searchParams.get("format") === "json")) return json(state);
+    if (section === "overview" && url.searchParams.get("view")) {
+      url.pathname = "/guild/admin/claims";
+      return redirect(url.toString());
+    }
+    let signups = null;
+    if (section === "members") {
+      try { signups = await deskCall(env, "signupRoster"); }
+      catch { signups = null; }
+    }
+    return html(renderAdmin({
+      state,
+      notice: url.searchParams.get("notice") || "",
+      view: url.searchParams.get("view") || "",
+      page: section,
+      jobs,
+      now,
+      signups,
+    }));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1346,7 +1364,7 @@ async function adminReview(request, env, ctx) {
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
     const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=" + notices[decision] + "#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=" + notices[decision]));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1362,7 +1380,7 @@ async function adminReopen(request, env) {
     console.log(JSON.stringify({ event: "guild.reopen", result: result.ok ? (result.reopened ? "ok" : "replayed") : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, id: result.id, reopened: result.reopened === true, replayed: result.replayed === true } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to reopen that job.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=reopened#closed"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/outcomes?notice=reopened"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1500,7 +1518,7 @@ async function adminRegrade(request, env) {
     console.log(JSON.stringify({ event: "guild.regrade", result: results.some((row) => row.ok) ? "ok" : "no", count: results.length }));
     if (wantsJson(request)) return json(payload, payload.ok ? 200 : 400);
     const notice = results.some((row) => row.ok) ? "regraded" : "regrade-failed";
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=" + notice + "#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=" + notice));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1604,7 +1622,7 @@ async function adminGradeCheck(request, env) {
     };
     console.log(JSON.stringify({ event: "guild.grade_check", result: payload.ok ? "ok" : "fallback", status: payload.status }));
     if (wantsJson(request)) return json(payload);
-    return redirect(new URL("/guild/admin?notice=" + (payload.ok ? "grade-ok" : "grade-failed") + "#closed", request.url).toString());
+    return redirect(new URL("/guild/admin/outcomes?notice=" + (payload.ok ? "grade-ok" : "grade-failed"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1625,7 +1643,7 @@ async function adminRework(request, env) {
     console.log(JSON.stringify({ event: "guild.rework", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to return this submission.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=rework#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=rework"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1675,7 +1693,7 @@ async function adminResendSignin(request, env) {
   const payload = { ok: true, sent };
   if (dev) payload.devLink = link.toString();
   if (wantsJson(request)) return json(payload);
-  return redirect(new URL("/guild/admin?notice=resent#members", request.url).toString());
+  return redirect(new URL("/guild/admin/members?notice=resent", request.url).toString());
 }
 
 async function postWallet(request, env) {
@@ -1730,7 +1748,7 @@ async function adminMembership(request, env, reinstate = false) {
     console.log(JSON.stringify({ event: reinstate ? "guild.reinstate" : "guild.remove", result: result.ok ? "ok" : "no", released: result.released || 0 }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, released: result.released || 0 } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to remove that member.", 400);
-    return redirect(safeAdminNext(request, input.next, reinstate ? "/guild/admin#members" : "/guild/admin?notice=removed#members"));
+    return redirect(safeAdminNext(request, input.next, reinstate ? "/guild/admin/members" : "/guild/admin/members?notice=removed"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1752,7 +1770,7 @@ async function adminPaid(request, env, ctx) {
     await sendQueuedPayout(env, ctx, result.ledger);
     if (wantsJson(request)) return json({ ok: true, ledger: result.ledger });
     const notice = result.referenceAdded ? "payment-reference" : "paid";
-    return redirect(new URL("/guild/admin?notice=" + notice + "#ledger", request.url).toString());
+    return redirect(new URL("/guild/admin/ledger?notice=" + notice, request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1790,7 +1808,7 @@ async function adminCommission(request, env) {
     amount: String(input.amount || "").trim(), currency: String(input.currency || "").trim().toUpperCase(),
     memberId: String(input.member_id || ""), expiresAt: Date.parse(input.deadline + "T23:59:59.999Z"), now: Date.now() });
   if (!result.ok) return fail(request, result.error, 400);
-  return wantsJson(request) ? json(result) : redirect(new URL("/guild/admin#commissions", request.url).toString());
+  return wantsJson(request) ? json(result) : redirect(new URL("/guild/admin/ledger", request.url).toString());
 }
 
 async function adminSettings(request, env) {
@@ -1801,7 +1819,7 @@ async function adminSettings(request, env) {
   try {
     const result = await deskCall(env, "setSplit", { memberPercent: Number(input.member_percent) });
     if (wantsJson(request)) return json(result, result.ok ? 200 : 400);
-    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "split" : "missing"), request.url).toString());
+    return redirect(new URL("/guild/admin/settings?notice=" + (result.ok ? "split" : "missing"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1895,6 +1913,17 @@ function guildPath(pathname) {
   return pathname.replace(/\/+$/, "") || "/";
 }
 
+const ADMIN_PAGES = {
+  "/guild/admin": "overview",
+  "/guild/admin/members": "members",
+  "/guild/admin/claims": "claims",
+  "/guild/admin/leads": "leads",
+  "/guild/admin/ledger": "ledger",
+  "/guild/admin/attribution": "attribution",
+  "/guild/admin/outcomes": "outcomes",
+  "/guild/admin/settings": "settings",
+};
+
 export async function handleGuild(request, env, ctx) {
   try {
     return await handleGuildRequest(request, env, ctx);
@@ -1939,8 +1968,9 @@ async function handleGuildRequest(request, env, ctx) {
     if (request.method === "GET" || request.method === "HEAD") return memberDashboard(request, env);
     return json({ error: "method" }, 405);
   }
-  if (path === "/guild/admin") {
-    if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env);
+  if (path === "/guild/admin/settings" && request.method === "POST") return adminSettings(request, env);
+  if (Object.hasOwn(ADMIN_PAGES, path)) {
+    if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env, ADMIN_PAGES[path]);
     return json({ error: "method" }, 405);
   }
   if (path === "/guild/admin/claim") {
@@ -1952,7 +1982,6 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/admin/outcome") return request.method === "POST" ? adminOutcome(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);

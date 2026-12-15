@@ -118,10 +118,10 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.deepEqual(overview.money.paid, [{ currency: "ETH", amount: "2" }]);
   assert.equal(overview.recentLeads[0].id, "lead-closed");
 
-  const html = renderAdmin({
+  const shared = {
     state: {
       settings: { memberBps: 8000 },
-      members: [{ id: "m1", handle: "ada", email: "ada@example.com", status: "active" }],
+      members: [{ id: "m1", handle: "ada", email: "ada@example.com", status: "active", createdAt: "2026-12-10T17:30:00.000Z" }],
       claims: [],
       ledger: [],
       commissions: [],
@@ -129,21 +129,30 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
       overview,
     },
     notice: "",
-    view: "progress",
-  });
-  assert.match(html, /In progress/);
-  assert.match(html, /Paraloom draft/);
-  assert.match(html, /worker hourly/);
-  assert.match(html, /Stuck/);
-  assert.match(html, /Busy for other workers/);
-  assert.match(html, /next_guild_work/);
-  assert.match(html, /Owed: 2 ETH/);
-  assert.match(html, /Research 1 of 8/);
-  assert.match(html, /frees 2026-12-11 00:00 UTC/);
-  assert.match(html, /Paused/);
-  assert.match(html, /Imported leads: 1/);
-  assert.match(html, /id="queue"/);
-  assert.match(html, /Regrade all submitted|Open the review queue/);
+    now: NOW,
+  };
+  const claims = renderAdmin({ ...shared, view: "progress", page: "claims" });
+  assert.match(claims, /In progress/);
+  assert.match(claims, /Paraloom draft/);
+  assert.match(claims, /worker hourly/);
+  assert.match(claims, /Stuck/);
+  assert.match(claims, /Busy for other workers/);
+  assert.match(claims, /next_guild_work/);
+  assert.match(claims, /id="queue"/);
+  assert.match(claims, /Open the review queue/);
+  const ledger = renderAdmin({ ...shared, page: "ledger" });
+  assert.match(ledger, /Owed: 2 ETH/);
+  const members = renderAdmin({ ...shared, page: "members" });
+  assert.match(members, /Research 1 of 8/);
+  assert.match(members, /frees 2026-12-11 00:00 UTC/);
+  assert.match(members, /Paused/);
+  assert.match(members, /New/);
+  const leads = renderAdmin({ ...shared, page: "leads" });
+  assert.match(leads, /Imported leads: 1/);
+  const home = renderAdmin({ ...shared, page: "overview" });
+  assert.match(home, /href="\/guild\/admin\/members"/);
+  assert.match(home, /New in 24 hours/);
+  const html = claims + ledger + members + leads + home;
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
 });
 
@@ -179,7 +188,15 @@ test("GET /guild/admin includes the held claim that blocks other workers", async
     expiresAt: Date.now() + 60 * 60 * 1000,
     workResult: "",
   });
-  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const homeHtml = await home.text();
+  assert.equal(home.status, 200);
+  assert.match(homeHtml, /href="\/guild\/admin\/members"/);
+  assert.match(homeHtml, /Open the review queue/);
+  assert.doesNotMatch(homeHtml, /Held by the hourly worker/);
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims", {
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   const html = await page.text();
@@ -190,7 +207,12 @@ test("GET /guild/admin includes the held claim that blocks other workers", async
   assert.match(html, /Open the review queue/);
   assert.equal(html.includes(TOKEN), false);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
-  const filtered = await handleGuild(new Request("https://clanksmith.com/guild/admin?view=progress", {
+  const legacy = await handleGuild(new Request("https://clanksmith.com/guild/admin?view=progress", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  assert.equal(legacy.status, 303);
+  assert.match(legacy.headers.get("location"), /\/guild\/admin\/claims\?view=progress$/);
+  const filtered = await handleGuild(new Request("https://clanksmith.com/guild/admin/claims?view=progress", {
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   assert.match(await filtered.text(), /Filtered claims/);
@@ -475,15 +497,12 @@ test("admin eligibility counts each exclusion and keeps the same accept decision
     assert.equal(covered + row.eligibility.eligible, jobs.length, row.handle);
   }
 
-  const html = renderAdmin({
-    state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview: view.overview },
-    notice: "",
-    view: "",
-  });
+  const shared = { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview: view.overview };
+  const html = renderAdmin({ state: shared, notice: "", view: "", page: "claims" });
   assert.match(html, /Eligible for a working member: 3 of 11/);
   assert.match(html, /unresolved 1/);
   assert.match(html, /death_cooldown 1/);
-  assert.match(html, /Eligible 2/);
+  assert.match(renderAdmin({ state: shared, page: "members" }), /Eligible 2/);
 
   const before = book.state.claims.length;
   const xOnly = {
@@ -669,6 +688,7 @@ test("research_cap counts today's automatic research starts and frees at midnigh
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview: view.overview },
     notice: "",
     view: "",
+    page: "members",
   });
   assert.match(html, /Research 8 of 8/);
   assert.match(html, /frees 2026-12-13 00:00 UTC/);
@@ -701,6 +721,7 @@ test("overview.delivery counts accepted links and a member records one only on t
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
     notice: "",
     view: "",
+    page: "outcomes",
   });
   assert.match(html, /Accepted upstream links: Expensify: 2 linked, 1 unlinked, oldest unlinked 15m\. No payer: 0 linked, 2 unlinked, oldest unlinked 16m\./);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);

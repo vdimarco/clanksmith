@@ -104,16 +104,17 @@ test("the review page sorts by grade and shows the payout wallet", () => {
     ],
     commissions: [],
   };
-  const html = renderAdmin({ state, notice: "" });
-  assert.ok(html.indexOf("Grade 90 of 100") < html.indexOf("Grade 40 of 100"));
-  assert.match(html, /Privy wallet: 0x1111111111111111111111111111111111111111/);
-  assert.match(html, /Payout wallet: none yet/);
-  assert.match(html, /Model grade/);
-  assert.match(html, /Heuristic grade\. The model did not grade this write-up/);
-  assert.match(html, /The owner still approves/);
-  assert.match(html, /Mark paid/);
-  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
-  assert.doesNotMatch(html, /auto-approv/i);
+  const claims = renderAdmin({ state, notice: "", page: "claims" });
+  const ledger = renderAdmin({ state, notice: "", page: "ledger" });
+  assert.ok(claims.indexOf("Grade 90 of 100") < claims.indexOf("Grade 40 of 100"));
+  assert.match(claims, /Privy wallet: 0x1111111111111111111111111111111111111111/);
+  assert.match(claims, /Payout wallet: none yet/);
+  assert.match(claims, /Model grade/);
+  assert.match(claims, /Heuristic grade\. The model did not grade this write-up/);
+  assert.match(claims, /The owner still approves/);
+  assert.match(ledger, /Mark paid/);
+  assert.equal((claims + ledger).includes("\u2014") || (claims + ledger).includes("\u2013"), false);
+  assert.doesNotMatch(claims, /auto-approv/i);
 });
 
 test("a write-up that did not run, or has no command and no output, stays at 50 or below", () => {

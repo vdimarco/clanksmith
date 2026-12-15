@@ -148,7 +148,7 @@ test("expected value prices a claim, falls back to the program median, and ranks
     ],
   });
 
-  const html = renderAdmin({ state: view, notice: "" });
+  const html = renderAdmin({ state: view, notice: "", page: "claims" });
   const queue = html.slice(html.indexOf('id="queue"'));
   const titles = ["Plain bounty", "Payer score bounty", "Job bounty", "Median bounty", "Tied high grade", "Tied low grade", "Unpriced bounty"];
   let at = 0;
@@ -452,7 +452,7 @@ test("external outcomes settle outstanding EV without changing internal acceptan
   assert.equal(pending.claims.find(c => c.id === "review").ev, 120);
   assert.equal(pending.claims.find(c => c.id === "closed").ev, 0);
   assert.deepEqual(pending.overview.delivery.ownerQueue.map(row => row.id), ["review"]);
-  assert.match(renderAdmin({ state: pending }), /Example &amp; test<\/a> · accepted/);
+  assert.match(renderAdmin({ state: pending, page: "outcomes" }), /Example &amp; test<\/a> · accepted/);
   for (const view of [await change("rejected"), await change("paid", { paidAmount: 90, paidCurrency: "USD" })]) {
     assert.ok(view.claims.every(c => c.status === "accepted" && c.ev === 0));
     assert.deepEqual(view.overview.delivery.ownerQueue, []);
@@ -460,6 +460,6 @@ test("external outcomes settle outstanding EV without changing internal acceptan
   }
   const paid = await read();
   assert.equal(paid.outcomes.paidUsdTotal, 90);
-  assert.match(renderAdmin({ state: paid }), /Recorded USD receipts total \$90/);
+  assert.match(renderAdmin({ state: paid, page: "outcomes" }), /Recorded USD receipts total \$90/);
   assert.equal((await change("pending")).outcomes.paidUsdTotal, 0);
 });
