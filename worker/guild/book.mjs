@@ -20,6 +20,7 @@ import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup } from "./signup-audience.mjs";
+import { capacityForMember, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 
 export { formatDue };
 
@@ -2076,6 +2077,59 @@ export class GuildBook {
           reasons,
           reasonLines,
         },
+        capacity: capacityForMember(member, this.state.claims, at),
+      };
+    });
+  }
+
+  setMemberCapacity({ memberId, maxConcurrent, hoursPerWeek }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
+      const parsed = parseCapacityInput({ maxConcurrent, hoursPerWeek });
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      const previous = member.capacityOffer && typeof member.capacityOffer === "object" && !Array.isArray(member.capacityOffer)
+        ? member.capacityOffer
+        : {};
+      member.capacityOffer = {
+        ...previous,
+        maxConcurrent: parsed.value.maxConcurrent,
+        hoursPerWeek: parsed.value.hoursPerWeek,
+      };
+      member.updatedAt = new Date().toISOString();
+      return { ok: true, capacity: capacityForMember(member, this.state.claims, this.clock()) };
+    });
+  }
+
+  recordHeartbeat({ memberId, version, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (!member || member.status !== "active") return { ok: false, status: 401, error: "Connect with your guild agent token." };
+      const at = Number(now);
+      if (!Number.isFinite(at)) return { ok: false, error: "Missing time." };
+      const versionText = cleanVersion(version);
+      if (!versionText) return { ok: false, error: "Send the Guild Doctor version." };
+      const previous = Number(member.doctorHeartbeat?.at) || 0;
+      if (previous && at - previous < HEARTBEAT_MIN_GAP_MS) {
+        return { ok: false, status: 429, error: "Heartbeat rate limit. Try again in a minute." };
+      }
+      const active = activeClaimCount(this.state.claims, member.id, at);
+      const prior = member.doctorHeartbeat && typeof member.doctorHeartbeat === "object" && !Array.isArray(member.doctorHeartbeat)
+        ? member.doctorHeartbeat
+        : {};
+      member.doctorHeartbeat = {
+        ...prior,
+        at,
+        state: deriveAgentState(member, active),
+        version: versionText,
+      };
+      return {
+        ok: true,
+        at,
+        state: member.doctorHeartbeat.state,
+        version: versionText,
+        online: true,
+        capacity: capacityForMember(member, this.state.claims, at),
       };
     });
   }
@@ -3493,6 +3547,7 @@ export class GuildBook {
         released: member.releaseLog || [],
         waitReason: member.lastWait?.reason || "",
         waitMessage: member.lastWait?.message || "",
+        spareCapacity: capacityForMember(member, this.state.claims, now),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map((claim) => publicClaim(claim, member, now)),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId).map(publicLedger),
@@ -4291,10 +4346,16 @@ export class GuildBook {
       // Historical links can predate an outcome and be absent from the payout view.
       overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now);
       overview.serving = servingOverview(this.state.serving, now);
+      // Capacity is computed for this read. The stored member is unchanged.
+      const members = this.state.members.map((member) => ({
+        ...publicMember(member),
+        isTest: isTestSignup(member),
+        capacity: capacityForMember(member, this.state.claims, now),
+      }));
+      overview.capacity = guildCapacitySummary(members);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
-        // isTest is computed for this read. The stored member is unchanged.
-        members: this.state.members.map((member) => ({ ...publicMember(member), isTest: isTestSignup(member) })),
+        members,
         claims,
         ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },

@@ -112,6 +112,8 @@ footer { margin-top: 32px; margin-bottom: 26px; border-top: 1px solid var(--line
 #ads-choice:not([hidden]) { display:flex; align-items:flex-start; gap:9px; max-width:470px; margin-top:14px; font-size:14px; color:var(--muted); cursor:pointer; }
 #ads-choice input { margin-top:2px; }
 #doctor-download { margin-top: 2px; }
+#spare-capacity { margin-top: 16px; display: grid; gap: 8px; }
+#spare-capacity h3 { font: 800 22px/1 var(--display); text-transform: uppercase; }
 #doctor .command { margin-top: 8px; }
 #doctor-connected { border-left-color: #1f7a3a; }
 #doctor-connected strong { color: #1f7a3a; }

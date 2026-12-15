@@ -367,6 +367,36 @@ function bindDesk() {
   paintDownload();
   pollDoctor();
   setInterval(pollDoctor, 5000);
+  loadCapacity();
+  byId("spare-capacity").addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector("button");
+    const feedback = byId("capacity-feedback");
+    button.disabled = true;
+    feedback.textContent = "Saving capacity…";
+    const fields = Object.fromEntries(new FormData(form));
+    request("/guild/doctor/capacity", "POST", {
+      maxConcurrent: Number(fields.maxConcurrent),
+      hoursPerWeek: Number(fields.hoursPerWeek),
+    }).then(data => {
+      feedback.textContent = data.capacity?.set ? "Capacity saved. Max concurrent jobs " + data.capacity.maxConcurrent + ". Hours each week " + data.capacity.hoursPerWeek + "." : "Capacity saved.";
+    }).catch(error => {
+      feedback.textContent = error.message;
+    }).finally(() => {
+      button.disabled = false;
+    });
+  });
+
+  async function loadCapacity() {
+    try {
+      const data = await request("/guild/doctor");
+      const capacity = data.capacity;
+      if (!capacity?.set) return;
+      byId("max-concurrent").value = String(capacity.maxConcurrent);
+      byId("hours-per-week").value = String(capacity.hoursPerWeek);
+    } catch { /* the form still saves */ }
+  }
   byId("skip-doctor").addEventListener("click", event => {
     event.preventDefault();
     show("choose");

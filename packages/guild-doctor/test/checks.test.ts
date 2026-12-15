@@ -42,6 +42,18 @@ function doctorBody(extra: Record<string, unknown> = {}) {
       reasons: {},
       reasonLines: [],
     },
+    capacity: {
+      maxConcurrent: 2,
+      hoursPerWeek: 10,
+      openSlots: 2,
+      activeClaims: 0,
+      set: true,
+      lastSeen: 1_700_000_000_000 - 60_000,
+      online: true,
+      stale: false,
+      agentState: "idle",
+      version: "0.1.0",
+    },
     ...extra,
   };
 }
@@ -77,11 +89,17 @@ test("a signed-in member with a recent agent and a correct Cursor config is ok",
     now: 1_700_000_000_000,
     fetch: fetchRoutes({
       "/guild/doctor": { status: 200, body: doctorBody() },
+      "/guild/doctor/heartbeat": { status: 200, body: { ok: true, state: "idle", version: "0.1.0", online: true, capacity: doctorBody().capacity } },
       "/guild/mcp": { status: 200, body: { result: { serverInfo: { name: "clanksmith-guild" } } } },
     }, calls),
   });
   assert.equal(report.worst, "ok");
-  assert.deepEqual(report.checks.map((row) => row.status), ["ok", "ok", "ok", "ok", "ok", "ok"]);
+  assert.deepEqual(report.checks.map((row) => row.status), ["ok", "ok", "ok", "ok", "ok", "ok", "ok"]);
+  assert.equal(report.checks.find((row) => row.id === "capacity")?.status, "ok");
+  assert.match(report.checks.find((row) => row.id === "capacity")?.detail || "", /Open slots 2/);
+  assert.match(report.checks.find((row) => row.id === "capacity")?.detail || "", /Heartbeat is online/);
+  assert.equal(report.capacity?.maxConcurrent, 2);
+  assert.equal(calls.includes("POST /guild/doctor/heartbeat"), true);
   assert.equal(calls.includes("POST /guild/work/next"), false);
   assert.match(calls.join("\n"), /Bearer gld_/);
   assert.doesNotMatch(formatText(report), /next_guild_work call was never/);
@@ -103,6 +121,7 @@ test("a rejected token fails sign-in and MCP without calling next_guild_work", a
   assert.match(report.checks.find((row) => row.id === "sign-in")?.fix || "", /sign-in/i);
   assert.equal(report.checks.find((row) => row.id === "mcp")?.status, "fail");
   assert.equal(calls.some((line) => line.includes("next_guild_work")), false);
+  assert.equal(calls.includes("POST /guild/doctor/heartbeat"), false);
   assert.equal(report.worst, "fail");
 });
 

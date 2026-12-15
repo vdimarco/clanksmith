@@ -1,5 +1,5 @@
 import { assessLocal, applyLocalFixes, type FixResult } from "./local.ts";
-import { DEFAULT_ORIGIN, RECENT_MS, type Check, type CheckStatus, type DoctorReport } from "./types.ts";
+import { DEFAULT_ORIGIN, DOCTOR_VERSION, RECENT_MS, type CapacitySnapshot, type Check, type CheckStatus, type DoctorReport } from "./types.ts";
 
 const NONE = "No change needed.";
 
@@ -26,6 +26,7 @@ export type DoctorSnapshot = {
     reasons: Record<string, number>;
     reasonLines: Array<{ reason: string; count: number; text: string }>;
   };
+  capacity?: CapacitySnapshot | null;
 };
 
 export type RunOptions = {
@@ -187,6 +188,80 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
   return check("worker", "Worker picking up work", "ok", detail, NONE);
 }
 
+function seenText(capacity: CapacitySnapshot) {
+  if (!capacity.lastSeen) return "never";
+  return ago(Math.max(0, Date.now() - capacity.lastSeen));
+}
+
+function capacityCheck(snapshot: DoctorSnapshot | null, heartbeat: { status: number; body: { error?: string; capacity?: CapacitySnapshot } | null } | null): Check {
+  const capacity = heartbeat?.status === 200 && heartbeat.body?.capacity ? heartbeat.body.capacity : snapshot?.capacity;
+  if (!capacity) {
+    const detail = heartbeat && heartbeat.status !== 200 && heartbeat.status !== 429
+      ? "Guild Doctor could not send a heartbeat (HTTP " + heartbeat.status + ")."
+      : "Guild Doctor could not read capacity settings.";
+    return check("capacity", "Spare capacity", "warn", detail, "Open the Guild and save max concurrent jobs and weekly hours. Guild Doctor does not change other Guild data.");
+  }
+  const offer = capacity.set
+    ? "Max concurrent jobs " + capacity.maxConcurrent + ". Hours each week " + capacity.hoursPerWeek + ". Open slots " + capacity.openSlots + ". Active claims " + capacity.activeClaims + "."
+    : "Capacity is not saved yet, so open slots and weekly hours count as 0.";
+  const beat = capacity.online
+    ? "Heartbeat is online. Agent " + (capacity.agentState || "unknown") + ". Last seen " + seenText(capacity) + (capacity.version ? ". Version " + capacity.version : "") + "."
+    : capacity.lastSeen
+      ? "Heartbeat is offline. Last seen " + seenText(capacity) + ". A heartbeat older than 45 minutes is offline."
+      : "No heartbeat yet. The next check sends one.";
+  const limited = heartbeat?.status === 429 ? " A heartbeat was already sent this minute." : "";
+  const failed = heartbeat && heartbeat.status !== 200 && heartbeat.status !== 429
+    ? " The heartbeat was not saved (HTTP " + heartbeat.status + ")."
+    : "";
+  const detail = offer + " " + beat + limited + failed;
+  const fix = capacity.set
+    ? "Change max concurrent jobs or weekly hours in this window, on the Guild desk, or with --max-concurrent and --hours-per-week."
+    : "Save max concurrent jobs and weekly hours. You can change them later.";
+  if (!capacity.set || !capacity.online || failed) return check("capacity", "Spare capacity", "warn", detail, fix);
+  return check("capacity", "Spare capacity", "ok", detail, "No change needed.");
+}
+
+export async function saveCapacity(options: {
+  token?: string;
+  origin?: string;
+  fetch?: FetchLike;
+  maxConcurrent: number;
+  hoursPerWeek: number;
+}) {
+  const origin = safeOrigin(options.origin || DEFAULT_ORIGIN);
+  const fetchImpl = options.fetch || fetch;
+  if (!options.token) return { ok: false, error: "Sign in before saving capacity." };
+  const response = await fetchImpl(origin + "/guild/doctor/capacity", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + options.token,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ maxConcurrent: options.maxConcurrent, hoursPerWeek: options.hoursPerWeek }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const body = await readJson(response) as { ok?: boolean; error?: string; capacity?: CapacitySnapshot } | null;
+  if (response.status === 401) return { ok: false, error: "The Guild rejected this token." };
+  if (!response.ok || !body?.ok) return { ok: false, error: body?.error || "Could not save capacity." };
+  return { ok: true, capacity: body.capacity || null };
+}
+
+async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike) {
+  const response = await fetchImpl(origin + "/guild/doctor/heartbeat", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ version: DOCTOR_VERSION, at: Date.now() }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const body = await readJson(response) as { error?: string; capacity?: CapacitySnapshot } | null;
+  return { status: response.status, body };
+}
+
 function walletCheck(snapshot: DoctorSnapshot): Check {
   if (!snapshot.payoutSet) {
     return check(
@@ -254,16 +329,26 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
     }
   }
 
+  let heartbeat: { status: number; body: { error?: string; capacity?: CapacitySnapshot } | null } | null = null;
+  if (snapshot) {
+    try {
+      heartbeat = await postHeartbeat(origin, options.token, fetchImpl);
+    } catch {
+      heartbeat = { status: 0, body: null };
+    }
+  }
+  const capacity = heartbeat?.status === 200 && heartbeat.body?.capacity ? heartbeat.body.capacity : snapshot?.capacity || null;
   const rest = snapshot
-    ? [agentCheck(snapshot, snapshot.now || now), workerCheck(snapshot, snapshot.now || now), walletCheck(snapshot)]
+    ? [agentCheck(snapshot, snapshot.now || now), workerCheck(snapshot, snapshot.now || now), walletCheck(snapshot), capacityCheck(snapshot, heartbeat)]
     : [
       check("agent", "Agent connected", "fail", "Guild Doctor could not read the agent check-in time.", signIn.fix),
       check("worker", "Worker picking up work", "fail", "Guild Doctor could not read the last next_guild_work call.", signIn.fix),
       check("wallet", "Payout wallet", "fail", "Guild Doctor could not read the payout wallet.", signIn.fix),
+      capacityCheck(null, heartbeat),
     ];
   const checks = [signIn, mcp, ...rest, localCheck];
   const worst = worstStatus(checks);
-  return { ok: worst === "ok", worst, checks };
+  return { ok: worst === "ok", worst, checks, capacity };
 }
 
 export function formatText(report: DoctorReport) {

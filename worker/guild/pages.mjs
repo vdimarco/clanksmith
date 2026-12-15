@@ -8,6 +8,7 @@ import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grok
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
+import { sumCapacity } from "./capacity.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -108,6 +109,10 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .signup .flag{margin:0}
 .signup label{display:flex;align-items:center;gap:10px;flex:none;font-size:1rem}
 .signup input[type=checkbox]{width:1.25rem;min-height:1.25rem;flex:none}
+.capacity-wrap{overflow-x:auto;margin-top:12px}
+.capacity-table{width:100%;border-collapse:collapse;font-size:.92rem}
+.capacity-table th,.capacity-table td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--ink);vertical-align:top;white-space:nowrap}
+.capacity-table th{font-size:.75rem;letter-spacing:.04em;text-transform:uppercase}
 @media (max-width:760px){
 .top nav a:not(.nav-guild){display:none}
 .admin-nav ul{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -186,6 +191,7 @@ const NOTICES = {
   submitted: "Submission received. It waits for review.",
   rotated: "New token ready. Copy it now. The previous token no longer works.",
   saved: "Profile saved.",
+  capacity: "Spare capacity saved.",
   "bad-link": "Enter an https link to the work.",
   expired: "That claim has expired.",
   "sample-limit": "Daily sample limit saved.",
@@ -394,6 +400,14 @@ ${volumes.map(({ label, description, limit, potential }) => `<label class="volum
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve worker and save allowance" : "Save work volume"}</button>
 </form>
+<h3>Spare capacity</h3>
+<p>How many jobs your agent can hold at once, and how many hours a week you are offering. Guild Doctor sends this to the owner desk. It is not posted anywhere else.</p>
+<form method="post" action="/guild/capacity">
+<label>Max concurrent jobs<input name="max_concurrent" inputmode="numeric" min="0" max="24" placeholder="1" required value="${esc(capValue(dash.spareCapacity, "maxConcurrent"))}"></label>
+<label>Hours each week<input name="hours_per_week" inputmode="numeric" min="0" max="168" placeholder="10" required value="${esc(capValue(dash.spareCapacity, "hoursPerWeek"))}"></label>
+<button class="btn" type="submit">Save spare capacity</button>
+</form>
+<p class="meta">Open slots right now: ${esc(dash.spareCapacity?.openSlots ?? 0)}. Active claims: ${esc(dash.spareCapacity?.activeClaims ?? 0)}. ${dash.spareCapacity?.online ? "Guild Doctor heartbeat is online." : "Guild Doctor is offline until it checks in."}</p>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
 </section>
 <section class="card" id="token">
@@ -724,6 +738,56 @@ ${memberActions(member)}
   }).join("")}</div>`;
 }
 
+function capValue(capacity, key) {
+  if (!capacity?.set) return "";
+  const value = capacity[key];
+  return value == null ? "" : value;
+}
+
+function blankCapacity() {
+  return {
+    maxConcurrent: 0,
+    hoursPerWeek: 0,
+    openSlots: 0,
+    activeClaims: 0,
+    set: false,
+    lastSeen: null,
+    online: false,
+    agentState: "unknown",
+  };
+}
+
+function lastSeenText(capacity) {
+  if (!capacity?.lastSeen) return "Never · Offline";
+  return utcMinute(capacity.lastSeen) + " · " + (capacity.online ? "Online" : "Offline");
+}
+
+function renderGuildCapacity(roster, state, showAll) {
+  const sorted = (roster || []).slice().sort((a, b) => signupMs(b) - signupMs(a) || String(a.email || a.id).localeCompare(String(b.email || b.id)));
+  const shown = showAll ? sorted : sorted.filter(isRealSignup);
+  const byId = new Map((state.members || []).map((member) => [member.id, member.capacity || blankCapacity()]));
+  const rows = shown.map((member) => ({ member, capacity: byId.get(member.id) || blankCapacity() }));
+  const totals = sumCapacity(rows.map((row) => row.capacity));
+  const body = rows.map(({ member, capacity }) => {
+    const who = member.handle || member.email || "Member";
+    const hours = capacity.set ? String(capacity.hoursPerWeek) : "Not set";
+    return `<tr><td>${esc(who)}</td><td>${esc(capacity.openSlots)}</td><td>${esc(capacity.activeClaims)}</td><td>${esc(hours)}</td><td>${esc(lastSeenText(capacity))}</td></tr>`;
+  }).join("");
+  return `<section class="card" id="guild-capacity"><h2 class="d">Guild capacity</h2>
+<p class="meta">Open slots are max concurrent jobs minus active claims. A member is offline when the last Guild Doctor heartbeat is 45 minutes old or older. This summary follows the signup filter.</p>
+<div class="stats">
+<span class="stat"><b>${esc(totals.openSlots)}</b>Open slots</span>
+<span class="stat"><b>${esc(totals.onlineMembers)}</b>Online members</span>
+<span class="stat"><b>${esc(totals.hoursPerWeek)}</b>Hours offered / week</span>
+</div>
+<div class="capacity-wrap"><table class="capacity-table">
+<caption class="meta">Spare capacity for members in this view.</caption>
+<thead><tr><th scope="col">Member</th><th scope="col">Open slots</th><th scope="col">Active claims</th><th scope="col">Hours/week</th><th scope="col">Last seen</th></tr></thead>
+<tbody>${body || `<tr><td colspan="5">No members in this view.</td></tr>`}</tbody>
+</table></div>
+</section>`;
+}
+
 function membersToggle(showAll, notice) {
   const params = new URLSearchParams();
   if (!showAll) params.set("show", "all");
@@ -1028,7 +1092,7 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
 </section>`;
   const sections = {
     overview: renderOverviewCards(state, now),
-    members: `<section class="card" id="members"><h2 class="d">Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
+    members: `${renderGuildCapacity(roster, state, showAll)}<section class="card" id="members"><h2 class="d">Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
     ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
