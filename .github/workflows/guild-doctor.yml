@@ -1,12 +1,20 @@
 # Builds Guild Doctor installers for Linux, macOS, and Windows.
-# Artifacts stay on the workflow run. This file does not create a GitHub Release,
-# publish to npm, or upload the binaries anywhere public.
-# Code signing is off. See docs/guild-doctor.md before publishing.
+# Pull requests upload the installers as workflow artifacts and do not publish.
+# A push to main, or a manual run on main, publishes a stable GitHub Release
+# with this workflow's GITHUB_TOKEN (contents: write on the release job).
+# No extra token or secret is used. Code signing is off. See docs/guild-doctor.md.
 
 name: Guild Doctor
 
 on:
   pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - apps/guild-doctor/**
+      - packages/guild-doctor/**
+      - .github/workflows/guild-doctor.yml
   workflow_dispatch:
 
 permissions:
@@ -59,3 +67,89 @@ jobs:
             apps/guild-doctor/dist/*.AppImage
             apps/guild-doctor/dist/*.dmg
             apps/guild-doctor/dist/*.exe
+
+  release:
+    name: Publish release
+    needs: installers
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: guild-doctor-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: "Guild Doctor desktop installers for Windows (.exe), macOS (.dmg) and Linux (.AppImage). The installers are unsigned. Windows SmartScreen and macOS Gatekeeper will warn the first time you open them. The macOS build is Intel x64. It runs on Apple Silicon Macs through Rosetta."
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "Refusing to publish from ${GITHUB_EVENT_NAME} ${GITHUB_REF}"
+            exit 1
+          fi
+          version="$(python3 -c 'import json; print(json.load(open("apps/guild-doctor/package.json"))["version"])')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Refusing to tag from app version: ${version}"
+            exit 1
+          fi
+          tag="guild-doctor-v${version}"
+          echo "Release ${tag}"
+
+          expected=(
+            Guild-Doctor-win-x64.exe
+            Guild-Doctor-mac-x64.dmg
+            Guild-Doctor-linux-x86_64.AppImage
+          )
+          files=()
+          for name in "${expected[@]}"; do
+            mapfile -t matches < <(find release-assets -type f -name "$name" | sort)
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              echo "Expected exactly one ${name} in release-assets, found ${#matches[@]}"
+              find release-assets -type f -print
+              exit 1
+            fi
+            files+=("${matches[0]}")
+          done
+
+          view_err="$(mktemp)"
+          if gh release view "$tag" --json tagName --jq .tagName >/dev/null 2>"$view_err"; then
+            echo "Release ${tag} already exists. Replacing assets."
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" \
+              --title "$tag" \
+              --notes "$RELEASE_NOTES" \
+              --draft=false \
+              --prerelease=false
+          else
+            if ! grep -Eqi 'not found|HTTP 404' "$view_err"; then
+              cat "$view_err" >&2
+              exit 1
+            fi
+            echo "Creating release ${tag}."
+            gh release create "$tag" "${files[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$tag" \
+              --notes "$RELEASE_NOTES" \
+              --draft=false \
+              --prerelease=false
+          fi
+
+          read -r is_draft is_pre < <(gh release view "$tag" --json isDraft,isPrerelease --jq '[.isDraft, .isPrerelease] | @tsv')
+          if [[ "$is_draft" != "false" || "$is_pre" != "false" ]]; then
+            echo "Release ${tag} is draft=${is_draft} prerelease=${is_pre}"
+            exit 1
+          fi
+
+          echo "Release asset URLs:"
+          for name in "${expected[@]}"; do
+            echo "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${name}"
+          done
