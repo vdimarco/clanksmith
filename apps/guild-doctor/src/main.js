@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyLocalFixes, loadCredential, runChecks, saveCredential } from "clanksmith-guild-doctor";
+import { applyLocalFixes, loadCredential, runChecks, saveCapacity, saveCredential } from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -219,6 +219,22 @@ ipcMain.handle("guild-doctor:fix", async () => {
   const saved = credential();
   if (saved.token) applyLocalFixes({ home, token: saved.token, origin: saved.origin });
   return check();
+});
+ipcMain.handle("guild-doctor:capacity", async (_event, value) => {
+  const saved = credential();
+  if (!saved.token) return { ok: false, error: "Sign in first." };
+  try {
+    const result = await saveCapacity({
+      token: saved.token,
+      origin: saved.origin,
+      maxConcurrent: Number(value?.maxConcurrent),
+      hoursPerWeek: Number(value?.hoursPerWeek),
+    });
+    const report = await check();
+    return { ...result, report };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Could not save capacity." };
+  }
 });
 ipcMain.handle("guild-doctor:sign-in", () => {
   const saved = credential();

@@ -128,6 +128,13 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
   assert.equal(body.work.research.capped, true);
   assert.equal(body.work.wait.message, "Nothing is eligible right now.");
   assert.ok(Array.isArray(body.work.reasonLines));
+  assert.equal(body.capacity.set, false);
+  assert.equal(body.capacity.openSlots, 0);
+  assert.equal(body.capacity.activeClaims, 8);
+  assert.equal(body.capacity.agentState, "busy");
+  assert.equal(body.capacity.online, false);
+  assert.equal(member.doctorHeartbeat, undefined);
+  assert.equal(member.capacityOffer, undefined);
   const byCookie = await handleGuild(new Request("https://clanksmith.com/guild/doctor", {
     headers: { cookie: "guild_session=" + cookie },
   }), env);
@@ -152,6 +159,9 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   assert.match(html, /id="doctor-download"/);
   assert.match(html, /npx clanksmith-guild-doctor/);
   assert.match(html, /id="skip-doctor"/);
+  assert.match(html, /id="spare-capacity"/);
+  assert.match(html, /Max concurrent jobs/);
+  assert.match(html, /Hours offered each week/);
   assert.match(html, /id="choose"[^>]*hidden/);
   assert.match(html, /Choose your agent/);
   const holding = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/linux"), env);

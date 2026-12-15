@@ -32,6 +32,21 @@ const TOP_KEYS = [
 
 const MEMBER_KEYS = [
   "agent",
+  "capacity",
+  "createdAt",
+  "email",
+  "handle",
+  "id",
+  "isTest",
+  "payout",
+  "payoutSource",
+  "skills",
+  "status",
+  "updatedAt",
+];
+
+const PREVIOUS_MEMBER_KEYS = [
+  "agent",
   "createdAt",
   "email",
   "handle",
@@ -142,8 +157,20 @@ test("GET /guild/admin JSON shape stays the same for format=json and Accept", as
   assert.deepEqual(Object.keys(formatBody.outcomes).sort(), ["paid", "paidUsdTotal", "pending", "rejected"]);
   const member = formatBody.members.find((row) => row.id === "new");
   assert.deepEqual(Object.keys(member).sort(), MEMBER_KEYS);
+  for (const key of PREVIOUS_MEMBER_KEYS) assert.equal(Object.hasOwn(member, key), true, key);
   assert.equal(member.email, "new.member@example.com");
+  assert.equal(member.handle, "newbie");
+  assert.equal(member.skills, "code");
+  assert.equal(member.agent, "codex");
+  assert.equal(member.payout, "");
+  assert.equal(member.payoutSource, "");
+  assert.equal(member.status, "pending");
   assert.equal(member.isTest, false);
+  assert.equal(member.capacity.set, false);
+  assert.equal(member.capacity.openSlots, 0);
+  assert.equal(member.capacity.hoursPerWeek, 0);
+  assert.equal(member.capacity.online, false);
+  assert.equal(formatBody.overview.capacity.filter, "real");
   assert.equal(formatBody.members.length, 2);
   assert.equal(member.source, undefined);
   assert.equal(member.ad, undefined);

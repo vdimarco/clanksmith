@@ -42,6 +42,7 @@ import {
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
 import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
+import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
 
 const MAX_BODY = 8192;
 const PROOF_BODY = 128 * 1024;
@@ -1928,6 +1929,11 @@ const ADMIN_PAGES = {
 };
 
 async function guildDoctor(request, env, path) {
+  if (path === "/guild/doctor/heartbeat") return postHeartbeat(request, env);
+  if (path === "/guild/doctor/capacity") {
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    return postCapacity(request, env, "");
+  }
   if (path === "/guild/doctor/connect") {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
     let member = null;
@@ -1954,6 +1960,76 @@ function doctorDownload(request, env, os) {
   const self = new URL("/guild/doctor/download/" + os, request.url).href;
   if (target && target !== self) return redirect(target);
   return html(renderDoctorHolding(os));
+}
+
+async function doctorActor(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const now = Date.now();
+  try {
+    if (bearerToken) {
+      if (!bearerToken.startsWith("gld_")) return { error: json({ error: "Connect with your guild agent token." }, 401) };
+      const member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+      if (!member?.id) return { error: json({ error: "Connect with your guild agent token." }, 401) };
+      return { member, now };
+    }
+    if (!originOk(request)) return { error: fail(request, "That request came from the wrong site.", 403) };
+    const raw = readCookie(request, "guild_session");
+    if (!raw) return { error: fail(request, "Sign in first. Use the link we emailed you.", 401) };
+    const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(raw), now });
+    if (!member?.id) return { error: fail(request, "Sign in first. Use the link we emailed you.", 401) };
+    return { member, now };
+  } catch (error) {
+    return { error: deskDown(request, error) };
+  }
+}
+
+async function postHeartbeat(request, env) {
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  if (!bearerToken.startsWith("gld_")) return json({ error: "Connect with your guild agent token." }, 401);
+  let input;
+  try { input = await readBody(request); } catch (error) { return json({ error: "That form is too large." }, error.status || 413); }
+  if (!cleanVersion(input.version)) return json({ error: "Send the Guild Doctor version." }, 400);
+  let member = null;
+  try {
+    member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
+  try {
+    const result = await deskCall(env, "recordHeartbeat", { memberId: member.id, version: input.version, now: Date.now() });
+    if (!result?.ok) return json({ error: result?.error || "Connect with your guild agent token." }, result?.status === 429 ? 429 : 401);
+    return json({
+      ok: true,
+      at: result.at,
+      state: result.state,
+      version: result.version,
+      online: result.online === true,
+      capacity: result.capacity,
+    });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postCapacity(request, env, redirectTo) {
+  const actor = await doctorActor(request, env);
+  if (actor.error) return actor.error;
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const parsed = parseCapacityInput(input);
+  if (!parsed.ok) return fail(request, parsed.error, 400);
+  try {
+    const result = await deskCall(env, "setMemberCapacity", { memberId: actor.member.id, ...parsed.value });
+    if (!result?.ok) return fail(request, result?.error || "Could not save capacity.", 400);
+    if (wantsJson(request) || !redirectTo) return json({ ok: true, capacity: result.capacity });
+    return redirect(new URL(redirectTo, request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
 }
 
 async function doctorStatusResponse(request, env) {
@@ -2060,6 +2136,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/capacity") return request.method === "POST" ? postCapacity(request, env, "/guild?notice=capacity#capacity") : json({ error: "method" }, 405);
   if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);

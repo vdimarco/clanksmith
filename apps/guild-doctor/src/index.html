@@ -25,6 +25,12 @@
     button.secondary { background: var(--sheet); }
     button:disabled { opacity: 0.55; cursor: wait; }
     #summary { margin-top: 10px; color: var(--muted); font-size: 13px; }
+    #capacity-panel { background: var(--sheet); border: 1px solid var(--line); padding: 12px; margin-bottom: 12px; }
+    #capacity-panel h2 { margin: 0 0 6px; font: 800 18px/1 "Arial Narrow", Impact, sans-serif; letter-spacing: 0.02em; text-transform: uppercase; }
+    #capacity-panel p { color: var(--muted); font-size: 13px; }
+    #capacity-panel label { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; font-weight: 650; }
+    #capacity-panel input { min-height: 36px; font: inherit; padding: 4px 8px; border: 1px solid var(--ink); background: var(--paper); }
+    #capacity-feedback:empty { display: none; }
   </style>
 </head>
 <body>
@@ -33,6 +39,16 @@
     <p id="summary" role="status"></p>
   </header>
   <main>
+    <section id="capacity-panel" hidden>
+      <h2>Your capacity</h2>
+      <p id="capacity-status"></p>
+      <form id="capacity-form">
+        <label>Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" min="0" max="24" placeholder="1" required></label>
+        <label>Hours each week<input id="hours-per-week" name="hoursPerWeek" type="number" min="0" max="168" placeholder="10" required></label>
+        <div class="actions"><button type="submit">Save capacity</button></div>
+        <p id="capacity-feedback" role="status"></p>
+      </form>
+    </section>
     <ul id="checks"></ul>
     <div class="actions">
       <button type="button" id="again">Check again</button>

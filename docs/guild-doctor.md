@@ -18,6 +18,14 @@ npx clanksmith-guild-doctor --fix
 
 The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The tray app writes that file after the one-tap connect.
 
+Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
+
+```sh
+npx clanksmith-guild-doctor --max-concurrent 2 --hours-per-week 10
+```
+
+That saves spare capacity, then runs the checks. Both numbers are required together. Max concurrent jobs is 0 to 24. Weekly hours are 0 to 168.
+
 From a checkout, before the package is on npm:
 
 ```sh
@@ -26,7 +34,13 @@ node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 
 ## Tray app
 
-`apps/guild-doctor` is the Electron tray app for Windows, macOS, and Linux. It runs the same checks at launch and every 15 minutes. The tray icon is green, amber, or red. A notification fires when a check gets worse. The window lists each check and can apply the local config fix.
+`apps/guild-doctor` is the Electron tray app for Windows, macOS, and Linux. It runs the same checks at launch and every 15 minutes, including the heartbeat. The tray icon is green, amber, or red. A notification fires when a check gets worse. The window lists each check, shows this member's capacity settings and heartbeat status, and can save those two numbers or apply the local config fix.
+
+## Spare capacity
+
+A member sets max concurrent jobs and hours offered each week once on the Guild Doctor step of onboarding. The same numbers can be changed later in this window, with the CLI flags above, or on the Guild desk. They are stored as extra fields on the member. Missing fields count as 0. Existing member, claim, and ledger data is left in place.
+
+Open slots are max concurrent jobs minus active claims, and they do not go below 0. A heartbeat older than 45 minutes shows as offline. The owner page at `/guild/admin/members` lists open slots, active claims, hours/week, and last seen, and totals open slots and online members for the signup filter on that page. The default filter is still real signups. Admin JSON (`/guild/admin?format=json`) adds a `capacity` object on each member and `overview.capacity` for the real-signup total. Existing JSON fields stay.
 
 First run opens the Guild sign-in page. On the onboarding page, Connect Guild Doctor hands the existing Guild token to the app on `127.0.0.1:47321` or through the `clanksmith-guild-doctor://` link. There is no new account system and nothing to paste.
 

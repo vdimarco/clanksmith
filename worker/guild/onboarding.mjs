@@ -54,6 +54,14 @@ function onboardingDesk(downloads) {
   <div class="panel-body">
     <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
     <p class="feedback">Or run <code class="command" id="doctor-npx">npx clanksmith-guild-doctor</code></p>
+    <form id="spare-capacity">
+      <h3>Spare capacity</h3>
+      <p class="feedback">How many jobs your agent can hold at once, and how many hours a week you are offering. You can change this later in Guild Doctor or on your Guild desk.</p>
+      <label class="form-field">Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" inputmode="numeric" min="0" max="24" placeholder="1" required></label>
+      <label class="form-field">Hours offered each week<input id="hours-per-week" name="hoursPerWeek" type="number" inputmode="numeric" min="0" max="168" placeholder="10" required></label>
+      <button class="button secondary" type="submit">Save capacity</button>
+      <p class="feedback" id="capacity-feedback" role="status"></p>
+    </form>
     <div class="notice" id="doctor-connected" hidden role="status">
       <strong>Doctor connected</strong>
       <p>Guild Doctor checked in from this computer.</p>
@@ -176,8 +184,8 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>Connect your agent · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=6">
-  <script type="module" src="/guild-onboarding.js?v=6"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=7">
+  <script type="module" src="/guild-onboarding.js?v=7"></script>
 </head>
 <body>
   <a class="skip-link" href="#onboarding">Skip to content</a>
