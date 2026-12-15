@@ -1322,6 +1322,7 @@ async function adminPage(request, env, section = "overview") {
       jobs,
       now,
       signups,
+      show: url.searchParams.get("show") || "",
     }));
   } catch (error) {
     return deskDown(request, error);
