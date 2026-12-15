@@ -27,7 +27,10 @@ jobs:
         include:
           - os: ubuntu-latest
             args: --linux AppImage
-          - os: macos-latest
+          # macos-latest is arm64. That pool has been cancelling jobs after 15 minutes
+          # with "not acquired by Runner" since November 2026. The Intel image still
+          # produces a macOS dmg. It runs on Apple Silicon under Rosetta.
+          - os: macos-15-intel
             args: --mac dmg
           - os: windows-latest
             args: --win nsis

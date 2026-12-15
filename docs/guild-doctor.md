@@ -32,7 +32,7 @@ First run opens the Guild sign-in page. On the onboarding page, Connect Guild Do
 
 ## One-step publish
 
-This repository does not publish the CLI or the installers. GitHub Actions only uploads the three installers as workflow artifacts on a pull request.
+This repository does not publish the CLI or the installers. GitHub Actions only uploads the three installers as workflow artifacts on a pull request. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
 When you want them public, do this once from a machine that is allowed to publish:
 
