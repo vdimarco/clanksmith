@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
@@ -5704,4 +5704,134 @@ test("two tool_unavailable outcomes in a day hold that job for every worker", as
   assert.equal(kept.overview.failureReasons["quality:tool_unavailable"], 1);
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
+});
+
+function stickyPaidJob(now) {
+  return {
+    id: "lead-paid-draft",
+    title: "Paid bug bounty draft",
+    workBrief: "Draft a private proposal from the public scope. Stay on a local checkout.",
+    draftCompatible: true,
+    validUntil: now + 24 * 60 * 60 * 1000,
+    payLine: "$1000 posted reward",
+    amount: "1000",
+    currency: "USD",
+    payerName: "Example",
+    testMode: "local",
+  };
+}
+
+test("next_guild_work returns the same claim and attempt while the assignment is open", async () => {
+  const { proofJobs } = await import("./proof.mjs");
+  const proof = proofJobs.find((job) => job.id === "math-proof-sum-to-closed");
+  const now = Date.parse("2026-12-16T16:00:00Z");
+  const paid = stickyPaidJob(now);
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(target, { email: "sticky@example.com", handle: "sticky", skills: "research" });
+  const workerId = "hourly-routine";
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const first = await performGuildTool({
+    desk: target, member, jobs: [proof], name: "next_guild_work", now,
+    args: { worker_id: workerId },
+  });
+  assert.equal(first.state, "assigned");
+  assert.equal(first.job.id, proof.id);
+  const second = await performGuildTool({
+    desk: target, member, jobs: [proof, paid], name: "next_guild_work", now: now + 1000,
+    args: { worker_id: workerId },
+  });
+  assert.equal(second.state, "assigned");
+  assert.equal(second.claimId, first.claimId);
+  assert.equal(second.attemptId, first.attemptId);
+  assert.equal(second.job.id, proof.id);
+  const later = await performGuildTool({
+    desk: target, member, jobs: [paid, proof], name: "next_guild_work",
+    now: now + PROOF_IDLE_MS + 1000,
+    args: { worker_id: workerId },
+  });
+  assert.equal(later.state, "assigned");
+  assert.equal(later.claimId, first.claimId);
+  assert.equal(later.attemptId, first.attemptId);
+  assert.equal(later.job.id, proof.id);
+  const claim = target.state.claims.find((row) => row.id === first.claimId);
+  assert.equal(claim.status, "open");
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal(target.state.settings.memberBps, 8000);
+  store.save(target.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.nextWork({
+    memberId: member.id, workerId, now: now + PROOF_IDLE_MS + 2000, jobs: [paid, proof],
+  });
+  assert.equal(kept.claimId, first.claimId);
+  assert.equal(kept.attemptId, first.attemptId);
+  assert.equal(kept.job.id, proof.id);
+});
+
+test("next_guild_work serves a new job after the held assignment ends", async () => {
+  const { proofJobs } = await import("./proof.mjs");
+  const proof = proofJobs.find((job) => job.id === "math-proof-sum-to-closed");
+  const now = Date.parse("2026-12-16T16:00:00Z");
+  const paid = stickyPaidJob(now);
+  const workerId = "hourly-routine";
+
+  const declined = book();
+  const member = await activeMember(declined, { email: "ended@example.com", handle: "ended", skills: "research" });
+  await declined.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const held = await performGuildTool({
+    desk: declined, member, jobs: [proof], name: "next_guild_work", now,
+    args: { worker_id: workerId },
+  });
+  const released = await performGuildTool({
+    desk: declined, member, jobs: [proof, paid], name: "decline_guild_work", now: now + 1000,
+    args: { worker_id: workerId, claim_id: held.claimId, attempt_id: held.attemptId, reason: "Cannot finish this proof." },
+  });
+  assert.equal(released.ok, true);
+  assert.equal(released.released, true);
+  const replacement = await performGuildTool({
+    desk: declined, member, jobs: [proof, paid], name: "next_guild_work", now: now + 2000,
+    args: { worker_id: workerId },
+  });
+  assert.equal(replacement.state, "assigned");
+  assert.equal(replacement.job.id, paid.id);
+  assert.notEqual(replacement.claimId, held.claimId);
+  assert.notEqual(replacement.attemptId, held.attemptId);
+  assert.equal(declined.state.ledger.length, 0);
+
+  const pausedDesk = book();
+  const pausedMember = await activeMember(pausedDesk, { email: "paused@example.com", handle: "paused", skills: "research" });
+  await pausedDesk.setWorkLimit({ memberId: pausedMember.id, limit: "continuous", research: true, now });
+  const pausedHeld = await pausedDesk.nextWork({ memberId: pausedMember.id, workerId, now, jobs: [proof] });
+  await pausedDesk.setWorkLimit({ memberId: pausedMember.id, limit: 0, now: now + 1000 });
+  const stillHeld = await pausedDesk.nextWork({
+    memberId: pausedMember.id, workerId, now: now + 2000, jobs: [proof, paid],
+  });
+  assert.equal(stillHeld.claimId, pausedHeld.claimId);
+  assert.equal(stillHeld.attemptId, pausedHeld.attemptId);
+  assert.equal((await pausedDesk.declineWork({
+    memberId: pausedMember.id, claimId: pausedHeld.claimId, workerId, attemptId: pausedHeld.attemptId,
+    reason: "Stopping this proof.", now: now + 3000,
+  })).released, true);
+  const paused = await pausedDesk.nextWork({
+    memberId: pausedMember.id, workerId, now: now + 4000, jobs: [proof, paid],
+  });
+  assert.equal(paused.state, "paused");
+
+  const expired = book();
+  const person = await activeMember(expired, { email: "window@example.com", handle: "window", skills: "research" });
+  await expired.setWorkLimit({ memberId: person.id, limit: "continuous", research: true, now });
+  const proofHeld = await expired.nextWork({ memberId: person.id, workerId, now, jobs: [proof] });
+  const claim = expired.state.claims.find((row) => row.id === proofHeld.claimId);
+  const next = await expired.nextWork({
+    memberId: person.id, workerId, now: claim.expiresAt, jobs: [proof, paid],
+  });
+  assert.notEqual(claim.status, "open");
+  assert.equal(next.state, "assigned");
+  assert.equal(next.job.id, paid.id);
+  assert.notEqual(next.claimId, proofHeld.claimId);
+  assert.equal(expired.state.ledger.length, 0);
+  assert.equal(expired.state.settings.memberBps, 8000);
 });
