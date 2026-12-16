@@ -356,3 +356,72 @@ test("a declined rework hold keeps its worked time once and the outcome split su
   assert.equal(savedWorker.hours24hByEnd.rework_restored, 0.5);
   assert.equal(Math.round(endHours(savedWorker) * 100) / 100, savedWorker.hours24h);
 });
+
+test("an open rework with no worker activity since the return adds no hours", async () => {
+  const book = new GuildBook();
+  book.state.members.push({ id: "m-ada", email: "ada@example.com", handle: "ada", status: "active" });
+  const claimedAt = NOW - 20 * HOUR;
+  const servedAt = NOW - 5 * HOUR;
+  const submittedAt = NOW - 4 * HOUR;
+  const returnedAt = NOW - 3 * HOUR;
+  book.state.claims.push({
+    id: "idle-rework",
+    memberId: "m-ada",
+    handle: "ada",
+    workerId: "hourly-rework",
+    status: "submitted",
+    title: "Proposal draft: Idle rework",
+    claimedAt,
+    servedAt,
+    submittedAt,
+    expiresAt: NOW + 24 * HOUR,
+    // A stamp from the original claim, before the return. Not work on the rework.
+    workerSeenAt: claimedAt,
+    amount: "100",
+    currency: "USD",
+    payerScore: 1,
+    grade: { score: 20 },
+    workResult: "Reviewed the local checkout. The note names a file and a failing test.",
+  });
+
+  const returned = await book.returnToRework({
+    claimId: "idle-rework",
+    note: "Returned for rework. Grade 20 is below 40.",
+    now: returnedAt,
+  });
+  assert.equal(returned.ok, true);
+  const claim = book.state.claims.find((row) => row.id === "idle-rework");
+  assert.equal(claim.status, "open");
+  assert.equal(claim.reworkAt, returnedAt);
+  assert.equal(claim.servedAt, undefined);
+  assert.equal(claim.progressAt, undefined);
+
+  const idle = await book.adminState({ now: NOW, jobs: [] });
+  const idleRow = idle.claims.find((row) => row.id === "idle-rework");
+  // One hour of pre-return work, counted once. The three open hours since the return add 0.
+  assert.equal(idleRow.workHours, 1);
+  assert.equal(idle.overview.workerHours.total.hours7d, 1);
+  assert.equal(idle.overview.workerHours.total.hours24h, 1);
+
+  claim.servedAt = returnedAt;
+  claim.workerSeenAt = returnedAt;
+  claim.progressAt = returnedAt + 20 * MIN;
+  const active = await book.adminState({ now: returnedAt + 30 * MIN, jobs: [] });
+  const activeRow = active.claims.find((row) => row.id === "idle-rework");
+  // The same pre-return hour, plus 30 minutes of activity after the return. Not counted twice.
+  assert.equal(activeRow.workHours, 1.5);
+  assert.equal(active.overview.workerHours.total.hours7d, 1.5);
+
+  const takeover = {
+    status: "open",
+    claimedAt,
+    submittedAt: 0,
+    expiresAt: NOW + 24 * HOUR,
+    reworkAt: returnedAt,
+    workerSeenAt: claimedAt,
+    workHolds: [{ start: servedAt, end: submittedAt, outcome: "submitted" }],
+    events: [{ at: returnedAt + 15 * MIN, label: "Took over. The previous worker made no draft progress." }],
+  };
+  // The takeover is activity. The prior hour is still counted once, and the idle cap is not.
+  assert.equal(claimWorkHours(takeover, returnedAt + 30 * MIN), 1.25);
+});

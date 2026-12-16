@@ -12,6 +12,14 @@
 // is capped on its own. Where spans overlap, the time counts once, with the span
 // the current stamps still cover.
 //
+// An open rework does not measure from claimedAt. The return clears servedAt, so
+// that older clock would count up to four hours of time before the return, and
+// the saved submission would be covered and dropped. The live span starts at the
+// first worker activity at or after the return: a serve, workerSeenAt, progress,
+// a takeover, a revised write-up, or an attempt / work-result event. If none
+// of those exist, the open wait adds nothing. The saved submission still counts
+// once. It is not counted again for the time before the return.
+//
 // A board hold lasts 48 hours and grows when the claim comes back. Polling
 // rewrites workerSeenAt, so the wall clock of an open claim is not time spent
 // working. WORK_CAP_MS is four hours: the proof window, and one claim extension.
@@ -24,8 +32,9 @@
 // or until the claim ends) that is longer than WORK_IDLE_MS is silence. That
 // gap is left out. 45 minutes is the same silence that releases a draft or a
 // proof. The opening stretch, from serve to the first of those stamps, has no
-// earlier mark to split it, so only the four hour cap limits it. A claim with
-// neither stamp keeps that capped opening stretch and nothing else.
+// earlier mark to split it, so only the four hour cap limits it. A claim that
+// is not an open rework, and has neither stamp, keeps that capped opening
+// stretch and nothing else.
 
 import { isRoutineSatReceipt } from "./review.mjs";
 
@@ -130,9 +139,63 @@ function segmentsOf(span, now) {
   return segments;
 }
 
+function openReworkAt(claim) {
+  if (!claim || claim.status !== "open" || stamp(claim.submittedAt)) return 0;
+  const direct = stamp(claim.reworkAt);
+  if (direct) return direct;
+  const review = claim.autoReview;
+  if (review?.action === "rework" && review.applied && !review.undone) return stamp(review.at);
+  return 0;
+}
+
+function considerAt(first, value, returned) {
+  const at = stamp(value);
+  if (at >= returned && (!first || at < first)) return at;
+  return first;
+}
+
+// Attempt and work-result notes the book already writes. A return, release, or
+// restore is the claim changing hands, not the worker writing.
+function workerActivityEvent(label) {
+  const text = String(label || "").toLowerCase();
+  if (!text) return false;
+  if (text.startsWith("returned") || text.startsWith("released") || text.startsWith("rework ended") || text.startsWith("restored")) return false;
+  return text.includes("progress")
+    || text.includes("took over")
+    || text.includes("checked in")
+    || text.includes("draft changed")
+    || text.includes("proof changed")
+    || text.includes("write-up")
+    || text.includes("attempt")
+    || text.includes("finish");
+}
+
+function firstActivitySince(claim, returned) {
+  let first = 0;
+  first = considerAt(first, claim?.servedAt, returned);
+  first = considerAt(first, claim?.workerSeenAt, returned);
+  first = considerAt(first, claim?.progressAt, returned);
+  first = considerAt(first, claim?.takenOverAt, returned);
+  if (Array.isArray(claim?.versions)) {
+    for (const version of claim.versions) first = considerAt(first, version?.revisedAt, returned);
+  }
+  if (Array.isArray(claim?.events)) {
+    for (const event of claim.events) {
+      if (!workerActivityEvent(event?.label)) continue;
+      first = considerAt(first, event?.at, returned);
+    }
+  }
+  return first;
+}
+
 function liveSpan(claim, now) {
   const at = clock(now);
-  const start = stamp(claim?.servedAt) || stamp(claim?.claimedAt);
+  const returned = openReworkAt(claim);
+  let start = stamp(claim?.servedAt) || stamp(claim?.claimedAt);
+  if (returned) {
+    // Waiting on an open rework is not worker time. Start at real activity.
+    start = firstActivitySince(claim, returned);
+  }
   if (!start) return null;
   let end = workEnd(claim, at);
   if (end > at) end = at;
