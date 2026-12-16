@@ -22,6 +22,7 @@ button,.go{cursor:pointer;display:inline-block;border:none;border-radius:8px;fon
 <body><main><a href="/guild/admin/workers#in-review">Back to drafts in review</a>
 <h1>${active ? "Nexus is reviewing drafts" : "Nexus reviews"}</h1>
 <section><strong>${complete} of ${total} drafts assessed</strong>
+<small>These totals cover drafts currently in review. Closed drafts keep their scores in work history.</small>
 <progress aria-label="Assessed drafts" value="${complete}" max="${Math.max(total,1)}"></progress>
 ${active ? `<p>${running} in progress · ${status.queued} queued</p><small>This page refreshes every five seconds. Reviews continue if you close it.</small>` : ""}
 ${missing_brief ? `<p>${missing_brief} without an original brief</p>` : ""}

@@ -741,7 +741,7 @@ function nexusBatch(claims, enabled) {
   const running = claims.filter(c => c.nexus?.state === "running").length;
   if (!enabled && !complete.length && !running) return "";
   return `<section class="nexus-batch" aria-label="Nexus second review">
-<div><strong>Nexus second review</strong><p>${complete.length} reviewed · ${pending} pending${running ? " · " + running + " running" : ""} ·
+<div><strong>Nexus second review</strong><p>All work history · ${complete.length} reviewed · ${pending} pending${running ? " · " + running + " running" : ""} ·
 <a href="#disagreements">${disagreements} ${disagreements === 1 ? "disagreement" : "disagreements"}</a> · <a href="/guild/admin/nexus">View progress</a></p>
 <p class="meta">Score gaps of ${AUTO_REVIEW.disagreeBy} points or more are flagged. Approval stays with the Guild.</p>
 ${enabled ? '<p class="meta" id="nexus-scope">This queues eligible drafts across all workers, regardless of filters. Each review sends the saved brief and draft to Fireworks and uses credits.</p>' : ""}</div>
@@ -1885,7 +1885,8 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const scores = mine.map((row) => Number(row.grade?.score)).filter((score) => Number.isFinite(score));
   const average = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : null;
   const listing = jobFor(claim, jobs);
-  const brief = claim.reviewBrief || listing?.workBrief || "";
+  const savedBrief = typeof claim.reviewBrief === "string" && claim.reviewBrief.trim();
+  const brief = savedBrief ? claim.reviewBrief : listing?.workBrief || "";
   const program = listing?.programUrl || "";
   const source = listing?.sourceUrl || "";
   const repo = listing?.repo || "";
@@ -1934,7 +1935,7 @@ ${program ? `<p><a href="${esc(program)}">Program page</a></p>` : ""}
 ${source ? `<p><a href="${esc(source)}">Source</a></p>` : ""}
 ${repo ? `<p><a href="${esc(repo)}">Repository</a></p>` : ""}
 ${claim.url ? `<p><a href="${esc(claim.url)}">Listing</a></p>` : ""}
-${brief ? `<h3>${claim.reviewBrief ? "Saved assignment brief" : "Current listing brief"}</h3><div class="prose">${renderMarkdown(brief)}</div>` : `<p class="meta">No work brief is stored on this claim. The assignment may predate briefs.</p>`}
+${brief ? `<h3>${savedBrief ? "Saved assignment brief" : "Current listing brief"}</h3><div class="prose">${renderMarkdown(brief)}</div>` : `<p class="meta">No work brief is stored on this claim. The assignment may predate briefs.</p>`}
 </section>
 <section class="card" id="writeup"><h2 class="d">Write-up</h2>
 ${writeup ? `<div class="prose">${renderMarkdown(writeup)}</div>` : `<p class="meta">No write-up is stored yet.</p>`}

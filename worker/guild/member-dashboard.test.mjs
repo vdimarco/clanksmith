@@ -41,6 +41,9 @@ test("both dashboards and the individual claim show the two rationales against t
     assert.doesNotMatch(html, /action="\/guild\/admin\/nexus"/);
   }
   assert.match(owner, /<form method="post" action="\/guild\/admin\/nexus"><button[^>]*>Review pending with Nexus<\/button><\/form>/);
+  assert.match(owner, /All work history · 1 reviewed/);
+  const blank = { ...reviewed, reviewBrief: "   ", nexus: { state: "missing_brief" } };
+  assert.doesNotMatch(renderClaimReview({ state: { claims: [blank] }, claim: blank }), /Saved assignment brief/);
   assert.match(owner, /href="#disagreements">1 disagreement<\/a>/);
   assert.match(owner, /href="\/guild\/admin\/nexus">View progress<\/a>/);
   assert.match(owner, /across all workers, regardless of filters/);

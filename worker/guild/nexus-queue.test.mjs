@@ -104,6 +104,7 @@ test("owner and signed-in dashboards see only current assessments and refresh wh
   assert.equal((await book.workerOverview({now})).claims[0].nexus.score,90);
   book.state.claims[0].workResult = "different";
   assert.equal((await book.workerOverview({now})).claims[0].nexus,undefined);
+  assert.equal((await book.dashboard({memberId:"one",now,jobs:[]})).claims[0].nexus,undefined);
 });
 
 test("concurrent requests share one lease per revision and a changed submission cannot receive an old score", async () => {

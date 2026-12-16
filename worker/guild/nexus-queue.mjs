@@ -27,7 +27,9 @@ function fingerprint(c) {
 
 export function nexusView(c) {
   const row = c.nexusReview;
-  if (!isDraft(c) && !(row?.state === "complete" && ["accepted", "rejected"].includes(c.status))) return undefined;
+  const archived = ["accepted", "rejected"].includes(c.status);
+  if (!archived && !isDraft(c)) return undefined;
+  if (archived && (row?.state !== "complete" || excluded(c) || row.hash !== fingerprint(c))) return undefined;
   const skip = excluded(c);
   if (skip) return { state: skip };
   if (!row || row.hash !== fingerprint(c)) return { state: "pending" };
