@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { diagnosis } from "./probe.mjs";
+import { diagnosis, probe } from "./probe.mjs";
 import { prepare } from "./hosted.mjs";
 
 async function fixture(t) {
@@ -96,4 +96,21 @@ test("diagnostics expose only fixed categories and distinguish quota from rate l
   assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
   assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
   assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
+});
+
+test("the CLI probe closes stdin and passes only the dedicated provider key", { timeout: 5000 }, async t => {
+  if (process.platform === "win32") return t.skip("POSIX container");
+  const { config } = await fixture(t);
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; });
+  await writeFile(join(config.stateDir, "codex"), `#!/bin/sh
+set -eu
+input="$(cat)"
+test "$CODEX_API_KEY" = fixture-key
+test -z "\${GUILD_AGENT_TOKEN:-}"
+test "$input" = "Return exactly this single line, without quotes: The Guild worker is ready."
+echo "The Guild worker is ready."
+`, { mode: 0o700 });
+  process.env.PATH = config.stateDir + ":" + before;
+  assert.equal(await probe(config.key), "The Guild worker is ready.");
 });

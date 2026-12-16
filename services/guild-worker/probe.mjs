@@ -26,14 +26,17 @@ export function diagnosis(error) {
 
 export async function probe(key, signal) {
   try {
-    const { stdout } = await run("codex", [
+    const running = run("codex", [
       "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
       "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
-      "--disable", "hooks", "-c", 'web_search="disabled"', "Return exactly this single line, without quotes: " + check,
+      "--disable", "hooks", "-c", 'web_search="disabled"', "-",
     ], {
       cwd: "/tmp", env: { HOME: process.env.HOME, PATH: process.env.PATH, CODEX_API_KEY: key },
       signal, timeout: 90000, maxBuffer: 1024 * 1024,
     });
+    running.child.stdin.on("error", () => {});
+    running.child.stdin.end("Return exactly this single line, without quotes: " + check);
+    const { stdout } = await running;
     return stdout.trim();
   } catch (error) {
     throw new WorkerError("Codex check failed (" + diagnosis(error) + ")");
