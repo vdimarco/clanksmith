@@ -82,6 +82,13 @@ function onboardingDesk(downloads) {
         <p class="feedback">${DOCTOR_UNSIGNED} The Linux AppImage runs without libfuse2.</p>
       </details>
     </div>
+    <div id="desktop-handoff" hidden>
+      <button class="button" type="button" id="email-desktop-link">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="m3 6 9 7 9-7"/></svg>
+        <span>Email me a desktop link</span>
+      </button>
+      <p id="handoff-status" role="status" class="feedback">Sent only to your verified Guild email. The link works once for 30 minutes.</p>
+    </div>
     <button class="text-button" id="skip-doctor" type="button">Skip Doctor and choose an agent</button>
     <form id="spare-capacity">
       <h3>Spare capacity</h3>
@@ -282,8 +289,8 @@ export function renderOnboarding({ signedIn, accountId = "", path = ONBOARDING_P
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=11">
-  <script type="module" src="/guild-onboarding.js?v=11"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=12">
+  <script type="module" src="/guild-onboarding.js?v=12"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
