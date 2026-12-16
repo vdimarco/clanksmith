@@ -6,6 +6,7 @@
   "type": "module",
   "main": "src/main.js",
   "author": "Clanksmith",
+  "desktopName": "guild-doctor.desktop",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --publish never"
@@ -34,7 +35,7 @@
       "category": "Development",
       "executableName": "guild-doctor",
       "synopsis": "Checks a Clanksmith Guild setup",
-      "desktopName": "guild-doctor.desktop",
+      "syncDesktopName": true,
       "executableArgs": ["--ozone-platform-hint=auto"],
       "extraFiles": [{ "from": "linux/launch.sh", "to": "launch.sh" }]
     },

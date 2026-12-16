@@ -8,7 +8,9 @@ test("the AppImage desktop entry claims the Guild Doctor scheme", () => {
   assert.match(text, /Exec="\/home\/ada\/Guild-Doctor\.AppImage" %u/);
   assert.match(text, /MimeType=x-scheme-handler\/clanksmith-guild-doctor;/);
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.build.linux.desktopName, "guild-doctor.desktop");
+  assert.equal(pkg.desktopName, "guild-doctor.desktop");
+  assert.equal(pkg.build.linux.syncDesktopName, true);
+  assert.equal(pkg.build.linux.desktopName, undefined);
   assert.deepEqual(pkg.build.protocols, [{ name: "Guild Doctor", schemes: ["clanksmith-guild-doctor"] }]);
   assert.match(pkg.build.files.join("\n"), /preload\.cjs|src\/\*\*\/\*/);
   const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
