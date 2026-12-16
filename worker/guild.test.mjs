@@ -1432,6 +1432,44 @@ test("a member can pair a work-only token without changing their MCP token", asy
   assert.equal((await invoke("mcp",token)).status,401);
 });
 
+test("paired Responses drafts and revisions keep their author through independent Claude review", async () => {
+  const { env, book } = world({ dev: true });
+  await signIn(env);
+  const { createHash } = await import("node:crypto");
+  const token = "gwr_" + "2".repeat(64);
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const memberId = book.state.members[0].id;
+  await book.setWorkLimit({ memberId, connection, limit: 2, reviewLimit: "all" });
+  const workerId = crypto.randomUUID();
+  const context = { memberId, workerId, pairedWorker: true, revisions: true, now: Date.now(),
+    jobs: [{ id: "gh-expensify-91935", title: "Sort order", workBrief: "Check expense sorting.", validUntil: Date.now() + 60000 }] };
+  const { claimId, attemptId } = await book.nextWork(context);
+  const send = (action, body) => handleGuild(new Request("https://clanksmith.com/guild/work/" + action, {
+    method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ worker_id: workerId, claim_id: claimId, attempt_id: attemptId, author: "openai-responses", ...body }),
+  }), env).then(response => response.json());
+  const original = "Check sort order in src/ExpenseList.tsx. Default sort is descending by date. I read the comparator.";
+  assert.equal((await send("finish", { result: original })).ok, true);
+  const claim = book.state.claims.find(row => row.id === claimId);
+  assert.equal(claim.workAuthor, "openai-responses");
+  assert.equal(claim.reviewQueued, true);
+  assert.equal(claim.status, "submitted");
+  assert.equal((await send("next-review", { reserve: true })).version, 0);
+  const review = { model: "claude-sonnet-test", version: 0, text: "REVISE\nAdd an explicit expected sort order." };
+  assert.equal((await send("save-review", review)).ok, true);
+  const revision = await book.nextWork({ ...context, now: Date.now() });
+  assert.equal(revision.state, "revision");
+  const delivery = { version: 1, request_id: revision.requestId,
+    result: "Verify descending date order for the default sort in src/ExpenseList.tsx. Expected: newest first." };
+  assert.equal((await send("finish-revision", delivery)).ok, true);
+  assert.equal((await send("finish-revision", { ...delivery, author: "codex" })).replayed, true);
+  assert.equal(claim.workAuthor, "openai-responses");
+  assert.equal(claim.versions[0].workAuthor, "openai-responses");
+  assert.equal(claim.status, "submitted");
+  assert.equal((await send("next-review", { reserve: true })).version, 1);
+  assert.equal(book.state.ledger.length, 0);
+});
+
 test("members reach worker setup and can save, omit or clear optional skills", async () => {
   const { env } = world({ dev: true });
   const { cookie } = await signIn(env);
