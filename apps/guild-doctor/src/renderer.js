@@ -1,171 +1,251 @@
-const list = document.getElementById("checks");
-const summary = document.getElementById("summary");
-const presence = document.getElementById("presence");
-const welcome = document.getElementById("welcome");
-const again = document.getElementById("again");
-const fix = document.getElementById("fix");
-const signin = document.getElementById("signin");
-const panel = document.getElementById("capacity-panel");
-const capacityStatus = document.getElementById("capacity-status");
-const capacityForm = document.getElementById("capacity-form");
-const capacityFeedback = document.getElementById("capacity-feedback");
-const maxInput = document.getElementById("max-concurrent");
-const hoursInput = document.getElementById("hours-per-week");
-
-const reconnect = document.getElementById("reconnect");
-const tokenForm = document.getElementById("token-form");
-const token = document.getElementById("token");
-const tokenEntry = document.getElementById("token-entry");
-const message = document.getElementById("message");
-const fixFeedback = document.getElementById("fix-feedback");
+const $ = id => document.getElementById(id);
 const bridge = window.guildDoctor;
-let editingCapacity = false;
-let changingAccount = false;
+const views = ["overview", "health", "settings"];
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const localTime = ms => clock.format(new Date(ms));
+const verified = report => ["sign-in", "mcp"].every(id => report?.checks.some(c => c.id === id && c.status === "ok"));
+let setup = { agents: [], phase: "detecting" };
+let report;
+let checkedAt = 0;
 let accountRevision = 0;
+let changingAccount = false;
+let reviewingSetup = false;
 let fixing = false;
-let setupBusy = false;
-let verifiedAccount = false;
-let hasAgents = false;
+let preferences;
+let events = [];
+let failedCheck = false;
+const checkError = "The check could not finish. Doctor will retry in one minute.";
 
-const setupPanel = document.getElementById("setup");
-const setupTitle = document.getElementById("setup-title");
-const setupHint = document.getElementById("setup-hint");
-const setupStatus = document.getElementById("setup-status");
-const pairing = document.getElementById("pairing-id");
-const startWorker = document.getElementById("start-worker");
-const cancelSetup = document.getElementById("cancel-setup");
-const providers = ["codex", "claude"].map(id => document.getElementById(id));
-
-function renderSignIn() {
-  welcome.hidden = setupBusy || (verifiedAccount && !changingAccount);
-  reconnect.hidden = setupBusy || !verifiedAccount;
-  signin.classList.toggle("secondary", hasAgents);
-  signin.textContent = hasAgents ? "Sign in without practice" : "Sign in";
-}
-
-function renderSetup({ agents, agent, phase, busy, regular, paired, workLimit, pairingId, message }) {
-  setupBusy = busy;
-  hasAgents = agents.length > 0;
-  renderSignIn();
-  setupPanel.hidden = !hasAgents && phase === "detecting";
-  if (!hasAgents) {
-    setupTitle.textContent = "Want to try a private draft?";
-    setupHint.textContent = "Guild Doctor couldn’t find a local CLI. Install and sign in to Codex or Claude Code, then reopen this app. You can still connect to the Guild below.";
-    return;
+function show(view) {
+  for (const id of views) $(id).hidden = id !== view;
+  for (const button of document.querySelectorAll("nav button")) {
+    if (button.dataset.view === view) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
-  setupStatus.textContent = message;
-  pairing.hidden = !pairingId;
-  pairing.textContent = pairingId ? "Pairing ID " + pairingId : "";
-  const ready = paired && !busy;
+  window.scrollTo(0, 0);
+  if (view === "settings" && bridge) readPreferences();
+}
+for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => show(button.dataset.view));
+for (const button of document.querySelectorAll(".close")) button.addEventListener("click", () => button.closest("dialog").close());
+
+function age(ms) {
+  const minutes = Math.floor((Date.now() - ms) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return minutes + " min ago";
+  if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
+  const days = Math.floor(minutes / 1440);
+  return days + (days === 1 ? " day ago" : " days ago");
+}
+function indicator(name, tone) {
+  const node = document.createElement("span");
+  node.className = "indicator";
+  node.dataset.tone = tone;
+  node.append(icon(name));
+  return node;
+}
+function record(label, name, tone = "neutral", at = Date.now()) {
+  if (!Number.isFinite(at) || at <= 0 || at > Date.now() + 60000) return;
+  if (events.some(row => row.label === label && row.at === at)) return;
+  events.unshift({ label, name, tone, at });
+  events.sort((a, b) => b.at - a.at);
+  events.length = Math.min(events.length, 40);
+  renderHistory();
+}
+function renderHistory() {
+  $("empty-log").hidden = events.length > 0;
+  $("show-history").hidden = events.length <= 4;
+  for (const id of ["events", "all-events"]) {
+    const rows = events.slice(0, id === "events" ? 4 : 40).map(event => {
+      const li = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = new Date(event.at).toISOString();
+      time.title = new Date(event.at).toLocaleString();
+      time.textContent = Date.now() - event.at < 86400000 && new Date().getDate() === new Date(event.at).getDate()
+        ? localTime(event.at) : age(event.at);
+      li.append(indicator(event.name, event.tone), event.label, time);
+      return li;
+    });
+    $(id).replaceChildren(...rows);
+  }
+}
+$("show-history").addEventListener("click", () => $("history").showModal());
+
+function updateClock() {
+  $("checked").textContent = checkedAt ? "Checked " + age(checkedAt) : "";
+  $("next-check").textContent = report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
+    ? "Retrying in 1 min" : "Checks every 15 min";
+}
+function paint() {
+  const { agents, agent, phase, busy, regular, paired, pairingId, activity, submitted, lastPollAt, pairingStatus } = setup;
+  const connected = verified(report);
+  const work = report?.work;
+  const limit = setup.workLimit ?? work?.workLimit;
+  const interrupted = report?.connectionInterrupted || failedCheck;
+  const ready = paired && connected && !busy && !interrupted && pairingStatus !== "unavailable";
+  const separate = work?.workerPaired && !paired && !busy && pairingStatus === "none";
+  const managed = separate && !reviewingSetup;
+  $("local-setup").hidden = !connected || !separate || !agents.length;
+  $("back").hidden = !separate || !reviewingSetup;
+  const waiting = phase === "detecting" || pairingStatus === "checking" || !report;
+  const canPair = !busy && !paired && !managed && !waiting && !interrupted && pairingStatus !== "unavailable";
   const name = (agent || paired) === "codex" ? "Codex" : "Claude Code";
-  setupTitle.textContent = regular || ready ? name + " worker"
-    : phase === "pending" ? "Approve " + name + " in your browser" : busy ? name + " practice" : "Try a private draft";
-  if (regular || ready) {
-    setupHint.textContent = workLimit === "continuous" ? "Your saved allowance permits continuous work."
-      : workLimit ? "Your saved daily limit is " + workLimit + ". Starting the worker can use your CLI immediately."
-      : "Uses your saved work allowance. New jobs stay paused until you choose a daily limit.";
+  const online = report?.capacity?.online;
+  const presence = $("presence");
+  const signedIn = report?.checks.some(c => c.id === "sign-in" && c.status === "ok");
+  const offline = connected && report.capacity && !online;
+  presence.textContent = interrupted ? "Reconnecting" : !report ? "Checking" : !connected ? signedIn ? "Check connection" : "Setup"
+    : online ? "Doctor online" : offline ? "Doctor offline" : "Guild connected";
+  presence.dataset.tone = interrupted || offline ? "warn" : connected ? "ok" : "idle";
+  updateClock();
+  $("welcome").hidden = busy || !report || (connected && !changingAccount) || Boolean(interrupted);
+  $("welcome-title").textContent = changingAccount || signedIn ? "Reconnect Guild Doctor" : "Already a Guild member?";
+  $("signin").textContent = changingAccount || !agents.length ? "Sign in" : "Sign in without practice";
+  $("reconnect").hidden = busy || !connected;
+  $("reconnect").textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
+  $("desk").hidden = !connected;
+  $("account-detail").textContent = interrupted ? "Waiting for the Guild to reconnect." :
+    connected ? "Connected to the Guild on this computer." : "Connect your account from Overview.";
+  $("setup").dataset.error = phase === "error";
+  $("pairing-id").hidden = !pairingId;
+  $("pairing-id").textContent = pairingId ? "Pairing ID " + pairingId : "";
+  $("work-settings").hidden = !connected || !(ready || regular || managed);
+  $("work-settings").className = managed || (ready && !limit) ? "primary" : "outline";
+  $("start-worker").hidden = !ready;
+  $("start-worker").className = limit ? "primary" : "outline";
+  $("cancel-setup").hidden = !busy;
+  $("cancel-setup").disabled = phase === "stopping";
+  $("cancel-setup").textContent = regular ? "Stop worker" : "Cancel setup";
+  $("inspect").hidden = !interrupted && pairingStatus !== "unavailable" && !(canPair && !agents.length && connected);
+  for (const id of ["codex", "claude"]) $(id).hidden = !canPair || !agents.includes(id);
+  $("claude").className = agents.includes("codex") ? "outline" : "primary";
+
+  let title = "Checking your setup…";
+  let detail = setup.message || "";
+  let hint = "";
+  if (regular) {
+    title = phase === "stopping" ? "Stopping worker…" : activity === "retrying" ? "Reconnecting worker"
+      : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " worker running";
+    hint = [lastPollAt ? "Last poll " + age(lastPollAt) : "", submitted ? submitted + " submitted this run" : ""].filter(Boolean).join(" · ");
+  } else if (busy) {
+    title = phase === "pending" ? "Approve " + name : name + " practice";
+  } else if (interrupted || pairingStatus === "unavailable") {
+    title = "Reconnecting to the Guild";
+    detail = "Doctor will retry automatically. You can keep this window closed.";
+  } else if (waiting) {
+    detail = "Looking for your agent and Guild connection.";
+  } else if (ready) {
+    title = phase === "submitted" ? "Practice complete" : name + " worker ready";
+    hint = limit === "continuous" ? "Starting allows continuous work using your signed-in CLI."
+      : limit ? "Starting can use your agent credits for up to " + limit + (limit === 1 ? " new job" : " new jobs") + " a day."
+      : "New jobs are paused. Choose a daily limit in Work settings to allow work.";
+  } else if (managed) {
+    title = "Monitoring your Guild";
+    if (phase !== "error") detail = work.lastPairedWorkPoll
+      ? "Your paired worker last checked for jobs " + age(work.lastPairedWorkPoll) + "."
+      : "Your worker is paired. Waiting for its first check-in.";
+    hint = !limit || work.hold === "paused" ? "New jobs are paused." :
+      work.hold === "daily_limit" ? "Daily limit reached. It resets at midnight UTC." :
+      work.hold === "capacity_full" ? "All job slots are in use." :
+      ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
+        ? "It found no matching jobs on that poll." :
+      work.waitReason === "draft_cooldown" ? "The Guild is holding new drafts until the cooldown ends." :
+      work.eligible != null ? work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible for this account." : "";
+  } else if (!agents.length) {
+    title = connected ? "Monitoring your Guild" : "Connect to the Guild";
+    hint = "To try a private draft, install and sign in to Codex or Claude Code, then reopen Doctor.";
   } else {
-    setupHint.textContent = busy ? "" : "Approve one private, unpaid draft in your browser. It uses your signed-in CLI and counts toward its usage limit. Automatic starts stay paused.";
+    title = reviewingSetup ? "Review local setup" : "Set up your worker";
+    hint = reviewingSetup ? "Only approve a matching worker ID. The practice draft uses your agent credits." : "Approve one private, unpaid practice draft in your browser. It uses your agent credits. New jobs stay paused.";
   }
-  setupHint.hidden = !setupHint.textContent;
-  startWorker.hidden = !ready;
-  document.getElementById("work-settings").hidden = !ready && !regular;
-  cancelSetup.hidden = !busy;
-  cancelSetup.textContent = regular ? "Stop worker" : "Cancel setup";
-  cancelSetup.disabled = phase === "stopping";
-  for (const button of providers) {
-    button.hidden = busy || Boolean(ready) || !agents.includes(button.id);
+  if (phase === "error") title = "Worker needs attention";
+  $("setup-title").textContent = title;
+  $("setup-status").textContent = detail;
+  $("setup-hint").textContent = hint;
+  $("daily-limit").textContent = limit === "continuous" ? "Continuous" : limit === 0 ? "Paused" : limit ?? "–";
+}
+
+function onSetup(next) {
+  const previous = setup;
+  setup = next;
+  if (next.busy) reviewingSetup = false;
+  if (next.phase === "error" && previous.phase !== "error") record("Worker needs attention", "warn", "fail");
+  if (next.phase === "submitted" && previous.phase !== next.phase) record("Practice submitted", "ok", "ok");
+  if (next.regular && !previous.regular) record("Starting local worker", "play");
+  if (previous.regular && !next.regular && next.phase !== "error") record("Local worker stopped", "monitor");
+  if (next.activity && next.activity !== previous.activity) {
+    const event = {
+      retrying: ["Worker retrying", "refresh", "warn"], paused: ["New jobs paused", "clock", "warn"],
+      submitted: ["Draft submitted", "ok", "ok"], released: ["Assignment released", "layers"],
+      drafting: ["Started assignment", "edit"],
+    }[next.activity];
+    if (event) record(...event);
+  }
+  if (next.lastPollAt && next.lastPollAt !== previous.lastPollAt) record("Worker checked for jobs", "radio", "ok", next.lastPollAt);
+  if (previous.phase !== next.phase && !$("settings").hidden) readPreferences();
+  paint();
+}
+
+function renderCapacity(value) {
+  $("capacity-panel").hidden = !value;
+  if (!value) { $("capacity-dialog").close(); return; }
+  $("active-count").textContent = value.activeClaims ?? "–";
+  $("slots").textContent = value.set ? value.openSlots : "–";
+  $("hours").textContent = value.set ? value.hoursPerWeek : "–";
+  $("capacity-summary").textContent = value.set ? "" : "Set capacity to offer open slots and weekly hours.";
+  const cap = report.work?.research;
+  $("research").hidden = !cap || !report.work.allowResearch;
+  if (cap && report.work.allowResearch) {
+    $("research-value").textContent = cap.used + " / " + cap.cap;
+    $("research-meter").max = Math.max(1, cap.cap);
+    $("research-meter").value = cap.used;
+    $("research-meter").classList.toggle("full", Boolean(cap.capped));
+    $("research-reset").textContent = cap.capped ? "Limit reached · Resets at midnight UTC" : "Resets at midnight UTC";
   }
 }
 
-async function setupAction(action) {
-  try { await action(); }
-  catch { setupStatus.textContent = "Could not update the worker. Check Guild Doctor and try again."; }
-}
-for (const button of providers) {
-  button.addEventListener("click", () => setupAction(() => bridge.beginSetup(button.id)));
-}
-document.getElementById("work-settings").addEventListener("click", () => setupAction(() => bridge.workSettings()));
-startWorker.addEventListener("click", () => setupAction(() => bridge.startWorker()));
-cancelSetup.addEventListener("click", () => setupAction(() => bridge.cancelSetup()));
-
-function seenLabel(capacity) {
-  if (!capacity.lastSeen) return "never";
-  return new Date(capacity.lastSeen).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-}
-
-function setPresence(text, tone) {
-  presence.textContent = text;
-  presence.dataset.tone = tone;
-}
-
-function renderCapacity(report) {
-  const capacity = report?.capacity;
-  if (!panel) return;
-  if (!capacity) {
-    panel.hidden = true;
-    return;
-  }
-  panel.hidden = false;
-  if (!capacity.set) {
-    capacityStatus.textContent = "Set how many jobs your agent can hold, and how many hours a week you are offering. Until you save, open slots count as 0.";
-  } else if (capacity.online) {
-    capacityStatus.textContent = "Online. " + capacity.maxConcurrent + " job" + (capacity.maxConcurrent === 1 ? "" : "s") + " at a time, " + capacity.hoursPerWeek + " hours a week. " + capacity.openSlots + " open slot" + (capacity.openSlots === 1 ? "" : "s") + ".";
-  } else {
-    capacityStatus.textContent = "Offline. Leave Guild Doctor open on this computer so it can check in. Last seen " + seenLabel(capacity) + ".";
-  }
-  if (!editingCapacity) {
-    maxInput.value = capacity.set ? String(capacity.maxConcurrent) : "";
-    hoursInput.value = capacity.set ? String(capacity.hoursPerWeek) : "";
-  }
-}
-
-function render(report, accountChanged = false) {
-  if (accountChanged) {
-    accountRevision++;
-    editingCapacity = false;
-    capacityForm.reset();
-    capacityFeedback.textContent = "";
-    fixFeedback.textContent = "";
-    changingAccount = false;
-    tokenEntry.open = false;
-    token.value = "";
-  }
-  const checks = report?.checks || [];
-  const signIn = checks.find(row => row.id === "sign-in");
-  const signedIn = signIn?.status === "ok";
-  const verified = signedIn && checks.some(row => row.id === "mcp" && row.status === "ok");
-  renderCapacity(verified ? report : null);
-  verifiedAccount = verified;
-  renderSignIn();
-  reconnect.textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
-  document.getElementById("welcome-title").textContent = signedIn ? "Reconnect Guild Doctor" : "Sign in on this computer";
-  list.hidden = !signedIn;
+function renderHealth() {
+  const checks = report.checks;
+  const issues = checks.filter(c => c.status !== "ok");
+  const good = checks.length - issues.length;
+  const summary = good + " of " + checks.length + " checks passed";
+  const signedOut = !verified(report) && !report.connectionInterrupted && !report.accountId;
+  $("summary").textContent = signedOut ? "Connect to run all checks" : summary;
+  $("health-icon").dataset.tone = signedOut ? "warn" : report.worst;
+  $("issue-count").hidden = !issues.length || signedOut;
+  $("issue-count").textContent = issues.length;
+  $("segments").replaceChildren();
+  $("health-detail").textContent = signedOut ? "Connect your account from Overview to run all checks." :
+    summary + (issues.length ? ". Items needing attention are listed first." : ".");
+  $("fix").hidden = !verified(report) || !checks.some(c => c.fixable);
+  const list = $("checks");
   list.replaceChildren();
-  for (const row of checks) {
+  for (const row of [...issues, ...checks.filter(c => c.status === "ok")]) {
+    const segment = document.createElement("span");
+    segment.dataset.status = row.status;
+    if (!signedOut) $("segments").append(segment);
     const item = document.createElement("li");
     item.dataset.status = row.status;
-    const title = document.createElement("div");
-    title.className = "row";
-    const name = document.createElement("span");
-    name.textContent = row.title;
-    const status = document.createElement("span");
-    status.className = "status";
-    status.textContent = row.status === "ok" ? "Pass" : row.status === "warn" ? "Check" : "Fail";
-    title.append(name, status);
+    const body = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = row.title;
+    const status = { ok: "Passed", warn: "Review", fail: "Failed" }[row.status];
+    const symbol = indicator(row.status, row.status);
+    symbol.setAttribute("role", "img");
+    symbol.setAttribute("aria-label", status);
+    symbol.title = status;
     const detail = document.createElement("p");
-    detail.className = "detail";
-    detail.textContent = row.detail || "";
-    item.append(title, detail);
-    if (row.status !== "ok" && row.fix && row.fix !== "No change needed.") {
+    detail.textContent = row.detail;
+    body.append(title, detail);
+    if (!signedOut && row.status !== "ok" && row.fix && row.fix !== "No change needed.") {
       const hint = document.createElement("p");
       hint.className = "fix";
       hint.textContent = row.fix;
-      item.append(hint);
+      body.append(hint);
     }
-    if (verified && row.fixable) {
+    item.append(symbol, body);
+    if (verified(report) && row.fixable) {
       const button = document.createElement("button");
-      button.type = "button";
+      button.className = "outline";
       button.textContent = "Fix";
       button.disabled = fixing;
       button.addEventListener("click", runFix);
@@ -173,48 +253,176 @@ function render(report, accountChanged = false) {
     }
     list.append(item);
   }
-  if (!checks.length) {
-    summary.textContent = "Checking…";
-    setPresence("Checking", "idle");
-  } else if (!signedIn) {
-    summary.textContent = signIn?.detail === "Guild Doctor does not have a Guild token yet." ? "" : signIn?.detail || "Sign in to check your Guild account.";
-    setPresence("Not signed in", "idle");
-  } else if (verified && report.worst === "fail" && checks.every(row => row.status !== "fail" || row.id === "wallet")) {
-    summary.textContent = "Guild Doctor is connected. Add a wallet on the Guild desk before payouts. You can practice without one.";
-    setPresence("Wallet needed", "warn");
-  } else if (report.worst === "fail") {
-    summary.textContent = "Something failed. Use the note on that row, then check again.";
-    setPresence("Needs a fix", "bad");
-  } else if (report.worst === "warn" || (report.capacity && report.capacity.set && !report.capacity.online)) {
-    summary.textContent = report.capacity && !report.capacity.online
-      ? "Guild Doctor is offline. Leave this app open on this computer."
-      : "Review the checks marked below.";
-    setPresence(report.capacity && !report.capacity.online ? "Offline" : "Needs a look", "warn");
-  } else if (report.capacity?.online) {
-    summary.textContent = "All checks passed. Guild Doctor is online.";
-    setPresence("Online", "ok");
-  } else {
-    summary.textContent = "Checks finished.";
-    setPresence("Ready", "ok");
+}
+
+function render(next, changed = false) {
+  const old = changed ? null : report;
+  report = next;
+  failedCheck = false;
+  if ($("message").textContent === checkError) $("message").textContent = "";
+  if (changed) {
+    accountRevision++;
+    reviewingSetup = false;
+    changingAccount = false;
+    $("capacity-dialog").close();
+    $("history").close();
+    $("capacity-form").reset();
+    $("token-entry").open = false;
+    $("token").value = $("fix-feedback").textContent = $("message").textContent = "";
+    events = [];
   }
-  fix.hidden = !verified || !checks.some((row) => row.fixable);
+  const connected = verified(report);
+  checkedAt = Date.now();
+  const work = report.work;
+  if (connected) {
+    if (!work?.workerPaired) reviewingSetup = false;
+    if (work?.lastPairedWorkPoll && work?.lastPairedWorkPoll !== old?.work?.lastPairedWorkPoll)
+      record("Paired worker checked in", "radio", "ok", work.lastPairedWorkPoll);
+    if (work?.lastWorkPoll && work.lastWorkPoll !== work.lastPairedWorkPoll && work.lastWorkPoll !== old?.work?.lastWorkPoll)
+      record("Agent checked for jobs", "layers", "neutral", work.lastWorkPoll);
+    if (!verified(old)) record(old?.connectionInterrupted ? "Guild reconnected" : "Guild connected", "radio", "ok");
+    if (report.capacity?.lastSeen && report.capacity.lastSeen !== old?.capacity?.lastSeen)
+      record("Doctor checked in", "pulse", "ok", report.capacity.lastSeen);
+    record(report.worst === "ok" ? "All checks passed" : "Health check completed", report.worst === "ok" ? "ok" : "pulse", report.worst);
+  } else if (report.connectionInterrupted) {
+    record("Guild connection interrupted", "refresh", "warn");
+  } else if (!old || verified(old)) {
+    record("Waiting for sign-in", "account");
+  }
+  renderCapacity(connected ? report.capacity : null);
+  renderHealth();
+  paint();
+  if (!$("settings").hidden) readPreferences();
 }
 
 async function refresh() {
-  again.disabled = true;
-  summary.textContent = "Checking…";
-  setPresence("Checking", "idle");
+  $("again").disabled = true;
   try {
-    // Reports (including tray and timed checks) arrive through onReport.
     await bridge.check();
   } catch {
-    summary.textContent = "The checks did not finish. Click Check again.";
-    setPresence("Could not check", "bad");
+    failedCheck = true;
+    $("message").textContent = checkError;
+    paint();
   } finally {
-    again.disabled = false;
+    $("again").disabled = false;
   }
 }
 
+function renderPreferences(value) {
+  preferences = value;
+  $("version").textContent = "Guild Doctor " + value.version;
+  $("login").checked = value.login.enabled;
+  $("login").disabled = !value.login.supported;
+  $("login-message").textContent = value.login.message;
+  $("alerts").checked = value.alerts;
+  $("resume").checked = value.resume;
+  $("resume").disabled = !value.resume && !value.canResume;
+  $("resume-help").textContent = (value.canResume || value.resume ? "Stop worker turns this off. " : "Start a local worker first. ") +
+    "Resuming can use agent credits under your saved work limit.";
+}
+async function readPreferences() {
+  try { renderPreferences(await bridge.preferences()); }
+  catch { $("settings-feedback").textContent = "Could not read settings."; }
+}
+for (const id of ["login", "alerts", "resume"]) {
+  $(id).addEventListener("change", async event => {
+    const input = event.target;
+    input.disabled = true;
+    $("settings-feedback").textContent = "";
+    try { renderPreferences(await bridge.preferences(id, input.checked)); }
+    catch {
+      if (preferences) renderPreferences(preferences);
+      $("settings-feedback").textContent = "Could not save this setting. Check permissions and try again.";
+    } finally {
+      if (id === "alerts") input.disabled = false;
+    }
+  });
+}
+
+function action(id, operation) {
+  $(id).addEventListener("click", async () => {
+    $(id).disabled = true;
+    $("message").textContent = "";
+    try { await operation(); }
+    catch { $("message").textContent = "Could not complete the action. Check your connection and try again."; }
+    finally { $(id).disabled = false; }
+  });
+}
+for (const id of ["codex", "claude"]) action(id, () => bridge.beginSetup(id));
+for (const id of ["desk", "work-settings"]) action(id, () => bridge.workSettings());
+action("start-worker", () => bridge.startWorker());
+action("cancel-setup", () => bridge.cancelSetup());
+action("signin", () => bridge.signIn());
+$("again").addEventListener("click", refresh);
+$("hide").addEventListener("click", () => bridge.hide());
+$("quit").addEventListener("click", () => bridge.quit());
+$("practice").addEventListener("click", () => {
+  reviewingSetup = true;
+  paint();
+  show("overview");
+});
+$("back").addEventListener("click", () => {
+  reviewingSetup = false;
+  paint();
+});
+$("reconnect").addEventListener("click", () => {
+  changingAccount = !changingAccount;
+  $("token").value = $("message").textContent = "";
+  paint();
+  show("overview");
+  if (changingAccount) $("signin").focus();
+});
+$("token-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.target.querySelector("button");
+  button.disabled = true;
+  try {
+    if (await bridge.connect($("token").value)) {
+      changingAccount = false;
+      $("token-entry").open = false;
+      paint();
+    }
+  } catch {
+    $("message").textContent = "Could not check your token. Try again.";
+  } finally {
+    $("token").value = "";
+    button.disabled = false;
+  }
+});
+
+$("edit-capacity").addEventListener("click", () => {
+  const value = report.capacity;
+  $("max-concurrent").value = value.set ? value.maxConcurrent : "";
+  $("hours-per-week").value = value.set ? value.hoursPerWeek : "";
+  $("capacity-feedback").textContent = "";
+  $("capacity-dialog").showModal();
+});
+$("capacity-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const revision = accountRevision;
+  const controls = Array.from(event.target.elements);
+  for (const control of controls) control.disabled = true;
+  $("capacity-feedback").textContent = "Saving capacity…";
+  try {
+    const result = await bridge.saveCapacity({
+      maxConcurrent: $("max-concurrent").valueAsNumber, hoursPerWeek: $("hours-per-week").valueAsNumber,
+    });
+    if (revision !== accountRevision) return;
+    if (result.ok) {
+      $("capacity-dialog").close();
+      record("Capacity updated", "layers", "ok");
+    } else $("capacity-feedback").textContent = result.error || "Check the numbers and try again.";
+  } catch {
+    if (revision === accountRevision) $("capacity-feedback").textContent = "Could not confirm the save. Check your connection.";
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
+});
+
+const fixFeedback = $("fix-feedback");
+const list = $("checks");
+const fix = $("fix");
+fix.addEventListener("click", runFix);
 async function runFix() {
   if (fixing) return;
   fixing = true;
@@ -242,86 +450,28 @@ async function runFix() {
   }
 }
 
-again.addEventListener("click", refresh);
-fix.addEventListener("click", runFix);
-document.getElementById("quit").addEventListener("click", () => bridge.quit());
-reconnect.addEventListener("click", () => {
-  changingAccount = !changingAccount;
-  welcome.hidden = !changingAccount;
-  reconnect.textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
-  token.value = "";
-  message.textContent = "";
-  if (changingAccount) signin.focus();
-});
-signin.addEventListener("click", async () => {
-  signin.disabled = true;
-  message.textContent = "Opening the Guild…";
-  try {
-    await bridge.signIn();
-  } catch {
-    message.textContent = "Could not open the Guild. Try an existing Guild token below.";
-  } finally {
-    signin.disabled = false;
-  }
-});
-tokenForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = tokenForm.querySelector("button");
-  button.disabled = true;
-  try {
-    if (await bridge.connect(token.value)) {
-      changingAccount = false;
-      reconnect.textContent = "Reconnect";
-      welcome.hidden = true;
-      tokenEntry.open = false;
-    }
-  } catch {
-    message.textContent = "Could not check your token. Try again.";
-  } finally {
-    token.value = "";
-    button.disabled = false;
-  }
-});
-
-capacityForm.addEventListener("input", () => {
-  editingCapacity = true;
-  capacityFeedback.textContent = "Unsaved changes";
-});
-capacityForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  const revision = accountRevision;
-  const button = capacityForm.querySelector("button");
-  button.disabled = maxInput.disabled = hoursInput.disabled = true;
-  capacityFeedback.textContent = "Saving spare hours…";
-  try {
-    const result = await bridge.saveCapacity({
-      maxConcurrent: maxInput.valueAsNumber,
-      hoursPerWeek: hoursInput.valueAsNumber,
-    });
-    if (revision !== accountRevision) return;
-    if (result.ok) editingCapacity = false;
-    capacityFeedback.textContent = result.ok ? "Spare hours saved." : result.error || "Could not save spare hours. Check the numbers and try again.";
-  } catch {
-    capacityFeedback.textContent = "Could not confirm the save. Check the connection and try again.";
-  } finally {
-    button.disabled = maxInput.disabled = hoursInput.disabled = false;
-  }
-});
-
 const fixture = new URLSearchParams(location.search).get("fixture");
-if (fixture) {
-  render(JSON.parse(fixture));
+if (fixture && !bridge) {
+  const data = JSON.parse(fixture);
+  onSetup(data.setup || { agents: [], phase: "idle" });
+  render(data);
 } else if (bridge) {
-  bridge.onSetup?.(renderSetup);
+  bridge.onSetup(onSetup);
   bridge.onReport(render);
-  bridge.onMessage(text => { message.textContent = text; });
+  bridge.onPreferences(renderPreferences);
+  bridge.onMessage(text => { $("message").textContent = text; });
   bridge.onListener(text => {
-    document.getElementById("listener").textContent = text;
-    tokenEntry.open = Boolean(text);
+    $("listener").textContent = text;
+    $("token-entry").open = Boolean(text);
   });
-  refresh();
+  setInterval(() => {
+    if (!document.hidden) { paint(); renderHistory(); }
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { paint(); renderHistory(); }
+  });
 } else {
   for (const button of document.querySelectorAll("button")) button.disabled = true;
-  summary.textContent = "Guild Doctor could not load its controls. Restart the app or install the latest release.";
-  setPresence("Could not start", "bad");
+  $("setup-title").textContent = "Could not start Guild Doctor";
+  $("setup-status").textContent = "Restart the app or install the latest release.";
 }

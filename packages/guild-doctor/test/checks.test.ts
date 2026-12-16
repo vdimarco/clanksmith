@@ -363,3 +363,47 @@ test("invalid JSON is not overwritten", () => {
 test("an http origin that is not local is rejected", async () => {
   await assert.rejects(() => runChecks({ token: TOKEN, origin: "http://evil.example", home: homeWith({}) }));
 });
+
+test("desktop reports select worker metrics from normal checks without changing CLI JSON", async () => {
+  const calls: string[] = [];
+  const body = doctorBody();
+  const agent = { ...body.agent, workerPaired: true, lastPairedWorkPoll: body.now - 1000 };
+  const extra = { agent: { ...agent, private: "hidden" }, work: {
+    ...body.work, workLimit: "continuous", research: { ...body.work.research, extra: "hidden" },
+    wait: { reason: "no_jobs", message: "private" },
+  } };
+  const options = connectedOptions(homeWith({}), extra, calls);
+  const report = await runChecks({ ...options, desktop: true });
+  assert.deepEqual(report.work, {
+    ...agent, workLimit: "continuous", eligible: 2, allowResearch: true, hold: "", waitReason: "no_jobs",
+    research: body.work.research,
+  });
+  assert.deepEqual(calls.filter(value => !value.startsWith("Bearer ")), [
+    "GET /guild/doctor", "POST /guild/mcp", "POST /guild/doctor/heartbeat",
+  ]);
+  assert.equal(report.connectionInterrupted, undefined);
+  const cliReport = await runChecks(options);
+  assert.equal("work" in cliReport, false);
+  assert.equal("connectionInterrupted" in cliReport, false);
+});
+
+test("desktop distinguishes transient connectivity issues from rejected or malformed credentials", async () => {
+  const home = homeWith({});
+  for (const [status, mcp, interrupted] of [
+    [401, 503, false], [403, 200, false], [503, 401, false], [429, 200, true],
+    [200, 408, true], [200, 500, true], [502, 503, true], [200, 403, false],
+  ] as const) {
+    const options = { home, token: TOKEN, desktop: true, fetch: fetchRoutes({
+      "/guild/doctor": { status, body: status === 200 ? doctorBody() : {} },
+      "/guild/mcp": { status: mcp, body: { result: { serverInfo: { name: "clanksmith-guild" } } } },
+    }, []) };
+    const report = await runChecks(options);
+    assert.equal(Boolean(report.connectionInterrupted), interrupted, status + "/" + mcp);
+    assert.equal(report.work, undefined);
+    assert.equal(report.worst, "fail");
+  }
+  const offline = await runChecks({ home, token: TOKEN, desktop: true, fetch: async () => { throw new TypeError("offline"); } });
+  assert.equal(offline.connectionInterrupted, true);
+  const malformed = await runChecks({ home, token: TOKEN, desktop: true, fetch: async () => Response.json({}) });
+  assert.equal(malformed.connectionInterrupted, undefined);
+});

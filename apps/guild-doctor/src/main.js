@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell, powerMonitor } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,6 +10,8 @@ import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
 import { createSetup } from "./setup.js";
 import * as worker from "./auto-worker.js";
 import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
+import { createLoginStart } from "./login-start.js";
+import { createPreferences } from "./preferences.js";
 import { createSession } from "./session.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -27,6 +29,13 @@ if (selfTest || windowTest) {
   }
 }
 
+const login = createLoginStart(app, { packaged: app.isPackaged && !windowTest });
+const preferences = createPreferences(windowTest ? home : app.getPath("userData"));
+let rendererLoaded = false;
+let lastReport;
+let lastPhase;
+let traySummary;
+let scheduled;
 let tray;
 let windowRef;
 let listener;
@@ -37,7 +46,7 @@ let queuedUrl = process.argv.find(arg => arg.startsWith(PROTOCOL + ":"));
 const rank = { ok: 0, warn: 1, fail: 2 };
 
 function send(channel, ...args) {
-  if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send("guild-doctor:" + channel, ...args);
+  if (rendererLoaded && windowRef && !windowRef.isDestroyed()) windowRef.webContents.send("guild-doctor:" + channel, ...args);
 }
 
 function message(text) {
@@ -46,7 +55,7 @@ function message(text) {
 }
 
 function notify(previous, report) {
-  if (!previous || !Notification.isSupported()) return;
+  if (!previous || !preferences.alerts() || !Notification.isSupported()) return;
   const worse = report.checks.filter(row => {
     const old = previous.checks.find(item => item.id === row.id);
     return old && rank[row.status] > rank[old.status];
@@ -67,33 +76,79 @@ const session = createSession({
   home, message,
   doctor: { ...doctor, runChecks: options => doctor.runChecks({ ...options, version: app.getVersion() }) },
   publish(report, previous, changed) {
+    if (changed) clearResume();
+    lastReport = report;
     setup.checkAccount(changed);
-    tray?.setImage(trayImage(report.worst));
-    tray?.setToolTip("Guild Doctor: " + report.worst);
+    updateTray();
+    scheduleCheck(report.connectionInterrupted ? 60000 : INTERVAL_MS);
     send("report", report, changed);
     if (!windowTest) notify(previous, report);
   },
 });
 
 const setup = createSetup({
-  home, regularWorkerStatus, launchRegularWorker, connectPage: doctor.connectPage, refresh: backgroundCheck,
+  home, regularWorkerStatus, launchRegularWorker, shouldResume: preferences.shouldResume, connectPage: doctor.connectPage, refresh: backgroundCheck,
   worker: windowTest ? {
     detectAgents: async () => ["codex", "claude"],
     prepareWorker: async () => ({ connection: "gwc_" + "0".repeat(56) + "abcd1234" }),
   } : worker,
   openGuild: windowTest ? async () => {} : openGuild,
   account() {
-    return { accountId: session.status().accountId, origin: doctor.originOf(session.credential().origin) };
+    return { accountId: session.workerAccountId(), interrupted: !session.signedIn(), origin: doctor.originOf(session.credential().origin) };
   },
   publish(state) {
     if (state.phase === "starting" && feedback) message("");
     send("setup-state", state);
+    updateTray();
+    if (state.pairingStatus === "unavailable") scheduleCheck(60000);
+    const previousPhase = lastPhase;
+    lastPhase = state.phase;
+    if (state.phase === "error" && previousPhase !== "error" && !quitting && !windowTest && preferences.alerts() && Notification.isSupported()) {
+      try { new Notification({ title: "Guild Doctor", body: "Your worker needs attention. Open Guild Doctor to review it." }).show(); }
+      catch { /* The tray also indicates the error. */ }
+    }
   },
 });
 
+function identity() {
+  const state = setup.snapshot();
+  return {
+    accountId: session.status().accountId, origin: doctor.originOf(session.credential().origin),
+    agent: state.agent || state.paired, running: state.regular && state.phase === "running",
+  };
+}
+
+function settings() {
+  const who = identity();
+  return {
+    version: app.getVersion(), login: login.read(), alerts: preferences.alerts(),
+    resume: preferences.shouldResume(who), canResume: Boolean(who.accountId && who.running),
+  };
+}
+
+function clearResume() {
+  try { preferences.setResume(false); }
+  catch { message("Could not save the change to automatic resume. Check your file permissions before reopening Doctor."); }
+}
+
+function stop() {
+  clearResume();
+  send("preferences", settings());
+  return setup.cancel();
+}
+
+function scheduleCheck(delay) {
+  if (windowTest || quitting) return;
+  clearTimeout(scheduled);
+  scheduled = setTimeout(backgroundCheck, delay);
+}
+
 function backgroundCheck() {
   if (quitting) return;
-  session.check().catch(() => message("The checks did not finish. Click Check again."));
+  session.check().catch(() => {
+    message("The checks did not finish. Retrying in one minute.");
+    scheduleCheck(60000);
+  });
 }
 
 function registerLinuxScheme() {
@@ -128,18 +183,28 @@ async function startLoopback() {
       verify: session.verify, onSaved: session.onSaved,
       pendingSetup: setup.pendingSetup, startSetup: setup.startSetup,
     });
-    await setup.detect();
   } catch {
     loopbackIssue = "Browser sign-in is unavailable on port " + doctor.CONNECT_PORT + ". Close any other Guild Doctor session and reopen this app, or enter your existing token below.";
     send("listener", loopbackIssue);
-  }
+  } finally { await setup.detect(); }
 }
 
 // On Linux Electron can construct a Tray even when the desktop has no tray
 // host. Check the watcher on close so the app never hides into an absent tray.
 function closeWindow(event) {
-  if (quitting || !tray) return;
+  if (quitting || windowTest) return;
   event.preventDefault();
+  hideWindow();
+}
+
+function minimizeWindow() {
+  if (!windowRef || windowRef.isDestroyed()) return;
+  if (!windowRef.isVisible()) windowRef.showInactive();
+  windowRef.minimize();
+}
+
+function hideWindow() {
+  if (!tray) return minimizeWindow();
   if (process.platform !== "linux") {
     windowRef.hide();
     return;
@@ -149,23 +214,27 @@ function closeWindow(event) {
     "org.kde.StatusNotifierWatcher"], { timeout: 1200 }, (error, out) => {
     if (quitting || !windowRef || windowRef.isDestroyed()) return;
     if (!error && /\btrue\b/.test(out)) windowRef.hide();
-    else app.quit();
+    else minimizeWindow();
   });
 }
 
-function showWindow() {
+function showWindow(visible = true) {
   if (windowRef && !windowRef.isDestroyed()) {
+    if (windowRef.isMinimized()) windowRef.restore();
     windowRef.show();
     windowRef.focus();
     return windowRef;
   }
   const win = windowRef = new BrowserWindow({
-    width: 480,
-    height: 760,
-    show: !windowTest,
+    width: 910,
+    height: 790,
+    minWidth: 384,
+    minHeight: 460,
+    icon: join(here, "mascot.png"),
+    show: visible && !windowTest,
     autoHideMenuBar: true,
     title: "Guild Doctor",
-    backgroundColor: "#f4f1ea",
+    backgroundColor: "#f6f7f5",
     webPreferences: {
       preload: join(here, "preload.cjs"),
       contextIsolation: true,
@@ -173,10 +242,14 @@ function showWindow() {
       sandbox: true,
     },
   });
+  rendererLoaded = false;
   win.on("close", closeWindow);
   win.on("closed", () => { windowRef = undefined; });
   win.webContents.on("did-finish-load", () => {
+    rendererLoaded = true;
     send("setup-state", setup.snapshot());
+    if (lastReport) send("report", lastReport, false);
+    send("preferences", settings());
     if (loopbackIssue) send("listener", loopbackIssue);
     if (feedback) send("message", feedback);
   });
@@ -198,16 +271,38 @@ function acceptLink(url) {
   } catch { message("Open the Guild sign-in page and try again."); }
 }
 
+function updateTray() {
+  if (!tray) return;
+  const state = setup.snapshot();
+  const issue = state.phase === "error" || state.activity === "retrying" || lastReport?.connectionInterrupted;
+  const tone = state.phase === "error" ? "fail" : issue ? "warn" : lastReport?.worst || "warn";
+  const line = state.phase === "error" ? "Worker needs attention"
+    : issue ? "Reconnecting"
+    : state.phase === "stopping" ? "Stopping worker"
+    : state.regular ? ({ paused: "New jobs paused", drafting: "Writing a draft" }[state.activity] || "Worker running")
+    : state.busy ? "Practice setup in progress"
+    : state.paired ? "Local worker stopped"
+    : lastReport?.capacity?.online ? "Monitoring the Guild" : "Open to check your setup";
+  const key = [tone, line, state.regular, state.busy].join("/");
+  if (traySummary === key) return;
+  traySummary = key;
+  tray.setImage(trayImage(tone));
+  tray.setToolTip("Guild Doctor · " + line);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: line, enabled: false },
+    { type: "separator" },
+    { label: "Open Guild Doctor", click: showWindow },
+    { label: "Check now", click: backgroundCheck },
+    ...(state.busy ? [{ label: state.regular ? "Stop worker" : "Cancel setup", enabled: state.phase !== "stopping", click: stop }] : []),
+    { type: "separator" },
+    { label: "Quit Guild Doctor", click: () => app.quit() },
+  ]));
+}
+
 function startTray() {
   try {
     tray = new Tray(trayImage("warn"));
-    tray.setToolTip("Guild Doctor");
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "Open Guild Doctor", click: showWindow },
-      { label: "Check again", click: backgroundCheck },
-      { type: "separator" },
-      { label: "Quit", click: () => app.quit() },
-    ]));
+    updateTray();
     tray.on("click", showWindow);
   } catch {
     tray?.destroy();
@@ -216,14 +311,25 @@ function startTray() {
 }
 
 ipcMain.handle("guild-doctor:begin-setup", (_event, agent) => setup.begin(agent));
-ipcMain.handle("guild-doctor:cancel-setup", () => setup.cancel());
+ipcMain.handle("guild-doctor:cancel-setup", stop);
+ipcMain.on("guild-doctor:hide", hideWindow);
+ipcMain.handle("guild-doctor:preferences", (_event, key, enabled) => {
+  if (key === "login") return { ...settings(), login: login.set(enabled) };
+  if (key === "alerts") preferences.setAlerts(enabled);
+  else if (key === "resume") preferences.setResume(enabled, identity());
+  else if (key !== undefined) throw new Error("Unknown preference.");
+  return settings();
+});
 ipcMain.handle("guild-doctor:start-worker", () => setup.startWorker());
 ipcMain.handle("guild-doctor:work-settings", async () => {
   const origin = doctor.originOf(session.credential().origin);
   if (!session.signedIn() || !worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
   await openGuild(origin + "/guild#capacity");
 });
-ipcMain.handle("guild-doctor:check", () => session.check());
+ipcMain.handle("guild-doctor:check", () => session.check().catch(error => {
+  scheduleCheck(60000);
+  throw error;
+}));
 ipcMain.handle("guild-doctor:fix", () => session.fix());
 ipcMain.handle("guild-doctor:capacity", (_event, value) => session.saveCapacity(value));
 ipcMain.handle("guild-doctor:token", (_event, token) => session.connect(token, doctor.originOf(session.credential().origin)));
@@ -240,6 +346,7 @@ ipcMain.on("guild-doctor:quit", () => app.quit());
 app.on("before-quit", event => {
   if (quitting) return;
   quitting = true;
+  clearTimeout(scheduled);
   const stopping = setup.cancel();
   if (!stopping) return;
   // Allow the canceled practice run to release its assignment before exit.
@@ -272,6 +379,11 @@ if (selfTest) {
         const pass = report.checks.length > 0 && !document.getElementById("welcome").hidden;
         const visible = id => !document.getElementById(id).hidden;
         if (!visible("setup") || !visible("codex") || !visible("claude")) return false;
+        document.querySelector("nav [data-view=health]").click();
+        if (!visible("health") || visible("overview")) return false;
+        document.querySelector("nav [data-view=settings]").click();
+        if (!visible("settings") || !document.getElementById("resume").disabled) return false;
+        document.querySelector("nav [data-view=overview]").click();
         await window.guildDoctor.beginSetup("codex");
         if (!visible("cancel-setup") || !document.getElementById("pairing-id").textContent.endsWith("abcd1234")) return false;
         await window.guildDoctor.cancelSetup();
@@ -296,7 +408,7 @@ if (selfTest) {
   app.on("second-instance", (_event, argv) => {
     const url = argv.find(arg => arg.startsWith(PROTOCOL + ":"));
     if (url) acceptLink(url);
-    else showWindow();
+    else if (!argv.includes("--background")) showWindow();
   });
   app.on("activate", () => { if (app.isReady()) showWindow(); });
   app.on("open-url", (event, url) => {
@@ -311,9 +423,13 @@ if (selfTest) {
     registerLinuxScheme();
     startTray();
     startLoopback();
-    showWindow();
+    // Monitoring is independent of the window, including on background login.
+    powerMonitor.on("resume", backgroundCheck);
     if (queuedUrl) acceptLink(queuedUrl);
-    // The renderer requests the initial check once its IPC listener is ready.
-    setInterval(backgroundCheck, INTERVAL_MS);
+    else if (login.isBackgroundLaunch()) {
+      showWindow(false);
+      hideWindow();
+    } else showWindow();
+    backgroundCheck();
   });
 }

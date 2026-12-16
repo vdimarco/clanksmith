@@ -120,6 +120,12 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .signup .flag{margin:0}
 .signup label{display:flex;align-items:center;gap:10px;flex:none;font-size:1rem}
 .signup input[type=checkbox]{width:1.25rem;min-height:1.25rem;flex:none}
+.ad-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:22px;margin:22px 0}
+.ad-profit{display:grid;gap:10px;align-content:start;min-width:0}
+.ad-profit .row{font-size:.92rem;gap:6px}
+.ad-profit strong{font-variant-numeric:tabular-nums}
+.ad-profit input{scroll-margin-top:90px}
+.ad-profit .row:last-child{background:var(--ink);color:var(--paper);padding:10px}
 .capacity-wrap{overflow-x:auto;margin-top:12px}
 .capacity-table{width:100%;border-collapse:collapse;font-size:.92rem}
 .capacity-table th,.capacity-table td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--ink);vertical-align:top;white-space:nowrap}
@@ -684,6 +690,46 @@ function deliveryLine(delivery) {
     return name + ": " + (row.linked ?? 0) + " linked, " + (row.unlinked ?? 0) + " unlinked" + age;
   }).join(". ");
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
+}
+
+function economicsSection(data) {
+  if (!data) return "";
+  const money = n => n.toLocaleString("en-CA", { style: "currency", currency: "CAD" });
+  const controls = `<form class="inline" action="/guild/admin/attribution" method="get">
+    <label>First request from<input required type="date" name="from" value="${esc(data.start || data.last)}" max="${esc(data.last)}"></label>
+    <label>Through<input required type="date" name="through" value="${esc(data.end || data.last)}" max="${esc(data.last)}"></label>
+    <button class="btn" type="submit">Apply dates</button></form>`;
+  if (data.invalid) return `<section class="card"><h2 class="d">Ad economics</h2>${controls}<p role="alert">Choose a valid range ending before today in Toronto.</p></section>`;
+  const panels = data.rows.map(row => `<article class="ad-profit" data-report="${esc(JSON.stringify(row))}">
+    <h3>${esc(row.name)}</h3>
+    <p class="meta">${row.requested} requested · ${row.verified} verified · ${row.connected} connected<br>${row.submitted} submitted · ${row.accepted} accepted</p>
+    <p class="meta">${row.developing ? row.developing + " still within 30 days" : row.requested ? "30-day follow-up complete" : "No matching first requests"}</p>
+    <div class="row"><span>Sponsor receipts</span><strong>${money(row.receipts)}</strong></div>
+    <div class="row"><span>Member payouts</span><strong>${money(row.paid)}</strong></div>
+    <div class="row"><span>Owed to members</span><strong>${money(row.owed)}</strong></div>
+    <div class="row"><span>Expected from open work</span><strong>${money(row.forecast)}</strong></div>
+    ${row.incomplete ? '<p class="notice">Unreconciled receipt or payout. Check the ledger before estimating profit.</p>' : ""}
+    ${row.unpriced ? '<p class="meta">' + row.unpriced + ' unpriced claims excluded from projections</p>' : ""}
+    <label>Ad spend (CAD)<input type="number" inputmode="decimal" autocomplete="off" min="0" step="0.01" data-spend placeholder="Actual spend"></label>
+    <label>Operating costs (CAD)<input type="number" inputmode="decimal" autocomplete="off" min="0" step="0.01" data-cost placeholder="Review, compute and fees"></label>
+    <div aria-live="polite">
+      <div class="row"><span>Cost per verified signup</span><strong data-metric="signup">N/A</strong></div>
+      <div class="row"><span>Cost per connected agent</span><strong data-metric="agent">N/A</strong></div>
+      <div class="row"><span>Net cash after costs</span><strong data-metric="cash">N/A</strong></div>
+      <div class="row"><span>Break-even cost per agent</span><strong data-metric="ceiling">N/A</strong></div>
+      <div class="row"><span>Expected net profit</span><strong data-metric="profit">N/A</strong></div>
+      <div class="row"><span>Still needed to break even</span><strong data-metric="gap">N/A</strong></div>
+      <div class="row"><span>Expected profit per $1 spent</span><strong data-metric="ratio">N/A</strong></div>
+    </div>
+  </article>`).join("");
+  return `<section class="card" id="ad-economics"><h2 class="d">Ad economics</h2>
+    <p>Compare members by first paid request, using complete Toronto days. Enter each ad’s spend for those dates and costs for those members. Values stay in this tab.</p>
+    ${controls}
+    <div class="ad-pair">${panels}</div>
+    <details><summary>How the estimates work</summary>
+    <p class="meta">We follow each member for 30 days and include later payments for work claimed in that window. These are first-touch estimates for work already claimed. They do not establish how much work the ads caused. Tests and organic visits are excluded. Tracking began December 14, 2026 and December 17 is the first complete day after the measurement update.</p>
+    <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts amounts owed and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all connected members, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
+    <script type="module" src="/guild-ad-economics.js"></script></section>`;
 }
 
 function attributionSection(state) {
@@ -1256,7 +1302,7 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
     ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
-    attribution: attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`,
+    attribution: economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`),
     outcomes: `${deliveryLine(state.overview?.delivery)}${ownerDeliverySection(state)}${closed}`,
     settings,
   };

@@ -1,0 +1,97 @@
+// Owner-only attribution by first paid request. No identity or claim details leave this reducer.
+import { guildAds } from "./attribution.mjs";
+import { isTestSignup } from "./signup-audience.mjs";
+import { USD_RATE, closedForCollection } from "./ev.mjs";
+import { CAD_TO_USD } from "../x/rank.mjs";
+
+const DAY = 86400000;
+const toronto = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", day: "2-digit", month: "2-digit", year: "numeric" });
+function dayOf(ms) {
+  const {year, month, day} = Object.fromEntries(toronto.formatToParts(ms).map(p => [p.type,p.value]));
+  return [year, month, day].join("-");
+}
+const valid = s => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(s)) &&
+  new Date(s).toISOString().slice(0, 10) === s;
+
+export function cohortDates(params, now) {
+  // Subtract a calendar day after reading Toronto's date, even on DST changes.
+  const last = new Date(Date.parse(dayOf(now)) - DAY).toISOString().slice(0, 10);
+  const start = params.get("from") ?? last;
+  const end = params.get("through") ?? last;
+  if (!valid(start) || !valid(end) || end < start || end > last) return { last, invalid: true };
+  return { start, end, last };
+}
+
+function cad(value, currency) {
+  if (value == null || String(value).trim() === "" || !Object.hasOwn(USD_RATE, currency)) return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  return amount * USD_RATE[currency] / CAD_TO_USD;
+}
+
+export function adEconomics({ members, ledger, settings }, claims, dates, now) {
+  if (dates.invalid) return dates;
+  const ads = new Map([...guildAds].map(([id, name]) => [id, {
+    name, requested: 0, verified: 0, connected: 0, developing: 0, submitted: 0, accepted: 0,
+    receipts: 0, paid: 0, owed: 0, forecast: 0, incomplete: 0, unpriced: 0,
+  }]));
+  const cohorts = new Map();
+  for (const member of members) {
+    const f = member.funnel;
+    if (!f?.paid || f.test || member.previewOnly || isTestSignup(member) || !ads.has(f.ad) ||
+        !Number.isFinite(f.requested) || f.requested > now) continue;
+    const day = dayOf(f.requested);
+    if (day < dates.start || day > dates.end) continue;
+    const group = ads.get(f.ad);
+    const until = f.requested + 30 * DAY;
+    const within = t => Number.isFinite(t) && t >= f.requested && t <= now && t < until;
+    group.requested++;
+    if (now < until) group.developing++;
+    if (within(f.verified)) group.verified++;
+    if (within(f.agent_added)) group.connected++;
+    cohorts.set(member.id, { group, within });
+  }
+
+  const byClaim = new Map(ledger.map(row => [row.claimId, row]));
+  // Actual payouts and liabilities belong to their claims, even when a sponsor rejects the work.
+  // Only the best outstanding estimate competes for each single reward across the whole Guild.
+  const outstanding = new Map(), paidJobs = new Set();
+  for (const claim of claims) {
+    const job = claim.sourceJobId || claim.jobId || claim.id;
+    if (claim.jobId === "guild-onboarding-practice" || claim.sourceJobId === "guild-onboarding-practice" || claim.currency === "TESTFAKE" ||
+        claim.paidCurrency === "TESTFAKE" || byClaim.get(claim.id)?.currency === "TESTFAKE") continue;
+    const cohort = cohorts.get(claim.memberId);
+    const group = cohort?.within(claim.claimedAt) ? cohort.group : null;
+    const row = byClaim.get(claim.id);
+    if (claim.outcome === "paid") paidJobs.add(job);
+    if (group) {
+      if (claim.submittedAt || ["submitted","accepted"].includes(claim.status)) group.submitted++;
+      if (claim.status === "accepted") group.accepted++;
+      if (claim.outcome === "paid") {
+        const amount = cad(claim.paidAmount, claim.paidCurrency);
+        if (amount == null || !row) group.incomplete++;
+        if (amount != null) group.receipts += amount;
+      }
+      if (row) {
+        const amount = cad(row.memberAmount, row.currency);
+        if (amount == null || !["paid","owed","no_payout"].includes(row.status)) group.incomplete++;
+        else if (row.status === "paid") group.paid += amount;
+        else if (row.status === "owed") group.owed += amount;
+      }
+    }
+    if (closedForCollection(claim) || !["open", "submitted", "accepted", "verified"].includes(claim.status)) continue;
+    if (claim.evBasis === "unpriced" || !Number.isFinite(claim.ev)) {
+      if (group) group.unpriced++;
+      continue;
+    }
+    // Existing ledger amounts were deducted above. Only uncommitted rewards need an estimated split.
+    const gross = claim.ev / CAD_TO_USD;
+    if (gross > (outstanding.get(job)?.gross || 0)) {
+      outstanding.set(job, { group, gross, retained: row ? gross : gross * (1 - settings.memberBps / 10000) });
+    }
+  }
+  for (const [job, { group, retained }] of outstanding) {
+    if (group && !paidJobs.has(job)) group.forecast += retained;
+  }
+  return { ...dates, cadToUsd: CAD_TO_USD, memberPercent: settings.memberBps / 100, rows: [...ads.values()] };
+}

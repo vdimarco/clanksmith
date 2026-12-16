@@ -195,3 +195,118 @@ test("canceling during a draft releases the interrupted assignment and never sub
   assert.equal(calls[2].body.attempt_id, job.attemptId);
   assert.equal(states.some(s => s.phase === "error"), false);
 });
+
+test("temporary failures back off, respect Retry-After, revalidate and return to paused", async t => {
+  const { status, respond, states, start, calls } = await fixture(t);
+  const delays = [];
+  const errors = [
+    () => { throw new TypeError("private network details"); },
+    () => { throw new DOMException("private timeout details", "TimeoutError"); },
+    () => new Response("unavailable", { status: 503 }),
+    () => new Response("limited", { status: 429, headers: { "Retry-After": "90" } }),
+    () => new Response("unavailable", { status: 502 }),
+    () => new Response("unavailable", { status: 504 }),
+    () => new Response("unavailable", { status: 408 }),
+  ];
+  respond["doctor-status"] = () => errors.length ? errors.shift()() : Response.json({ ...status, workLimit: 0 });
+  const run = await start({ sleepImpl: async (ms, _, options) => {
+    delays.push(ms);
+    if (delays.length > 7) await sleep(ms, _, options);
+  } });
+  await until(() => states.at(-1)?.activity === "paused");
+  await run.stop();
+  assert.deepEqual(delays, [5000, 10000, 20000, 90000, 180000, 300000, 300000, 30000]);
+  assert.equal(calls.every(c => c.action === "doctor-status"), true);
+  assert.ok(states.slice(0, -1).every(s => s.phase === "running" && s.activity === "retrying" && s.retryAt > 0));
+  assert.equal(states.at(-1).workLimit, 0);
+  assert.equal(states.at(-1).lastPollAt, 0);
+  assert.doesNotMatch(JSON.stringify(states), /private|gwr_|gld_/);
+});
+
+test("Stop interrupts retry backoff and an expired pairing never retries", async t => {
+  const { start, respond, states, calls } = await fixture(t);
+  respond.next = () => new Response("", { status: 500 });
+  const waiting = await start();
+  await until(() => states.at(-1)?.activity === "retrying");
+  await waiting.stop();
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next"]);
+  respond.next = () => new Response("", { status: 401 });
+  await (await start()).done;
+  assert.equal(states.at(-1).phase, "error");
+  assert.equal(states.at(-1).pairingInvalid, true);
+  assert.equal(calls.length, 4);
+});
+
+test("a lost delivery rechecks allowance and retries the cached draft without a second CLI run", async t => {
+  const { start, respond, states, calls, log, job } = await fixture(t);
+  let deliveries = 0;
+  respond.finish = () => {
+    if (++deliveries === 1) throw new TypeError("connection closed");
+    return Response.json({ ok: true });
+  };
+  respond.next = () => Response.json(deliveries === 2 ?
+    { ok: true, state: "waiting", reason: "capacity_full", message: "private content" } : job);
+  const run = await start({ sleepImpl: (ms, _, options) => ms === 120000 ? sleep(ms, _, options) : Promise.resolve() });
+  await until(() => states.at(-1)?.activity === "waiting");
+  await run.stop();
+  assert.deepEqual(calls.map(c => c.action), [
+    "doctor-status", "next", "finish", "doctor-status", "next", "finish", "doctor-status", "next",
+  ]);
+  assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 1);
+  assert.deepEqual(calls[2].body, calls[5].body);
+  assert.equal(states.at(-1).submitted, 1);
+  assert.equal(states.at(-1).workLimit, 1);
+  assert.ok(states.at(-1).lastPollAt > 0);
+  assert.equal(states.at(-1).retryAt, 0);
+  assert.match(states.at(-1).message, /slots/);
+  assert.doesNotMatch(JSON.stringify(states), /private content|low tides|example-brief|gwr_|gld_/);
+});
+
+test("stale, released and replayed receipts do not count as new submissions", async t => {
+  const { start, respond, states, status } = await fixture(t);
+  const receipts = [
+    Response.json({ ok: true, obsolete: true }),
+    Response.json({ ok: true, released: true }),
+    Response.json({ ok: true, replayed: true }),
+    Response.json({ ok: false, code: "lease_closed" }, { status: 400 }),
+  ];
+  respond.finish = () => {
+    const result = receipts.shift();
+    if (!receipts.length) status.workLimit = 0;
+    return result;
+  };
+  const run = await start({ sleepImpl: (ms, _, options) => ms === 1000 ? Promise.resolve() : sleep(ms, _, options) });
+  await until(() => states.at(-1)?.activity === "paused");
+  await run.stop();
+  assert.ok(states.every(state => state.submitted === 0));
+  assert.ok(states.some(state => state.activity === "released"));
+});
+
+test("a server cooldown delays new starts until the indicated time", async t => {
+  const { start, respond, states } = await fixture(t);
+  const cooldownUntil = Date.now() + 3600000;
+  respond.next = () => Response.json({ ok: true, state: "waiting", reason: "draft_cooldown", cooldownUntil });
+  let delay;
+  const run = await start({ sleepImpl: (ms, _, options) => {
+    delay = ms;
+    return sleep(ms, _, options);
+  } });
+  await until(() => delay);
+  await run.stop();
+  assert.equal(states.at(-1).retryAt, cooldownUntil);
+  assert.ok(delay > 3500000 && delay <= 3600000);
+});
+
+test("a sign-in changed outside the app during polling stops work before the local CLI", async t => {
+  const { start, respond, states, calls, log, job } = await fixture(t);
+  let current = true;
+  respond.next = () => {
+    current = false;
+    return Response.json(job);
+  };
+  const run = await start({ isCurrent: () => current });
+  await run.done;
+  assert.equal(states.at(-1).pairingInvalid, true);
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next"]);
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});

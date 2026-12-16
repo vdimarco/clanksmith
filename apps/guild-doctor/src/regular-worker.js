@@ -1,16 +1,52 @@
-// Separate from the one-draft setup. This loop starts only on Start worker,
-// checks the current pairing and allowance, and stops with its desktop session.
+// Separate from practice. Manual starts and explicitly authorized resumes
+// both recheck the current pairing and allowance before each queue request.
 import { setTimeout as sleep } from "node:timers/promises";
 import { approvedOrigin, readWorkerIdentity, resolveAgent, scriptsUrl } from "./auto-worker.js";
 
+const MIN_BACKOFF = 5000;
+const MAX_BACKOFF = 300000;
+class Interrupted extends Error {
+  constructor(after = 0) {
+    super("Guild temporarily unavailable.");
+    this.after = after;
+  }
+}
+class PairingChanged extends Error {}
+
+function retryAfter(value) {
+  if (!value) return 0;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Math.min(MAX_BACKOFF, Math.max(0, ms || 0));
+}
+
+// Classify only transport failures here. A malformed assignment, rejected
+// credential, local agent error or disk failure must not enter this retry loop.
+async function request(fetchImpl, url, init) {
+  try {
+    const response = await fetchImpl(url, init);
+    const { ok, status } = response;
+    if (!ok && status !== 400) {
+      await response.body?.cancel().catch(() => {});
+      if (status === 408 || status === 429 || status >= 500)
+        throw new Interrupted(retryAfter(response.headers.get("retry-after")));
+      return { ok, status };
+    }
+    return { ok, status, data: await response.json() };
+  } catch (error) {
+    if (error instanceof TypeError || error?.name === "TimeoutError" || error?.name === "AbortError")
+      throw new Interrupted();
+    throw error;
+  }
+}
+
 async function statusFor({ origin, accountId, fetchImpl = fetch }, worker, signal) {
   if (!worker || !accountId || !approvedOrigin(origin)) return null;
-  const response = await fetchImpl(origin + "/guild/work/doctor-status", {
+  const { ok, data } = await request(fetchImpl, origin + "/guild/work/doctor-status", {
     headers: { authorization: "Bearer " + worker.token }, redirect: "error",
     signal: AbortSignal.any([AbortSignal.timeout(10000), signal]),
   });
-  if (!response.ok) return null;
-  const { accountId: verified, workLimit, agent } = await response.json();
+  if (!ok || !data) return null;
+  const { accountId: verified, workLimit, agent } = data;
   if (verified !== accountId || !["codex", "claude"].includes(agent) ||
       !(workLimit === "continuous" || (Number.isInteger(workLimit) && workLimit >= 0 && workLimit <= 24))) return null;
   return { agent, workLimit };
@@ -20,8 +56,20 @@ export async function regularWorkerStatus(options) {
   return statusFor(options, await readWorkerIdentity(options.home), new AbortController().signal);
 }
 
+const waitingMessages = new Map([
+  ["busy", "Another worker has the current assignment."],
+  ["daily_limit", "Daily limit reached. New starts reset at midnight UTC."],
+  ["capacity_full", "All slots are in use. Waiting for one to open."],
+  ["practice_pending", "Finish the practice draft before starting more work."],
+  ["catalog_unavailable", "The job list is temporarily unavailable. Checking again soon."],
+  ["worker_incompatible", "The current assignment requires a different worker."],
+  ["research_daily_cap", "Research limit reached. New starts reset at midnight UTC."],
+  ["draft_cooldown", "The Guild has put new drafts on hold. Checking again after the cooldown."],
+]);
+const paused = "New jobs are paused. Choose a daily limit on the Guild desk to begin.";
+
 export async function launchRegularWorker(options) {
-  const { home, agent, origin, directories, fetchImpl = fetch, onState } = options;
+  const { home, agent, origin, directories, fetchImpl = fetch, onState, sleepImpl = sleep } = options;
   const worker = await readWorkerIdentity(home);
   const resolved = await resolveAgent(agent, { directories });
   if (!worker || !resolved || !approvedOrigin(origin)) throw new Error("Check your paired agent.");
@@ -30,48 +78,114 @@ export async function launchRegularWorker(options) {
   const [{ draft }, { createTick }] = await Promise.all([
     import(scriptsUrl("guild-draft.mjs")), import(scriptsUrl("guild-runner.mjs")),
   ]);
-  const report = message => { if (!signal.aborted) onState({ phase: "running", message }); };
+  let workLimit = options.workLimit;
+  let lastPollAt = 0;
+  let submitted = 0;
+  let lastSubmission;
+  let cooldownUntil = 0;
+  function checkAccount() {
+    signal.throwIfAborted();
+    // The CLI can replace the saved login between desktop health checks.
+    if (options.isCurrent && !options.isCurrent()) throw new PairingChanged();
+  }
+  function report(activity, message, retryAt = 0) {
+    if (!signal.aborted) onState({ phase: "running", message, activity, workLimit, lastPollAt, submitted, retryAt });
+  }
+  // Only publish our own text and counters. Neither the brief, server messages,
+  // claim identifiers nor model output belong in desktop events or tray logs.
+  function observe(action, input, data) {
+    if (action === "next") {
+      if (!["assigned", "waiting", "busy", "paused", "daily_limit"].includes(data.state))
+        throw new Error("Unknown worker state.");
+      lastPollAt = Date.now();
+      cooldownUntil = data.reason === "draft_cooldown" && Number.isSafeInteger(data.cooldownUntil) ? data.cooldownUntil : 0;
+      if (data.state === "assigned") {
+        if (!(data.job?.research && data.job.experiment) && !(
+          typeof data.job?.workBrief === "string" && data.job.workBrief.trim()
+        )) throw new Error("Invalid work brief.");
+        report("drafting", data.job.research && data.job.experiment ? "Running a research task…" : "Preparing a private draft…");
+      } else if (data.state === "paused") {
+        workLimit = 0;
+        report("paused", paused);
+      } else {
+        const reason = data.state === "waiting" ? data.reason : data.state;
+        report("waiting", waitingMessages.get(reason) || "Waiting for a compatible assignment.", cooldownUntil);
+      }
+    } else if (data.code === "quality_gate") {
+      report("drafting", "Checking draft quality…");
+    } else if (!data.ok || data.obsolete) {
+      report("waiting", "The assignment is no longer available. Checking for new work.");
+    } else if (action === "failed" || data.released) {
+      report("released", "Assignment ended without a submission.");
+    } else if (data.replayed || input.attempt_id === lastSubmission) {
+      report("waiting", "The Guild already received this draft.");
+    } else {
+      lastSubmission = input.attempt_id;
+      submitted++;
+      report("submitted", "Private draft submitted for review.");
+    }
+  }
   async function api(action, input) {
     // Allow an interrupted assignment to be released after Stop.
     const release = action === "failed";
-    if (!release) signal.throwIfAborted();
-    const response = await fetchImpl(origin + "/guild/work/" + action, {
+    if (!release) checkAccount();
+    const { ok, status, data } = await request(fetchImpl, origin + "/guild/work/" + action, {
       method: "POST", redirect: "error", headers: {
         "Content-Type": "application/json", Authorization: "Bearer " + worker.token,
       },
       body: JSON.stringify(input), signal: release ? AbortSignal.timeout(5000) : AbortSignal.any([signal, AbortSignal.timeout(20000)]),
     });
-    const data = await response.json();
-    if (!response.ok && !(response.status === 400 && ["lease_closed", "lease_owned", "obsolete_attempt", "quality_gate"].includes(data?.code)))
-      throw new Error("Could not check this worker.");
+    if (!release) checkAccount();
+    if (status === 401 || status === 403) throw new PairingChanged();
+    const known = action !== "next" && status === 400 &&
+      ["lease_closed", "lease_owned", "obsolete_attempt", "quality_gate"].includes(data?.code);
+    if (!known && (!ok || data?.ok !== true)) throw new Error("Could not check this worker.");
+    observe(action, input, data);
     return data;
   }
   const tick = createTick({
     agent, stateDir: worker.directory, workerId: worker.workerId, api,
     draft: brief => {
       signal.throwIfAborted();
-      report("Writing a private draft…");
+      report("drafting", "Writing a private draft…");
       return draft(agent, brief, { ...resolved, signal });
     },
-    log: line => report(line),
+    log: () => {},
   });
   async function run() {
+    let backoff = MIN_BACKOFF;
     while (!signal.aborted) {
-      const current = await statusFor(options, worker, signal);
-      signal.throwIfAborted();
-      if (!current || current.agent !== agent) throw new Error("Worker pairing changed.");
-      if (!current.workLimit) {
-        report("New jobs are paused. Choose a daily limit on the Guild desk to begin.");
-        await sleep(30000, undefined, { signal });
-        continue;
+      let delay;
+      try {
+        checkAccount();
+        const current = await statusFor(options, worker, signal);
+        checkAccount();
+        if (!current || current.agent !== agent) throw new PairingChanged();
+        workLimit = current.workLimit;
+        if (!workLimit) {
+          report("paused", paused);
+          delay = 30000;
+        } else {
+          report("polling", "Checking for work…");
+          delay = await tick();
+          if (cooldownUntil > Date.now()) delay = Math.min(86400000, Math.max(delay, cooldownUntil - Date.now()));
+        }
+        backoff = MIN_BACKOFF;
+      } catch (error) {
+        if (signal.aborted || !(error instanceof Interrupted)) throw error;
+        delay = Math.max(backoff, error.after);
+        backoff = Math.min(MAX_BACKOFF, delay * 2);
+        report("retrying", "The Guild is temporarily unreachable. Retrying automatically.", Date.now() + delay);
       }
-      report("Worker running under your Guild allowance.");
-      const delay = await tick();
-      await sleep(delay, undefined, { signal });
+      await sleepImpl(delay, undefined, { signal });
     }
   }
-  const done = run().catch(() => {
-    if (!signal.aborted) onState({ phase: "error", message: "Worker stopped. Check your Guild connection and pairing, then start again." });
+  const done = run().catch(error => {
+    if (signal.aborted) return;
+    const pairingInvalid = error instanceof PairingChanged;
+    onState({ phase: "error", pairingInvalid, message: pairingInvalid
+      ? "Worker stopped. Check the pairing for this Guild account."
+      : "Worker stopped. Check your agent and Guild connection before restarting." });
   });
   return { stop() { controller.abort(); return done; }, done };
 }
