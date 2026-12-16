@@ -34,14 +34,18 @@ function repository(issue) {
   return text(issue.html_url) && issue.html_url.toLowerCase() === "https://github.com/" + repo + "/issues/" + issue.number ? repo : "";
 }
 
-function publicReads(token, request) {
-  if (!text(token)) throw new Error("Missing GitHub read token.");
+function publicReads(token, request, fallback) {
+  if (!fallback && !text(token)) throw new Error("Missing GitHub read token.");
+  const headers = { accept: "application/vnd.github+json", "user-agent": "Clanksmith-Guild-scout" };
+  if (!fallback) headers.authorization = "Bearer " + token;
+  let reads = 0;
   return async (path, mode = "evidence") => {
+    if (fallback && ++reads > 14) throw new Error("GitHub read budget exceeded.");
     let response;
     try {
       response = await request(api + path, {
-        method: "GET", redirect: "error", signal: AbortSignal.timeout(12000),
-        headers: { accept: "application/vnd.github+json", authorization: "Bearer " + token, "user-agent": "Clanksmith-Guild-scout" },
+        method: "GET", redirect: fallback ? "manual" : "error",
+        signal: AbortSignal.timeout(fallback ? 5000 : 12000), headers,
       });
     } catch { throw new Error("GitHub read failed."); }
     if (mode !== "search" && [404, 410].includes(response.status)) return null;
@@ -124,16 +128,23 @@ function competition(issue, comments, timeline, reward, now) {
   return checkCrowd(crowd).ok && !crowd.claims && !crowd.attempts && !crowd.openPrs ? crowd : null;
 }
 
-export async function scout({ token, request = fetch, now = Date.now() } = {}) {
-  const get = publicReads(token, request);
+export async function scout({ token, request = fetch, now = Date.now(), fallback = false } = {}) {
+  const get = publicReads(token, request, fallback);
+  // The scheduled Worker shares an anonymous quota. Two searches, three
+  // repo/history pairs and two issue/comments/timeline triples cost at most 14 reads.
+  const pageSize = fallback ? 25 : 50;
+  const maxRepos = fallback ? 3 : 15;
+  const maxDetails = fallback ? 2 : 8;
   const since = new Date(now - 30 * day).toISOString().slice(0, 10);
   const hits = new Map();
   const dropped = { listing: 0, payer: 0, changed: 0, competition: 0, budget: 0 };
   for (const label of [BOUNTY_LABEL, "bounty"]) {
     const q = 'is:public is:open is:issue no:assignee label:"' + label + '" -label:"' + PAID_LABEL +
       '" -repo:limitlessprojects/Go-Hybrid updated:>=' + since;
-    const result = await get("/search/issues?q=" + encodeURIComponent(q) + "&sort=updated&order=desc&per_page=50", "search");
-    if (result?.incomplete_results !== false || !Array.isArray(result.items) || result.items.length > 50)
+    const result = await get("/search/issues?q=" + encodeURIComponent(q) + "&sort=updated&order=desc&per_page=" + pageSize, "search");
+    if (result?.incomplete_results !== false || !Array.isArray(result.items) || result.items.length > pageSize ||
+        (fallback && result.total_count !== undefined && (!Number.isSafeInteger(result.total_count) ||
+          result.items.length !== Math.min(pageSize, result.total_count))))
       throw new Error("Incomplete GitHub search.");
     for (const issue of result.items) {
       const repo = repository(issue);
@@ -153,10 +164,10 @@ export async function scout({ token, request = fetch, now = Date.now() } = {}) {
   let detailed = 0;
   for (const hit of hits.values()) {
     if (!hit) { dropped.listing++; continue; }
-    if (candidates.length >= 4 || detailed >= 8) { dropped.budget++; continue; }
+    if (candidates.length >= 4 || detailed >= maxDetails) { dropped.budget++; continue; }
     const { repo, number } = hit;
     if (!repos.has(repo)) {
-      if (repos.size >= 15) { dropped.budget++; continue; }
+      if (repos.size >= maxRepos) { dropped.budget++; continue; }
       repos.set(repo, await payer(get, repo, now));
     }
     const facts = repos.get(repo);

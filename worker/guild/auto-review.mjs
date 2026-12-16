@@ -69,7 +69,7 @@ function failReasons(facts) {
 
 function passReasons(facts, config) {
   const reasons = [];
-  const score = Number(facts.grade?.score);
+  const score = facts.grade?.score;
   if (!Number.isFinite(score) || score < config.acceptScore) {
     return { ok: false, reasons: ["score " + (Number.isFinite(score) ? score : "missing") + " is below " + config.acceptScore] };
   }
@@ -86,15 +86,15 @@ function passReasons(facts, config) {
     if (facts.kernel !== "pass" && facts.kernel !== "not-required") return { ok: false, reasons: ["proof kernel is " + (facts.kernel || "missing")] };
     reasons.push(facts.kernel === "not-required" ? "counterexample checked" : "kernel pass");
   }
-  if (Number.isFinite(Number(facts.secondScore)) && Number(facts.secondScore) < config.acceptScore) {
+  if (Number.isFinite(facts.secondScore) && facts.secondScore < config.acceptScore) {
     return { ok: false, reasons: ["second grade is " + facts.secondScore] };
   }
-  if (Number.isFinite(Number(facts.secondScore))) reasons.push("second grade " + facts.secondScore);
+  if (Number.isFinite(facts.secondScore)) reasons.push("second grade " + facts.secondScore);
   return { ok: true, reasons };
 }
 
 export function decideReview(facts, config = AUTO_REVIEW) {
-  const score = Number(facts.grade?.score);
+  const score = facts.grade?.score;
   // The rework cutoff is unchanged. A score at or below it goes back to the member
   // with the grader's gaps before any stake reason parks it in the owner queue.
   if (Number.isFinite(score) && score <= config.reworkScore) {
@@ -104,7 +104,7 @@ export function decideReview(facts, config = AUTO_REVIEW) {
   }
   const stakes = stakeReasons(facts, config);
   if (stakes.length) return { action: "hold", reasons: stakes };
-  const second = Number(facts.secondScore);
+  const second = facts.secondScore;
   if (Number.isFinite(score) && Number.isFinite(second) && Math.abs(score - second) >= config.disagreeBy) {
     return { action: "hold", reasons: ["grader disagreement " + score + " and " + second] };
   }
@@ -115,7 +115,7 @@ export function decideReview(facts, config = AUTO_REVIEW) {
 
 export function wantsSecondOpinion(facts, decision, config = AUTO_REVIEW) {
   if (decision.action === "accept" || decision.action === "rework") return false;
-  const score = Number(facts.grade?.score);
+  const score = facts.grade?.score;
   if (!Number.isFinite(score) || score < config.secondFrom) return false;
   if (score < config.acceptScore) return true;
   return Boolean(facts.realMoney) || numberAmount(facts.amount) >= config.largeAmount;

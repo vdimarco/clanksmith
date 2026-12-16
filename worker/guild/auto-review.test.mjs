@@ -434,3 +434,35 @@ test("expired revisions and late independent feedback leave the decision with th
   const owners = (await book.adminState({ now })).claims.map(row => row.reviewStatus.owner);
   assert.deepEqual(owners, ["independent", "owner"]);
 });
+
+test("a missing score cannot trigger automatic rework", () => {
+  for (const score of [null, undefined, false, ""]) {
+    const decision = decideReview(facts({grade:{score, source:"model", model:"test", flags:[]}}));
+    assert.equal(decision.action, "hold");
+  }
+});
+
+test("a sweep recovers an interrupted grade with the original brief, keeping the draft in review", async () => {
+  const book = new GuildBook();
+  const brief = "Summarize the evidence in a short paragraph.";
+  book.state.members.push({ id: "one", handle: "one", status: "active", workLimit: 2 });
+  book.state.claims.push({
+    id: "recovery", memberId: "one", jobId: "draft-fixture", status: "submitted", submittedAt: 1,
+    reviewBrief: brief, workResult: TEXT, grade: { score: 58, source: "heuristic" },
+  });
+  const inputs = [];
+  const env = { GUILD_BOOK: book, AI: { run(_model, { messages }) {
+    inputs.push(JSON.parse(messages[1].content));
+    return { response: JSON.stringify({ score: 77, rationale: "The summary matches.", flags: [] }) };
+  } } };
+  const run = await sweepAutoReview(env, { claimId: "recovery" });
+  assert.deepEqual(inputs, [{ brief, draft: TEXT }]);
+  assert.equal(run.results[0]?.action, "hold");
+  const claim = book.state.claims[0];
+  assert.equal(claim.grade.score, 77);
+  assert.equal(claim.grade.briefUsed, true);
+  assert.equal(claim.status, "submitted");
+  assert.equal(book.state.ledger.length, 0);
+  await sweepAutoReview(env, { claimId: "recovery" });
+  assert.equal(inputs.length, 1);
+});

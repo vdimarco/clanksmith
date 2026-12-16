@@ -35,11 +35,19 @@ function modelFailure(error) {
   return detail ? { failure, detail } : { failure };
 }
 
+export function savedResult(path) {
+  return read(path + ".txt");
+}
+
 export async function runAttempt(path, generate, now = Date.now()) {
-  const saved = await read(path + ".txt");
+  const saved = await savedResult(path);
   if (saved !== null) return { result: saved };
   for (const marker of [path + ".started", path + ".retry"]) {
     const failure = await read(marker + ".failure");
+    if (marker.endsWith(".retry") && failure?.startsWith("model_failed:")) {
+      const detail = failure.slice("model_failed:".length);
+      return modelFailure({ detail });
+    }
     if (failure === "model_failed") continue;
     if (failure === "interrupted") return { failure };
     try {
@@ -54,11 +62,14 @@ export async function runAttempt(path, generate, now = Date.now()) {
     let result;
     try { result = await generate(); }
     catch (error) {
-      const failure = error.ambiguous ? "interrupted" : "model_failed";
-      await writeFile(marker + ".failure", failure, {mode:0o600});
+      const outcome = modelFailure(error);
+      const { failure, detail } = outcome;
+      // A lost failure acknowledgement must replay the same safe category.
+      const record = marker.endsWith(".retry") && detail ? failure + ":" + detail : failure;
+      await writeFile(marker + ".failure", record, { mode: 0o600 });
       // The poll loop backs off before the single retry of a definite failure.
       if (failure === "model_failed" && marker.endsWith(".started")) throw error;
-      return modelFailure(error);
+      return outcome;
     }
     await writeFile(path + ".tmp", result, { mode: 0o600 });
     await rename(path + ".tmp", path + ".txt");

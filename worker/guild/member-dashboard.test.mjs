@@ -25,7 +25,7 @@ test("both dashboards and the individual claim show the two rationales against t
   for (const html of [member, owner, claim]) {
     assert.match(html, /Guild <b>90\/100<\/b> · Machine check/);
     assert.match(html, /Nexus <b>75\/100<\/b>/);
-    assert.match(html, /Disagreement · -15 pts/);
+    assert.match(html, /Score gap · -15 pts/);
     assert.match(html, /15 points below the Guild grade/);
     assert.match(html, /Verification passed\. &lt;result&gt;/);
     assert.match(html, /The comparison omits the scope of the evidence\. &lt;reason&gt;/);
@@ -44,7 +44,7 @@ test("both dashboards and the individual claim show the two rationales against t
   assert.match(owner, /All work history · 1 reviewed/);
   const blank = { ...reviewed, reviewBrief: "   ", nexus: { state: "missing_brief" } };
   assert.doesNotMatch(renderClaimReview({ state: { claims: [blank] }, claim: blank }), /Saved assignment brief/);
-  assert.match(owner, /href="#disagreements">1 disagreement<\/a>/);
+  assert.match(owner, /href="#disagreements">1 score gap<\/a>/);
   assert.match(owner, /href="\/guild\/admin\/nexus">View progress<\/a>/);
   assert.match(owner, /across all workers, regardless of filters/);
   assert.match(owner, /sends the saved brief and draft to Fireworks and uses credits/);
@@ -57,11 +57,11 @@ test("score gaps flag both directions at 15 points, including archived and zero 
     nexus: { ...reviewed.nexus, recommendation: "ready_for_review", next: "none" },
   }));
   for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), adminWorkersPage({ claims })]) {
-    assert.match(html, /data-filter="disagreements"[^>]*>Disagreements <span>3<\/span>/);
+    assert.match(html, /data-filter="disagreements"[^>]*>Score gaps <span>3<\/span>/);
     assert.equal((html.match(/ data-disagreement/g) || []).length, 3);
-    assert.match(html, /Disagreement · \+15 pts/);
-    assert.match(html, /Disagreement · -15 pts/);
-    assert.match(html, /Disagreement · \+75 pts/);
+    assert.match(html, /Score gap · \+15 pts/);
+    assert.match(html, /Score gap · -15 pts/);
+    assert.match(html, /Score gap · \+75 pts/);
     assert.match(html, /class="gap">\+14 pts/);
     assert.match(html, /class="gap">-14 pts/);
     assert.match(html, /Both scores match/);
@@ -69,6 +69,71 @@ test("score gaps flag both directions at 15 points, including archived and zero 
     assert.match(html, /Model grade 0\/100/);
     assert.doesNotMatch(html, /Ready for review\.<\/strong> none/);
   }
+});
+
+test("opposing recommendations require explicit peer and Nexus verdicts, independently of score distance", () => {
+  const ready = { ...reviewed.nexus, recommendation: "ready_for_review", next: "none" };
+  const claims = [
+    { ...reviewed, id: "aligned", reviewText: "REVISE\nAdd scope." },
+    { ...reviewed, id: "opposed", grade: { score: 75 }, reviewText: "READY\r\nComplete." },
+    { ...reviewed, id: "other", nexus: ready, reviewText: "REVISE\nClarify." },
+    { ...reviewed, id: "unknown", nexus: { ...ready, recommendation: "needs_context" }, reviewText: "REVISE\nClarify." },
+    { ...reviewed, id: "plain", reviewText: "Draft reads READY." },
+    { ...reviewed, id: "missing", nexus: { state: "missing_brief" } },
+    { ...reviewed, id: "stale", nexus: { ...ready, state: "unavailable" }, reviewText: "REVISE\nClarify." },
+  ];
+  for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), adminWorkersPage({ claims })]) {
+    assert.match(html, /id="finding-filter"/);
+    assert.match(html, /id="claim-aligned"[^>]*data-disagreement data-findings="revise"/);
+    assert.match(html, /id="claim-opposed"[^>]*data-draft data-findings="opposed revise"/);
+    assert.match(html, /id="claim-other"[^>]*data-disagreement data-findings="opposed revise"/);
+    assert.match(html, /id="claim-unknown"[^>]*data-findings="revise context"/);
+    assert.match(html, /id="claim-missing"[^>]*data-findings="missing_brief"/);
+    assert.match(html, /id="claim-stale"[^>]*data-findings="revise unavailable"/);
+    assert.equal((html.match(/data-findings="opposed/g) || []).length, 2);
+    assert.match(html, /The independent reviewer marked the draft ready for review. Nexus suggested changes/);
+    assert.match(html, /The independent reviewer asked for changes. Nexus marked the draft ready for review/);
+  }
+});
+
+test("Guild grade context follows the stored model input even when the brief is available now", () => {
+  for (const briefUsed of [undefined, false, true]) {
+    const claim = { ...reviewed, grade: { score: 82, source: "model", briefUsed } };
+    const claims = [claim];
+    for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), adminWorkersPage({ claims }),
+      renderClaimReview({ state: { claims }, claim })]) {
+      assert.match(html, briefUsed ? /Guild read the brief and draft/ : /Guild read the draft only/);
+      assert.doesNotMatch(html, briefUsed ? /Guild read the draft only/ : /Guild read the brief and draft/);
+    }
+  }
+});
+
+test("member refresh distinguishes memberships with the same handle without exposing raw IDs", () => {
+  const identity = id => {
+    const html = renderMemberDashboard({ dash: { ...dash, member: { handle: "Sample", id } } });
+    assert.ok(!html.includes(id));
+    return html.match(/data-view="([a-f0-9]{20})"/)[1];
+  };
+  assert.equal(identity("example-one"), identity("example-one"));
+  assert.notEqual(identity("example-one"), identity("example-two"));
+});
+
+test("a failed model attempt does not claim credit for a fallback grade or supply a missing proof score", () => {
+  const claim = {
+    ...reviewed, grade: { source: "heuristic", score: 75, model: "failed-provider", briefUsed: true },
+    gradeHistory: [{ score: null, at: 1, source: "model" }],
+    proof: { kernel: "pending", writeupGrade: { source: "heuristic", score: null } },
+  };
+  const claims = [claim];
+  const detail = renderClaimReview({ state: { claims }, claim });
+  for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), adminWorkersPage({ claims }), detail]) {
+    assert.match(html, /Heuristic grade/);
+    assert.doesNotMatch(html, /failed-provider|Guild read the brief|Earlier grade null|Write-up grade/);
+  }
+  assert.match(detail, /No model produced this score/);
+  assert.match(detail, /The short write-up has no separate model grade/);
+  claim.proof.writeupGrade.score = 0;
+  assert.match(renderClaimReview({ state: { claims }, claim }), /Write-up grade 0 of 100/);
 });
 
 test("missing or restricted reviews do not leak a stale review or count as zero", () => {
@@ -233,6 +298,48 @@ test("only the owner sees a link from the member dashboard to the combined worke
   for (const ownerAccess of [false, null, "true", undefined])
     assert.doesNotMatch(renderMemberDashboard({ dash: { ...dash, ownerAccess } }), link);
   assert.match(renderMemberDashboard({ dash: { ...dash, ownerAccess: true } }), link);
+});
+
+test("owner overview separates personal controls, all workers and the current Railway account", () => {
+  const ownerSummary = { drafts: 22, review: 13, active: 2,
+    railway: { handle: "Sample <worker>", drafts: 6, review: 4, active: 0, lastPoll: Date.now() - 120000,
+      state: "waiting", reason: "no_eligible_work", memberId: "opaque-account" } };
+  const fixture = { ...dash, practice: { result: "Private sample" }, ownerSummary };
+  const render = fields => renderMemberDashboard({ dash: { ...fixture, ...fields } });
+  for (const ownerAccess of [null, false, "true"]) {
+    assert.doesNotMatch(render({ ownerAccess }), /owner-summary|workers#railway|Sample &lt;worker|22 drafts/);
+  }
+  const html = render({ ownerAccess: true });
+  assert.ok(html.indexOf("owner-summary") < html.indexOf('class="totals"'));
+  assert.match(html, /0 drafts excluding practice/);
+  assert.match(html, /Pause my work/);
+  assert.match(html, /My work settings/);
+  assert.match(html, /href="\/guild\/admin\/workers#drafts">22 drafts/);
+  assert.match(html, /href="\/guild\/admin\/workers#in-review">13 in review/);
+  assert.match(html, /href="\/guild\/admin\/workers#open-claims">2 active/);
+  assert.match(html, /href="\/guild\/admin\/workers#railway">View Railway work<\/a> · Sample &lt;worker&gt;/);
+  assert.match(html, /6 drafts · 4 in review · 0 active/);
+  assert.match(html, /Last poll <time[^>]+>2 min ago/);
+  assert.match(html, /No eligible work at the last poll/);
+  assert.doesNotMatch(html, /opaque-account|<worker>|Connect an agent to get started/);
+  const unavailable = render({ ownerAccess: true, ownerSummary: { ...ownerSummary, drafts: null } });
+  assert.match(unavailable, /View all workers and drafts/);
+  assert.doesNotMatch(unavailable, /owner-summary|workers#railway/);
+  const unpaired = render({ ownerAccess: true, ownerSummary: { ...ownerSummary, railway: null } });
+  assert.match(unpaired, /22 drafts/);
+  assert.doesNotMatch(unpaired, /workers#railway/);
+});
+
+test("the Railway filter relies on a current roster match, never a handle or an older draft", () => {
+  const claims = [{ memberId: "other", handle: "Railway", railwayWorker: true, id: "old", status: "accepted" }];
+  assert.doesNotMatch(adminWorkersPage({ claims }), /data-railway/);
+  const html = adminWorkersPage({ claims, workers: [
+    { memberId: "other", handle: "Railway", railwayWorker: "true" },
+    { memberId: "current", handle: "Worker", railwayWorker: true },
+  ] });
+  assert.equal(html.match(/ data-railway/g).length, 1);
+  assert.match(html, /<option value="[a-f0-9]+" data-railway>Worker · Railway<\/option>/);
+  assert.match(html, /id="railway-unavailable"[^>]*hidden>No current Railway account/);
 });
 
 test("owner worker view separates polling from active work, and skips practice and private fields", () => {

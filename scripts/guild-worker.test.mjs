@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { createClient, runWorker, standaloneTick, validatedDraft } from "./guild-transport.mjs";
+import { createTick } from "./guild-runner.mjs";
 
 async function setup(t) {
   const stateDir = await mkdtemp(join(tmpdir(), "guild-worker-"));
@@ -136,4 +137,105 @@ test("a receipt for a different assignment is never reported as submitted", asyn
   config.response = () => Response.json({ ok: true, receipt: { claimId: randomUUID() } });
   await assert.rejects(restart()(), /mismatched receipt/);
   assert.doesNotMatch(logs.join(" "), /submitted/);
+});
+
+test("a rework needs its own receipt and duplicate or pending receipts are not fresh submissions", async t => {
+  const { restart, config, logs, next, drafts } = await setup(t);
+  const { claimId } = next;
+  const attemptId = next.attemptId = randomUUID();
+  for (const receipt of [{ claimId }, { claimId, attemptId: claimId }, { claimId, attemptId, status: "open" }]) {
+    config.response = () => Response.json({ ok: true, receipt });
+    await assert.rejects(restart()(), /mismatched receipt/);
+  }
+  for (const status of ["submitted", "pending_verification"]) {
+    config.response = () => Response.json({ ok: true, replayed: true, receipt: { claimId, attemptId, status } });
+    await restart()();
+  }
+  assert.match(logs.join(" "), /already received/);
+  assert.match(logs.join(" "), /pending verification/);
+  assert.doesNotMatch(logs.join(" "), /submitted/);
+  assert.equal(drafts.length, 1);
+});
+
+test("a lost repair upload replays only the saved repair, with no third model call", async t => {
+  const { restart, config, calls, drafts, next } = await setup(t);
+  const rejected = () => Response.json({ code: "quality_gate" }, { status: 400 });
+  config.response = (_, body) => {
+    if (body.result === "private result 1") return rejected();
+    throw new Error("lost repair upload");
+  };
+  await assert.rejects(restart()(), /finish connection failed/);
+  config.response = () => Response.json({ ok: true, receipt: { claimId: next.claimId } });
+  await restart()();
+  assert.deepEqual(calls.map(c => c.action), ["next", "finish", "finish", "next", "finish"]);
+  assert.deepEqual(calls[2], calls[4]);
+  config.response = action => action === "failed" ? Response.json({ ok: true }) : rejected();
+  await restart()();
+  assert.deepEqual(calls.slice(-3).map(c => c.action), ["next", "finish", "failed"]);
+  assert.equal(calls.at(-1).body.reason, "quality_failed");
+  assert.equal(drafts.length, 2);
+});
+
+test("failed repair and lost acknowledgement preserve the model failure category after restart", async t => {
+  const { restart, config, calls } = await setup(t);
+  let generated = 0;
+  const draft = async () => {
+    if (++generated === 1) return "private result";
+    throw Object.assign(new Error("private details"), { detail: "refusal" });
+  };
+  let failed = 0;
+  config.response = action => {
+    if (action !== "failed") return Response.json({ code: "quality_gate" }, { status: 400 });
+    if (!failed++) throw new Error("network");
+    return Response.json({ ok: true });
+  };
+  await assert.rejects(restart({ draft })(), /private details/);
+  await assert.rejects(restart({ draft })(), /failed connection failed/);
+  await restart({ draft })();
+  const failures = calls.filter(c => c.action === "failed");
+  assert.equal(failures.length, 2);
+  assert.deepEqual(failures[0], failures[1]);
+  assert.equal(failures[0].body.reason, "model_failed");
+  assert.equal(failures[0].body.detail, "refusal");
+  assert.equal(generated, 3);
+});
+
+test("the shared runner handles a rejected SAT receipt without a text provider", async t => {
+  const { stateDir, workerId, job, next, calls } = await setup(t);
+  Object.assign(job, { research: true, experiment: { variables: 6, clauses: 18, seed: 1 } });
+  const tick = createTick({ stateDir, workerId, log() {},
+    draft: () => assert.fail("unexpected provider call"),
+    api: async (action, body) => {
+      calls.push({ action, body });
+      if (action === "next") return next;
+      if (action === "finish") return { ok: false, code: "quality_gate" };
+      return { ok: true };
+    },
+  });
+  await tick();
+  assert.deepEqual(calls.map(c => c.action), ["next", "finish", "failed"]);
+  assert.equal(calls[2].body.reason, "quality_failed");
+});
+
+test("standalone workers honor the Guild's explicit draft cooldown", async t => {
+  const { restart, next, calls } = await setup(t);
+  Object.assign(next, { state: "waiting", reason: "draft_cooldown", cooldownUntil: Date.now() + 3600000 });
+  const delay = await restart()();
+  assert.ok(delay > 3500000 && delay <= 3600000);
+  assert.equal(calls.length, 1);
+});
+
+test("revisions require a receipt for the matching review request and round", async t => {
+  const {next,config,logs,restart,drafts}=await setup(t);
+  Object.assign(next,{state:"revision",round:1,requestId:randomUUID(),feedback:"Add a control case.",previous:"First version."});
+  const receipt={claimId:next.claimId,requestId:next.requestId,version:1,status:"submitted"};
+  for (const patch of [{requestId:randomUUID()},{version:2},{claimId:randomUUID()},{status:"open"}]) {
+    config.response=()=>Response.json({ok:true,receipt:{...receipt,...patch}});
+    await assert.rejects(restart()(),/mismatched revision receipt/);
+  }
+  assert.equal(logs.includes("Private revision submitted."),false);
+  config.response=()=>Response.json({ok:true,receipt});
+  await restart()();
+  assert.equal(logs.filter(l=>l==="Private revision submitted.").length,1);
+  assert.equal(drafts.length,1);
 });

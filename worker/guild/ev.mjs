@@ -217,7 +217,7 @@ function gradeScore(claim) {
 }
 
 function gradeRank(claim) {
-  const score = Number(claim?.grade?.score);
+  const score = claim?.grade?.score;
   return Number.isFinite(score) ? score : -1;
 }
 
@@ -551,7 +551,7 @@ export function reviewQueueSummary(claims) {
     top: rows.slice(0, 5).map((claim) => ({
       id: claim.id,
       ev: Number(claim.ev) || 0,
-      grade: Number.isFinite(Number(claim.grade?.score)) ? Number(claim.grade.score) : null,
+      grade: Number.isFinite(claim.grade?.score) ? claim.grade.score : null,
     })),
   };
 }

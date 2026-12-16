@@ -5,20 +5,21 @@ const page = 10;
 let filter = "all";
 let limit = page;
 let matches = [];
-let history, buttons, items, search, worker, empty, more, none;
+let history, buttons, items, search, worker, finding, empty, more, none;
 function bindHistory() {
   history = document.querySelector("#work-history");
   buttons = [...history.querySelectorAll("[data-filter]")];
   items = [...history.querySelectorAll(".work-item")];
   search = document.getElementById("work-search");
   worker = document.getElementById("worker-filter");
+  finding = document.getElementById("finding-filter");
   empty = document.getElementById("work-empty");
   more = document.getElementById("show-more");
   none = {
     active: "No active assignments.",
     drafts: "No private drafts saved yet.",
     review: "Nothing is in review.",
-    disagreements: "No score disagreements.",
+    disagreements: "No score gaps of 15 points or more.",
     closed: "No closed assignments yet.",
     all: empty.textContent,
   };
@@ -28,11 +29,13 @@ function bindHistory() {
     resetPage();
   });
   search.addEventListener("input", resetPage);
+  finding.addEventListener("change", resetPage);
   worker?.addEventListener("change", resetPage);
   for (const button of document.querySelectorAll("[data-pick-worker]")) {
     button.hidden = false;
     button.addEventListener("click", () => {
       worker.value = button.dataset.pickWorker;
+      finding.value = "";
       search.value = "";
       filter = "all";
       resetPage();
@@ -50,43 +53,64 @@ function bindHistory() {
 
 function display() {
   const query = search.value.trim().toLowerCase();
+  const terms = query.match(/"[^"]+"|\S+/g)?.map(term => term.replace(/^"|"$/g, "")) || [];
   const selected = worker?.value;
+  const selectedFinding = finding.value;
+  const feedbackCounts = new Map();
+  function matchesSearch(item) {
+    if (selected && item.dataset.worker !== selected) return false;
+    if (!terms.length) return true;
+    const text = (item.id + " " + item.textContent).toLowerCase();
+    return terms.every(term => text.includes(term));
+  }
   const counts = { all: 0, active: 0, drafts: 0, review: 0, closed: 0, disagreements: 0 };
   matches = [];
   for (const item of items) {
     const draft = item.hasAttribute("data-draft");
     const disagreement = item.hasAttribute("data-disagreement");
-    const relevant = (!selected || item.dataset.worker === selected)
-      && (!query || item.textContent.toLowerCase().includes(query) || item.id.toLowerCase().includes(query));
+    const group = filter === "all" || item.dataset.group === filter
+      || (filter === "drafts" && draft) || (filter === "disagreements" && disagreement);
+    const found = matchesSearch(item);
+    const tags = item.dataset.findings?.split(" ") || [];
+    if (group && found) {
+      for (const tag of tags) feedbackCounts.set(tag, (feedbackCounts.get(tag) || 0) + 1);
+    }
+    const relevant = found && (!selectedFinding || tags.includes(selectedFinding));
     if (relevant) {
       counts.all++;
       counts[item.dataset.group]++;
       if (draft) counts.drafts++;
       if (disagreement) counts.disagreements++;
     }
-    const group = filter === "all" || item.dataset.group === filter
-      || (filter === "drafts" && draft) || (filter === "disagreements" && disagreement);
     if (relevant && group) {
       matches.push(item);
       item.hidden = matches.length > limit;
     } else item.hidden = true;
   }
+  let hasFeedback = false;
+  for (const option of finding.querySelectorAll("[data-label]")) {
+    const count = feedbackCounts.get(option.value) || 0;
+    option.textContent = option.dataset.label + " (" + count + ")";
+    if (count) hasFeedback = true;
+  }
+  finding.parentElement.hidden = !hasFeedback && !selectedFinding;
   const receipts = document.getElementById("sat-receipts");
-  if (receipts && owner) {
-    let visible = 0;
+  let receiptCount = 0;
+  if (receipts) {
     for (const row of receipts.querySelectorAll(".benchmark")) {
-      row.hidden = Boolean(selected && row.dataset.worker !== selected);
-      if (!row.hidden) visible++;
+      row.hidden = filter !== "all" || Boolean(selectedFinding) || !matchesSearch(row);
+      if (!row.hidden) receiptCount++;
     }
-    receipts.hidden = !visible;
-    receipts.querySelector("summary span").textContent = visible;
+    receipts.hidden = !receiptCount;
+    if (query && receiptCount && !matches.length) receipts.open = true;
+    receipts.querySelector("summary span").textContent = receiptCount;
   }
   for (const button of buttons) {
     button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
     button.querySelector("span").textContent = counts[button.dataset.filter];
   }
-  empty.hidden = matches.length > 0;
-  empty.textContent = query || selected ? "No matching work. Try a different search or filter." : none[filter];
+  empty.hidden = matches.length > 0 || receiptCount > 0;
+  empty.textContent = terms.length || selected || selectedFinding ? "No matching work. Try a different search or filter." : none[filter];
   more.hidden = matches.length <= limit;
   more.textContent = "Show " + Math.min(page, Math.max(0, matches.length - limit)) + " more";
 }
@@ -94,19 +118,31 @@ function display() {
 function resetPage() {
   limit = page;
   const key = Object.keys(shortcut).find(key => shortcut[key] === filter);
-  const hash = key ? "#" + key : "";
+  const hash = key ? "#" + key : worker?.selectedOptions[0]?.hasAttribute("data-railway") ? "#railway" : "";
+  if (worker) document.getElementById("railway-unavailable").hidden = true;
   if (location.hash !== hash) window.history.replaceState(null, "", location.pathname + location.search + hash);
   display();
+}
+
+function selectRailway() {
+  const account = worker.querySelector("option[data-railway]");
+  worker.value = account?.value || "";
+  document.getElementById("railway-unavailable").hidden = Boolean(account);
 }
 
 function followReceipt() {
   const id = location.hash.slice(1);
   const target = document.getElementById(id);
   const entry = target?.closest("details");
-  if (Object.hasOwn(shortcut, id) || items.includes(entry) || entry?.matches(".benchmark")) {
+  if ((owner && id === "railway") || Object.hasOwn(shortcut, id) || items.includes(entry) || entry?.matches(".benchmark")) {
     filter = shortcut[id] || "all";
     search.value = "";
-    if (worker) worker.value = "";
+    finding.value = "";
+    if (worker && id === "railway") selectRailway();
+    else if (worker) {
+      worker.value = "";
+      document.getElementById("railway-unavailable").hidden = true;
+    }
     limit = Math.max(page, items.indexOf(entry) + 1);
     display();
     if (!entry) history.scrollIntoView({ block: "start" });
@@ -160,9 +196,9 @@ async function checkActivity() {
   finally { checking = false; }
 }
 
-// Refresh the owner's snapshot on demand, keeping
-// current filters and open claims in memory even as new claims arrive.
-async function refreshWorkers(event) {
+// Preserve the local search and open rows only within the same account.
+const refreshId = owner ? "refresh-workers" : "refresh-activity";
+async function refreshDashboard(event) {
   if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const link = event.currentTarget;
@@ -173,15 +209,24 @@ async function refreshWorkers(event) {
     const response = await fetch(route, { ...options, signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error();
     const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-    const main = doc.querySelector(".worker-dashboard #main");
-    if (!main?.querySelector("#refresh-workers")) throw new Error();
-    const selected = worker.value;
+    const main = doc.querySelector(".dashboard #main");
+    if (!main?.querySelector("#" + refreshId)) throw new Error();
+    const view = document.getElementById("pace").dataset.view;
+    if (!owner && (!view || main.querySelector("#pace")?.dataset.view !== view
+        || doc.querySelector(".initials")?.title !== document.querySelector(".initials")?.title)) {
+      location.assign(route);
+      return;
+    }
+    const selected = worker?.value;
+    const selectedFinding = finding.value;
     const query = search.value;
     const open = [...history.querySelectorAll("details[open][id]")].map(row => row.id);
     document.getElementById("main").replaceWith(main);
     bindHistory();
     search.value = query;
-    worker.value = selected;
+    if (worker && location.hash === "#railway") selectRailway();
+    else if (worker) worker.value = selected;
+    finding.value = selectedFinding;
     for (const id of open) {
       const row = document.getElementById(id);
       if (!row) continue;
@@ -191,13 +236,13 @@ async function refreshWorkers(event) {
     display();
     updateTimes();
     changed = false;
-    const next = document.getElementById("refresh-workers");
-    next.addEventListener("click", refreshWorkers);
-    next.focus({ preventScroll: true });
+    const next = document.getElementById(refreshId);
+    next.addEventListener("click", refreshDashboard);
+    (owner ? next : search).focus({ preventScroll: true });
   } catch {
     link.ariaBusy = "false";
-    link.textContent = "Reload worker dashboard";
-    link.removeEventListener("click", refreshWorkers);
+    link.textContent = "Reload dashboard";
+    link.removeEventListener("click", refreshDashboard);
   }
 }
 
@@ -208,17 +253,10 @@ window.addEventListener("hashchange", followReceipt);
 // The current shortcut also clears any narrower search or worker selection.
 document.addEventListener("click", event => {
   const href = event.target.closest("a")?.getAttribute("href");
-  if (href === location.hash && Object.hasOwn(shortcut, href.slice(1))) followReceipt();
+  if (href && href === location.hash && !event.ctrlKey && !event.metaKey && !event.shiftKey) followReceipt();
 });
 followReceipt();
-if (owner) document.getElementById("refresh-workers").addEventListener("click", refreshWorkers);
-else document.getElementById("refresh-activity").addEventListener("click", event => {
-  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  if (Object.hasOwn(shortcut, location.hash.slice(1))) {
-    event.preventDefault();
-    location.reload();
-  }
-});
+document.getElementById(refreshId).addEventListener("click", refreshDashboard);
 setInterval(checkActivity, 60000);
 document.addEventListener("visibilitychange", checkActivity);
 window.addEventListener("focus", checkActivity);

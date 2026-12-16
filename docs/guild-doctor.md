@@ -37,9 +37,9 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.5.1
+## Desktop app 0.5.2
 
-Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. The published npm CLI stays at 0.3.0.
+Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. CLI 0.3.1 checks the last paired worker poll separately from MCP activity. An unrelated agent request cannot make a stopped worker look current.
 
 ### Check activity and workload
 
@@ -96,7 +96,7 @@ For manual setup, the agent must have checked in within six hours to start pract
 
 Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.1` that is `guild-doctor-v0.5.1`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.2` that is `guild-doctor-v0.5.2`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. A repeat build of the same commit preserves published files. For a different commit, increase the desktop version first.
 
 ```
 https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe

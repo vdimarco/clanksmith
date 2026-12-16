@@ -509,8 +509,11 @@ test("review feedback revises the same private draft with bounded starts and dur
   assert.equal((await target.nextWork(context)).requestId, job.requestId);
   const revision = { ...context, claimId, action: "finish-revision", version: 1, requestId: job.requestId, result: "Select the word blue in site/guild.js, delete it, and compare the entire text." };
   assert.equal((await target.updateWorkerDraft({ ...revision, requestId: "wrong" })).obsolete, true);
-  assert.equal((await target.updateWorkerDraft(revision)).ok, true);
+  const savedRevision = await target.updateWorkerDraft(revision);
+  assert.equal(savedRevision.ok, true);
+  assert.deepEqual(savedRevision.receipt, {claimId, requestId: job.requestId, version: 1, revision: 2, status: "submitted"});
   assert.equal((await target.updateWorkerDraft(revision)).replayed, true);
+  assert.equal((await target.updateWorkerDraft({ ...revision, requestId: "wrong" })).obsolete, true);
   assert.equal((await target.saveDraftReview(review)).obsolete, true);
   const restored = new GuildBook(loadBook(sql));
   const claim = restored.state.claims[0];
@@ -2816,6 +2819,14 @@ test("an idle worker gets a low-grade submitted claim back as rework, and eligib
   assert.equal(kept.overview.serving.last24h.rework, 1);
   assert.equal(kept.overview.serving.recent.find((row) => row.rework === true).jobId, worse.id);
   assert.equal(restored.state.claims.find((row) => row.id === "worse").status, "open");
+
+  const ungraded = book();
+  const pending = await activeMember(ungraded, { email: "pending@example.com", handle: "pending", skills: "" });
+  await ungraded.setWorkLimit({ memberId: pending.id, limit: "continuous", now });
+  ungraded.state.claims.push(submitted("missing", pending.id, workerId, worse, null, [], "Waiting on a grade."));
+  const next = await ungraded.nextWork({ memberId: pending.id, workerId, now, jobs: [decoy, worse] });
+  assert.notEqual(next.claimId, "missing");
+  assert.equal(ungraded.state.claims.find(row => row.id === "missing").status, "submitted");
 
   const tied = book();
   const tiedMember = await activeMember(tied, { email: "tied@example.com", handle: "tied", skills: "" });

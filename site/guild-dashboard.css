@@ -75,7 +75,9 @@
 .work-copy .review-stage{color:#895019;font-weight:500}
 .work-copy .score-line{display:flex;gap:3px 14px;flex-wrap:wrap;align-items:baseline}
 .score-line b{color:var(--ink);font-weight:600}
-[data-disagreement] .gap{color:#963908;font-weight:600}
+.review-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid var(--rule);font-size:14px;color:var(--steel)}
+.dashboard #finding-filter{border:1px solid #b2b6ae;border-radius:7px;background:white;min-height:36px;width:auto;max-width:100%;font:inherit;color:var(--ink);padding:4px 9px}
+.score-line .opposed,[data-disagreement] .gap{color:#963908;font-weight:600}
 .state{display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px;white-space:nowrap;letter-spacing:.04em;color:var(--ink)}
 .state:before{border:2px solid #878983;background:transparent;width:11px;height:11px}
 .state[data-tone=active]:before{border-color:#387249}
@@ -189,9 +191,14 @@
 #prizes:target .prize-account{display:block;font-size:14px;margin-top:6px}
 
 /* Owner-only navigation and read-only worker summaries */
-.owner-shortcut{display:flex;align-items:center;justify-content:space-between;gap:9px 16px;flex-wrap:wrap;background:#fff1da;border-left:3px solid var(--accent);padding:13px 16px;margin-bottom:22px;font-size:15px}
+.owner-shortcut{display:flex;align-items:center;justify-content:space-between;gap:9px 16px;flex-wrap:wrap;background:#fff1da;border-left:3px solid var(--accent);padding:13px 16px;margin-top:20px;font-size:15px}
 .owner-shortcut p{font-size:14px;margin-top:3px}
 .owner-shortcut a,.owner-claim,.worker-monitor button{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-size:14px;font-weight:600}
+.owner-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));align-items:start;gap:12px 22px}
+.owner-summary .meta{font-size:13px}
+.owner-summary p a{display:inline;color:var(--ink);font-weight:500}
+.owner-summary a:hover{color:#872c05}
+.owner-shortcut+.totals{margin-top:17px}
 .worker-dashboard .top nav a{background:none}
 .worker-dashboard .admin-nav{position:static;background:#fff;border-bottom:1px solid var(--rule);padding:0}
 .worker-dashboard .admin-nav ul{gap:23px;overflow-x:auto;flex-wrap:nowrap}
@@ -222,7 +229,7 @@
 .nexus-batch>div{flex:1 1 440px;max-width:80ch}
 .nexus-batch a{color:var(--accent);font-weight:600}
 .nexus-batch form{margin:0}
-@container (max-width:625px){
+@container (max-width:570px){
   .dashboard .filters{display:grid;grid-template-columns:1fr 1fr 1.5fr;gap:0 4px}
   .dashboard .filters button{font-size:13px;letter-spacing:0;text-transform:none;white-space:normal}
 }

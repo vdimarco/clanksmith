@@ -150,6 +150,32 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
   assert.deepEqual(Object.keys(await admin.json()).sort(), TOP_KEYS);
 });
 
+test("Doctor attributes only the latest matching paired poll, independently of MCP", async () => {
+  const { book, env } = world();
+  const cookie = await signIn(env);
+  const member = book.state.members[0];
+  member.handle = "Rae.1";
+  member.workerKey = "1".repeat(64);
+  member.lastWorkPoll = Date.now();
+  member.lastPairedWorkPoll = member.lastWorkPoll - 60000;
+  member.pairedActivity = { at: member.lastPairedWorkPoll, railway: true, state: "waiting", reason: "draft_cooldown" };
+  const snapshot = async () => (await handleGuild(new Request("https://clanksmith.com/guild/doctor", {
+    headers: { cookie: "guild_session=" + cookie },
+  }), env)).json();
+  const current = await snapshot();
+  assert.equal(current.accountLabel, "Rae.1");
+  assert.equal(current.agent.railwayWorker, true);
+  assert.equal(current.agent.pairedState, "waiting");
+  assert.equal(current.agent.pairedReason, "draft_cooldown");
+  member.handle = "private@example.test";
+  member.lastPairedWorkPoll++;
+  const changed = await snapshot();
+  assert.equal(changed.accountLabel, "");
+  assert.equal(changed.agent.railwayWorker, false);
+  assert.equal(changed.agent.pairedReason, "");
+  assert.equal(changed.agent.pairedState, "");
+});
+
 test("the onboarding page leads with Guild Doctor and the installer link is a placeholder until publishing", async () => {
   const { env } = world();
   const cookie = await signIn(env, "https://clanksmith.com/guild/onboarding/start/join");

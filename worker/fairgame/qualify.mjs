@@ -1,8 +1,10 @@
-import { BOUNTY_LABEL, PAID_LABEL, checkRepo, checkIssue, checkCrowd, checkWorth, payerScore } from "./checks.mjs";
+import { BOUNTY_LABEL, PAID_LABEL, IDLE_DAYS, PAYER_RECENCY_DAYS, checkRepo, checkIssue, checkCrowd, checkWorth, payerScore } from "./checks.mjs";
 import { explicitReward, excluded } from "./guards.mjs";
 import { importLeads, leadOffer } from "../guild/leads.mjs";
 
 const MODEL = "@cf/openai/gpt-oss-120b";
+const DAY = 86400000;
+const LISTING_DAYS = 30;
 const FIELDS = ["repo", "number", "title", "body", "labels", "updatedAt", "pushedAt", "paidCount", "lastPaidAt", "crowd", "reward"];
 const COUNTS = ["attempts", "claims", "openPrs"];
 const DECISIONS = ["payer_real", "still_open", "agent_can_do", "proposal_allowed"];
@@ -21,7 +23,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const iso = (value, now) => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)
   && Date.parse(value) <= now && new Date(value).toISOString() === value.replace(/(:\d\d)Z$/, "$1.000Z");
 
-// Only the authenticated scout checks open state, assignees and discussion
+// The shared scout checks open state, assignees and discussion
 // completeness against GitHub. Do not accept arbitrary issue objects here.
 function screen(row, now) {
   if (!shape(row, FIELDS) || !text(row.repo, 140) || !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/.test(row.repo)
@@ -34,7 +36,7 @@ function screen(row, now) {
   const labels = row.labels.map(label => label.toLowerCase());
   if (!checkIssue(row).ok || labels.includes(PAID_LABEL.toLowerCase())
       || !labels.some(name => name === "bounty" || name === BOUNTY_LABEL.toLowerCase())
-      || now - Date.parse(row.updatedAt) > 30 * 86400000) return "closed";
+      || now - Date.parse(row.updatedAt) > LISTING_DAYS * DAY) return "closed";
 
   const { crowd } = row;
   if (!shape(crowd, [...COUNTS, "mergedPrs", "recent"]) || !shape(crowd.recent, COUNTS)
@@ -100,7 +102,7 @@ async function review(ai, row) {
   } finally { clearTimeout(timer); }
 }
 
-function privateOffer(job, category, now) {
+function privateOffer(job, category, now, row) {
   const offer = leadOffer(job);
   const workBrief = [
     "Write a private text proposal for Guild review using only this brief.",
@@ -109,7 +111,11 @@ function privateOffer(job, category, now) {
     "Give numbered steps for proposed local checks with expected results. " + CHECKS[category],
     "Do not use tools, visit links, contact anyone, claim work, publish or transfer funds. Never claim you implemented a change, inspected files or ran tests.",
   ].join("\n");
-  return { ...offer, workBrief, competingProposals: 0, validUntil: now + 45 * 60000 };
+  // The age gates above and in checkRepo are inclusive. Even within a scan,
+  // no new draft should start once its oldest evidence crosses a boundary.
+  const evidenceUntil = 1 + Math.min(Date.parse(row.updatedAt) + LISTING_DAYS * DAY,
+    Date.parse(row.pushedAt) + IDLE_DAYS * DAY, Date.parse(row.lastPaidAt) + PAYER_RECENCY_DAYS * DAY);
+  return { ...offer, workBrief, competingProposals: 0, evidenceUntil, validUntil: Math.min(evidenceUntil, now + 45 * 60000) };
 }
 
 export async function qualify(env, candidates, now = Date.now()) {
@@ -143,7 +149,7 @@ export async function qualify(env, candidates, now = Date.now()) {
   const results = await Promise.all(imported.jobs.map(job => review(env.AI, issues.get(job.programUrl))));
   results.forEach((result, i) => {
     if (typeof result === "string") reject(result);
-    else report.offers.push(privateOffer(imported.jobs[i], result.category, now));
+    else report.offers.push(privateOffer(imported.jobs[i], result.category, now, issues.get(imported.jobs[i].programUrl)));
   });
   return report;
 }

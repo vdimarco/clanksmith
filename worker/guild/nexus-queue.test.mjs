@@ -42,7 +42,7 @@ function fixture(extra = []) {
 test("owner POST alone queues submitted drafts, without changing other Guild state", async () => {
   const { request, book, calls, run, env } = fixture([
     { status: "accepted" }, { status: "open" }, { status: "rejected" }, { workResult: "" },
-    { prizeProject: "first-letters" }, { practice: true }, { researchKind: "proximity" },
+    { prizeProject: "first-letters" }, { practice: true }, { kind: "practice" }, { researchKind: "proximity" },
     { reviewBrief: " " }, { reviewBrief: undefined, sourceJobId: "gh-expensify-1" },
   ]);
   const before = structuredClone(book.state);
@@ -67,7 +67,7 @@ test("owner POST alone queues submitted drafts, without changing other Guild sta
   const status = await book.nexusStatus();
   assert.equal(status.queued,1);
   assert.equal(status.missing_brief,2);
-  assert.equal(status.private,3);
+  assert.equal(status.private,4);
   assert.match(await (await request()).text(), /http-equiv="refresh"/);
   await run(Date.now());
   assert.deepEqual(calls, [{ brief: before.claims[0].reviewBrief, draft: before.claims[0].workResult }]);
@@ -187,4 +187,17 @@ test("titles and later rework notes cannot fill a missing original assignment", 
     assert.equal(handed.state, "assigned");
     assert.equal(book.state.claims[0].boardBrief, undefined);
   }
+});
+
+test("practice, prize and private research remain outside both reviewers, including historical data", async () => {
+  const { book } = fixture([{ practice: true }, { kind: "practice" }, { prizeProject: "first-letters" }, { researchKind: "proximity" }]);
+  book.state.claims.shift();
+  for (const c of book.state.claims) {
+    delete c.autoReview;
+    delete c.reviewQueued;
+    assert.equal((await book.claimsToRegrade({ claimId: c.id })).ok, false);
+  }
+  assert.deepEqual((await book.claimsToRegrade({})).claims, []);
+  assert.deepEqual(await book.autoReviewQueue({}), []);
+  assert.equal((await book.enqueueNexus({ now })).queued, 0);
 });

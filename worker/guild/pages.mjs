@@ -339,7 +339,7 @@ function revisionHistory(claim) {
   const history = versions.length ? `<details><summary>Revision history · current v${versions.length + 1}</summary>${versions.map((v,i) =>
     `<h4>Version ${i + 1}</h4><pre>${esc(v.result)}</pre><p>Feedback from ${esc(v.source)}</p><pre>${esc(v.feedback)}</pre>`).join("")}</details>` : "";
   const request = claim.status === "submitted" && claim.revisionRequest;
-  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : claim.revisionExpired ? "Revision expired. The owner can request another attempt." : "Revision queued for the worker.") : "";
+  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : claim.revisionExpired ? "Revision expired. The owner can request another attempt." : request.startedAt ? "Revision in progress." : "Revision queued for the worker.") : "";
   if (claim.status === "failed") return history + (claim.note === "interrupted" ? "<p>The worker was interrupted before it saved a draft.</p>" : "<p>The worker could not produce a draft after two attempts.</p>");
   return history + (status ? `<p>${esc(status)}</p>` : "");
 }
@@ -694,27 +694,44 @@ function reviewScores(c) {
   const nexus = c.nexus?.state === "complete" ? score(c.nexus.score) : null;
   const state = nexusStates.get(c.nexus?.state) || (c.nexus ? "Unavailable" : "");
   const gap = guild !== null && nexus !== null ? nexus - guild : null;
-  return { guild, source, nexus, state, gap, disagrees: gap !== null && Math.abs(gap) >= AUTO_REVIEW.disagreeBy };
+  // A score has no verdict. Compare only explicit, current reviewer recommendations.
+  const verdict = nexus !== null ? nexusActions.get(c.nexus.recommendation) : "";
+  const peer = /^READY\r?\n/.test(c.reviewText) ? "Ready for review" : /^REVISE\r?\n/.test(c.reviewText) ? "Revise" : "";
+  const opposed = (peer === "Ready for review" && verdict === "Revise") || (peer === "Revise" && verdict === "Ready for review");
+  const findings = [];
+  if (opposed) findings.push("opposed");
+  if (verdict === "Revise" || peer === "Revise" || (c.status === "open" && c.note) || (c.status === "submitted" && c.revisionRequest)) findings.push("revise");
+  if (verdict === "Needs context") findings.push("context");
+  if (state && nexus === null) findings.push(nexusStates.has(c.nexus.state) ? c.nexus.state : "unavailable");
+  return { guild, source, nexus, state, gap, verdict, peer, opposed, findings, disagrees: gap !== null && Math.abs(gap) >= AUTO_REVIEW.disagreeBy };
 }
 
-function scoreLine({ guild, source, nexus, state, gap, disagrees }) {
-  if (guild === null && !state && nexus === null) return "";
-  const difference = gap === null ? "" : `<span class="gap">${disagrees ? "Disagreement · " : ""}${gap > 0 ? "+" : ""}${gap} pts</span>`;
+function scoreLine({ guild, source, nexus, state, gap, disagrees, verdict, peer, opposed }) {
+  if (guild === null && !state && nexus === null && !peer) return "";
+  const difference = gap === null ? "" : `<span class="gap">${disagrees ? "Score gap · " : ""}${gap > 0 ? "+" : ""}${gap} pts</span>`;
   return `<small class="score-line">
 ${guild !== null ? `<span>Guild <b>${guild}/100</b> · ${source}</span>` : '<span>Guild ungraded</span>'}
-${nexus !== null ? `<span>Nexus <b>${nexus}/100</b></span>` : state ? `<span>Nexus · ${state}</span>` : ""}
-${difference}</small>`;
+${nexus !== null ? `<span>Nexus <b>${nexus}/100</b>${verdict ? " · " + verdict : ""}</span>` : state ? `<span>Nexus · ${state}</span>` : ""}
+${difference}${opposed ? '<b class="opposed">Opposing recommendations</b>' : peer ? `<span>Independent · ${peer}</span>` : ""}</small>`;
 }
 
 function scoreDetail(c, scores, individual = false) {
-  const { guild, source, nexus, gap, disagrees } = scores;
+  const { guild, source, nexus, gap, disagrees, peer, verdict, opposed } = scores;
   const n = c.nexus;
-  const brief = !individual && !["missing_brief", "private", "restricted"].includes(n?.state) && c.reviewBrief
+  const brief = !individual && !["missing_brief", "private", "restricted"].includes(n?.state) && c.reviewBrief?.trim()
     ? `<div class="saved-brief"><strong>Saved assignment brief</strong><pre>${esc(c.reviewBrief)}</pre></div>` : "";
   const grade = guild !== null && !individual ? `<p><strong>Guild</strong> · ${source} ${guild}/100. ${esc(c.grade.rationale || "No rationale recorded.")}</p>
-${c.grade.model ? `<p class="meta">${esc(c.grade.model)}</p>` : ""}` : "";
-  if (nexus === null) return grade + brief;
-  const verdict = nexusActions.get(n.recommendation);
+${c.grade.source === "model" && c.grade.model ? `<p class="meta">${esc(c.grade.model)}</p>` : ""}` : "";
+  const context = guild !== null && c.grade.source === "model"
+    ? `<p class="meta">${c.grade.briefUsed === true ? "Guild read the brief and draft." : "Guild read the draft only."}</p>` : "";
+  if (nexus === null) {
+    const reason = {
+      missing_brief: "Nexus needs the original assignment brief. This draft has no saved brief.",
+      restricted: "The privacy check withheld this draft from Nexus.",
+      unavailable: "Nexus returned no usable review. The Guild can still review this draft.",
+    }[n?.state];
+    return grade + context + (reason ? `<p class="meta">${reason}</p>` : "") + brief;
+  }
   const next = n.next === "none" ? "" : n.next;
   const metrics = [["Brief fit", n.fit, 40], ["Evidence", n.evidence, 40], ["Clarity", n.clarity, 20]]
     .filter(([, value, max]) => Number.isFinite(value) && value >= 0 && value <= max)
@@ -723,27 +740,28 @@ ${c.grade.model ? `<p class="meta">${esc(c.grade.model)}</p>` : ""}` : "";
     : `Nexus scored this ${Math.abs(gap)} ${Math.abs(gap) === 1 ? "point" : "points"} ${gap < 0 ? "below" : "above"} the Guild grade.`;
   const notes = [n.model, n.at && when(n.at)].filter(Boolean).join(" · ");
   return `<section class="score-detail" aria-label="Grade comparison">
-<p><strong>${disagrees ? "Disagreement. " : ""}${difference}</strong></p>
-${grade}
+<p><strong>${disagrees ? "Score gap. " : ""}${difference}</strong></p>
+${opposed ? `<p><strong>Opposing recommendations.</strong> The independent reviewer ${peer === "Revise" ? "asked for changes. Nexus marked the draft ready for review." : "marked the draft ready for review. Nexus suggested changes."}</p>` : ""}
+${grade}${context}
 <p><strong>Nexus · ${nexus}/100</strong> ${esc(n.reason || "No rationale recorded.")}</p>
 ${metrics.length ? `<p class="meta">${metrics.join(" · ")}</p>` : ""}
 ${verdict || next ? `<p><strong>${verdict || "Suggested next step"}.</strong> ${esc(next)}</p>` : ""}
 ${c.grade?.source === "verified" ? '<p class="meta">The Guild score reflects machine checks on the proof. Nexus assesses how well the writing addresses the brief.</p>' : ""}
 ${notes ? `<p class="meta">${esc(notes)}</p>` : ""}
-<p class="meta">Nexus is advisory. Its score does not change approval or payment.</p>
+<p class="meta">Nexus is advisory. It compares the saved brief and draft. Its score does not change approval or payment.</p>
 ${brief}</section>`;
 }
 
 function nexusBatch(claims, enabled) {
   const complete = claims.filter(c => reviewScores(c).nexus !== null);
   const disagreements = complete.filter(c => reviewScores(c).disagrees).length;
-  const pending = claims.filter(c => c.nexus?.state === "pending").length;
+  const pending = claims.filter(c => c.status === "submitted" && c.nexus?.state === "pending").length;
   const running = claims.filter(c => c.nexus?.state === "running").length;
   if (!enabled && !complete.length && !running) return "";
   return `<section class="nexus-batch" aria-label="Nexus second review">
 <div><strong>Nexus second review</strong><p>All work history · ${complete.length} reviewed · ${pending} pending${running ? " · " + running + " running" : ""} ·
-<a href="#disagreements">${disagreements} ${disagreements === 1 ? "disagreement" : "disagreements"}</a> · <a href="/guild/admin/nexus">View progress</a></p>
-<p class="meta">Score gaps of ${AUTO_REVIEW.disagreeBy} points or more are flagged. Approval stays with the Guild.</p>
+<a href="#disagreements">${disagreements} ${disagreements === 1 ? "score gap" : "score gaps"}</a> · <a href="/guild/admin/nexus">View progress</a></p>
+<p class="meta">A score gap is a difference of ${AUTO_REVIEW.disagreeBy} points or more. Reviewers can still recommend the same next step.</p>
 ${enabled ? '<p class="meta" id="nexus-scope">This queues eligible drafts across all workers, regardless of filters. Each review sends the saved brief and draft to Fireworks and uses credits.</p>' : ""}</div>
 ${enabled ? '<form method="post" action="/guild/admin/nexus"><button class="action" type="submit" aria-describedby="nexus-scope">Review pending with Nexus</button></form>' : ""}
 </section>`;
@@ -784,7 +802,7 @@ function historyRow(c, payments, owner) {
   const stage = reviewStage(c);
   const scores = reviewScores(c);
   const anchor = c.practice && !c.id ? "practice-result" : claimAnchor(c);
-  return `<details class="work-item" id="${esc(anchor)}" data-group="${group}" data-kind="${esc(c.status)}"${owner ? ` data-worker="${c.filterKey}"` : ""}${draft ? " data-draft" : ""}${scores.disagrees ? " data-disagreement" : ""}${rework ? " open" : ""}>
+  return `<details class="work-item" id="${esc(anchor)}" data-group="${group}" data-kind="${esc(c.status)}"${owner ? ` data-worker="${c.filterKey}"` : ""}${draft ? " data-draft" : ""}${scores.disagrees ? " data-disagreement" : ""}${scores.findings.length ? ` data-findings="${scores.findings.join(" ")}"` : ""}${rework ? " open" : ""}>
 <summary${c.practice && c.id ? ' id="practice-result"' : ""}>${glyph(icon)}<span class="work-copy"><strong>${esc(c.title || c.jobId)}</strong>${metadata ? `<small>${metadata}</small>` : ""}
 ${stage ? `<small class="review-stage">${esc(stage)}</small>` : ""}${scoreLine(scores)}</span>
 <span class="state" data-tone="${rework ? "rework" : group}">${esc(status)}</span>${glyph("arrow")}</summary>
@@ -815,13 +833,18 @@ ${owner ? scoreDetail(c, reviewScores(c)) + ownerReviewEvidence(c) + ownerClaimL
 function workHistory(dash, claims, receipts, workers) {
   const owner = Boolean(workers);
   const payments = new Map((dash.ledger || []).map(r => [r.claimId, r]));
-  const groups = [["all", "All"], ["drafts", "Drafts"], ["active", "Active"], ["review", "In review"], ["closed", "Closed"], ["disagreements", "Disagreements"]];
+  const groups = [["all", "All"], ["drafts", "Drafts"], ["active", "Active"], ["review", "In review"], ["closed", "Closed"], ["disagreements", "Score gaps"]];
+  const findings = [["revise","Revision suggested"],["context","Needs context"],["missing_brief","Missing brief"],
+    ["opposed","Opposing recommendations"],["unavailable","Review unavailable"],["pending","Nexus pending"],
+    ["running","Nexus reviewing"],["restricted","Withheld for privacy"]];
   const tabs = groups.map(([key, label]) => {
     const count = key === "all" ? claims.length : key === "drafts" ? claims.filter(hasDraft).length
       : key === "disagreements" ? claims.filter(c => reviewScores(c).disagrees).length : claims.filter(c => historyGroup(c) === key).length;
     return `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${label} <span>${count}</span></button>`;
   }).join("");
-  const empty = owner ? "No assignments have been recorded." : dash.workerPaired && !dash.lastPairedWorkPoll && !dash.lastWorkPoll && !dash.lastMcpRequest && !claims.length && !receipts.length
+  const empty = owner ? "No assignments have been recorded."
+    : dash.ownerAccess === true ? "No assignments for this account yet. The owner view includes work from other accounts."
+    : dash.workerPaired && !dash.lastPairedWorkPoll && !dash.lastWorkPoll && !dash.lastMcpRequest && !claims.length && !receipts.length
     ? "No worker has checked in for " + dash.member.handle + " yet. If your worker is running, make sure you signed in with the account you paired it with."
     : receipts.length ? "Only benchmark receipts are available so far." : "Your assignments will appear here when your agent picks up work.";
   const practice = { queued: "Practice draft queued", open: "Practice draft in progress", failed: "Practice draft stopped" }[dash.practiceStatus];
@@ -831,8 +854,12 @@ ${dash.practice?.result ? '<a href="#practice-result">View practice draft</a>' :
 <div class="history-tools" hidden>
 <div class="search-tools">
 <label class="work-search">${glyph("search")}<input type="search" id="work-search" aria-label="Search work history" placeholder="${owner ? "Search members, titles and drafts" : "Search titles, drafts and reviews"}" autocomplete="off" spellcheck="false"></label>
-${owner ? `<select id="worker-filter" aria-label="Filter by worker"><option value="">All workers</option>${workers.map(w => `<option value="${w.filterKey}">${esc(w.label)}</option>`).join("")}</select>` : ""}</div>
-<div class="filters" role="group" aria-label="Filter work history">${tabs}</div></div>
+${owner ? `<select id="worker-filter" aria-label="Filter by worker"><option value="">All workers</option>${workers.map(w => `<option value="${w.filterKey}"${w.railwayWorker === true ? " data-railway" : ""}>${esc(w.label)}${w.railwayWorker === true ? " · Railway" : ""}</option>`).join("")}</select>` : ""}</div>
+${owner ? '<p id="railway-unavailable" role="status" class="meta" hidden>No current Railway account was found. Showing all workers.</p>' : ""}
+<div class="filters" role="group" aria-label="Filter work history">${tabs}</div>
+<label class="review-filter" hidden>Feedback
+<select id="finding-filter"><option value="">All feedback</option>
+${findings.map(([key, label]) => `<option value="${key}" data-label="${label}">${label}</option>`).join("")}</select></label></div>
 <div id="work-rows">${claims.map(c => historyRow(c, payments, owner)).join("")}</div>
 <p id="work-empty" role="status"${claims.length ? " hidden" : ""}>${esc(empty)}</p>
 <button id="show-more" class="action" type="button" hidden>Show more</button>
@@ -847,7 +874,37 @@ function timeSince(at, now = Date.now()) {
   if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
   return when(at);
 }
+function ownerOverview(dash, visible) {
+  if (dash.ownerAccess !== true) return "";
+  const member = esc(dash.member.handle);
+  const all = dash.ownerSummary;
+  const overviewLink = `<a href="/guild/admin/workers">View all workers and drafts ${glyph("more")}</a>`;
+  const valid = row => row && [row.drafts, row.review, row.active].every(n => Number.isSafeInteger(n) && n >= 0);
+  if (!valid(all)) return `<aside class="owner-shortcut">
+<div><strong>Owner view</strong><p>This dashboard only shows work for ${member}.</p></div>${overviewLink}</aside>`;
+
+  const drafts = n => n + (n === 1 ? " draft" : " drafts");
+  const railway = valid(all.railway) ? all.railway : null;
+  const own = visible.filter(c => !c.practice && c.kind !== "practice" && hasDraft(c)).length;
+  const poll = railway?.lastPoll;
+  const sameWorker = dash.railwayWorker === true && railway?.handle === dash.member.handle && poll > 0 && poll === dash.lastPairedWorkPoll;
+  const wait = railway?.reason === "no_eligible_work" ? "No eligible work at the last poll."
+    : railway?.state === "waiting" ? "Waiting for matching work."
+    : railway?.state === "daily_limit" ? "Daily limit reached."
+    : railway?.state === "paused" ? "New work paused." : "";
+  return `<aside class="owner-shortcut owner-summary" aria-label="Owner view">
+<div><strong>This account · ${member}</strong>
+<p>${sameWorker ? "This is the Railway account." : drafts(own) + " excluding practice."} Limits and earnings apply only to this account.</p></div>
+<div>${overviewLink}
+<p><a href="/guild/admin/workers#drafts">${drafts(all.drafts)}</a> · <a href="/guild/admin/workers#in-review">${all.review} in review</a> · <a href="/guild/admin/workers#open-claims">${all.active} active</a></p></div>
+${railway ? `<div><a href="/guild/admin/workers#railway">View Railway work</a> · ${esc(railway.handle)}
+<p>${drafts(railway.drafts)} · ${railway.review} in review · ${railway.active} active</p>
+${sameWorker ? "" : `<p class="meta">${Number.isFinite(poll) && poll > 0 ? "Last poll " + pollTime(poll, Date.now()) : "No poll recorded"}${wait ? " · " + wait : ""}</p>`}</div>` : ""}
+</aside>`;
+}
+
 function dashboardPace(dash) {
+  const owner = dash.ownerAccess === true;
   const running = Boolean(dash.workLimit);
   const resume = dash.workLimitBeforePause;
   // An MCP check-in does not demonstrate that the paired worker has polled.
@@ -857,7 +914,7 @@ function dashboardPace(dash) {
   const suffix = /^[a-f0-9]{8}$/i.test(dash.workerPairingId) ? " · " + dash.workerPairingId : "";
   const worker = dash.railwayWorker === true ? "Railway worker" : "Paired worker";
   const checked = dash.workerPaired ? worker + suffix + (poll ? " · Last poll " : " · No check-in yet")
-    : poll ? "Agent checked in " : "Connect an agent to get started";
+    : poll ? "Agent checked in " : owner ? "No check-in on this account yet" : "Connect an agent to get started";
   const wait = {
     assigned: "The last poll returned an assignment.",
     busy: "Another worker holds the open assignment.",
@@ -868,7 +925,7 @@ function dashboardPace(dash) {
     : String(dash.waitMessage || ELIGIBILITY_TEXT[dash.waitReason] || "").split(" Call next_guild_work")[0];
   const waiting = running && (!dash.workerPaired || dash.pairedState) && (dash.pairedState === "assigned" ? wait.assigned : reason || wait[dash.pairedState]);
   const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + (dash.workLimit === 1 ? " start per day" : " starts per day");
-  return `<section id="pace" data-activity="${esc(dash.activitySnapshot)}">
+  return `<section id="pace" data-activity="${esc(dash.activitySnapshot)}" data-view="${dash.member.id ? sha256Hex("member-dashboard:" + dash.member.id).slice(0, 20) : ""}">
 <div><h1>Dashboard</h1>
 <p class="member-line">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a> <a href="/guild/switch">Switch account</a></p>
 <p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}${poll ? pollTime(poll, Date.now()) : ""}</span><span>${esc(pace)}</span></p>
@@ -878,9 +935,9 @@ ${waiting ? `<p class="wait-reason">${esc(waiting)}</p>` : ""}
 ${running || resume ? `<form method="post" action="/guild/work-limit">
 <input type="hidden" name="limit" value="${esc(running ? 0 : resume)}">
 <input type="hidden" name="next" value="/guild/dashboard">
-<button class="action accent" type="submit">${glyph(running ? "pause" : "play")}${running ? "Pause work" : "Resume saved allowance"}</button>
+<button class="action accent" type="submit">${glyph(running ? "pause" : "play")}${running ? (owner ? "Pause my work" : "Pause work") : (owner ? "Resume my work" : "Resume saved allowance")}</button>
 </form>` : ""}
-<a class="action" href="/guild#capacity">${glyph("settings")}${running || resume ? "Work settings" : "Choose work volume"}</a>
+<a class="action" href="/guild#capacity">${glyph("settings")}${owner ? "My work settings" : running || resume ? "Work settings" : "Choose work volume"}</a>
 <a class="mobile-prizes" href="#prizes">Prize research ${glyph("arrow")}</a></div></section>`;
 }
 
@@ -904,6 +961,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
   return shell({
     title: "Your Guild dashboard", current: "home", account: dash.member.handle,
     main: `${dashboardPace(dash)}
+${ownerOverview(dash, visible)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="totals">
 <div><span>Starts today</span><strong>${esc(dash.workStarts || 0)}</strong></div>
@@ -915,9 +973,6 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="workspace">
 ${dueSoonSection(dash.dueSoon)}
 ${rework.length ? `<section id="rework"><h2>Rework requested</h2>${rework.map(c => `<a href="#${esc(claimAnchor(c))}">${esc(c.title || c.jobId)}</a>`).join("")}</section>` : ""}
-${dash.ownerAccess === true ? `<aside class="owner-shortcut">
-<div><strong>Owner view</strong><p>This dashboard only shows work for ${esc(dash.member.handle)}.</p></div>
-<a href="/guild/admin/workers">View all workers and drafts ${glyph("more")}</a></aside>` : ""}
 ${workHistory(dash, visible, receipts)}
 <div class="preferences">
 <details id="earnings"><summary>${glyph("coins")}Earnings &amp; payouts${glyph("arrow")}</summary>
@@ -973,6 +1028,9 @@ ${wait ? `<p>${esc(wait)}</p>` : ""}
 // can change or collide, so group by membership and expose an opaque filter key.
 export function adminWorkersPage(data, now = Date.now()) {
   const workers = new Map();
+  // Use the same most recent roster match as the owner's summary.
+  const railway = (data.workers || []).filter(w => w.railwayWorker === true)
+    .sort((a, b) => b.lastPairedWorkPoll - a.lastPairedWorkPoll)[0];
   function addWorker(row) {
     const key = row.memberId ? "member:" + row.memberId : "handle:" + row.handle;
     if (!workers.has(key)) {
@@ -980,7 +1038,7 @@ export function adminWorkersPage(data, now = Date.now()) {
       workers.set(key, {
         handle: row.handle || "Unknown member", filterKey: sha256Hex("dashboard-worker:" + key).slice(0, 20),
         lastPairedWorkPoll: row.lastPairedWorkPoll, pairedActivity: row.pairedActivity, workerPaired: row.workerPaired,
-        railwayWorker: row.railwayWorker, workLimit: row.workLimit ?? row.workerLimit,
+        railwayWorker: row === railway, workLimit: row.workLimit ?? row.workerLimit,
         poll, recent: Boolean(poll && poll <= now && now - poll < 15 * 60000),
         drafts: 0, review: 0, active: 0,
       });
@@ -1245,7 +1303,7 @@ export function renderFairGameStatus(status) {
 <div class="stat"><b>${esc(stats?.candidates ?? "–")}</b>Shortlisted</div>
 <div class="stat"><b>${esc(stats?.qualified ?? "–")}</b>Qualified</div>
 <div class="stat"><b>${offers.length}</b>Unexpired offers</div></div>
-<p class="meta">Scan time · ${stamp(status.at)}${stats?.cached ? " · Reused a recent review of identical evidence" : ""}</p>
+<p class="meta">Scan time · ${stamp(status.at)}${stats ? (stats.fallback ? " · Cloudflare backup" : " · GitHub Actions") : ""}${stats?.cached ? " · Reused a recent review of identical evidence" : ""}</p>
 ${offers.map(offer => `<div class="row"><a rel="noreferrer" href="${esc(offer.programUrl)}">${esc(offer.title)}</a></div>`).join("")}
 ${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
 <section class="card"><h2 class="d">Railway worker</h2>
@@ -1581,7 +1639,7 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
   };
   const gradeText = (claim) => {
     const grade = claim.grade;
-    if (!grade || !Number.isFinite(Number(grade.score))) return "";
+    if (!grade || !Number.isFinite(grade.score)) return "";
     const flags = (grade.flags || []).filter(Boolean).join(", ");
     const source = grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade. The model did not grade this write-up.";
     return `<p class="meta">Grade ${esc(grade.score)} of 100. ${source} ${esc(grade.rationale || "")}${flags ? " Flags: " + esc(flags) + "." : ""} The owner still approves. This grade does not pay anyone.</p>`;
@@ -1589,13 +1647,13 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
   const regradeHistory = (claim) => {
     const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory : [];
     const current = claim.grade;
-    if (!history.length || !current || !Number.isFinite(Number(current.score))) return "";
+    if (!history.length || !current || !Number.isFinite(current.score)) return "";
     const lines = [];
     for (let index = 0; index < history.length; index += 1) {
       const row = history[index];
       const next = index + 1 < history.length ? history[index + 1] : current;
-      const fromScore = Number(row?.score);
-      const toScore = Number(next?.score);
+      const fromScore = row?.score;
+      const toScore = next?.score;
       if (!Number.isFinite(fromScore) || !Number.isFinite(toScore)) continue;
       const fromSource = row?.source === "model" ? "model" : row?.source === "verified" ? "verified" : "heuristic";
       const toSource = next?.source === "model" ? "model" : next?.source === "verified" ? "verified" : "heuristic";
@@ -1833,7 +1891,7 @@ function renderProofReview(claim) {
   if (!proof) return "";
   const label = verificationLabel(proof);
   const checks = (proof.checks || []).join(", ");
-  const writeup = proof.writeupGrade;
+  const writeup = Number.isFinite(proof.writeupGrade?.score) ? proof.writeupGrade : null;
   const palomar = proof.palomar;
   const publish = proof.publish;
   return `<section class="card" id="verification"><h2 class="d">Verification</h2>
@@ -1882,7 +1940,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const mine = (state.claims || []).filter((row) => row.memberId === claim.memberId && !isRoutineSatReceipt(row));
   const accepted = mine.filter((row) => row.status === "accepted").length;
   const rejected = mine.filter((row) => row.status === "rejected").length;
-  const scores = mine.map((row) => Number(row.grade?.score)).filter((score) => Number.isFinite(score));
+  const scores = mine.map((row) => row.grade?.score).filter((score) => Number.isFinite(score));
   const average = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : null;
   const listing = jobFor(claim, jobs);
   const savedBrief = typeof claim.reviewBrief === "string" && claim.reviewBrief.trim();
@@ -1899,7 +1957,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const writeup = String(claim.workResult || "");
   const gate = writeup ? submissionQuality(writeup) : null;
   const versions = Array.isArray(claim.versions) ? claim.versions : [];
-  const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory : [];
+  const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory.filter(row => Number.isFinite(row?.score)) : [];
   const evidence = httpsLinks([
     writeup,
     claim.deliverableUrl,
@@ -1945,8 +2003,8 @@ ${evidence.length ? `<h3>Links in the record</h3><ul>${evidence.map((url) => `<l
 </section>
 ${renderProofReview(claim)}
 <section class="card" id="grade"><h2 class="d">${claim.prizeProject ? "Owner review" : "Grade"}</h2>
-${claim.prizeProject ? "" : grade && Number.isFinite(Number(grade.score)) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "verified" ? "No model produced this score." : "The grader model was not stored for this score. New grades keep the model name."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
-${claim.nexus ? scoreLine(reviewScores(claim)) + scoreDetail(claim, reviewScores(claim), true) : ""}
+${claim.prizeProject ? "" : grade && Number.isFinite(grade.score) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.source === "model" && grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "model" ? "The grader model was not stored for this score. New grades keep the model name." : "No model produced this score."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
+${claim.nexus ? scoreLine(reviewScores(claim)) : ""}${scoreDetail(claim, reviewScores(claim), true)}
 ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
   const nextGrade = history[i + 1] || grade || {};
   return `<p class="meta">${esc(row.score)} ${esc(row.source || "")} to ${esc(nextGrade.score ?? "")} ${esc(nextGrade.source || "")}${row.at ? ". " + esc(formatDue(row.at)) : ""}${row.rationale ? ". " + esc(row.rationale) : ""}</p>`;

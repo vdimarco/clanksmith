@@ -50,7 +50,7 @@ async function fixture(t, { paired = true, holdDraft = false } = {}) {
   const respond = {
     "doctor-status": () => Response.json(status),
     next: () => Response.json(job),
-    finish: () => Response.json({ ok: true }),
+    finish: () => Response.json({ ok: true, receipt: { claimId: job.claimId, attemptId: job.attemptId } }),
     failed: () => Response.json({ ok: true }),
   };
   const options = {
@@ -125,7 +125,7 @@ test("positive allowance runs one draft only, then rechecks the limit before ano
   const { status, start, respond, calls, identity, states, log, job } = await fixture(t);
   respond.finish = () => {
     status.workLimit = 0;
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, receipt: { claimId: job.claimId, attemptId: job.attemptId } });
   };
   const run = await start();
   await until(() => states.some(s => /paused/.test(s.message)));
@@ -242,7 +242,7 @@ test("a lost delivery rechecks allowance and retries the cached draft without a 
   let deliveries = 0;
   respond.finish = () => {
     if (++deliveries === 1) throw new TypeError("connection closed");
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, receipt: { claimId: job.claimId, attemptId: job.attemptId } });
   };
   respond.next = () => Response.json(deliveries === 2 ?
     { ok: true, state: "waiting", reason: "capacity_full", message: "private content" } : job);
@@ -262,12 +262,30 @@ test("a lost delivery rechecks allowance and retries the cached draft without a 
   assert.doesNotMatch(JSON.stringify(states), /private content|low tides|example-brief|gwr_|gld_/);
 });
 
+test("an unconfirmed delivery stops without reporting a submission or polling again", async t => {
+  const { start, respond, states, job, calls } = await fixture(t);
+  for (const receipt of [
+    undefined, { claimId: job.claimId },
+    { claimId: randomUUID(), attemptId: job.attemptId },
+    { claimId: job.claimId, attemptId: randomUUID() },
+    { claimId: job.claimId, attemptId: job.attemptId, status: "rejected" },
+  ]) {
+    states.length = calls.length = 0;
+    respond.finish = () => Response.json({ ok: true, receipt });
+    await (await start({ sleepImpl: async () => { throw new Error("Unexpected second poll"); } })).done;
+    assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next", "finish"]);
+    assert.equal(states.at(-1).phase, "error");
+    assert.ok(!states.some(s => s.submitted || s.activity === "submitted"));
+    assert.doesNotMatch(JSON.stringify(states), new RegExp(job.claimId + "|" + job.attemptId));
+  }
+});
+
 test("stale, released and replayed receipts do not count as new submissions", async t => {
-  const { start, respond, states, status } = await fixture(t);
+  const { start, respond, states, status, job } = await fixture(t);
   const receipts = [
     Response.json({ ok: true, obsolete: true }),
     Response.json({ ok: true, released: true }),
-    Response.json({ ok: true, replayed: true }),
+    Response.json({ ok: true, replayed: true, receipt: { claimId: job.claimId, attemptId: job.attemptId } }),
     Response.json({ ok: false, code: "lease_closed" }, { status: 400 }),
   ];
   respond.finish = () => {

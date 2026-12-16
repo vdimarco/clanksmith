@@ -13,6 +13,8 @@ const bin = fileURLToPath(new URL("../bin/clanksmith-guild-doctor.js", import.me
 function listen(mcpStatus = 200, calls: string[] = []) {
   const body = {
     ok: true,
+    accountId: "fixture-account-id",
+    accountLabel: "fixture-account-label",
     now: Date.now(),
     payoutSet: false,
     payoutSource: "",
@@ -86,6 +88,7 @@ test("the CLI prints the checks and --json", async () => {
       GUILD_DOCTOR_TOKEN: TOKEN,
     });
     const report = JSON.parse(json.stdout);
+    assert.doesNotMatch(text.stdout + json.stdout, /fixture-account|accountId|accountLabel/);
     assert.equal(report.worst, "fail");
     assert.ok(Array.isArray(report.checks));
     assert.equal(report.checks.find((row: { id: string }) => row.id === "mcp").status, "ok");

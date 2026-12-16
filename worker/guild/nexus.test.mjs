@@ -88,7 +88,7 @@ test("input checks refuse secrets, contact details and oversize inputs before an
     }
   }
   for (const value of [null, {}, "", "  ", "a".repeat(18001)]) {
-    await assert.rejects(assessNexus({ ...input, brief: value }, env, send), /Invalid Nexus input/);
+    await assert.rejects(assessNexus({ ...input, brief: value }, env, send), /Invalid review input/);
   }
   for (const key of [undefined, "", "invalid key", "test\nvalue"]) {
     await assert.rejects(assessNexus(input, { GUILD_NEXUS_KEY: key }, send), /Nexus configuration missing/);
