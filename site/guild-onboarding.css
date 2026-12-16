@@ -90,7 +90,12 @@ details .text-button { font-size: 14px; }
 .draft > p { color: var(--muted); margin-top: 7px; }
 .draft > p + p { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); }
 footer { margin-top: 32px; margin-bottom: 26px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; color: var(--muted); }
-@media (max-width: 760px) { .layout { grid-template-columns: 1fr; gap: 22px; } }
+.doctor-offer { margin: 18px 0 6px; padding: 15px 18px 16px; background: var(--sheet); border: 2px solid var(--ink); }
+.doctor-offer h2 { font-size: clamp(28px, 4vw, 36px); }
+.doctor-offer > p { margin-top: 8px; }
+.doctor-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 12px; }
+.doctor-downloads .button { text-decoration: none; }
+@media (max-width: 760px) { .layout { grid-template-columns: 1fr; gap: 22px; } .doctor-offer { padding: 15px; } }
 @media (max-width: 430px) {
   main, .bar-inner, footer { width: calc(100% - 28px); }
   .bar-inner { min-height: 62px; }

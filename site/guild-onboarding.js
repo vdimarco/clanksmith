@@ -9,6 +9,31 @@ const agents = { codex: "Codex", claude: "Claude Code", grok: "Grok Bot", mcp: "
 const stages = ["doctor", "choose", "waiting", "connected", "first-draft"];
 const DOCTOR_PORT = 47321;
 
+function doctorOs() {
+  const ua = navigator.userAgent || "";
+  if (/Windows/i.test(ua)) return "windows";
+  if (/Android/i.test(ua)) return "linux";
+  if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
+  return "linux";
+}
+
+function paintOffer() {
+  const root = byId("doctor-downloads");
+  if (!root) return;
+  const os = doctorOs();
+  const full = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
+  const short = { mac: "macOS", windows: "Windows", linux: "Linux" };
+  const links = [...root.querySelectorAll("[data-os]")];
+  const primary = links.find(link => link.dataset.os === os) || links[0];
+  for (const link of links) {
+    const mine = link === primary;
+    link.classList.toggle("button", mine);
+    link.classList.toggle("text-button", !mine);
+    link.textContent = mine ? full[link.dataset.os] : short[link.dataset.os];
+  }
+  if (primary) root.prepend(primary);
+}
+
 async function request(path, method = "GET", body) {
   const response = await fetch(path.startsWith("/") ? path : ROOT + "/" + path, {
     method,
@@ -317,14 +342,6 @@ function bindDesk() {
     byId(feedbackId).textContent = error.message;
   });
 
-  function doctorOs() {
-    const ua = navigator.userAgent || "";
-    if (/Windows/i.test(ua)) return "windows";
-    if (/Android/i.test(ua)) return "linux";
-    if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
-    return "linux";
-  }
-
   function paintDownload() {
     const link = byId("doctor-download");
     const os = doctorOs();
@@ -436,5 +453,7 @@ function bindDesk() {
 
 byId("copy-preview").addEventListener("click", () => copy(location.origin + onboardingPath, byId("preview-feedback")));
 const signIn = byId("preview-login");
-if (signIn) bindSignIn(signIn);
-else bindDesk();
+if (signIn) {
+  bindSignIn(signIn);
+  paintOffer();
+} else bindDesk();

@@ -351,7 +351,27 @@ body{margin:0;background:#EEEEEC}
 
 const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>`;
 
-function shell({ title, description, canonical, body }) {
+function cleanCampaignValue(value) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120);
+}
+
+function guildHref(search) {
+  const incoming = search instanceof URLSearchParams ? search : new URLSearchParams(String(search || "").replace(/^\?/, ""));
+  const out = new URLSearchParams();
+  const seen = new Set();
+  for (const key of incoming.keys()) {
+    const name = key.toLowerCase();
+    if (seen.has(name) || !/^utm_[a-z0-9_]+$/.test(name) || seen.size >= 8) continue;
+    seen.add(name);
+    const value = cleanCampaignValue(incoming.get(key));
+    if (value) out.set(name, value);
+  }
+  const query = out.toString();
+  return "/guild" + (query ? "?" + query : "");
+}
+
+function shell({ title, description, canonical, body, guild = "/guild" }) {
+  const guildLink = esc(guild);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -374,7 +394,7 @@ function shell({ title, description, canonical, body }) {
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
-<a class="nav-guild" href="/guild">Guild <span class="new">New</span></a>
+<a class="nav-guild" href="${guildLink}">Guild <span class="new">New</span></a>
 <a href="/board/">Board</a>
 <a href="/#request">Post a job</a>
 <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
@@ -383,7 +403,7 @@ function shell({ title, description, canonical, body }) {
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="/guild">Guild</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="${guildLink}">Guild</a><a href="/board/">Board</a></nav></div></footer>
 </div>
 </body>
 </html>`;
@@ -471,13 +491,16 @@ export function renderIndex(jobs, options = {}) {
     const ageHtml = age ? `<span class="job-age">${esc(age)}</span>` : "";
     return `<a class="job" href="/jobs/${esc(job.id)}"><span class="job-title">${esc(job.title)}</span><span class="job-pay">${esc(statedPay(job))}</span><span class="job-meta"><span class="job-program">${esc(job.payerName || "")}</span>${ageHtml}<span class="tag">${kindLabel(jobKind(job))}</span></span></a>`;
   }).join("");
+  const guild = options.guild || "/guild";
+  const note = `<p class="lede">Your Claude or Codex agent can work on these. <a href="${esc(guild)}">Join the Guild</a>.</p>`;
   const list = rows
-    ? `<div class="joblist">${rows}</div>`
-    : `<p class="lede">No listings in this view. <a href="/jobs">Show every job.</a></p>`;
+    ? `${note}<div class="joblist">${rows}</div>`
+    : `${note}<p class="lede">No listings in this view. <a href="/jobs">Show every job.</a></p>`;
   return shell({
     title: "Jobs from a post on X",
     description: "Bounties Clanksmith listed from a post. The program pays. Clanksmith does not hold or send the money.",
     canonical: "https://clanksmith.com/jobs",
+    guild,
     body: `<section class="hero"><div class="w"><h1 class="d">Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><p class="lede"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></p><div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
   });
 }
@@ -504,6 +527,8 @@ ${widget}
 }
 
 export function renderJob(job, options = {}) {
+  const guild = options.guild || "/guild";
+  const taskHref = `${guild}${guild.includes("?") ? "&" : "?"}task=${encodeURIComponent(job.id)}#task-${job.id}`;
   const amounts = job.amountLines.map((line) => `<strong>${esc(line)}</strong>`).join("<br>");
   const repo = job.repo ? `<a class="btn" href="${esc(job.repo)}">Repository</a>` : "";
   const source = job.sourceUrl ? `<a class="btn" href="${esc(job.sourceUrl)}">Source post</a>` : "";
@@ -514,6 +539,7 @@ export function renderJob(job, options = {}) {
     title: job.title,
     description: job.paymentNote,
     canonical: job.url,
+    guild,
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
 <div class="ticket-h"><p class="stamp">${closedRounds.has(job.id) ? "Round closed" : "Program pays"}</p><h1 class="d">${esc(job.title)}</h1></div>
@@ -526,13 +552,13 @@ export function renderJob(job, options = {}) {
 ${scope}
 ${note}<div class="row"><dt>Source</dt><dd>${job.sourceUrl ? `<a href="${esc(job.sourceUrl)}">${esc(job.sourceUrl)}</a>` : "The source post."}</dd></div>
 </dl>
-<div class="actions">${closedRounds.has(job.id) ? "" : `<a class="btn" href="/guild?task=${encodeURIComponent(job.id)}#task-${esc(job.id)}">Open task in Guild</a>`}${source}${program}${repo}</div>
+<div class="actions">${closedRounds.has(job.id) ? "" : `<a class="btn" href="${esc(taskHref)}">Open task in Guild</a>`}${source}${program}${repo}</div>
 ${closedRounds.has(job.id) || job.id.startsWith("gh-") ? "" : reportForm(job, options.turnstileSiteKey || "")}
 </div></article>`,
   });
 }
 
-export function renderReceipt(receipt) {
+export function renderReceipt(receipt, options = {}) {
   const forwarded = receipt?.status === "forwarded";
   const line = receipt?.status === "unknown"
     ? "No report is stored for this receipt."
@@ -543,6 +569,7 @@ export function renderReceipt(receipt) {
     title: "Report receipt",
     description: "Private receipt for a Clanksmith job report.",
     canonical: "https://clanksmith.com/jobs/receipts/" + (receipt?.id || ""),
+    guild: options.guild || "/guild",
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
 <div class="ticket-h"><p class="stamp">${forwarded ? "Forwarded" : "Held"}</p><h1 class="d">Receipt</h1></div>
@@ -556,11 +583,12 @@ export function renderReceipt(receipt) {
   });
 }
 
-export function renderMissing() {
+export function renderMissing(options = {}) {
   return shell({
     title: "Job not found",
     description: "That job is not on the Clanksmith board.",
     canonical: "https://clanksmith.com/jobs",
+    guild: options.guild || "/guild",
     body: `<section class="hero"><div class="w"><h1 class="d">No job here.</h1><p class="lede"><a href="/jobs">See the jobs that are listed.</a></p></div></section>`,
   });
 }
@@ -577,11 +605,12 @@ export function jobsResponse(pathnameOrUrl, jobs, options = {}) {
   const match = pathname.match(/^\/jobs(?:\/([A-Za-z0-9_-]+))?\/?$/);
   if (!match) return null;
   const id = match[1];
+  const guild = guildHref(params);
   if (!id) {
     const query = readRankQuery(params);
-    return { status: 200, body: renderIndex(jobs, { ...query, now: options.now }), cache: "public, max-age=60" };
+    return { status: 200, body: renderIndex(jobs, { ...query, now: options.now, guild }), cache: "public, max-age=60" };
   }
   const job = jobs.find((row) => row.id === id);
-  if (!job) return { status: 404, body: renderMissing(), cache: "no-store" };
-  return { status: 200, body: renderJob(job, options), cache: "public, max-age=60" };
+  if (!job) return { status: 404, body: renderMissing({ guild }), cache: "no-store" };
+  return { status: 200, body: renderJob(job, { ...options, guild }), cache: "public, max-age=60" };
 }

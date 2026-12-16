@@ -3,7 +3,7 @@ import test from "node:test";
 import { readBrief } from "./brief.mjs";
 import { createMemoryInbox } from "./inbox.mjs";
 import { handleRequest } from "../site.mjs";
-import { AKTIONARIAT_POST, boardJobUrl, collectJobs, publishBoardJob, renderIndex, renderJob, seedJobs } from "./boardjob.mjs";
+import { AKTIONARIAT_POST, boardJobUrl, collectJobs, jobsResponse, publishBoardJob, renderIndex, renderJob, seedJobs } from "./boardjob.mjs";
 
 test("the seeded Aktionariat listing names the program, the payout, and the source post", () => {
   const [job] = seedJobs();
@@ -243,6 +243,21 @@ test("the jobs index is a compact filterable list", () => {
   assert.equal(nasty.includes("<script>alert"), false);
   assert.match(nasty, /&lt;script&gt;/);
   assert.match(nasty, /A&amp;B/);
+});
+
+test("the jobs list tells Claude and Codex visitors to join and keeps their campaign", async () => {
+  const tagged = await handleRequest(new Request("https://clanksmith.com/jobs?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=ad1"), {});
+  const html = await tagged.text();
+  const href = "/guild?utm_source=chatgpt&amp;utm_medium=paid&amp;utm_campaign=guild_d&amp;utm_content=ad1";
+  assert.ok(html.includes("Your Claude or Codex agent can work on these. <a href=\"" + href + "\">Join the Guild</a>"));
+  assert.ok(html.includes("class=\"nav-guild\" href=\"" + href + "\""));
+  assert.ok(html.includes("<a href=\"" + href + "\">Guild</a>"));
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+  const messy = jobsResponse(new URL("https://clanksmith.com/jobs?sort=top&utm_campaign=%3Cscript%3E&utm_medium=paid"), seedJobs());
+  assert.match(messy.body, /href="\/guild\?utm_campaign=%3Cscript%3E&amp;utm_medium=paid"/);
+  assert.equal(messy.body.includes("<script>"), false);
+  const plain = renderIndex(seedJobs());
+  assert.match(plain, /href="\/guild">Join the Guild</);
 });
 
 test("query params rank the jobs page and /jobs.json feeds the homepage", async () => {
