@@ -6,7 +6,7 @@ import { exampleProofReceipt } from "./guild/proof.mjs";
 import { renderAdmin, renderDashboard, renderMemberDashboard } from "./guild/pages.mjs";
 import { GuildBook, eligibilityReason, DRAFT_IDLE_MS, DRAFT_COOLDOWN_MS, CLAIM_EXTEND_MS, PROOF_IDLE_MS } from "./guild/book.mjs";
 import { buildGuildOverview } from "./guild/overview.mjs";
-import { proofJobs } from "./guild/proof.mjs";
+import { proofJobs, PROOF_WINDOW_MS } from "./guild/proof.mjs";
 import { GUILD_RATE_LIMIT, guildJobs, handleGuild, listSignups, retryPayoutNotes } from "./guild.mjs";
 import { handleRequest } from "./site.mjs";
 
@@ -2501,7 +2501,7 @@ test("a proof check-in does not extend the claim, and changed proof text does", 
   assert.match(row.progressLabel, / ET$/);
 });
 
-test("a proof claim with no progress for 45 minutes is released and another worker can take the next one", async () => {
+test("another worker can take an idle proof, and that worker keeps it until the window ends", async () => {
   const book = new GuildBook();
   const person = await draftMember(book, "idleproof");
   person.allowResearch = true;
@@ -2524,10 +2524,14 @@ test("a proof claim with no progress for 45 minutes is released and another work
   assert.match(claim.events.map((row) => row.label).join(" "), /no proof progress/);
   claim.takenOverAt = now;
   claim.workerSeenAt = now + PROOF_IDLE_MS;
-  const released = await book.nextWork({ memberId: person.id, workerId: hourly, now: now + PROOF_IDLE_MS, jobs: [proof] });
+  const kept = await book.nextWork({ memberId: person.id, workerId: hourly, now: now + PROOF_IDLE_MS, jobs: [proof] });
+  assert.equal(claim.status, "open");
+  assert.equal(kept.claimId, claim.id);
+  assert.equal(kept.attemptId, taken.attemptId);
+  const ended = await book.nextWork({ memberId: person.id, workerId: hourly, now: claim.expiresAt, jobs: [proof] });
   assert.equal(claim.status, "released");
   assert.match(claim.note, /No proof progress/);
-  assert.notEqual(released.claimId, claim.id);
+  assert.notEqual(ended.claimId, claim.id);
 });
 
 test("three unsubmitted proofs cool the worker down, and a 48 hour claim is left alone", async () => {
@@ -2540,7 +2544,8 @@ test("three unsubmitted proofs cool the worker down, and a 48 hour claim is left
   for (let i = 0; i < 3; i += 1) {
     const assigned = await book.nextWork({ memberId: person.id, workerId, now, jobs: [proofs[i]] });
     assert.equal(assigned.state, "assigned");
-    now += PROOF_IDLE_MS;
+    assert.equal(assigned.job.id, proofs[i].id);
+    now += PROOF_WINDOW_MS;
   }
   const freshProof = proofJobs[3];
   const cooled = await book.nextWork({ memberId: person.id, workerId, now, jobs: [freshProof] });

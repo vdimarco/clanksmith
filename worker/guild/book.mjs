@@ -2683,9 +2683,13 @@ function settleExpiringClaims(state, now) {
     }
     if (trackedIsIdle(claim, now)) {
       if (restoreSubmittedRework(claim, now)) continue;
-      releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
-      released.push(claim.id);
-      continue;
+      // The proof window is the expiry. A later next_guild_work from the worker
+      // that holds it must return that claim, not trade it for another job.
+      if (!(isProofResearch(claim) && Number(claim.expiresAt) > now)) {
+        releaseToQueue(state, claim, now, isProofResearch(claim) ? NO_PROOF_PROGRESS_NOTE : NO_PROGRESS_NOTE, { miss: true, email: false });
+        released.push(claim.id);
+        continue;
+      }
     }
     if (reworkIsStalled(claim, now)) {
       if (restoreLowGradeRework(claim, now, "stalled") || restoreSubmittedRework(claim, now)) continue;
