@@ -208,6 +208,13 @@ export function bind(win = globalThis) {
   }
   const id = jobIdFromPath(path);
   if (id) measureJobOpen(send, id, labelOf(doc.querySelector("h1") && doc.querySelector("h1").textContent));
+  // Public Guild offer only. Member milestones come from the server.
+  if (isGuildConversionPage(path) && allowsConversionTracking(win) &&
+      doc.querySelector('form[action="/guild/onboarding/paid/join"]')) {
+    sendPixel("contents_viewed", {
+      type: "contents", contents: [{ id: "guild", name: "Clanksmith Guild", content_type: "page" }],
+    });
+  }
   watchGuild(win, send);
   if (isGuildConversionPage(path)) watchGuildAgentAdded(win, sendPixel);
   doc.addEventListener("click", (event) => onClick(win, send, event), true);

@@ -27,6 +27,7 @@ import {
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
 } from "./guild/onboarding.mjs";
 import { dispatchConversions } from "./guild/conversions.mjs";
+import { isTestSignup } from "./guild/signup-audience.mjs";
 import { privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
@@ -305,11 +306,11 @@ export async function deskCall(env, method, args) {
   return env.GUILD_DESK.getByName("guild").run(method, args);
 }
 
-export function retrySignupAlerts(env) {
+export function retrySignupAlerts(env, client) {
   const call = (method, args) => deskCall(env, method, args);
   return Promise.all([
     deliverSignupAlerts(env, { call }),
-    dispatchConversions(env, call).catch(() => console.log(JSON.stringify({ event: "guild.conversion", result: "retry" }))),
+    dispatchConversions(env, call, client).catch(() => console.log(JSON.stringify({ event: "guild.conversion", result: "retry" }))),
   ]).catch(() => {
     console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
   });
@@ -337,10 +338,18 @@ async function sendQueuedPayout(env, ctx, ledger) {
   else await send;
 }
 
-function scheduleSignupAlerts(env, ctx) {
+// Keep client information in memory for the corresponding event's first send only.
+function signupClient(request, eventId) {
+  if (!eventId || privacySignal(request)) return;
+  const ip = request.headers.get("cf-connecting-ip");
+  const ua = request.headers.get("user-agent");
+  if (ip && /^[0-9a-f:.]{3,45}$/i.test(ip) && ua && ua.length <= 512) return { eventId, ip, ua };
+}
+
+function scheduleSignupAlerts(env, ctx, client) {
   if (!ctx || typeof ctx.waitUntil !== "function") return;
   try {
-    ctx.waitUntil(retrySignupAlerts(env));
+    ctx.waitUntil(retrySignupAlerts(env, client));
   } catch {
     console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
   }
@@ -668,14 +677,15 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const announceSignup = !onboarding.onboardingPreview || onboarding.onboardingOrganic || onboarding.onboardingPaid;
   const utm = announceSignup ? readUtm(input, request) : {};
   const blocked = privacySignal(request) || input.measurement_blocked === "1";
-  const testAddress = /^(?:v(?:\+[^@]+)?@ug\.hn)$|@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
+  const testAddress = isTestSignup({ email: parsed.value.email, utm }) || /@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
   const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
+  const matching = allowed && input.ads_scope === "matching_v2";
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      measurement: { allowed, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
+      measurement: { allowed, matching, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -729,6 +739,14 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     console.log(JSON.stringify({ event: "guild.join", result: "mail" }));
     return fail(request, "Sign-in email is not configured yet. Set RESEND_API_KEY and GUILD_MAIL_FROM (or JOB_FORWARD_FROM) on the Worker, then try again.", 503);
   }
+  if (sent && matching && joined.member.status === "pending") {
+    try {
+      const eventId = await deskCall(env, "recordSignupLead", { memberId: joined.member.id, now: Date.now() });
+      if (eventId) scheduleSignupAlerts(env, ctx, signupClient(request, eventId));
+    } catch {
+      console.log(JSON.stringify({ event: "guild.conversion", stage: "lead", result: "queue_failed" }));
+    }
+  }
   console.log(JSON.stringify({ event: "guild.join", result: sent ? "sent" : "dev" }));
   return okJoin(request, { sent, devLink: dev ? link.toString() : "" });
 }
@@ -760,7 +778,9 @@ async function enterGuild(request, env, ctx) {
       now,
     });
     if (!result.ok) return html(renderMessage({ title: "Sign-in link unavailable", message: result.error, link: "/guild", linkLabel: "Request a new link" }), 400);
-    if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) scheduleSignupAlerts(env, ctx);
+    if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) {
+      scheduleSignupAlerts(env, ctx, signupClient(request, result.verificationEventId));
+    }
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
     if (result.connectDoctor) desk.searchParams.set("doctor", "connect");

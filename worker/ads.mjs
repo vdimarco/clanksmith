@@ -1,3 +1,4 @@
+import { privacySignal } from "./guild/attribution.mjs";
 import { PAID_ONBOARDING_PATH, paidOnboardingEnabled } from "./guild/onboarding.mjs";
 
 // ChatGPT Ads measurement pixel. The inline boot snippet is the Ads Manager install.
@@ -58,7 +59,7 @@ export async function withMeasurement(response, path = "", env = {}, request) {
     || (pagePath === PAID_ONBOARDING_PATH && paidOnboardingEnabled(env));
   const privateRequest = request && (!["GET", "HEAD"].includes(request.method) ||
     request.headers.has("authorization") || /(?:^|;\s*)guild_(?:admin|session)=/.test(request.headers.get("cookie") || ""));
-  if (!publicPage || privateRequest || response?.status !== 200) {
+  if (!publicPage || privateRequest || (request && privacySignal(request)) || response?.status !== 200) {
     const policy = response?.headers.get("content-security-policy");
     if (policy) {
       const headers = new Headers(response.headers);

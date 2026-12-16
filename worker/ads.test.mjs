@@ -78,3 +78,14 @@ test("Guild sign-in and admin pages exclude advertising code and its CSP origins
     assert.doesNotMatch(response.headers.get("content-security-policy"), /bzrcdn|bzr[.]openai|posthog/);
   }
 });
+
+test("browser privacy signals suppress the paid Guild pixel before initialization", async () => {
+  for (const headers of [{ dnt: "1" }, { "sec-gpc": "1" }]) {
+    const response = await handleRequest(new Request("https://clanksmith.com/guild?utm_campaign=guild_d", { headers }),
+      { GUILD_ONBOARDING_PAID: "true", GUILD_ONBOARDING_PREVIEW: "true" });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /id="preview-login"/);
+    assert.doesNotMatch(html, /bzrcdn|oaiq\.js/);
+  }
+});

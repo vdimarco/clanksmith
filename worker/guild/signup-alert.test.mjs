@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { guildAds, firstTouch, milestone, leaseEvents, finishEvent } from "./attribution.mjs";
-import { endpoint } from "./conversions.mjs";
+import { createHash } from "node:crypto";
+import { conversionEvent, endpoint } from "./conversions.mjs";
 import { renderAdmin } from "./pages.mjs";
 import { GuildBook } from "./book.mjs";
 import { handleRequest } from "../site.mjs";
@@ -295,7 +296,7 @@ const paidEnv = { GUILD_ONBOARDING_PREVIEW: "true", GUILD_ONBOARDING_ORGANIC: "t
   GUILD_ONBOARDING_PAID: "true", OPENAI_ADS_CAPI_KEY: "mock" };
 const adIds = [...guildAds.keys()];
 
-async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = false, live = false, email = "fixture@clanksmith.com", key = "mock" } = {}) {
+async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = false, live = false, scope = "", email = "fixture@guild-qa.localhost", key = "mock" } = {}) {
   const { env, calls, book } = harness({ env: { ...paidEnv, OPENAI_ADS_CAPI_KEY: key } });
   const bg = background();
   const url = origin + "/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=" + ad;
@@ -305,6 +306,7 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
   const html = await landing.text();
   assert.equal(landing.status, 200);
   assert.match(html, /action="\/guild\/onboarding\/paid\/join"/);
+  assert.match(html, /name="ads_scope" value="matching_v2"/);
   assert.match(html, /name="ads_consent" value="yes">/);
   const form = Object.fromEntries([...html.matchAll(/name="(utm_[a-z]+)" value="([^"]+)"/g)].map(m => [m[1],m[2]]));
   assert.equal(form.utm_content, ad);
@@ -313,15 +315,15 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
     body: JSON.stringify(fields),
   }), env, bg);
   async function requestLink(tags) {
-    const response = await submit("/guild/onboarding/paid/join", { email, ...tags, ads_consent: consent, oppref: "fixture-ref" });
+    const response = await submit("/guild/onboarding/paid/join", { email, ...tags, ads_consent: consent, ads_scope: scope, oppref: "fixture-ref" });
     assert.equal(response.status, 200);
     await bg.drain();
     return (await response.json()).devLink;
   }
   let link = await requestLink(form);
   if (resend) link = await requestLink(resend === "untagged" ? {} : { ...form, utm_content: adIds[1] });
-  assert.equal(calls.filter(c => c.url === endpoint).length, 0);
-  const entered = await enter(env, link, bg.ctx);
+  assert.ok(calls.filter(c => c.url === endpoint).every(c => body(c).events[0].type === "lead_created"));
+  const entered = await handleRequest(new Request(link, { method: "POST", headers }), env, bg);
   await bg.drain();
   const cookie = entered.headers.get("set-cookie").match(/guild_session=[^;]+/)[0];
   const page = await handleRequest(new Request(origin + "/guild/onboarding/paid", { headers: { cookie } }), env, bg);
@@ -352,6 +354,7 @@ for (const [ad, label] of guildAds) {
     for (const call of sent) {
       assert.equal(body(call).validate_only, false);
       const event = body(call).events[0];
+      assert.deepEqual(Object.keys(event.user), ["emails_sha256"]);
       assert.match(event.user.emails_sha256[0], /^[0-9a-f]{64}$/);
       assert.equal(event.oppref, "fixture-ref");
       assert.doesNotMatch(call.init.body, /@|gld_|gwc_/);
@@ -386,8 +389,8 @@ test("untagged resends preserve first touch and unknown IDs stay unassigned", as
 });
 
 test("privacy choices, test accounts and missing key never send, eligible events stay queued", async () => {
-  for (const options of [{ headers: { "sec-gpc":"1" } }, { headers: { dnt: "1" } }, { consent: "" }, { email:"v@ug.hn" }, { key: "" }]) {
-    const { sent, member } = await exerciseSignup(adIds[0], options);
+  for (const options of [{ headers: { "sec-gpc":"1" } }, { headers: { dnt: "1" } }, { consent: "" }, { email:"v@ug.hn" }, { email:"v+qa@ug.hn" }, { email:"qa@clanksmith.com" }, { key: "" }]) {
+    const { sent, member } = await exerciseSignup(adIds[0], { scope: "matching_v2", ...options });
     assert.equal(sent.length, 0);
     const queued = options.key === "";
     for (const event of Object.values(member.funnel.events)) assert.equal(event.state, queued ? "queued" : "suppressed");
@@ -414,7 +417,7 @@ async function handoffHarness({ paid = true, mailFails = false } = {}) {
   const { book, calls, env } = harness({ env: paidEnv });
   const bg = background();
   const path = "/guild/onboarding/" + (paid ? "paid" : "start");
-  const email = "handoff@clanksmith.com";
+  const email = "handoff@guild-qa.localhost";
   const submit = (action, fields, cookie = "", from = origin) => handleRequest(new Request(origin + action, {
     method: "POST", headers: { cookie, origin: from, accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(fields),
@@ -523,4 +526,67 @@ test("a failed handoff delivery offers the copy fallback and an expired link can
   row.expiresAt = Date.now() - 1;
   assert.equal((await enter(expired.env, expired.desktopLink(), expired.bg.ctx)).status,400);
   assert.equal(expired.book.state.members[0].funnel.setup.handoff_confirmed, undefined);
+});
+
+for (const ad of adIds) {
+  test(guildAds.get(ad) + " sends one opted-in lead, then matches verified email and agent without storing browser headers", async () => {
+    const headers = { "cf-connecting-ip": "203.0.113.42", "user-agent": "GuildFixture/1" };
+    const { sent, member, book } = await exerciseSignup(ad, { scope: "matching_v2", resend: true, headers, live: true });
+    const events = sent.map(c => body(c).events[0]);
+    assert.deepEqual(events.map(e => e.type), ["lead_created", "registration_completed", "custom"]);
+    assert.equal(events[2].custom_event_name, "guild_agent_added");
+    assert.equal(new Set(events.map(e => e.id)).size, 3);
+    const hash = s => createHash("sha256").update(s).digest("hex");
+    for (const [i, event] of events.entries()) {
+      assert.equal(event.oppref, "fixture-ref");
+      assert.deepEqual(event.user.external_ids_sha256, [hash(member.id)]);
+      assert.deepEqual(event.user.emails_sha256, i ? [hash(member.email)] : undefined);
+      assert.equal(event.user.ip_address, i < 2 ? headers["cf-connecting-ip"] : undefined);
+      assert.equal(event.user.user_agent, i < 2 ? headers["user-agent"] : undefined);
+      assert.ok(!JSON.stringify(event).includes(member.id) && !JSON.stringify(event).includes(member.email));
+    }
+    assert.doesNotMatch(JSON.stringify(book.state), /203\.0\.113\.42|GuildFixture/);
+    assert.equal(await book.recordSignupLead({ memberId: member.id, now: Date.now() }), null);
+    const [g] = (await book.adminState({ now: Date.now(), jobs: [] })).attribution;
+    assert.deepEqual([g.source,g.requested,g.verified,g.agents,g.reporting.accepted], [guildAds.get(ad),1,1,1,3]);
+  });
+}
+
+test("no lead on mail failure or repeat send, no pre-verification email in the delivery queue", async () => {
+  const { env, book, calls } = harness({ env: paidEnv });
+  const bg = background();
+  const send = env.GUILD_FETCH;
+  const join = () => handleRequest(new Request(origin + "/guild/onboarding/paid/join", {
+    method: "POST", headers: { origin, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ email: "pending@guild-qa.localhost", utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d",
+      utm_content: adIds[0], ads_consent: "yes", ads_scope: "matching_v2" }),
+  }), env, bg);
+  env.GUILD_FETCH = async () => new Response(null, { status: 503 });
+  await join();
+  await bg.drain();
+  const member = book.state.members[0];
+  assert.equal(member.funnel.lead, undefined);
+  env.GUILD_FETCH = send;
+  await join();
+  await bg.drain();
+  await join();
+  await bg.drain();
+  const sent = calls.filter(c => c.url === endpoint);
+  assert.equal(sent.length, 1);
+  assert.equal(member.status, "pending");
+  assert.equal(member.funnel.verified, undefined);
+  assert.equal(body(sent[0]).events[0].user.emails_sha256, undefined);
+  assert.equal(body(sent[0]).events[0].user.ip_address, undefined);
+});
+
+test("browser details never bleed into another event or retry and legacy consent stays email only", async () => {
+  const client = { eventId: "A", ip: "203.0.113.1", ua: "GuildFixture/1" };
+  const row = { stage: "verified", id: "A", memberId: " CaseKept ", email: " Person@EXAMPLE.com ", matching: true, attempt: 1 };
+  for (const change of [{ id: "B" }, { attempt: 2 }, { matching: false }]) {
+    const {user} = await conversionEvent({ ...row, ...change }, client);
+    assert.deepEqual(user.emails_sha256, [createHash("sha256").update("person@example.com").digest("hex")]);
+    assert.equal(user.ip_address, undefined);
+    assert.equal(user.user_agent, undefined);
+    assert.deepEqual(user.external_ids_sha256, change.matching === false ? undefined : [createHash("sha256").update("CaseKept").digest("hex")]);
+  }
 });

@@ -48,7 +48,7 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
     ${Object.entries(utm).filter(([, value]) => value).map(([key, value]) => `<input type="hidden" name="utm_${key}" value="${escape(value)}">`).join("")}
     ${siteKey ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}"></div>
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : ""}
-    ${path === PAID_ONBOARDING_PATH ? `<label class="check" id="ads-choice"><input type="checkbox" name="ads_consent" value="yes"> <span>Allow Guild to share signup and connection events, the ad click reference and a hash of my email with OpenAI for ad measurement. Optional.</span></label>` : ""}
+    ${path === PAID_ONBOARDING_PATH ? `<input type="hidden" name="ads_scope" value="matching_v2"><label class="check" id="ads-choice"><input type="checkbox" name="ads_consent" value="yes"> <span>Allow Guild to share my signup request, verification and first agent connection with OpenAI for ad measurement. Includes the ad click reference, hashed Guild ID and verified email hash, plus IP address and browser details at signup. Optional.</span></label>` : ""}
     <button class="button" type="submit">Email my sign-in link</button>
     <p class="feedback" role="status" id="login-status"></p>
     <a id="local-signin" hidden>Open the sign-in link</a>

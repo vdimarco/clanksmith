@@ -3486,7 +3486,21 @@ export class GuildBook {
       };
       this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", connectDoctor: link.connectDoctor === true, doctorSetupId: link.doctorSetupId || "", ...onboarding };
+      return { ok: true, member: publicMember(member),
+        ...(!wasActive && member.funnel?.matching && member.funnel.events.verified
+          ? { verificationEventId: member.funnel.events.verified.id } : {}),
+        reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", connectDoctor: link.connectDoctor === true, doctorSetupId: link.doctorSetupId || "", ...onboarding };
+    });
+  }
+
+  // Only an accepted first sign-in email for a pending, opted-in paid member is a lead.
+  recordSignupLead({ memberId, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      const t = member?.funnel;
+      if (member?.status !== "pending" || !t?.paid || !t.allowed || !t.matching || t.test || t.lead != null) return null;
+      milestone(member, "lead", now);
+      return t.events.lead.id;
     });
   }
 
