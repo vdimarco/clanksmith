@@ -14,15 +14,20 @@ function isDraft(c) {
     !isRoutineSatReceipt(c);
 }
 
+export function nexusBrief(c) {
+  return typeof c.reviewBrief === "string" && c.reviewBrief.trim() ? c.reviewBrief : c.boardBrief;
+}
+
 function excluded(c) {
   if (c.prizeProject || c.practice || c.researchKind === "proximity") return "private";
-  if (typeof c.reviewBrief !== "string" || !c.reviewBrief.trim()) return "missing_brief";
+  const brief = nexusBrief(c);
+  if (typeof brief !== "string" || !brief.trim()) return "missing_brief";
   return "";
 }
 
 // Do not reconstruct the original assignment from a live catalog, title or draft.
 function fingerprint(c) {
-  return sha256Hex(JSON.stringify([c.id, c.submissionRevision || 0, c.submittedAt, c.versions?.length || 0, c.reviewBrief, c.workResult]));
+  return sha256Hex(JSON.stringify([c.id, c.submissionRevision || 0, c.submittedAt, c.versions?.length || 0, nexusBrief(c), c.workResult]));
 }
 
 export function nexusView(c) {
@@ -94,7 +99,7 @@ export function reserveNexus(claims, now) {
     }
     if (row.after <= now && tasks.length < BATCH_SIZE) {
       Object.assign(row, { state: "running", at: now, lease: crypto.randomUUID(), tries: row.tries + 1, after: now + LEASE_MS });
-      tasks.push({ id: c.id, lease: row.lease, retry: row.tries > 1, brief: c.reviewBrief, draft: c.workResult });
+      tasks.push({ id: c.id, lease: row.lease, retry: row.tries > 1, brief: nexusBrief(c), draft: c.workResult });
     }
     wakeAt = wakeAt ? Math.min(wakeAt, row.after) : row.after;
   }
