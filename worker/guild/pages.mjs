@@ -686,6 +686,21 @@ ${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></
 ${groups || "<p>Waiting for the first new request.</p>"}</section>`;
 }
 
+function oldestPendingClause(outcomes) {
+  const ms = Number(outcomes?.pendingAge?.oldestMs);
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const minutes = Math.floor(ms / 60000);
+  let label = "under 1m";
+  if (minutes >= 1 && minutes < 60) label = minutes + "m";
+  else if (minutes >= 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (hours < 48) label = rest ? hours + "h " + rest + "m" : hours + "h";
+    else label = Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+  }
+  return ` Oldest pending ${esc(label)}.`;
+}
+
 function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
   const outcomes = state.outcomes;
@@ -695,7 +710,7 @@ function ownerDeliverySection(state) {
   ).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
 ${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
-${outcomes ? `<p class="meta">Recorded outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.</p>` : ""}
+${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)}</p>` : ""}
 </section>`;
 }
 

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
+import { renderAdmin } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
 import { importLeads } from "./leads.mjs";
@@ -3595,4 +3596,74 @@ test("only the admin queue flags overdue delivery and member polling never retur
   assert.deepEqual(await queue(), []);
   const payer = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   assert.equal(payer.linked >= 1, true);
+});
+
+test("accepted claims with no payer result count as pending, with age, and do not move the ledger", async () => {
+  const desk = book();
+  const now = 1_000_000_000_000;
+  const hour = 60 * 60 * 1000;
+  const settings = structuredClone(desk.state.settings);
+  desk.state.claims.push(
+    { id: "wait-old", status: "accepted", payer: "Expensify", amount: "100", currency: "USD", reviewedAt: now - 50 * hour },
+    { id: "wait-new", status: "accepted", sourceJobId: "gh-Widget-9", amount: "20", currency: "USD", reviewedAt: now - 10 * hour },
+    { id: "unstamped", status: "accepted", payer: "Newco", amount: "10", currency: "USD" },
+    { id: "marked-pending", status: "accepted", payer: "HackenProof", amount: "5", currency: "USD", outcome: "pending", reviewedAt: now - 20 * hour },
+    { id: "paid-usd", status: "accepted", payer: "Expensify", amount: "40", currency: "USD", outcome: "paid", paidAmount: 40, paidCurrency: "USD", reviewedAt: now - 8 * hour },
+    { id: "paid-eth", status: "accepted", payer: "Immunefi", amount: "1", currency: "ETH", outcome: "paid", paidAmount: 1, paidCurrency: "ETH", reviewedAt: now - 8 * hour },
+    { id: "turned-down", status: "accepted", payer: "expensify", amount: "15", currency: "USD", outcome: "rejected", reviewedAt: now - 8 * hour },
+    { id: "still-open", status: "open", payer: "Expensify", amount: "80", currency: "USD", claimedAt: now - 3 * hour },
+    { id: "still-submitted", status: "submitted", payer: "Expensify", amount: "70", currency: "USD", submittedAt: now - 2 * hour },
+    { id: "guild-rejected", status: "rejected", payer: "Expensify", amount: "60", currency: "USD", reviewedAt: now - 9 * hour },
+  );
+  const before = structuredClone(desk.state.claims);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, before);
+  assert.deepEqual(desk.state.ledger, []);
+  assert.deepEqual(desk.state.settings, settings);
+  assert.equal(view.outcomes.paid, 2);
+  assert.equal(view.outcomes.rejected, 1);
+  assert.equal(view.outcomes.pending, 4);
+  assert.equal(view.outcomes.paidUsdTotal, 40);
+  assert.deepEqual(view.outcomes.pendingAge, {
+    known: 3,
+    oldestMs: 50 * hour,
+    medianMs: 20 * hour,
+    newestMs: 10 * hour,
+  });
+  assert.deepEqual(view.outcomes.payerRates, [
+    { payer: "Expensify", paid: 1, rejected: 1, rate: 0.5 },
+    { payer: "Immunefi", paid: 1, rejected: 0, rate: 1 },
+  ]);
+  assert.equal(view.claims.find((row) => row.id === "wait-old").outcome, null);
+  assert.equal(view.ledger.length, 0);
+  assert.equal(view.settings.memberBps, 8000);
+  assert.equal(view.settings.guildBps, 2000);
+  const html = renderAdmin({ state: view, page: "outcomes" });
+  assert.match(html, /Payer outcomes · 4 pending · 1 rejected · 2 paid/);
+  assert.match(html, /Oldest pending 2d 2h/);
+  assert.match(html, /Recorded USD receipts total \$40/);
+
+  const recorded = await desk.recordPayoutOutcome({
+    claimId: "unstamped",
+    outcome: "rejected",
+    note: "Program closed it",
+  });
+  assert.equal(recorded.ok, true);
+  assert.equal(recorded.claim.outcome, "rejected");
+  const after = await desk.adminState({ now, jobs: [] });
+  assert.equal(after.outcomes.pending, 3);
+  assert.equal(after.outcomes.rejected, 2);
+  assert.equal(after.outcomes.paidUsdTotal, 40);
+  assert.deepEqual(after.outcomes.pendingAge, view.outcomes.pendingAge);
+  assert.deepEqual(after.outcomes.payerRates, [
+    { payer: "Expensify", paid: 1, rejected: 1, rate: 0.5 },
+    { payer: "Immunefi", paid: 1, rejected: 0, rate: 1 },
+    { payer: "Newco", paid: 0, rejected: 1, rate: 0 },
+  ]);
+  const stored = desk.state.claims.find((row) => row.id === "unstamped");
+  assert.equal(stored.status, "accepted");
+  assert.equal(stored.amount, "10");
+  assert.equal(stored.outcome, "rejected");
+  assert.deepEqual(desk.state.ledger, []);
+  assert.deepEqual(desk.state.settings, settings);
 });

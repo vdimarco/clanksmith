@@ -154,7 +154,14 @@ test("GET /guild/admin JSON shape stays the same for format=json and Accept", as
   assert.deepEqual(Object.keys(formatBody).sort(), TOP_KEYS);
   assert.deepEqual(Object.keys(acceptBody).sort(), TOP_KEYS);
   assert.deepEqual(Object.keys(formatBody.settings).sort(), ["guildBps", "memberBps"]);
-  assert.deepEqual(Object.keys(formatBody.outcomes).sort(), ["paid", "paidUsdTotal", "pending", "rejected"]);
+  assert.deepEqual(formatBody.outcomes, {
+    paid: 0,
+    rejected: 0,
+    pending: 0,
+    paidUsdTotal: 0,
+    pendingAge: { known: 0, oldestMs: null, medianMs: null, newestMs: null },
+    payerRates: [],
+  });
   const member = formatBody.members.find((row) => row.id === "new");
   assert.deepEqual(Object.keys(member).sort(), MEMBER_KEYS);
   for (const key of PREVIOUS_MEMBER_KEYS) assert.equal(Object.hasOwn(member, key), true, key);

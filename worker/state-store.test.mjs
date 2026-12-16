@@ -115,7 +115,14 @@ test("an outside payout outcome on a claim survives a desk restart", async () =>
   assert.deepEqual(restart.state.settings, settings);
   const again = new GuildBook(restart.state);
   const view = await again.adminState({ now: 1_700_000_000_000, jobs: [] });
-  assert.deepEqual(view.outcomes, { paid: 1, rejected: 0, pending: 0, paidUsdTotal: 250 });
+  assert.deepEqual(view.outcomes, {
+    paid: 1,
+    rejected: 0,
+    pending: 0,
+    paidUsdTotal: 250,
+    pendingAge: { known: 0, oldestMs: null, medianMs: null, newestMs: null },
+    payerRates: [{ payer: null, paid: 1, rejected: 0, rate: 1 }],
+  });
   assert.equal(view.claims[0].outcome, "paid");
   assert.equal(view.claims[0].paidAmount, 250);
 });
