@@ -66,6 +66,7 @@ h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
 .job{display:grid;gap:8px}
 .job-top{display:flex;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;align-items:baseline}
 .pay{font-weight:700}
+.ev{font-weight:600;color:var(--steel)}
 summary{cursor:pointer;font-weight:600}
 #capacity fieldset{margin:0;padding:0;border:0;display:grid;gap:8px}
 #capacity legend{font-weight:700;margin-bottom:6px}
@@ -358,6 +359,12 @@ const DOCTOR_DOWNLOADS = {
   linux: "/guild/doctor/download/linux",
 };
 
+function evFigure(job) {
+  const value = Number(job?.ev);
+  if (!Number.isFinite(value)) return "";
+  return `<span class="ev">EV ${esc(value)} USD</span>`;
+}
+
 function jobArticle(job, { form = true } = {}) {
   let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
   if (!form) {
@@ -368,7 +375,7 @@ function jobArticle(job, { form = true } = {}) {
     action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
   }
   const id = form ? ` id="task-${esc(job.id)}"` : "";
-  return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
+  return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span>${evFigure(job)}</div>${action}</article>`;
 }
 
 function claimFocus(claim) {

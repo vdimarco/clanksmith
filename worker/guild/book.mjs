@@ -2028,6 +2028,24 @@ function offerJob(job) {
   return ensureTestMode(job);
 }
 
+// Member lists use the same offer value as nextWork. Equal values keep the
+// incoming order, which is the skill-filtered board order.
+function orderMemberJobs(rows, jobs, claims) {
+  const visible = Array.isArray(rows) ? rows : [];
+  const source = Array.isArray(jobs) ? jobs : [];
+  const byId = new Map();
+  for (const job of source) {
+    const id = String(job?.id || "");
+    if (id && !byId.has(id)) byId.set(id, job);
+  }
+  const originals = visible.map((row) => byId.get(String(row?.id || "")) || row);
+  const indexOf = new Map(originals.map((job, index) => [job, index]));
+  return orderJobsByExpectedValue(originals, { claims, jobs: source }).map(({ job, ev }) => ({
+    ...visible[indexOf.get(job)],
+    ev: ev || 0,
+  }));
+}
+
 function explainWait({ commissions, jobs, allowResearch, researchCapped, now, canStart }) {
   const freshPaid = [
     ...commissions,
@@ -3583,7 +3601,8 @@ export class GuildBook {
 
   annotate(jobs, memberId, now) {
     const member = this.member(memberId);
-    const rows = (jobs || []).map(ensureTestMode).filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id)).map((job) => {
+    const source = (jobs || []).map(ensureTestMode);
+    const rows = source.filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id)).map((job) => {
       const closed = this.isClosedJob(job.id);
       const claim = closed ? null : this.blocker(job.id, now);
       let state = "open";
@@ -3606,7 +3625,7 @@ export class GuildBook {
         expiresAt: claim?.status === "open" ? claim.expiresAt : 0,
       };
     });
-    return filterPool(rows, member);
+    return orderMemberJobs(filterPool(rows, member), source, this.state.claims);
   }
 
   dueSoon({ memberId, now }) {
