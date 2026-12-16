@@ -82,6 +82,10 @@ export function emptyBook() {
     // Next-job and claim request outcomes. recent is the last 50. Timestamps stay after the ring rolls.
     // skipped_recent_release counts jobs withheld because this member just released or declined them.
     serving: { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0 },
+    // Decline reasons and no-draft-progress snapshots. Each list is the last 200.
+    // A decline keeps the short reason, job id, and time. A release keeps stamps and
+    // short codes already on the claim. Briefs, drafts, and secrets stay out.
+    drops: { declines: [], releases: [] },
     settings: { memberBps: DEFAULT_MEMBER_BPS },
   };
 }
@@ -99,6 +103,7 @@ function normalize(state) {
     closedJobs: state.closedJobs && typeof state.closedJobs === "object" && !Array.isArray(state.closedJobs) ? state.closedJobs : {},
     liveTargets: state.liveTargets && typeof state.liveTargets === "object" && !Array.isArray(state.liveTargets) ? state.liveTargets : {},
     serving: normalizeServing(state.serving),
+    drops: normalizeDrops(state.drops),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
     },
@@ -305,6 +310,208 @@ function servingOverview(serving, now) {
     // Eligible paid jobs a worker could not take, summed across polls in this window.
     eligible_paid_no_compatible_24h,
   };
+}
+
+const DROP_LIMIT = 200;
+const DROP_KINDS = new Set(["paid lead", "Expensify", "research", "commission", "paid"]);
+const DROP_MODEL_ERRORS = new Set(["model_failed", "interrupted", "quality_failed", "quota_limited", "review_failed"]);
+const DROP_QUALITY = new Set([
+  "not_text", "over_length", "too_short", "tool_unavailable", "elsewhere", "placeholder", "no_evidence", "other",
+]);
+
+function emptyDrops() {
+  return { declines: [], releases: [] };
+}
+
+function clipDrop(value, max = 80) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function finiteStamp(value) {
+  const at = Number(value);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
+function dropJobId(claim) {
+  return clipDrop(String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, ""));
+}
+
+function dropKind(claim) {
+  const id = dropJobId(claim);
+  if (
+    claim?.research === true
+    || claim?.researchKind === "proof"
+    || claim?.researchKind === "proximity"
+    || claim?.experiment
+    || isProofJobId(id)
+    || isProximityJobId(id)
+    || researchKey(id)
+    || id.startsWith("math-")
+    || String(claim?.title || "").startsWith("Research:")
+  ) return "research";
+  if (/^gh-expensify-\d+$/.test(id)) return "Expensify";
+  if (id.startsWith("lead-")) return "paid lead";
+  if (claim?.commissioned) return "commission";
+  return "paid";
+}
+
+function declineReasonText(value) {
+  const text = clipDrop(value, 200).replace(/\b(?:gld|gwr|gwc)_[A-Za-z0-9_-]{4,}/g, "[redacted]");
+  return text || "none given";
+}
+
+function knownKind(value, fallback) {
+  return DROP_KINDS.has(value) ? value : fallback;
+}
+
+// Only a known short code. A free-text note, brief, or prompt is not a model error.
+function snapshotModelError(claim) {
+  const fail = String(claim?.failReason || "");
+  if (/^model:[a-z_]{1,20}$/.test(fail)) return fail;
+  for (const value of [claim?.note, claim?.revisionRequest?.failure, claim?.reviewFailure]) {
+    const text = clipDrop(value, 40);
+    if (DROP_MODEL_ERRORS.has(text)) return text;
+  }
+  return "";
+}
+
+function snapshotQuality(claim) {
+  const code = String(claim?.qualityMiss || "");
+  return DROP_QUALITY.has(code) ? code : "";
+}
+
+function pushCapped(list, row) {
+  list.push(row);
+  if (list.length > DROP_LIMIT) list.splice(0, list.length - DROP_LIMIT);
+}
+
+function ensureDrops(state) {
+  if (!state.drops || typeof state.drops !== "object" || Array.isArray(state.drops)) state.drops = emptyDrops();
+  if (!Array.isArray(state.drops.declines)) state.drops.declines = [];
+  if (!Array.isArray(state.drops.releases)) state.drops.releases = [];
+  return state.drops;
+}
+
+function rememberDecline(state, claim, reason, now) {
+  pushCapped(ensureDrops(state).declines, {
+    at: finiteStamp(now),
+    jobId: dropJobId(claim),
+    reason: declineReasonText(reason),
+    kind: dropKind(claim),
+  });
+}
+
+function rememberNoProgress(state, claim, now, cause) {
+  const member = (state.members || []).find((row) => row.id === claim?.memberId);
+  const modelError = snapshotModelError(claim);
+  const qualityMiss = snapshotQuality(claim);
+  const row = {
+    at: finiteStamp(now),
+    jobId: dropJobId(claim),
+    kind: dropKind(claim),
+    cause: cause === "day_idle" ? "day_idle" : "draft_idle",
+    briefFetched: Boolean(claim?.servedAt),
+    progressAt: finiteStamp(claim?.progressAt),
+    workerSeenAt: finiteStamp(claim?.workerSeenAt),
+    heartbeatAt: finiteStamp(member?.doctorHeartbeat?.at),
+  };
+  if (modelError) row.modelError = modelError;
+  if (qualityMiss) row.qualityMiss = qualityMiss;
+  pushCapped(ensureDrops(state).releases, row);
+}
+
+function normalizeDeclineRow(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+  const at = finiteStamp(row.at);
+  if (!at) return null;
+  return {
+    at,
+    jobId: clipDrop(row.jobId),
+    reason: declineReasonText(row.reason),
+    kind: knownKind(row.kind, dropKind({ jobId: row.jobId, title: row.title, research: row.research, researchKind: row.researchKind, commissioned: row.commissioned })),
+  };
+}
+
+function normalizeReleaseRow(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+  const at = finiteStamp(row.at);
+  if (!at) return null;
+  const modelError = /^model:[a-z_]{1,20}$/.test(String(row.modelError || ""))
+    ? String(row.modelError)
+    : (DROP_MODEL_ERRORS.has(clipDrop(row.modelError, 40)) ? clipDrop(row.modelError, 40) : "");
+  const qualityMiss = DROP_QUALITY.has(String(row.qualityMiss || "")) ? String(row.qualityMiss) : "";
+  const out = {
+    at,
+    jobId: clipDrop(row.jobId),
+    kind: knownKind(row.kind, "paid"),
+    cause: row.cause === "day_idle" ? "day_idle" : "draft_idle",
+    briefFetched: row.briefFetched === true,
+    progressAt: finiteStamp(row.progressAt),
+    workerSeenAt: finiteStamp(row.workerSeenAt),
+    heartbeatAt: finiteStamp(row.heartbeatAt),
+  };
+  if (modelError) out.modelError = modelError;
+  if (qualityMiss) out.qualityMiss = qualityMiss;
+  return out;
+}
+
+function normalizeDrops(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const declines = [];
+  for (const row of (Array.isArray(source.declines) ? source.declines : []).slice(-DROP_LIMIT)) {
+    const clean = normalizeDeclineRow(row);
+    if (clean) declines.push(clean);
+  }
+  const releases = [];
+  for (const row of (Array.isArray(source.releases) ? source.releases : []).slice(-DROP_LIMIT)) {
+    const clean = normalizeReleaseRow(row);
+    if (clean) releases.push(clean);
+  }
+  return { declines, releases };
+}
+
+function dropsOverview(drops, now) {
+  const at = Number(now);
+  const dayCut = Number.isFinite(at) ? at - SERVE_DAY_MS : 0;
+  const weekCut = Number.isFinite(at) ? at - 7 * SERVE_DAY_MS : 0;
+  const byReason = {};
+  const byKind = {};
+  const paid = new Map();
+  for (const row of Array.isArray(drops?.declines) ? drops.declines : []) {
+    const when = finiteStamp(row?.at);
+    if (!when || when < dayCut || when > at) continue;
+    const reason = declineReasonText(row.reason);
+    const kind = knownKind(row.kind, "paid");
+    byReason[reason] = (byReason[reason] || 0) + 1;
+    byKind[kind] = (byKind[kind] || 0) + 1;
+    if (kind === "research") continue;
+    const jobId = clipDrop(row.jobId);
+    if (!jobId) continue;
+    let bucket = paid.get(jobId);
+    if (!bucket) {
+      bucket = { jobId, kind, count: 0, reasons: [], lastAt: 0 };
+      paid.set(jobId, bucket);
+    }
+    bucket.count += 1;
+    if (when >= bucket.lastAt) bucket.lastAt = when;
+    if (!bucket.reasons.includes(reason)) {
+      bucket.reasons.unshift(reason);
+      if (bucket.reasons.length > 8) bucket.reasons.pop();
+    }
+  }
+  const topDeclinedPaid = [...paid.values()]
+    .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt || a.jobId.localeCompare(b.jobId))
+    .slice(0, 5)
+    .map(({ jobId, kind, count, reasons }) => ({ jobId, kind, count, reasons }));
+  const noProgressReleases7d = [];
+  for (const row of Array.isArray(drops?.releases) ? drops.releases : []) {
+    const when = finiteStamp(row?.at);
+    if (!when || when < weekCut || when > at) continue;
+    const clean = normalizeReleaseRow(row);
+    if (clean) noProgressReleases7d.push(clean);
+  }
+  noProgressReleases7d.sort((a, b) => b.at - a.at || a.jobId.localeCompare(b.jobId));
+  return { declines24h: { byReason, byKind }, topDeclinedPaid, noProgressReleases7d };
 }
 
 function clampBps(value) {
@@ -1885,6 +2092,7 @@ function restoreLostSubmittedRework(state, now) {
 
 function releaseToQueue(state, claim, now, message, options = {}) {
   const text = String(message || "Released back to the queue.").slice(0, 280);
+  if (text === NO_PROGRESS_NOTE) rememberNoProgress(state, claim, now, "draft_idle");
   claim.status = "released";
   claim.releasedAt = now;
   claim.note = text;
@@ -3529,6 +3737,9 @@ export class GuildBook {
       if (text.length < 3 || text.length > 200) {
         return { ok: false, code: "invalid_reason", error: "Give a reason of 3 to 200 characters.", directive: CONTINUE };
       }
+      // decline_guild_work already requires this reason. The claim note keeps it too.
+      // This log is what the admin overview reads after the note is overwritten.
+      rememberDecline(this.state, claim, text, now);
       if (keepDeclinedReworkDraft(claim, text, now)) {
         return {
           ok: true,
@@ -4139,6 +4350,7 @@ export class GuildBook {
       const member = this.member(claim.memberId);
       const progress = Math.max(started, Number(member?.claimActivity?.[claim.id]) || 0);
       if (now - progress < IDLE_CLAIM_MS) continue;
+      rememberNoProgress(this.state, claim, now, "day_idle");
       claim.status = "released";
       claim.releasedAt = now;
       claim.note = "Released after 24 hours with no progress. The job is back in the pool.";
@@ -4889,6 +5101,10 @@ export class GuildBook {
       // Historical links can predate an outcome and be absent from the payout view.
       overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now);
       overview.serving = servingOverview(this.state.serving, now);
+      const dropView = dropsOverview(this.state.drops, now);
+      overview.declines24h = dropView.declines24h;
+      overview.topDeclinedPaid = dropView.topDeclinedPaid;
+      overview.noProgressReleases7d = dropView.noProgressReleases7d;
       // Capacity is computed for this read. The stored member is unchanged.
       const members = this.state.members.map((member) => ({
         ...publicMember(member),
