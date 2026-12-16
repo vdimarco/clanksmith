@@ -3,7 +3,7 @@
 
 import { formatDue } from "./time.mjs";
 import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
-import { verificationLabel } from "./proof.mjs";
+import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
@@ -38,6 +38,36 @@ function heldLabel(ms) {
 
 function researchId(claim) {
   return String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
+}
+
+// Automatic starts in the rolling 24 hours. Research is a benchmark, proof, or
+// proximity batch. Every other automatic start is paid work. Routine 3-SAT
+// receipts stay in this count. The read does not store it.
+function automaticStartKind(claim) {
+  const id = String(claim?.sourceJobId || claim?.jobId || "");
+  if (
+    isCappedResearchId(id)
+    || claim?.research === true
+    || claim?.researchKind === "proof"
+    || claim?.researchKind === "proximity"
+    || claim?.workAuthor === "sat-trial"
+    || String(claim?.title || "").startsWith("Research:")
+  ) return "research";
+  return "paid";
+}
+
+function automaticStarts24h(claims, now) {
+  const at = Number(now);
+  const cutoff = at - 24 * 60 * 60 * 1000;
+  const counts = { paid: 0, research: 0 };
+  if (!Number.isFinite(at)) return counts;
+  for (const claim of claims || []) {
+    if (!claim?.automatic) continue;
+    const started = Number(claim.claimedAt);
+    if (!Number.isFinite(started) || started < cutoff || started > at) continue;
+    counts[automaticStartKind(claim)] += 1;
+  }
+  return counts;
 }
 
 function toUnits(amount) {
@@ -295,6 +325,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     reviewQueue,
     reworkLoop: reworkLoopSummary(claims),
     workerHours: summarizeWorkerHours({ claims: visible, members, now }),
+    automaticStarts24h: automaticStarts24h(claims, now),
     delivery: deliveryOverview(visible, now),
     leads_with_reward_floor,
     leads_total,

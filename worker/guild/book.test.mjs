@@ -1868,6 +1868,84 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   assert.equal(typical.job.id, capWithMedian.id);
 });
 
+test("a research-skilled worker takes a payer job before benchmarks and still takes research when that job is gone", async () => {
+  const now = 60_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const { researchJobs } = await import("./pipeline.mjs");
+  const { proofJobs } = await import("./proof.mjs");
+  const paying = {
+    id: "gh-expensify-106264",
+    title: "Sort expenses",
+    workBrief: "Check sorting on a local checkout.",
+    draftCompatible: true,
+    validUntil: now + day,
+    sourceUrl: "https://github.com/Expensify/App/issues/106264",
+    repo: "https://github.com/Expensify/App",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const live = { ...paying, id: "gh-expensify-live", testMode: "live", title: "Live only" };
+  const serve = async (jobs) => {
+    const target = book();
+    const member = await activeMember(target, { email: "bench@example.com", handle: "bench", skills: "research" });
+    await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+    const result = await target.nextWork({
+      memberId: member.id, workerId: "mcp", now, draftOnly: true,
+      jobs,
+    });
+    assert.equal(target.state.ledger.length, 0);
+    return result;
+  };
+  const first = await serve([...researchJobs, proofJobs[0], paying]);
+  assert.equal(first.state, "assigned");
+  assert.equal(first.job.id, paying.id);
+  const blocked = await serve([...researchJobs, live]);
+  assert.equal(blocked.state, "assigned");
+  assert.equal(blocked.job.id, researchJobs[0].id);
+  const idle = await serve(researchJobs);
+  assert.equal(idle.state, "assigned");
+  assert.equal(idle.job.id, researchJobs[0].id);
+});
+
+test("admin JSON counts automatic starts in the last 24 hours by paid and research", async () => {
+  const now = Date.parse("2026-12-16T10:18:00Z");
+  const hour = 60 * 60 * 1000;
+  const target = book();
+  const member = await activeMember(target, { email: "starts@example.com", handle: "starts", skills: "" });
+  const start = (id, extra) => ({
+    id, memberId: member.id, automatic: true, status: "accepted", workerId: "hourly",
+    claimedAt: now - hour, ...extra,
+  });
+  target.state.claims.push(
+    start("paid-now", {
+      jobId: "draft-gh-expensify-106264", sourceJobId: "gh-expensify-106264",
+      title: "Proposal draft: Sort expenses", payLine: "Private draft for review", amount: "", currency: "",
+    }),
+    start("sat-now", {
+      jobId: "draft-math-3sat-6-18-1", sourceJobId: "math-3sat-6-18-1",
+      title: "Research: 3-SAT benchmark", workAuthor: "sat-trial",
+    }),
+    start("proof-now", {
+      jobId: "draft-math-proof-append-nil", sourceJobId: "math-proof-append-nil",
+      title: "Research: append nil", researchKind: "proof",
+    }),
+    start("old-sat", {
+      jobId: "draft-math-3sat-6-18-2", sourceJobId: "math-3sat-6-18-2",
+      title: "Research: 3-SAT benchmark", claimedAt: now - 25 * hour,
+    }),
+    start("manual", {
+      automatic: false, jobId: "gh-expensify-1", sourceJobId: "gh-expensify-1",
+      title: "Posted bounty",
+    }),
+  );
+  const view = await target.adminState({ now, jobs: [] });
+  assert.deepEqual(view.overview.automaticStarts24h, { paid: 1, research: 2 });
+  assert.equal(Object.hasOwn(emptyBook(), "automaticStarts24h"), false);
+  assert.equal(target.state.ledger.length, 0);
+});
+
 test("the member board and list_guild_jobs offer a higher-EV job before a lower-EV one", async () => {
   const now = Date.parse("2026-12-16T06:22:00Z");
   const day = 24 * 60 * 60 * 1000;

@@ -1324,6 +1324,14 @@ function isUnpaidPractice(job) {
   return Boolean(job?.research) || isProofJob(job);
 }
 
+// Benchmarks, proofs, and proximity batches. A commissioned fee is not one of these.
+function isResearchOffer(job) {
+  if (!job || job.commissioned) return false;
+  if (job.research === true || job.researchKind === "proof" || job.researchKind === "proximity") return true;
+  const id = String(job.id || "");
+  return Boolean(researchKey(id) || isProofJobId(id) || isProximityJobId(id) || id.startsWith("math-"));
+}
+
 function textMark(text) {
   const body = String(text || "").trim();
   let hash = 0;
@@ -3164,12 +3172,20 @@ export class GuildBook {
       const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
       // Cooldown still withholds paying drafts. Unpaid practice does not fill that wait.
       const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && !declinedSources.has(row.job.id) && isCooldownJob(row.job));
+      const heldBack = (row) => (cooled && isCooldownJob(row)) || (payingHeld && isUnpaidPractice(row));
+      // Offer value already uses ev.mjs amount and payer inputs. Skill rank only
+      // breaks ties. A zero-value benchmark still cannot jump a startable payer job.
+      const payerOffer = (row) => (row.ev || 0) > 0 && Boolean(payerOf(row.job));
+      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row);
+      const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
+      const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
       job = available.find((row) => {
-        if (!canStart(row) || (cooled && isCooldownJob(row)) || (payingHeld && isUnpaidPractice(row))) return false;
+        if (!canStart(row) || heldBack(row)) return false;
         if (skippedRelease(row)) {
           noteRecentReleaseSkip(this.state);
           return false;
         }
+        if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
       if (!job) {
