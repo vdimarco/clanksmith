@@ -708,6 +708,7 @@ function economicsSection(data) {
     <div class="row"><span>Member payouts</span><strong>${money(row.paid)}</strong></div>
     <div class="row"><span>Owed to members</span><strong>${money(row.owed)}</strong></div>
     <div class="row"><span>Expected from open work</span><strong>${money(row.forecast)}</strong></div>
+    ${row.forecast > row.linkedForecast ? `<p class="meta">${money(row.forecast - row.linkedForecast)} of this forecast lacks a recorded external submission or outcome link.</p>` : ""}
     ${row.incomplete ? '<p class="notice">Unreconciled receipt or payout. Check the ledger before estimating profit.</p>' : ""}
     ${row.unpriced ? '<p class="meta">' + row.unpriced + ' unpriced claims excluded from projections</p>' : ""}
     <label>Ad spend (CAD)<input type="number" inputmode="decimal" autocomplete="off" min="0" step="0.01" data-spend placeholder="Actual spend"></label>
@@ -720,6 +721,9 @@ function economicsSection(data) {
       <div class="row"><span>Expected net profit</span><strong data-metric="profit">N/A</strong></div>
       <div class="row"><span>Still needed to break even</span><strong data-metric="gap">N/A</strong></div>
       <div class="row"><span>Expected profit per $1 spent</span><strong data-metric="ratio">N/A</strong></div>
+      <div class="row"><span>Per $1 if unlinked work earns $0</span><strong data-metric="linkedRatio">N/A</strong></div>
+      <div class="row"><span>Per $1 from receipts after all obligations</span><strong data-metric="receiptsRatio">N/A</strong></div>
+      <p class="notice" hidden data-collection-risk>Breaking even depends on work without a recorded external link. <a href="/guild/admin/outcomes">Check payer outcomes</a> before increasing spend.</p>
     </div>
   </article>`).join("");
   return `<section class="card" id="ad-economics"><h2 class="d">Ad economics</h2>
@@ -728,8 +732,9 @@ function economicsSection(data) {
     <div class="ad-pair">${panels}</div>
     <details><summary>How the estimates work</summary>
     <p class="meta">We follow each member for 30 days and include later payments for work claimed in that window. These are first-touch estimates for work already claimed. They do not establish how much work the ads caused. Tests and organic visits are excluded. Tracking began December 14, 2026 and December 17 is the first complete day after the measurement update.</p>
+    <p class="meta">The second scenario counts forecasts only for accepted work with a recorded upstream submission or payer outcome link. A link does not guarantee payment. The receipts scenario counts no forecasts. Both deduct member payments, amounts owed, operating costs and ad spend. Each reward stays with the original forecast winner in every scenario.</p>
     <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts amounts owed and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all connected members, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
-    <script type="module" src="/guild-ad-economics.js"></script></section>`;
+    <script type="module" src="/guild-ad-economics.js?v=2"></script></section>`;
 }
 
 function attributionSection(state) {
