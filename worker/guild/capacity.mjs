@@ -63,9 +63,16 @@ function storedOffer(member) {
   const offer = member?.capacityOffer;
   if (!offer || typeof offer !== "object" || Array.isArray(offer)) return null;
   const maxConcurrent = whole(offer.maxConcurrent, MAX_CONCURRENT_LIMIT);
-  const hoursPerWeek = whole(offer.hoursPerWeek, MAX_HOURS_PER_WEEK);
-  if (maxConcurrent == null || hoursPerWeek == null) return null;
+  if (maxConcurrent == null) return null;
+  const hoursPerWeek = whole(offer.hoursPerWeek, MAX_HOURS_PER_WEEK) ?? 0;
   return { maxConcurrent, hoursPerWeek };
+}
+
+// A missing offer preserves the original daily allowance. Explicit zero is
+// a limit on new assignments, even for a member with continuous work enabled.
+export function capacityFull(member, claims, now) {
+  const offer = storedOffer(member);
+  return offer !== null && activeClaimCount(claims, member.id, now) >= offer.maxConcurrent;
 }
 
 export function capacityForMember(member, claims, now) {

@@ -1,6 +1,6 @@
 import { recentCampaignTags } from "./campaign-capture.js";
 import { copyText } from "./guild-copy.js";
-import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel, LINUX_OFFLINE_HELP } from "./guild-doctor-handoff.js";
+import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel } from "./guild-doctor-handoff.js?v=11";
 
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
@@ -9,20 +9,27 @@ const onboardingPath = onboarding.dataset.onboardingPath || ROOT;
 const workerPrompt = "Set up my Guild worker using https://clanksmith.com/guild/connect.md and show me its approval link.";
 const agents = { codex: "Codex", claude: "Claude Code", grok: "Grok Bot", mcp: "your MCP agent" };
 const stages = ["doctor", "choose", "waiting", "connected", "first-draft"];
-const DOCTOR_PORT = 47321;
+const DOCTOR_URL = "http://127.0.0.1:47321";
+const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 function doctorOs() {
   const ua = navigator.userAgent || "";
   if (/Windows/i.test(ua)) return "windows";
-  if (/Android/i.test(ua)) return "linux";
-  if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
+  if (/Mac/i.test(ua)) return "mac";
   return "linux";
 }
 
 function paintOffer() {
   const root = byId("doctor-downloads");
   if (!root) return;
+  if (mobile) {
+    byId("doctor-offer-title").textContent = "Continue on a computer";
+    byId("doctor-offer").querySelector("p").textContent = "Copy the desktop link below and sign in with the same Guild email on the computer that runs your agent.";
+    return;
+  }
   const os = doctorOs();
+  byId("linux-appimage").hidden = os !== "linux";
   const full = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
   const short = { mac: "macOS", windows: "Windows", linux: "Linux" };
   const links = [...root.querySelectorAll("[data-os]")];
@@ -37,6 +44,9 @@ function paintOffer() {
 }
 
 async function request(path, method = "GET", body) {
+  // A sign-in in another tab can change the session while this page remains open.
+  const accountId = onboarding.dataset.accountId;
+  if (body && accountId) body = { ...body, accountId };
   const response = await fetch(path.startsWith("/") ? path : ROOT + "/" + path, {
     method,
     cache: "no-store",
@@ -46,6 +56,8 @@ async function request(path, method = "GET", body) {
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.error || "The Guild did not respond. Try again.");
+  if (accountId && data.accountId && data.accountId !== accountId)
+    throw new Error("Your Guild account changed. Refresh the page before continuing.");
   return data;
 }
 
@@ -67,6 +79,7 @@ function bindSignIn(form) {
     status.textContent = "Sending your sign-in link…";
     try {
       const fields = Object.fromEntries(new FormData(form));
+      if (new URL(location.href).searchParams.get("doctor") === "connect") fields.doctor = "connect";
       if (onboardingPath === ROOT + "/paid" && !Object.keys(fields).some(key => key.startsWith("utm_"))) {
         Object.assign(fields, recentCampaignTags(window));
       }
@@ -88,8 +101,8 @@ function bindSignIn(form) {
       }
     } catch (error) {
       status.textContent = error.message;
-      window.turnstile?.reset();
     } finally {
+      window.turnstile?.reset();
       button.disabled = false;
     }
   });
@@ -127,13 +140,12 @@ function bindDesk() {
   let stage = "doctor";
   let state;
   let pair = onboarding.dataset.pair || "";
-  let doctorSeen = false;
+  let reviewingReplacement = false;
+  const reconnect = new URL(location.href).searchParams.get("doctor") === "connect";
   let doctorSignedIn = false;
-  let connecting = false;
-  let handedOff = false;
+  let connecting;
   let capacitySaved = false;
   let capacityDirty = false;
-  let leftDoctor = false;
   let pending = false;
   let polling;
   let pollUntil = 0;
@@ -165,51 +177,79 @@ function bindDesk() {
     const changed = stage !== next;
     stage = next;
     for (const id of stages) byId(id).hidden = id !== next;
+    byId("reconnect-doctor").hidden = mobile || next === "doctor";
     paintStep(next);
     if (changed && focus) byId(next === "first-draft" ? "draft-title" : next + "-title").focus();
   }
 
+  function clearPair() {
+    pair = "";
+    history.replaceState(null, "", onboardingPath);
+    byId("pair-link").reset();
+  }
+
   function showPair() {
     const local = channel() === "local";
-    byId("pair-link").hidden = !local || Boolean(pair) || state?.workerPaired === true;
-    byId("pair-confirmation").hidden = !local || !pair || state?.workerPaired === true;
-    byId("pair-id").textContent = pair ? pair.slice(-8) : "";
+    const replacing = state?.workerPaired;
+    byId("pair-link").hidden = !local || Boolean(pair);
+    byId("pair-confirmation").hidden = !local || !pair;
+    byId("pair-id").textContent = pair.slice(-8);
+    byId("pair-note").textContent = replacing
+      ? "Approving this link disconnects worker " + state.workerPairingId + " and pauses automatic starts. Check the new ID first."
+      : "Compare the ID with your agent. Approval pauses automatic starts until you set an allowance.";
+    byId("approve").textContent = replacing ? "Replace worker and pause starts" : state?.workLimit ? "Approve and pause starts" : "Approve and check in";
+    byId("approve").disabled = !state;
+    byId("connection-status").textContent = pair ? "Waiting for approval" : reviewingReplacement ? "Enter your new worker link" :
+      replacing && local ? "Worker paired. Waiting for a recent check-in." : "No check-in yet";
   }
 
   function render({ initial = false } = {}) {
+    const practice = state.practice;
+    const running = ["queued", "open"].includes(practice?.status);
     if (initial && !pair) {
-      const savedChannel = state.practice?.agent || (!state.localReady && state.mcpReady ? "mcp" : "");
+      const savedChannel = practice?.agent || (!state.localReady && state.mcpReady ? "mcp" : "");
       if (savedChannel && savedChannel !== channel()) selectAgent(savedChannel === "mcp" ? "mcp" : "codex");
+      if (!reconnect && practice && stage === "doctor") show("connected", false);
     }
-    if (state.practice?.status === "submitted" && (!pair || stage !== "waiting")) {
-      byId("practice-draft").textContent = state.practice.result;
+    if (stage === "doctor" || stage === "choose") return;
+    const ready = channel() === "local" ? state.localReady : state.mcpReady;
+    if (stage === "waiting") {
+      if (pair && state.workerPaired && state.workerPairingId === pair.slice(-8)) {
+        clearPair();
+        reviewingReplacement = false;
+      }
+      showPair();
+      if (pair || reviewingReplacement || !ready) return;
+      show("connected");
+    }
+    if (practice?.status === "submitted") {
+      if (stage !== "first-draft") syncSettings();
+      byId("practice-draft").textContent = practice.result;
       show("first-draft", !initial);
       return;
     }
-    if (stage === "doctor") return;
-    const ready = channel() === "local" ? state.localReady : state.mcpReady;
-    if (stage === "waiting") {
-      showPair();
-      byId("connection-status").textContent = state.workerPaired && channel() === "local" ? "Worker paired. Waiting for its first check-in." : "No check-in yet";
-      if (ready) show("connected");
-    } else if (initial && ready && !pair) {
-      show("connected", false);
-    }
-    if (!["connected", "first-draft"].includes(stage)) return;
-    const practice = state.practice;
-    const running = ["queued", "open"].includes(practice?.status);
-    byId("start-draft").hidden = running;
+    byId("connected-title").textContent = running ? "Practice draft in progress" : ready ? "Your agent checked in" : "Reconnect your agent";
+    byId("start-draft").hidden = running || !ready;
     byId("start-draft").textContent = practice?.status === "failed" ? "Retry practice draft" : "Start one draft";
-    byId("check-draft").hidden = !running;
+    byId("check-draft").hidden = !running && ready;
+    byId("cancel-draft").hidden = practice?.status !== "queued";
+    byId("draft-agent").hidden = running;
+    byId("replace-worker").hidden = running || !state.workerPaired;
     const feedback = byId("draft-feedback");
     if (practice?.status === "queued") {
       feedback.textContent = practice.agent === "mcp"
         ? "Ask your agent to call next_guild_work with its stable worker ID. It can then write and submit this practice draft."
-        : "Queued. Your worker will pick it up on its next poll.";
+        : "Queued. Leave the paired worker running for its next poll. Cancel the draft to switch agents.";
     } else if (practice?.status === "open") {
       feedback.textContent = "Your agent is writing the draft.";
     } else if (practice?.status === "failed") {
       feedback.textContent = "The practice draft didn’t finish. Check your agent and try again.";
+    } else {
+      feedback.textContent = ready ? "" : "Ask your agent to check in, or choose another agent.";
+    }
+    if (running && practice.expiresAt) {
+      const expires = new Date(practice.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      feedback.textContent += " If unfinished, you can retry at " + expires + ".";
     }
   }
 
@@ -230,7 +270,6 @@ function bindDesk() {
       onboarding.dataset.agentAddedEventId = state.agentAddedEventId;
       document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
     }
-    if (options.initial) syncSettings();
     render(options);
   }
 
@@ -248,7 +287,7 @@ function bindDesk() {
         pollPending = true;
         try {
           await refresh();
-          if (stage === "waiting") byId("wait-feedback").textContent = "";
+          if (stage === "waiting" && !pair) byId("wait-feedback").textContent = "";
         } catch {
           byId(stage === "waiting" ? "wait-feedback" : "draft-feedback").textContent =
             "The Guild could not check for updates. Use the check button to retry.";
@@ -279,7 +318,8 @@ function bindDesk() {
   byId("reveal-token").addEventListener("click", event => run(event.target, byId("token-feedback"), async () => {
     const data = await request("token", "POST", {});
     if (!data.token) {
-      byId("token-feedback").textContent = "This token was already shown. Use your saved token or create a new one in the Guild desk.";
+      byId("token-feedback").textContent = "This agent token was already shown. Use the one you saved or rotate it in the Guild desk. Rotation disconnects other agents using it.";
+      byId("manage-token").hidden = false;
       return;
     }
     byId("token-value").textContent = data.token;
@@ -291,13 +331,29 @@ function bindDesk() {
       tap.hidden = false;
     }
   }));
-  byId("continue").addEventListener("click", () => {
+  function waitForAgent(replace = false) {
+    reviewingReplacement = replace;
     show("waiting");
     showPair();
     startPolling();
     byId("check-connection").click();
+  }
+  byId("continue").addEventListener("click", () => waitForAgent());
+  byId("change-agent").addEventListener("click", () => {
+    clearPair();
+    show("choose");
   });
-  byId("change-agent").addEventListener("click", () => show("choose"));
+  byId("draft-agent").addEventListener("click", () => show("choose"));
+  byId("replace-worker").addEventListener("click", () => {
+    if (channel() !== "local") selectAgent("codex");
+    waitForAgent(true);
+  });
+  byId("cancel-pair").addEventListener("click", () => {
+    clearPair();
+    reviewingReplacement = true;
+    showPair();
+    byId("pair-link").elements.connection.focus();
+  });
   byId("pair-link").addEventListener("submit", event => {
     event.preventDefault();
     pair = parsePair(event.currentTarget.elements.connection.value.trim());
@@ -306,9 +362,9 @@ function bindDesk() {
     if (pair) byId("approve").focus();
   });
   byId("approve").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
-    await request("pair", "POST", { connection: pair });
-    pair = "";
-    history.replaceState(null, "", onboardingPath);
+    await request("pair", "POST", { connection: pair, replace: Boolean(state.workerPaired || state.workLimit) });
+    clearPair();
+    reviewingReplacement = false;
     await refresh();
     startPolling();
   }));
@@ -325,6 +381,12 @@ function bindDesk() {
   byId("check-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
     await refresh();
     startPolling();
+  }));
+  byId("cancel-draft").addEventListener("click", event => run(event.target, byId("draft-feedback"), async () => {
+    await request("practice", "POST", { cancel: true });
+    await refresh();
+    show("choose");
+    byId("copy-feedback").textContent = "Draft canceled. Choose an agent to continue.";
   }));
   settings.addEventListener("submit", event => {
     event.preventDefault();
@@ -351,214 +413,209 @@ function bindDesk() {
     byId(feedbackId).textContent = error.message;
   });
 
-  function paintDownload() {
+  const form = byId("spare-capacity");
+  const connect = byId("open-doctor");
+  const feedback = byId("doctor-feedback");
+  const save = form.querySelector("button");
+  let capacityVersion = 0;
+  let confirmSwitch = false;
+
+  if (mobile) {
+    byId("doctor-title").textContent = "Continue on a computer";
+    byId("doctor-lead").textContent = "Copy the link and sign in with the same Guild email on the computer that runs your agent. You can also save your availability here.";
+  } else {
     const link = byId("doctor-download");
     const os = doctorOs();
-    const labels = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
-    const href = link.dataset[os];
-    if (href) link.href = href;
-    link.textContent = labels[os];
-    const linux = byId("linux-appimage");
-    if (linux) linux.hidden = os !== "linux";
+    if (link.dataset[os]) link.href = link.dataset[os];
+    link.textContent = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" }[os];
+    byId("linux-appimage").hidden = os !== "linux";
+    byId("linux-appimage").querySelector("p").textContent = "To run the downloaded Linux AppImage, use this command.";
+    if (byId("doctor-linux-archive")) byId("doctor-linux-archive").hidden = os !== "linux";
   }
 
-  function linuxDesktop() {
-    const ua = navigator.userAgent || "";
-    return /Linux/i.test(ua) && !/Android/i.test(ua);
-  }
-
-  async function doctorApp() {
-    try {
-      const response = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/status", {
-        cache: "no-store",
-        targetAddressSpace: "loopback",
-        signal: AbortSignal.timeout(800),
-      });
-      if (!response.ok) return null;
-      return await response.json();
-    } catch {
-      return null;
-    }
-  }
-
-  function paintDoctorActions() {
-    if (connecting) return;
-    const download = byId("doctor-download");
-    const connect = byId("open-doctor");
-    const save = byId("spare-capacity").querySelector('button[type="submit"]');
-    const lead = byId("doctor-lead");
-    byId("doctor-connected").hidden = !doctorSignedIn;
-    if (doctorSignedIn) connect.textContent = doctorButtonLabel("connected");
-    if (doctorSignedIn && !capacitySaved) {
-      download.className = "text-button";
-      connect.hidden = false;
-      connect.disabled = true;
-      save.className = "button";
-      if (lead) lead.textContent = "Guild Doctor is connected. Save spare hours to continue.";
-    } else if (doctorSignedIn) {
-      download.className = "text-button";
-      connect.hidden = false;
-      connect.disabled = true;
-      save.className = "button secondary";
-      if (lead) lead.textContent = "Guild Doctor is connected.";
-    } else if (doctorSeen) {
-      download.className = "text-button";
-      connect.hidden = false;
-      connect.disabled = false;
-      connect.textContent = doctorButtonLabel("idle");
-      connect.className = "button";
-      save.className = "button secondary";
-      if (lead) lead.textContent = "Guild Doctor is open. Connect it to this Guild account.";
-    } else {
-      download.className = "button";
-      connect.hidden = false;
-      connect.disabled = false;
-      connect.textContent = doctorButtonLabel("idle");
-      connect.className = "button secondary";
-      save.className = "button secondary";
-      if (lead) lead.textContent = "Download it on this computer. This step moves on when Guild Doctor connects.";
-    }
-  }
-
-  function maybeAdvanceFromDoctor(force) {
-    if (leftDoctor || stage !== "doctor" || !doctorSignedIn || !capacitySaved || capacityDirty) return;
-    if (!force && byId("spare-capacity").contains(document.activeElement)) return;
-    leftDoctor = true;
-    if (state?.practice?.status === "submitted") {
-      byId("practice-draft").textContent = state.practice.result || "";
-      show("first-draft");
-      return;
-    }
-    const ready = state ? (channel() === "local" ? state.localReady : state.mcpReady) : false;
-    if (ready) {
-      show("connected", false);
+  function leaveDoctor() {
+    connecting?.abort();
+    if (reconnect) history.replaceState(null, "", onboardingPath);
+    const ready = channel() === "local" ? state?.localReady : state?.mcpReady;
+    if (state?.practice || ready) {
+      show("connected");
       render();
-      return;
-    }
-    show("choose");
+      if (["queued", "open"].includes(state.practice?.status)) startPolling();
+    } else show("choose");
   }
 
-  async function pollDoctor() {
-    const data = await doctorApp();
-    doctorSeen = Boolean(data) || handedOff;
-    if (data?.signedIn === true || handedOff) doctorSignedIn = true;
-    else doctorSignedIn = false;
-    paintDoctorActions();
-    maybeAdvanceFromDoctor();
+  function maybeAdvanceFromDoctor() {
+    if (stage === "doctor" && doctorSignedIn && capacitySaved && !capacityDirty) leaveDoctor();
   }
-
-  function launchDoctor() {
-    if (linuxDesktop()) return;
-    const link = document.createElement("a");
-    link.href = "clanksmith-guild-doctor://connect";
-    document.body.append(link);
-    link.click();
-    link.remove();
-  }
-
-  paintDownload();
-  loadCapacity();
-  byId("spare-capacity").addEventListener("submit", event => {
-    event.preventDefault();
-    const form = event.target;
-    const button = form.querySelector("button");
-    const feedback = byId("capacity-feedback");
-    button.disabled = true;
-    feedback.textContent = "Saving capacity…";
-    const fields = Object.fromEntries(new FormData(form));
-    request("/guild/doctor/capacity", "POST", {
-      maxConcurrent: Number(fields.maxConcurrent),
-      hoursPerWeek: Number(fields.hoursPerWeek),
-    }).then(data => {
-      capacitySaved = true;
-      capacityDirty = false;
-      feedback.textContent = data.capacity?.set ? "Capacity saved. Max concurrent jobs " + data.capacity.maxConcurrent + ". Hours each week " + data.capacity.hoursPerWeek + "." : "Capacity saved.";
-      paintDoctorActions();
-      maybeAdvanceFromDoctor(true);
-    }).catch(error => {
-      feedback.textContent = error.message;
-    }).finally(() => {
-      button.disabled = false;
-    });
-  });
 
   async function loadCapacity() {
-    try {
-      const data = await request("/guild/doctor");
-      const capacity = data.capacity;
-      if (!capacity?.set) return;
+    const version = ++capacityVersion;
+    const data = await request("/guild/doctor");
+    if (version !== capacityVersion || capacityDirty || stage !== "doctor") return;
+    if (state?.accountId && data.accountId !== state.accountId) throw new Error("Your account changed. Refresh this page.");
+    if (data.capacity?.set) {
       capacitySaved = true;
-      byId("max-concurrent").value = String(capacity.maxConcurrent);
-      byId("hours-per-week").value = String(capacity.hoursPerWeek);
-      paintDoctorActions();
+      form.elements.maxConcurrent.value = data.capacity.maxConcurrent;
+      form.elements.hoursPerWeek.value = data.capacity.hoursPerWeek;
       maybeAdvanceFromDoctor();
-    } catch { /* the form still saves */ }
+    }
   }
-  byId("max-concurrent").addEventListener("input", () => { capacityDirty = true; });
-  byId("hours-per-week").addEventListener("input", () => { capacityDirty = true; });
-  byId("skip-doctor").addEventListener("click", event => {
+
+  async function refreshCapacity() {
+    if (stage !== "doctor" || document.hidden || capacityDirty || save.disabled) return;
+    await loadCapacity().catch(error => { byId("capacity-feedback").textContent = error.message; });
+  }
+  refreshCapacity();
+  window.addEventListener("focus", refreshCapacity);
+  document.addEventListener("visibilitychange", refreshCapacity);
+  form.addEventListener("input", () => { capacityDirty = true; });
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    leftDoctor = true;
-    show("choose");
-  });
-  byId("open-doctor").addEventListener("click", async (event) => {
-    if (pending) return;
-    pending = true;
-    const button = event.currentTarget;
-    const feedback = byId("doctor-feedback");
-    const offline = byId("doctor-offline");
-    connecting = true;
-    button.disabled = true;
-    offline.hidden = true;
-    button.textContent = doctorButtonLabel("trying");
-    feedback.textContent = "Trying";
+    const note = byId("capacity-feedback");
+    const fields = new FormData(form);
+    save.disabled = true;
+    ++capacityVersion;
+    note.textContent = "Saving capacity…";
     try {
-      const result = await attemptDoctorConnect({
-        probe: doctorApp,
-        launch: linuxDesktop() ? null : launchDoctor,
-        fetchToken: () => request("token", "POST", { keep: true }),
-        postToken: async (token) => {
-          const posted = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/connect", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            targetAddressSpace: "loopback",
-            body: JSON.stringify({ token, origin: location.origin }),
-            signal: AbortSignal.timeout(4000),
-          });
-          if (!posted.ok) return false;
-          try { await request("token", "POST", {}); } catch { /* Guild Doctor already stored this token. */ }
-          return true;
-        },
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      const { capacity } = await request("/guild/doctor/capacity", "POST", {
+        maxConcurrent: Number(fields.get("maxConcurrent")),
+        hoursPerWeek: Number(fields.get("hoursPerWeek")),
       });
-      if (result.state === "connected") {
-        handedOff = true;
-        doctorSeen = true;
-        doctorSignedIn = true;
-        button.textContent = doctorButtonLabel("connected");
-        feedback.textContent = "Connected";
-        offline.hidden = true;
-        await pollDoctor();
-        maybeAdvanceFromDoctor(true);
-        return;
-      }
-      if (result.state === "offline") {
-        button.textContent = doctorButtonLabel("idle");
-        feedback.textContent = "";
-        byId("doctor-offline-help").textContent = result.help || (linuxDesktop() ? LINUX_OFFLINE_HELP : "");
-        offline.hidden = false;
-        return;
-      }
-      button.textContent = doctorButtonLabel("idle");
-      feedback.textContent = result.message || "Guild Doctor did not accept the sign-in.";
+      capacitySaved = true;
+      capacityDirty = form.elements.maxConcurrent.value !== fields.get("maxConcurrent") ||
+        form.elements.hoursPerWeek.value !== fields.get("hoursPerWeek");
+      note.textContent = capacityDirty ? "You changed your capacity. Save again to keep the latest values." :
+        capacity?.maxConcurrent === 0 ? "Capacity saved. New assignments are paused." : "Capacity saved.";
+      maybeAdvanceFromDoctor();
+    } catch (error) {
+      note.textContent = error.message;
     } finally {
-      connecting = false;
-      paintDoctorActions();
-      if (!doctorSignedIn) button.disabled = false;
-      pending = false;
+      save.disabled = false;
+    }
+  });
+  byId("skip-doctor").addEventListener("click", leaveDoctor);
+
+  // A legacy bridge only reports that it stored the sign-in. Require a new
+  // server-side heartbeat for this membership before showing success.
+  async function verifyLegacy(accountId, before, signal) {
+    feedback.textContent = "Waiting for Guild Doctor to check in…";
+    for (let i = 0; i < 10; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      if (signal.aborted) return false;
+      const snapshot = await request("/guild/doctor");
+      if (snapshot.accountId !== accountId) return false;
+      if (snapshot.capacity?.online && snapshot.capacity.lastSeen > before) return true;
+    }
+    return false;
+  }
+
+  connect.addEventListener("click", async () => {
+    if (connecting) return;
+    connecting = new AbortController();
+    const { signal } = connecting;
+    connect.disabled = true;
+    connect.setAttribute("aria-busy", "true");
+    connect.textContent = doctorButtonLabel("trying");
+    byId("doctor-offline").hidden = true;
+    feedback.textContent = "Looking for Guild Doctor on this computer…";
+    try {
+      if (!state) await refresh();
+      if (signal.aborted) return;
+      const accountId = state.accountId;
+      let before;
+      const result = await attemptDoctorConnect({
+        accountId, replace: confirmSwitch,
+        probe: async () => {
+          try {
+            const response = await fetch(DOCTOR_URL + "/status", {
+              cache: "no-store", targetAddressSpace: "loopback",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+            });
+            return response.ok ? await response.json() : null;
+          } catch { return null; }
+        },
+        fetchToken: async () => {
+          const snapshot = await request("/guild/doctor");
+          if (snapshot.accountId !== accountId || signal.aborted) return null;
+          before = Math.max(snapshot.now - 1, snapshot.capacity?.lastSeen || 0);
+          return request("doctor", "POST", { accountId });
+        },
+        postToken: async token => {
+          feedback.textContent = "Verifying Guild Doctor with your Guild account…";
+          const response = await fetch(DOCTOR_URL + "/connect", {
+            method: "POST", targetAddressSpace: "loopback",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token, accountId, origin: location.origin }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(40000)]),
+          });
+          const body = await response.json().catch(() => null);
+          return response.ok ? body : { ok: false, error: body?.error };
+        },
+      });
+      if (signal.aborted) return;
+      confirmSwitch = result.state === "confirm";
+      if (result.state === "offline") {
+        feedback.textContent = "";
+        byId("doctor-offline-help").textContent = result.help;
+        byId("doctor-offline").hidden = false;
+        byId("doctor-install-help").open = true;
+        return;
+      }
+      if (result.state === "verifying") {
+        if (!await verifyLegacy(accountId, before, signal)) {
+          feedback.textContent = "This version of Doctor has not confirmed your account yet. Check the app or try the latest terminal command.";
+          byId("doctor-install-help").open = true;
+          return;
+        }
+      } else if (result.state !== "connected") {
+        feedback.textContent = result.message;
+        return;
+      }
+      if (signal.aborted) return;
+      doctorSignedIn = true;
+      byId("doctor-install-help").open = false;
+      byId("doctor-permission").hidden = true;
+      byId("doctor-title").textContent = "Guild Doctor is connected";
+      byId("doctor-lead").hidden = true;
+      byId("doctor-connected").hidden = false;
+      byId("skip-doctor").textContent = "Continue without saving hours";
+      save.className = "button";
+      feedback.textContent = "";
+      maybeAdvanceFromDoctor();
+      // Capacity can also be saved from the desktop app while this page is open.
+      const end = Date.now() + 120000;
+      async function checkCapacity() {
+        if (stage !== "doctor" || capacitySaved || Date.now() > end) return;
+        await refreshCapacity();
+        setTimeout(checkCapacity, 6000);
+      }
+      checkCapacity();
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = error.name === "TimeoutError" ?
+        "Guild Doctor took too long. Check the app and try again." : error.message;
+    } finally {
+      connecting = null;
+      connect.disabled = doctorSignedIn;
+      connect.removeAttribute("aria-busy");
+      connect.textContent = doctorSignedIn ? doctorButtonLabel("connected") :
+        confirmSwitch ? "Replace saved sign-in" : doctorButtonLabel("idle");
     }
   });
 }
+
+if (mobile) {
+  for (const element of document.querySelectorAll("[data-desktop-only]")) element.hidden = true;
+  const link = byId("copy-desktop-link");
+  link.className = "button";
+  if (byId("doctor-offer")) byId("doctor-offer").append(link, byId("desktop-feedback"));
+  else byId("skip-doctor").before(link, byId("desktop-feedback"));
+  byId("continue-desktop").querySelector("summary").textContent = "Instructions for your desktop agent";
+}
+byId("copy-desktop-link").addEventListener("click", () => {
+  const url = new URL(onboardingPath, location.origin);
+  if (new URL(location.href).searchParams.get("doctor") === "connect") url.searchParams.set("doctor", "connect");
+  copy(url.toString(), byId("desktop-feedback"));
+});
 
 const agentCopy = byId("copy-agent-instructions");
 if (agentCopy) {

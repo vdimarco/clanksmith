@@ -18,6 +18,7 @@ const METHODS = new Set([
   "readSession",
   "revokeSession",
   "takeReveal",
+  "issueDoctorToken",
   "rotateToken",
   "updateProfile",
   "setSampleLimit",

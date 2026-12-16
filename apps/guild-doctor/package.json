@@ -1,6 +1,6 @@
 {
   "name": "guild-doctor-app",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Menu-bar app that runs Clanksmith Guild Doctor.",
   "type": "module",
@@ -9,10 +9,12 @@
   "desktopName": "guild-doctor.desktop",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.mjs",
     "build": "electron-builder --publish never"
   },
   "dependencies": {
-    "clanksmith-guild-doctor": "file:../../packages/guild-doctor"
+    "clanksmith-guild-doctor": "file:../../packages/guild-doctor",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "electron": "33.4.11",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { capacityForMember, HEARTBEAT_STALE_MS } from "./capacity.mjs";
+import { capacityForMember, capacityFull, HEARTBEAT_STALE_MS } from "./capacity.mjs";
 import { handleGuild } from "../guild.mjs";
 
 const TOKEN = "review-secret";
@@ -76,6 +76,12 @@ test("open slots are max concurrent minus active claims and do not go below zero
   assert.equal(one.openSlots, 1);
   assert.equal(one.hoursPerWeek, 10);
   assert.equal(one.agentState, "busy");
+  assert.equal(capacityFull(member, claims, now), false);
+  const limited = { id: "m", capacityOffer: { maxConcurrent: 1 } };
+  assert.equal(capacityFull(limited, claims, now), true);
+  assert.equal(capacityFull(limited, claims, now + 1000), false);
+  assert.equal(capacityFull({ id: "m" }, claims, now), false);
+  assert.equal(capacityFull({ id: "m", capacityOffer: { maxConcurrent: 0 } }, [], now), true);
   const full = capacityForMember(
     { id: "m", capacityOffer: { maxConcurrent: 1, hoursPerWeek: 0 } },
     [{ memberId: "m", status: "open", expiresAt: now + 1 }, { memberId: "m", status: "open" }],
@@ -92,6 +98,86 @@ test("open slots are max concurrent minus active claims and do not go below zero
   const idle = capacityForMember({ id: "m", lastWorkPoll: now - 1000, capacityOffer: { maxConcurrent: 1, hoursPerWeek: 4 } }, [], now);
   assert.equal(idle.agentState, "idle");
   assert.equal(idle.openSlots, 1);
+});
+
+async function automaticWork() {
+  const { env, book } = world();
+  await signIn(env);
+  const member = book.state.members[0];
+  member.workLimit = "continuous";
+  const now = Date.now();
+  const jobs = [{
+    id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC",
+    workBrief: "Prepare an offline checklist", draftCompatible: true, validUntil: now + 86400000,
+  }];
+  const poll = { memberId: member.id, jobs, now, workerId: "paired", pairedWorker: true, draftOnly: true };
+  return { book, member, poll };
+}
+
+test("explicit zero stops new automatic starts until a slot opens and Doctor explains why", async () => {
+  const { book, poll } = await automaticWork();
+  const { memberId, jobs, now } = poll;
+  await book.setMemberCapacity({ memberId, maxConcurrent: 0, hoursPerWeek: 10 });
+  const wait = await book.nextWork(poll);
+  assert.equal(wait.state, "waiting");
+  assert.equal(wait.reason, "capacity_full");
+  assert.match(wait.message, /No open slots/);
+  assert.equal(book.state.claims.length, 0);
+  const status = await book.doctorStatus(poll);
+  assert.equal(status.work.hold, "capacity_full");
+  assert.equal(status.work.eligible, 0);
+  assert.equal(status.work.wait.reason, "capacity_full");
+  assert.equal(status.work.reasons.capacity_full, 1);
+  assert.match(status.work.reasonLines[0].text, /No open slots/);
+  assert.equal(book.buildEligibility(jobs, now).summary.eligible, 0);
+
+  await book.setMemberCapacity({ memberId, maxConcurrent: 1, hoursPerWeek: 0 });
+  const ready = await book.doctorStatus(poll);
+  assert.equal(ready.work.hold, "");
+  assert.equal(ready.work.eligible, 1);
+  assert.equal(ready.work.wait, null);
+  const assigned = await book.nextWork({ ...poll, now: now + 1 });
+  assert.equal(assigned.state, "assigned");
+  assert.equal((await book.doctorStatus(poll)).work.hold, "capacity_full");
+  await book.setMemberCapacity({ memberId, maxConcurrent: 0, hoursPerWeek: 0 });
+  const existing = await book.nextWork({ ...poll, now: now + 2 });
+  assert.equal(existing.state, "assigned");
+  assert.equal(existing.claimId, assigned.claimId);
+  assert.equal(book.state.claims.length, 1);
+});
+
+test("members without an offer keep receiving automatic work", async () => {
+  const { book, poll } = await automaticWork();
+  assert.equal((await book.doctorStatus(poll)).capacity.set, false);
+  assert.equal((await book.nextWork(poll)).state, "assigned");
+});
+
+test("an active manual claim uses a slot until submission, even when the worker cannot resume it", async () => {
+  const { book, poll } = await automaticWork();
+  const { memberId, now } = poll;
+  await book.setMemberCapacity({ memberId, maxConcurrent: 1, hoursPerWeek: 0 });
+  const held = {
+    id: "manual", jobId: "other", memberId, status: "open", claimedAt: now - 5000,
+    servedAt: now - 4500, expiresAt: now + 86400000, note: "Stalled",
+  };
+  book.state.claims.push(held);
+  assert.equal((await book.nextWork(poll)).reason, "capacity_full");
+  assert.equal(book.state.claims.length, 1);
+  held.status = "submitted";
+  held.submittedAt = now + 1;
+  assert.equal((await book.nextWork({ ...poll, now: now + 2 })).state, "assigned");
+});
+
+test("zero concurrent jobs leaves onboarding practice available", async () => {
+  const { book, member, poll } = await automaticWork();
+  const { memberId, now } = poll;
+  await book.setMemberCapacity({ memberId, maxConcurrent: 0, hoursPerWeek: 0 });
+  member.lastMcpCheckin = now;
+  assert.equal((await book.queueOnboardingPractice({ memberId, agent: "mcp", now })).ok, true);
+  const practice = await book.nextWork({ ...poll, workerId: "mcp", pairedWorker: false, allowOnboarding: true });
+  assert.equal(practice.state, "assigned");
+  assert.equal(practice.job.id, "guild-onboarding-practice");
+  assert.equal(book.state.claims.length, 0);
 });
 
 test("a heartbeat older than 45 minutes is offline and a newer one is online", () => {

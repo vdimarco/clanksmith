@@ -1,6 +1,5 @@
 export const CONNECT_COMMAND = "npx -y clanksmith-guild-doctor@latest connect";
-export const OFFLINE_HELP = "Guild Doctor isn't running. Run `" + CONNECT_COMMAND + "` in a terminal, or open the desktop app, then click again.";
-export const LINUX_OFFLINE_HELP = "Run `" + CONNECT_COMMAND + "` or open Guild Doctor.";
+export const OFFLINE_HELP = "This browser couldn’t reach Guild Doctor. Open the app or run the terminal command below, then try again.";
 
 export function doctorButtonLabel(phase) {
   if (phase === "trying") return "Trying";
@@ -8,32 +7,27 @@ export function doctorButtonLabel(phase) {
   return "Connect Guild Doctor";
 }
 
-// probe: loopback /status. launch: clanksmith-guild-doctor:// link.
-// Returns when the loopback accepts the token, or when neither answers.
-export async function attemptDoctorConnect({ probe, launch, fetchToken, postToken, sleep, tries = 8 }) {
-  let app = await probe();
-  if (!app && launch) {
-    try { launch(); } catch { /* the protocol link can fail closed */ }
-    for (let i = 0; i < tries; i += 1) {
-      await sleep(400);
-      app = await probe();
-      if (app) break;
-    }
+// Only an account-specific check can establish that the right member is connected.
+// Older desktop builds acknowledge storage before checking in with the Guild.
+export async function attemptDoctorConnect({ accountId, probe, fetchToken, postToken, replace = false }) {
+  if (!accountId) return { state: "rejected", message: "Refresh this page to confirm your Guild account." };
+  const app = await probe();
+  if (!app?.ok) return { state: "offline", help: OFFLINE_HELP };
+  if (app.signedIn && !replace) {
+    if (app.accountId === accountId) return { state: "connected" };
+    return {
+      state: "confirm",
+      message: app.accountId
+        ? "Guild Doctor is connected to another account. Switching will disconnect that account on this computer."
+        : "This version of Guild Doctor cannot identify its current account. Reconnecting will replace its saved sign-in.",
+    };
   }
-  if (!app) return { state: "offline", help: launch ? OFFLINE_HELP : LINUX_OFFLINE_HELP };
-  let token;
-  try { token = await fetchToken(); }
-  catch (error) {
-    return { state: "rejected", message: error?.message || "The Guild did not respond. Try again." };
+  const data = await fetchToken();
+  if (!data?.token || data.accountId !== accountId) {
+    return { state: "rejected", message: "Your Guild sign-in changed. Refresh this page before reconnecting." };
   }
-  if (!token?.token) {
-    return { state: "no-token", message: "This sign-in token was already handed off. If Guild Doctor is open, it keeps the token from the first connect." };
-  }
-  let posted = false;
-  try { posted = await postToken(token.token); }
-  catch (error) {
-    return { state: "rejected", message: error?.message || "Guild Doctor did not accept the sign-in." };
-  }
-  if (!posted) return { state: "rejected", message: "Guild Doctor did not accept the sign-in." };
-  return { state: "connected", message: "Connected" };
+  const result = await postToken(data.token);
+  if (result?.ok && result.signedIn === true && result.accountId === accountId) return { state: "connected" };
+  if (result?.ok && !result.accountId && result.signedIn === undefined) return { state: "verifying" };
+  return { state: "rejected", message: result?.error || "Guild Doctor could not verify this account. Try connecting again." };
 }

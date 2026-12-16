@@ -10,6 +10,7 @@ export type Check = {
 };
 
 export type DoctorReport = {
+  accountId?: string;
   ok: boolean;
   worst: CheckStatus;
   checks: Check[];
@@ -19,7 +20,7 @@ export type DoctorReport = {
 export const DEFAULT_ORIGIN = "https://clanksmith.com";
 export const RECENT_MS = 6 * 60 * 60 * 1000;
 export const GUILD_MCP_NAME = "clanksmith-guild";
-export const DOCTOR_VERSION = "0.2.1";
+export const DOCTOR_VERSION = "0.3.0";
 
 export type CapacitySnapshot = {
   maxConcurrent: number;

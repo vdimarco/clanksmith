@@ -12,12 +12,14 @@ Requires Node.js 22.18 or newer.
 npx -y clanksmith-guild-doctor@latest
 npx -y clanksmith-guild-doctor@latest connect
 npx -y clanksmith-guild-doctor@latest --json
-npx -y clanksmith-guild-doctor@latest --fix
+npx -y clanksmith-guild-doctor@latest --login
+npx -y clanksmith-guild-doctor@latest --fix --target codex
+npx -y clanksmith-guild-doctor@latest --watch
 ```
 
-`--fix` writes the Guild MCP entry into local agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies the current file to a `.bak` backup first. It does not change Guild data.
+After verifying the sign-in and MCP, `--fix` writes the Guild MCP entry into local agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies the current file to a `.bak` backup first. Choose a specific installed agent with `--target`. Without a target, multiple clients may change.
 
-The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The tray app writes that file after the one-tap connect.
+The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The CLI and tray app share this file. Use `--login` for a hidden prompt or pipe one token to `--token-stdin`. Piped and environment credentials are temporary unless combined with `--login`. Use `--watch` to recheck every 15 minutes.
 
 Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. An optional `tools` array of short tool names is stored when present. Omitting `tools` leaves any saved list unchanged. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
 
@@ -27,7 +29,7 @@ npx -y clanksmith-guild-doctor@latest --max-concurrent 2 --hours-per-week 10
 
 That saves spare capacity, then runs the checks. Both numbers are required together. Max concurrent jobs is 0 to 24. Weekly hours are 0 to 168.
 
-`connect` listens on `127.0.0.1:47321` for about 5 minutes and opens `<origin>/guild/doctor/connect`. The page posts the Guild token. The command saves it to `~/.config/clanksmith/guild-doctor.json` and then runs the checks. Nothing is pasted. With no saved token, a terminal run starts `connect` on its own.
+`connect` listens on `127.0.0.1:47321` for about 5 minutes and opens `<origin>/guild/doctor/connect`. Choosing Connect Guild Doctor issues a separate agent credential. The client verifies the account and MCP endpoint before saving the sign-in. A failed connection leaves the previous credential intact. With no saved token, a terminal run starts `connect` on its own.
 
 From a checkout:
 
@@ -43,23 +45,27 @@ On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=au
 
 ## Spare capacity
 
-A member sets max concurrent jobs and hours offered each week once on the Guild Doctor step of onboarding. The same numbers can be changed later in this window, with the CLI flags above, or on the Guild desk. They are stored as extra fields on the member. Missing fields count as 0. Existing member, claim, and ledger data is left in place.
+A member sets max concurrent jobs and hours offered each week once on the Guild Doctor step of onboarding. The same numbers can be changed later in this window, with the CLI flags above, or on the Guild desk. They are stored as extra fields on the member. An explicit maximum of zero blocks new automatic assignments. An unset maximum keeps the existing work allowance in effect. Weekly hours are for planning. Existing claims and private practice can still be completed. Existing member, claim, and ledger data is left in place.
 
 Open slots are max concurrent jobs minus active claims, and they do not go below 0. A heartbeat older than 45 minutes shows as offline. The owner page at `/guild/admin/members` lists open slots, active claims, hours/week, and last seen, and totals open slots and online members for the signup filter on that page. The default filter is still real signups. Admin JSON (`/guild/admin?format=json`) adds a `capacity` object on each member and `overview.capacity` for the real-signup total. Existing JSON fields stay.
 
-First run opens the Guild sign-in page. On the onboarding page, Connect Guild Doctor hands the existing Guild token to whatever is listening on `127.0.0.1:47321` (the `connect` command or the desktop app) or through the `clanksmith-guild-doctor://` link. There is no new account system and nothing to paste.
+## Returning to setup
+
+Use the [Doctor sign-in page](https://clanksmith.com/guild/doctor/connect) to reconnect. Confirm before switching accounts on a shared machine. The browser uses the local listener at `127.0.0.1:47321`. Connecting Doctor leaves the separate one-time MCP token available. The last eight Doctor credentials continue to work until the primary agent token is rotated or the membership ends.
+
+The agent must have checked in within six hours to start practice. Queued drafts expire after 30 minutes and can be cancelled. Open practice drafts have their own 30-minute deadline. Replacing a paired worker requires confirmation and pauses automatic starts until the member chooses an allowance again.
 
 ## One-step publish
 
 Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.2.0` that is `guild-doctor-v0.2.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.3.0` that is `guild-doctor-v0.3.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
 
 ```
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-win-x64.exe
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-mac-x64.dmg
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x86_64.AppImage
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x64.tar.gz
+https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe
+https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-mac-x64.dmg
+https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-linux-x86_64.AppImage
+https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-linux-x64.tar.gz
 ```
 
 The Linux AppImage is built with electron-builder AppImage toolset `1.0.3`, a static runtime. It does not need `libfuse.so.2`, so it starts on Arch and other systems that ship fuse3 only. Set the Worker secret to that AppImage after the release exists:
@@ -71,7 +77,7 @@ npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc
 Value:
 
 ```
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x86_64.AppImage
+https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-linux-x86_64.AppImage
 ```
 
 The macOS and Windows secrets use the same tag with `Guild-Doctor-mac-x64.dmg` and `Guild-Doctor-win-x64.exe`. The onboarding page adds a Linux `.tar.gz` link when the Linux secret ends in `Guild-Doctor-linux-x86_64.AppImage`. Extract that archive and run `sh launch.sh`.
@@ -85,7 +91,7 @@ npx wrangler secret put GUILD_DOCTOR_URL_WINDOWS --config worker/wrangler.jsonc
 npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc
 ```
 
-Use the release asset URLs as the secret values. Until those secrets are set, the onboarding buttons open placeholder pages under `/guild/doctor/download/`.
+Use the stable release asset URLs above. The Worker maps the original official 0.2.0 download links to these URLs and preserves custom URLs and newer explicit pins. Until those secrets are set, the onboarding buttons open placeholder pages under `/guild/doctor/download/`.
 
 The workflow does not sign the installers.
 

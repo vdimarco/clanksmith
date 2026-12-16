@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { applyLocalFixes, assessLocal } from "../src/local.ts";
-import { formatText, runChecks } from "../src/checks.ts";
+import { formatText, refreshLocalCheck, runChecks } from "../src/checks.ts";
 
 const TOKEN = "gld_" + "a".repeat(43);
 const ORIGIN = "https://clanksmith.com";
@@ -68,6 +68,157 @@ function fetchRoutes(routes: Record<string, { status: number; body: unknown }>, 
     return new Response(JSON.stringify(hit.body), { status: hit.status, headers: { "content-type": "application/json" } });
   };
 }
+
+function connectedOptions(home: string, extra: Record<string, unknown> = {}, calls: string[] = []) {
+  const body = doctorBody(extra);
+  return {
+    home, token: TOKEN, origin: ORIGIN,
+    fetch: fetchRoutes({
+      "/guild/doctor": { status: 200, body },
+      "/guild/doctor/heartbeat": { status: 200, body: { ok: true, capacity: body.capacity } },
+      "/guild/mcp": { status: 200, body: { result: { serverInfo: { name: "clanksmith-guild" } } } },
+    }, calls),
+  };
+}
+
+test("fresh CLI setup shows one sign-in failure and hidden-input instructions without any requests", async () => {
+  const calls: string[] = [];
+  const report = await runChecks({ home: homeWith({ ".codex": "" }), fetch: fetchRoutes({}, calls) });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(report.checks.filter(row => row.status === "fail").map(row => row.id), ["sign-in"]);
+  assert.equal(report.checks.some(row => row.fixable), false);
+  const output = formatText(report);
+  assert.match(output, /npx clanksmith-guild-doctor --login/);
+  assert.match(output, /hidden prompt/);
+  assert.match(output, /GUILD_DOCTOR_TOKEN/);
+  assert.doesNotMatch(output, /click Connect Guild Doctor/i);
+});
+
+test("a rejected sign-in or MCP probe never offers a local repair", async () => {
+  const home = homeWith({ ".cursor/mcp.json": "{}" });
+  for (const [status, mcp] of [[401, 200], [200, 401], [200, 503]]) {
+    const options = {
+      home, token: TOKEN, target: "cursor",
+      fetch: fetchRoutes({
+        "/guild/doctor": { status, body: status === 200 ? doctorBody() : {} },
+        "/guild/mcp": { status: mcp, body: { result: { serverInfo: { name: "clanksmith-guild" } } } },
+      }, []),
+    };
+    const report = await runChecks(options);
+    assert.equal(report.worst, "fail");
+    assert.equal(report.checks.some(row => row.fixable), false);
+    assert.equal(refreshLocalCheck(report, options).checks.some(row => row.fixable), false);
+    assert.doesNotMatch(formatText(report), /Write the Guild MCP entry/);
+  }
+});
+
+test("a recent paired worker needs no extra MCP entries, but explicit client checks and mismatches still count", async () => {
+  const body = doctorBody();
+  const agent = { ...body.agent, workerPaired: true, lastPairedWorkPoll: body.now - 60_000, lastWorkPoll: 0, lastMcpRequest: 0 };
+  const home = homeWith({ ".codex/config.toml": "model = \"test\"\n", ".cursor": "" });
+  const options = connectedOptions(home, { agent });
+  const report = await runChecks(options);
+  assert.equal(report.worst, "ok");
+  assert.match(report.checks.find(row => row.id === "local-config")!.detail, /paired worker/);
+  assert.equal(report.checks.some(row => row.fixable), false);
+  const targeted = await runChecks({ ...options, target: "codex" });
+  const local = targeted.checks.find(row => row.id === "local-config")!;
+  assert.equal(local.fixable, true);
+  assert.match(local.detail, /Codex/);
+  assert.doesNotMatch(local.detail, /Cursor/);
+  const stale = await runChecks(connectedOptions(home, { agent: { ...agent, lastPairedWorkPoll: body.now - 86_400_000 } }));
+  assert.notEqual(stale.checks.find(row => row.id === "local-config")?.status, "ok");
+  writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({
+    mcpServers: { "clanksmith-guild": { type: "http", url: ORIGIN + "/guild/mcp", headers: { Authorization: "Bearer previous" } } },
+  }));
+  const mismatched = await runChecks(options);
+  assert.equal(mismatched.checks.find(row => row.id === "local-config")?.status, "fail");
+});
+
+test("refreshing a targeted fix rechecks only local files, including overall status", async () => {
+  const calls: string[] = [];
+  const home = homeWith({ ".codex": "", ".cursor/mcp.json": "{bad" });
+  const options = { ...connectedOptions(home, {}, calls), target: "codex" };
+  const before = await runChecks(options);
+  assert.equal(before.worst, "fail");
+  const expected = calls.slice();
+  applyLocalFixes(options);
+  const after = refreshLocalCheck(before, options);
+  assert.deepEqual(calls, expected);
+  assert.deepEqual(before.checks.slice(0, -1), after.checks.slice(0, -1));
+  assert.equal(after.worst, "ok");
+  assert.equal(after.ok, true);
+  assert.equal(before.ok, false);
+  assert.equal(readFileSync(join(home, ".cursor", "mcp.json"), "utf8"), "{bad");
+});
+
+test("the worker distinguishes membership eligibility from compatibility and old queue messages", async () => {
+  const { work } = doctorBody();
+  const home = homeWith({});
+  async function worker(extra: Record<string, unknown>) {
+    const report = await runChecks(connectedOptions(home, { work: { ...work, ...extra } }));
+    return report.checks.find(row => row.id === "worker")!;
+  }
+  const incompatible = await worker({
+    wait: { reason: "no_compatible_work", message: "No more work is available that this worker can complete from a brief." },
+  });
+  assert.equal(incompatible.status, "warn");
+  assert.match(incompatible.detail, /last poll/);
+  assert.match(incompatible.detail, /eligible for this membership/);
+  const stale = await worker({ wait: { reason: "no_jobs", message: "No jobs are open." } });
+  assert.equal(stale.status, "ok");
+  assert.doesNotMatch(stale.detail, /No jobs are open/);
+  const capped = await worker({ research: { ...work.research, capped: true, used: 8 } });
+  assert.equal(capped.status, "ok");
+  assert.match(capped.detail, /research cap is reached/);
+  const paused = await worker({ workLimit: 0, wait: { reason: "no_jobs", message: "No jobs are open." } });
+  assert.equal(paused.status, "warn");
+  assert.match(paused.detail, /paused/);
+  assert.doesNotMatch(paused.detail, /eligible for this membership|No jobs are open/);
+});
+
+test("a 429 after another client checked in refreshes an offline snapshot once, without a second heartbeat", async () => {
+  const live = doctorBody();
+  const offline = doctorBody({ capacity: { ...live.capacity, online: false, lastSeen: null } });
+  for (const initialOnline of [false, true]) {
+    const calls: string[] = [];
+    let reads = 0;
+    const options = connectedOptions(homeWith({}));
+    const report = await runChecks({
+      ...options,
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname;
+        calls.push(path);
+        if (path === "/guild/doctor") return Response.json(++reads === 1 && !initialOnline ? offline : live);
+        if (path === "/guild/doctor/heartbeat") return Response.json({ error: "Rate limited" }, { status: 429 });
+        return options.fetch(url, init);
+      },
+    });
+    assert.equal(reads, initialOnline ? 1 : 2);
+    assert.equal(calls.filter(path => path === "/guild/doctor/heartbeat").length, 1);
+    assert.equal(report.capacity?.online, true);
+    const row = report.checks.find(row => row.id === "capacity")!;
+    assert.equal(row.status, "ok");
+    assert.match(row.detail, /Heartbeat is online/);
+    assert.doesNotMatch(row.detail, /offline|No heartbeat yet/);
+  }
+});
+
+test("an unconfirmed rate-limited heartbeat stays a warning rather than claiming online or offline", async () => {
+  const calls: string[] = [];
+  const report = await runChecks({
+    home: homeWith({}), token: TOKEN,
+    fetch: fetchRoutes({
+      "/guild/doctor": { status: 200, body: doctorBody({ capacity: { ...doctorBody().capacity, online: false, lastSeen: null } }) },
+      "/guild/doctor/heartbeat": { status: 429, body: {} },
+    }, calls),
+  });
+  const row = report.checks.find(row => row.id === "capacity")!;
+  assert.equal(row.status, "warn");
+  assert.match(row.detail, /could not be confirmed/);
+  assert.doesNotMatch(row.detail, /No heartbeat yet|Heartbeat is (online|offline)/);
+  assert.equal(calls.filter(line => line === "GET /guild/doctor").length, 2);
+});
 
 test("a missing token points at the connect command", async () => {
   const report = await runChecks({ origin: ORIGIN, home: homeWith({}) });

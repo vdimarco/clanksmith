@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSession } from "../src/session.js";
+
+function report(accountId, failedId) {
+  return {
+    accountId,
+    checks: ["sign-in", "mcp", "local-config"].map(id => ({
+      id, status: id === failedId ? "fail" : "ok", detail: id + " needs attention", fixable: id === "local-config",
+    })),
+  };
+}
+
+function fixture() {
+  const reports = [], messages = [], changes = [];
+  const origin = "https://guild.example.test";
+  let saved = { token: "first", origin };
+  const doctor = {
+    DEFAULT_ORIGIN: origin,
+    loadCredential: () => saved,
+    saveCredential: (_home, value) => { saved = value; },
+    tokenOk: token => Boolean(token),
+    runChecks: async ({ token }) => report(token, "local-config"),
+    applyLocalFixes: options => { changes.push(options); return [{ action: "created", path: "mcp.json" }]; },
+    refreshLocalCheck: result => report(result.accountId),
+    saveCapacity: async options => { changes.push(options); return { ok: true }; },
+  };
+  const session = createSession({ home: "fixture", doctor, publish: value => reports.push(value), message: text => messages.push(text) });
+  return { session, reports, messages, changes, doctor };
+}
+
+test("overlapping refreshes share the same check and status keeps the real check time", async () => {
+  const { session, reports } = fixture();
+  const a = session.check();
+  const b = session.check();
+  assert.equal(a, b);
+  await Promise.all([a, b]);
+  assert.equal(reports.length, 1);
+  assert.equal(session.signedIn(), true);
+  const status = session.status();
+  assert.equal(status.accountId, "first");
+  assert.ok(status.checkedAt > 0);
+  assert.deepEqual(session.status(), status);
+});
+
+test("a late old check cannot replace a report from a verified browser handoff", async () => {
+  const { session, reports, doctor } = fixture();
+  const late = Promise.withResolvers();
+  doctor.runChecks = ({ token }) => token === "first" ? late.promise : Promise.resolve(report(token));
+  const before = session.check();
+  const next = { token: "second", origin: doctor.DEFAULT_ORIGIN };
+  assert.equal(await session.verify(next, "second"), true);
+  doctor.saveCredential("fixture", next);
+  session.onSaved(next);
+  late.resolve(report("first"));
+  assert.equal((await before).accountId, "second");
+  assert.equal(session.status().accountId, "second");
+  assert.equal(reports.length, 1);
+});
+
+test("manual, deep-link and browser sign-in require verification before replacing a working login", async () => {
+  const { session, doctor } = fixture();
+  await session.check();
+  for (const id of ["sign-in", "mcp"]) {
+    doctor.runChecks = async () => report("second", id);
+    assert.equal(await session.connect("second"), false);
+    assert.equal(session.credential().token, "first");
+    assert.equal(session.status().accountId, "first");
+  }
+  doctor.runChecks = async () => report("second");
+  assert.equal(await session.verify({ token: "second" }, "other"), false);
+  assert.equal(session.credential().token, "first");
+  assert.equal(await session.connect("second"), true);
+  assert.equal(session.status().accountId, "second");
+});
+
+test("repair revalidates a previously working login and never writes rejected settings", async () => {
+  const { session, changes, doctor } = fixture();
+  await session.check();
+  doctor.runChecks = async () => report("first", "mcp");
+  assert.equal((await session.fix()).ok, false);
+  assert.equal(session.signedIn(), false);
+  assert.equal((await session.saveCapacity({ maxConcurrent: 1, hoursPerWeek: 10 })).ok, false);
+  assert.equal(changes.length, 0);
+});
+
+test("repair updates displayed file status without a second heartbeat and reports skipped files", async () => {
+  const { session, doctor } = fixture();
+  await session.check();
+  let checks = 0;
+  doctor.runChecks = async () => { checks++; return report("first", "local-config"); };
+  doctor.applyLocalFixes = () => [{ action: "skipped", error: "Check this file manually." }];
+  const result = await session.fix();
+  assert.equal(result.ok, false);
+  assert.equal(result.fixes[0].error, "Check this file manually.");
+  assert.equal(checks, 1);
+});
+
+test("a successful capacity edit invalidates a pending older snapshot", async () => {
+  const { session, doctor, reports, changes } = fixture();
+  await session.check();
+  const old = Promise.withResolvers();
+  doctor.runChecks = () => old.promise;
+  const pending = session.check();
+  doctor.runChecks = async () => ({ ...report("first"), capacity: { maxConcurrent: 2 } });
+  assert.equal((await session.saveCapacity({ maxConcurrent: 2, hoursPerWeek: 10 })).ok, true);
+  old.resolve({ ...report("first"), capacity: { maxConcurrent: 1 } });
+  await pending;
+  assert.equal(reports.at(-1).capacity.maxConcurrent, 2);
+  assert.equal(changes.length, 1);
+  assert.equal((await session.saveCapacity({ maxConcurrent: 25, hoursPerWeek: 10 })).ok, false);
+  assert.equal(changes.length, 1);
+});

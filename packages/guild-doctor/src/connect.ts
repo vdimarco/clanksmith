@@ -1,10 +1,10 @@
-// One-shot sign-in listener. Same handoff as the tray app on 127.0.0.1:47321.
-// The Guild page POSTs { token, origin } to /connect. Nothing is pasted.
+// Shared browser handoff. The CLI accepts one sign-in, the tray can reconnect.
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { platform } from "node:os";
 import { saveCredential } from "./credential.ts";
-import { DEFAULT_ORIGIN } from "./types.ts";
+import { runChecks } from "./checks.ts";
+import { DEFAULT_ORIGIN, type DoctorReport } from "./types.ts";
 
 export const CONNECT_PORT = 47321;
 export const CONNECT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -12,8 +12,8 @@ export const CONNECT_COMMAND = "npx -y clanksmith-guild-doctor@latest connect";
 
 const TOKEN_RE = /^gld_[A-Za-z0-9_-]{20,120}$/;
 
-export function tokenOk(value: unknown) {
-  return TOKEN_RE.test(String(value || ""));
+export function tokenOk(value: unknown): value is string {
+  return typeof value === "string" && TOKEN_RE.test(value);
 }
 
 export function originOf(value: unknown) {
@@ -46,6 +46,7 @@ function cors(origin: string) {
     "access-control-allow-headers": "content-type",
     "access-control-allow-private-network": "true",
     vary: "origin",
+    "cache-control": "no-store",
   };
   if (origin) headers["access-control-allow-origin"] = origin;
   return headers;
@@ -57,11 +58,11 @@ function readBody(req: IncomingMessage, limit = 4096) {
     let size = 0;
     let failed = false;
     req.on("data", (chunk: Buffer) => {
+      if (failed) return;
       size += chunk.length;
       if (size > limit) {
         failed = true;
         reject(new Error("too-large"));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -79,67 +80,110 @@ function send(res: ServerResponse, status: number, headers: Record<string, strin
 
 export type SavedCredential = { token: string; origin: string };
 
+type ConnectStatus = { checkedAt?: number; accountId?: string };
+type Accepted = SavedCredential & { report?: DoctorReport };
+
 export type ConnectListener = {
   port: number;
-  done: Promise<SavedCredential>;
+  done: Promise<Accepted>;
   close: () => Promise<void>;
 };
 
+function matchingOrigin(a: string, b: string) {
+  const guild = [DEFAULT_ORIGIN, "https://www.clanksmith.com"];
+  return a === b || (guild.includes(a) && guild.includes(b));
+}
+
 export function createConnectServer(options: {
   home: string;
+  origin?: string;
+  target?: string;
+  env?: NodeJS.ProcessEnv;
   port?: number;
   host?: string;
+  singleUse?: boolean;
   signedIn?: () => boolean;
+  status?: () => ConnectStatus;
+  // A tray verifier checks the submitted account and can reuse the report
+  // when updating the UI. No credentials are written until it returns true.
+  verify?: (value: SavedCredential, expectedAccountId?: string) => Promise<boolean>;
   onSaved?: (value: SavedCredential) => void;
   timeoutMs?: number;
 }): Promise<ConnectListener> {
-  let settled = false;
-  let resolveDone: (value: SavedCredential) => void = () => {};
-  let rejectDone: (error: Error) => void = () => {};
-  const done = new Promise<SavedCredential>((resolve, reject) => {
+  let closed = false;
+  let verifying = false;
+  let accepted: ConnectStatus | undefined;
+  let resolveDone!: (value: Accepted) => void;
+  let rejectDone!: (error: Error) => void;
+  const done = new Promise<Accepted>((resolve, reject) => {
     resolveDone = resolve;
     rejectDone = reject;
   });
   done.catch(() => {});
 
-  const server = createServer((req, res) => {
-    const origin = allowOrigin(String(req.headers.origin || ""));
+  function status() {
+    const signedIn = options.signedIn?.() ?? Boolean(accepted);
+    const { accountId, checkedAt } = options.status?.() ?? accepted ?? {};
+    return { ok: true, signedIn, checkedAt: checkedAt ?? 0, ...(signedIn && accountId ? { accountId } : {}) };
+  }
+
+  const expectedOrigin = options.origin && originOf(options.origin);
+  const server = createServer(async (req, res) => {
+    const rawOrigin = req.headers.origin || "";
+    const origin = expectedOrigin
+      ? (matchingOrigin(rawOrigin, expectedOrigin) ? rawOrigin : "")
+      : allowOrigin(rawOrigin);
     const headers = cors(origin);
-    if (req.method === "OPTIONS") {
-      send(res, 204, headers);
-      return;
-    }
+    const fail = (code: number, error: string) => send(res, code, headers, JSON.stringify({ ok: false, error }));
+    if (req.method === "OPTIONS") return send(res, 204, headers);
     if (req.url === "/status" && req.method === "GET") {
-      const signedIn = options.signedIn?.() === true;
-      send(res, 200, headers, JSON.stringify({ ok: true, signedIn, checkedAt: Date.now() }));
-      return;
+      return send(res, 200, headers, JSON.stringify(status()));
     }
-    if (req.url === "/connect" && req.method === "POST") {
-      if (!origin) {
-        send(res, 403, headers, JSON.stringify({ ok: false }));
-        return;
+    if (req.url !== "/connect" || req.method !== "POST") return send(res, 404, headers);
+    if (!origin) return fail(403, "Open the Guild sign-in page on this computer.");
+    let body: { token?: unknown; origin?: unknown; accountId?: unknown };
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      return fail(400, "Could not read the sign-in. Try connecting again.");
+    }
+    if (!tokenOk(body?.token) || (body.accountId !== undefined && (typeof body.accountId !== "string" || !body.accountId))) {
+      return fail(400, "Invalid Guild sign-in. Refresh the Guild page and try again.");
+    }
+    if (body.origin !== undefined && (typeof body.origin !== "string" || !matchingOrigin(origin, body.origin))) {
+      return fail(403, "Open the Guild sign-in page on this computer.");
+    }
+    if (closed || (accepted && options.singleUse)) return fail(409, "Run the connect command again.");
+    if (verifying) return fail(409, "A sign-in is already being checked. Wait for it to finish.");
+    verifying = true;
+    const saved = { token: body.token, origin: expectedOrigin || body.origin || origin };
+    try {
+      let report: DoctorReport | undefined;
+      let verified: boolean;
+      if (options.verify) {
+        verified = await options.verify(saved, body.accountId);
+      } else {
+        report = await runChecks({ ...saved, home: options.home, target: options.target, env: options.env });
+        const checks = report.checks;
+        verified = ["sign-in", "mcp"].every(id => checks.some(row => row.id === id && row.status === "ok"));
+        if (body.accountId && report.accountId !== body.accountId) verified = false;
       }
-      readBody(req).then((raw) => {
-        let body: { token?: unknown; origin?: unknown } = {};
-        try { body = JSON.parse(raw); } catch { body = {}; }
-        if (!tokenOk(body.token)) {
-          send(res, 400, headers, JSON.stringify({ ok: false }));
-          return;
-        }
-        const saved = { token: String(body.token), origin: originOf(body.origin) };
+      if (closed || res.destroyed) return fail(408, "Sign-in expired. Run the connect command again.");
+      if (!verified) return fail(401, "Could not verify this Guild account and MCP connection. Check your sign-in and retry.");
+      try {
         saveCredential(options.home, saved);
-        options.onSaved?.(saved);
-        send(res, 200, headers, JSON.stringify({ ok: true }));
-        if (!settled) {
-          settled = true;
-          resolveDone(saved);
-        }
-      }).catch(() => {
-        if (!res.headersSent) send(res, 400, headers, JSON.stringify({ ok: false }));
-      });
-      return;
+      } catch {
+        return fail(500, "Could not save sign-in. Check the Guild Doctor configuration folder permissions.");
+      }
+      accepted = { checkedAt: Date.now(), accountId: report?.accountId ?? body.accountId };
+      options.onSaved?.(saved);
+      send(res, 200, headers, JSON.stringify(status()));
+      resolveDone({ ...saved, report });
+    } catch {
+      if (!res.headersSent) fail(503, "Could not finish the Guild check. Try again in a moment.");
+    } finally {
+      verifying = false;
     }
-    send(res, 404, headers);
   });
 
   const host = options.host || "127.0.0.1";
@@ -153,8 +197,8 @@ export function createConnectServer(options: {
       const actual = typeof address === "object" && address ? address.port : port;
       const timer = options.timeoutMs && options.timeoutMs > 0
         ? setTimeout(() => {
-          if (settled) return;
-          settled = true;
+          if (accepted) return;
+          closed = true;
           const error = new Error("timeout");
           rejectDone(error);
         }, options.timeoutMs)
@@ -163,9 +207,12 @@ export function createConnectServer(options: {
       resolve({
         port: actual,
         done,
-        close: () => new Promise((closed) => {
+        close: () => new Promise((finish) => {
+          closed = true;
           clearTimeout(timer);
-          server.close(() => closed());
+          if (!accepted) rejectDone(new Error("closed"));
+          server.close(() => finish());
+          server.closeAllConnections();
         }),
       });
     });
@@ -178,6 +225,7 @@ export function openBrowser(url: string) {
     const child = plat === "win32"
       ? spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", windowsHide: true })
       : spawn(plat === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore" });
+    child.unref();
     const timer = setTimeout(() => resolve(false), 3000);
     child.on("error", () => { clearTimeout(timer); resolve(false); });
     child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
@@ -187,35 +235,38 @@ export function openBrowser(url: string) {
 export async function runConnect(options: {
   home: string;
   origin: string;
+  target?: string;
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   port?: number;
   graceMs?: number;
-  open?: (url: string) => Promise<boolean>;
+  open?: (url: string, port: number) => Promise<boolean>;
   log?: (line: string) => void;
   error?: (line: string) => void;
 }) {
-  const log = options.log || ((line: string) => console.log(line));
+  const log = options.log || ((line: string) => console.error(line));
   const error = options.error || ((line: string) => console.error(line));
   const page = connectPage(options.origin);
   let listener: ConnectListener;
   try {
-    let signedIn = false;
     listener = await createConnectServer({
       home: options.home,
       port: options.port,
       timeoutMs: options.timeoutMs ?? CONNECT_TIMEOUT_MS,
-      signedIn: () => signedIn,
-      onSaved: () => { signedIn = true; },
+      origin: options.origin,
+      target: options.target,
+      env: options.env,
+      singleUse: true,
     });
   } catch {
     const used = options.port ?? CONNECT_PORT;
-    error("127.0.0.1:" + used + " is already in use. Leave that Guild Doctor running and click Connect Guild Doctor.");
+    error("127.0.0.1:" + used + " is unavailable. If Guild Doctor is already open, click Connect Guild Doctor in the browser. Otherwise use --login in this terminal.");
     error(page);
     return { ok: false as const, reason: "in-use" as const };
   }
   const open = options.open || openBrowser;
   let opened = false;
-  try { opened = await open(page); } catch { opened = false; }
+  try { opened = await open(page, listener.port); } catch { opened = false; }
   if (!opened) {
     error("Could not open the browser. Open this URL and click Connect Guild Doctor:");
     error(page);
@@ -227,7 +278,8 @@ export async function runConnect(options: {
     const grace = options.graceMs ?? 1500;
     if (grace > 0) await new Promise((resolve) => setTimeout(resolve, grace));
     await listener.close();
-    return { ok: true as const, token: saved.token, origin: saved.origin };
+    if (!saved.report) throw new Error("Missing Guild status. Try connecting again.");
+    return { ok: true as const, token: saved.token, origin: saved.origin, report: saved.report };
   } catch (err) {
     await listener.close();
     if (err instanceof Error && err.message === "timeout") {

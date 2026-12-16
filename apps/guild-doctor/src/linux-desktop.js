@@ -1,11 +1,38 @@
-export function linuxDesktopFile(appimage) {
+const SCHEME = "x-scheme-handler/clanksmith-guild-doctor";
+
+export function linuxDesktopFile(appimage, previous = "", version = "") {
+  const quoted = '"' + appimage.replace(/(["\\$])/g, "\\$1").replace(/%/g, "%%") + '"';
+  const lines = previous.split(/\r?\n/);
+  const start = lines.indexOf("[Desktop Entry]");
+  const next = lines.findIndex((line, i) => i > start && line.startsWith("["));
+  const end = next < 0 ? lines.length : next;
+  const entries = new Map();
+  const mimeTypes = new Set();
+  for (const line of lines.slice(start + 1, end)) {
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at);
+    const value = line.slice(at + 1);
+    if (key === "MimeType") {
+      for (const type of value.split(";")) if (type.trim()) mimeTypes.add(type.trim());
+    } else if (!entries.has(key)) entries.set(key, value);
+  }
+  const exec = entries.get("Exec") || "";
+  // Opening a downloaded copy should not replace the installed launcher.
+  if (exec && ![appimage, quoted].some(path => exec === path || exec.startsWith(path + " "))) return previous;
+  if (!entries.has("Name")) entries.set("Name", "Guild Doctor");
+  const command = exec || quoted;
+  entries.set("Exec", /(?:^|\s)%[uU](?:\s|$)/.test(command) ? command : command + " %u");
+  entries.set("Type", "Application");
+  if (version) entries.set("X-AppImage-Version", version);
+  mimeTypes.add(SCHEME);
+  entries.set("MimeType", [...mimeTypes].join(";") + ";");
   return [
+    ...lines.slice(0, Math.max(start, 0)),
     "[Desktop Entry]",
-    "Name=Guild Doctor",
-    "Exec=\"" + appimage + "\" %u",
-    "Type=Application",
-    "MimeType=x-scheme-handler/clanksmith-guild-doctor;",
+    ...Array.from(entries, ([key, value]) => key + "=" + value),
     "",
+    ...lines.slice(end),
   ].join("\n");
 }
 

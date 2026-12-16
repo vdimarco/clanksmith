@@ -696,6 +696,7 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
       tokenHash,
       taskId: boardTaskId(input.task),
       pairing: pairingCode(input.pair),
+      connectDoctor: onboarding.onboardingPreview && input.doctor === "connect",
       ...onboarding,
       utm,
       expiresAt: now + MAGIC_TTL_MS,
@@ -761,6 +762,7 @@ async function enterGuild(request, env, ctx) {
     if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) scheduleSignupAlerts(env, ctx);
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
+    if (result.connectDoctor) desk.searchParams.set("doctor", "connect");
     if (result.pairing) {
       desk.searchParams.set("pair", result.pairing);
       desk.hash = "capacity";
@@ -855,7 +857,7 @@ async function guildPage(request, env) {
   return html(renderDashboard({
     origin: url.origin,
     pairing: dash.alreadyPaired ? "" : pairing,
-    dash,
+    dash: { ...dash, onboardingPath: setupPath(member, env) },
     notice: url.searchParams.get("notice") || "",
     wallet: walletOptions(env, dash.member),
   }));
@@ -978,6 +980,14 @@ async function postWorkLimit(request, env, ctx) {
   return wantsJson(request) ? json(result) : redirect(new URL(next, request.url).toString());
 }
 
+function setupPath(member, env) {
+  return (member && memberOnboardingPath(member, env)) || (organicOnboardingEnabled(env) ? ORGANIC_ONBOARDING_PATH : "");
+}
+
+function doctorAccountId(memberId) {
+  return sha256("guild-doctor:" + memberId);
+}
+
 async function onboardingRequest(request, env, ctx, path) {
   if (!onboardingEnabled(env)) return json({ error: "Not found." }, 404);
   const organic = path === ORGANIC_ONBOARDING_PATH || path === ORGANIC_ONBOARDING_PATH + "/join";
@@ -995,7 +1005,7 @@ async function onboardingRequest(request, env, ctx, path) {
     }
     const member = await memberFromCookie(request, env);
     const pair = pairingCode(url.searchParams.get("pair"));
-    const signedIn = Boolean(member && memberOnboardingPath(member, env) === landingPath);
+    const signedIn = Boolean(member && setupPath(member, env) === landingPath);
     const signupAttribution = paid && signedIn && request.method === "GET"
       ? await deskCall(env, "takeSignupAttribution", { memberId: member.id })
       : null;
@@ -1006,29 +1016,38 @@ async function onboardingRequest(request, env, ctx, path) {
       downloads: doctorDownloadUrls(env),
       origin: new URL(request.url).origin,
       email: signedIn ? member.email : "",
+      accountId: signedIn ? await doctorAccountId(member.id) : "",
     }));
   }
   if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
     const member = await memberFromCookie(request, env);
-    if (!member || !memberOnboardingPath(member, env)) return json({ error: "Sign in through Guild onboarding." }, 401);
+    if (!member || !setupPath(member, env)) return json({ error: "Sign in through Guild onboarding." }, 401);
     const state = await deskCall(env, "onboardingState", { memberId: member.id });
-    return json(member.onboardingPaid ? { ...state, agentAddedEventId: member.connections.agentAddedEventId } : state);
+    return json({ ...state, accountId: await doctorAccountId(member.id),
+      ...(member.onboardingPaid ? { agentAddedEventId: member.connections.agentAddedEventId } : {}) });
   }
   const action = path.slice(ONBOARDING_PATH.length + 1);
-  if (!["pair", "practice", "settings", "token"].includes(action)) return json({ error: "Not found." }, 404);
+  if (!["pair", "practice", "settings", "token", "doctor"].includes(action)) return json({ error: "Not found." }, 404);
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
-  if (!memberOnboardingPath(ready.member, env)) return json({ error: "Sign in through Guild onboarding." }, 401);
+  if (!setupPath(ready.member, env)) return json({ error: "Sign in through Guild onboarding." }, 401);
   const memberId = ready.member.id;
+  const accountId = await doctorAccountId(memberId);
+  if (ready.input.accountId !== undefined && ready.input.accountId !== accountId)
+    return json({ error: "Your Guild account changed. Refresh the page before continuing." }, 409);
   let result;
-  if (action === "pair") {
+  if (action === "doctor") {
+    const token = randomToken("gld_");
+    result = await deskCall(env, "issueDoctorToken", { memberId, tokenHash: await sha256(token) });
+    if (result.ok) return json({ token, accountId });
+  } else if (action === "pair") {
     const connection = localApprovalCode(String(ready.input.connection || "").trim(), new URL(request.url).origin);
     if (!connection) return json({ error: "Use the full approval link from your local worker." }, 400);
-    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true, blocked: privacySignal(request) });
+    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true, replace: ready.input.replace === true, blocked: privacySignal(request) });
     if (result.ok) scheduleSignupAlerts(env, ctx);
   } else if (action === "practice") {
-    result = await deskCall(env, "queueOnboardingPractice", { memberId, agent: ready.input.agent });
+    result = await deskCall(env, "queueOnboardingPractice", { memberId, agent: ready.input.agent, cancel: ready.input.cancel === true });
   } else if (action === "settings") {
     const limit = ready.input.limit;
     if (typeof ready.input.research !== "boolean" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24))) {
@@ -1984,7 +2003,7 @@ async function memberDashboard(request, env) {
   if (!member) return redirect(new URL("/guild", request.url).toString());
   try {
     const url = new URL(request.url);
-    const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now() });
+    const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), revealAgent: false });
     return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "", wallet: walletOptions(env, dash.member) }));
   } catch (error) {
     return deskDown(request, error);
@@ -2016,10 +2035,10 @@ async function guildDoctor(request, env, path) {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
     let member = null;
     try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
-    if (!member) return redirect(new URL("/guild", request.url).toString());
-    const next = memberOnboardingPath(member, env) || "/guild";
-    const url = new URL(next, request.url);
-    if (next === "/guild") url.hash = "agent-tools";
+    const next = setupPath(member, env);
+    const url = new URL(next || "/guild", request.url);
+    if (next) url.searchParams.set("doctor", "connect");
+    else if (member) url.hash = "agent-tools";
     return redirect(url.toString());
   }
   if (path === "/guild/doctor/download" || path.startsWith("/guild/doctor/download/")) {
@@ -2101,6 +2120,8 @@ async function postCapacity(request, env, redirectTo) {
   if (actor.error) return actor.error;
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  if (input.accountId !== undefined && input.accountId !== await doctorAccountId(actor.member.id))
+    return json({ error: "Your Guild account changed. Refresh the page before saving capacity." }, 409);
   const parsed = parseCapacityInput(input);
   if (!parsed.ok) return fail(request, parsed.error, 400);
   try {
@@ -2136,7 +2157,7 @@ async function doctorStatusResponse(request, env) {
   try {
     const status = await deskCall(env, "doctorStatus", { memberId: member.id, jobs, now });
     if (!status) return json({ error: "Connect with your guild agent token." }, 401);
-    return json(status);
+    return json({ ...status, accountId: await doctorAccountId(member.id) });
   } catch (error) {
     return deskDown(request, error);
   }

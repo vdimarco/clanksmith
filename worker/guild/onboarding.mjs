@@ -1,4 +1,4 @@
-import { DOCTOR_CLI, DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl, linuxDownloadNote } from "./doctor.mjs";
+import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl, linuxDownloadNote } from "./doctor.mjs";
 import { grokCheckinLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
@@ -59,41 +59,43 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
 function onboardingDesk(downloads) {
   const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="panel" id="doctor" aria-labelledby="doctor-title">
-  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p id="doctor-lead">Download it on this computer. This step moves on when Guild Doctor connects.</p></header>
+  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p id="doctor-lead">Open the app on this computer, then connect it to your Guild account. You can also set up your agent without Doctor.</p><p id="doctor-connected" role="status" hidden>Save your capacity below or in the app to continue.</p></header>
   <div class="panel-body">
-    <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
-    ${archive ? `<a class="text-button" id="doctor-linux-archive" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
-    <p class="feedback">Or run <code class="command" id="doctor-npx">${DOCTOR_CLI}</code></p>
-    ${linuxDownloadNote({ hidden: true })}
-    <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta. The Linux AppImage runs without libfuse2.</p>
+    <div class="doctor-setup" data-desktop-only>
+      <div class="doctor-actions">
+        <a class="button secondary" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
+        <button class="button" type="button" id="open-doctor">Connect Guild Doctor</button>
+      </div>
+      <p class="feedback" id="doctor-permission">Allow local network access if asked so your browser can reach Guild Doctor on this computer.</p>
+      <p class="feedback" id="doctor-feedback" role="status"></p>
+      <div id="doctor-offline" hidden>
+        <p id="doctor-offline-help">If Guild Doctor isn't running, open the desktop app or run the terminal command below. Then click Connect Guild Doctor again.</p>
+      </div>
+      <details id="doctor-install-help">
+        <summary>Terminal setup and installation help</summary>
+        <p class="feedback">With Node.js 22.18 or newer, run this command instead of installing the app. Leave the terminal open while you connect.</p>
+        <code class="command" id="doctor-npx">${DOCTOR_CONNECT}</code>
+        <button class="text-button" type="button" id="copy-doctor-connect">Copy connect command</button>
+        <p class="feedback" role="status" id="doctor-connect-copy"></p>
+        ${archive ? `<a class="text-button" id="doctor-linux-archive" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
+        ${linuxDownloadNote({ hidden: true })}
+        <p class="feedback">${DOCTOR_UNSIGNED} The Linux AppImage runs without libfuse2.</p>
+      </details>
+    </div>
+    <button class="text-button" id="skip-doctor" type="button">Skip Doctor and choose an agent</button>
     <form id="spare-capacity">
       <h3>Spare capacity</h3>
-      <p class="feedback">Offer spare hours. Work is matched to your capacity, and paid jobs are split on accepted work.</p>
+      <p class="feedback">Set how many jobs you can hold at once. Zero pauses new assignments. Weekly hours help the Guild plan work.</p>
       <label class="form-field">Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" inputmode="numeric" min="0" max="24" placeholder="1" required></label>
       <label class="form-field">Hours offered each week<input id="hours-per-week" name="hoursPerWeek" type="number" inputmode="numeric" min="0" max="168" placeholder="10" required></label>
       <button class="button secondary" type="submit">Save capacity</button>
       <p class="feedback" id="capacity-feedback" role="status"></p>
     </form>
-    <div class="notice" id="doctor-connected" hidden role="status">
-      <strong>Guild Doctor is connected.</strong>
-      <p>Save spare hours if you have not yet. Setup continues from here.</p>
-    </div>
-    <div class="actions">
-      <button class="button secondary" type="button" id="open-doctor">Connect Guild Doctor</button>
-      <a class="text-button" id="skip-doctor" href="#choose">Skip</a>
-    </div>
-    <p class="feedback" id="doctor-permission">If the browser asks to look for devices on your local network, allow it. That lets this page reach Guild Doctor on this computer.</p>
-    <div id="doctor-offline" hidden>
-      <p id="doctor-offline-help">Guild Doctor isn't running. Run <code>${DOCTOR_CONNECT}</code> in a terminal, or open the desktop app, then click again.</p>
-      <button class="button secondary" type="button" id="copy-doctor-connect">Copy connect command</button>
-      <p class="feedback" role="status" id="doctor-connect-copy"></p>
-    </div>
-    <p class="feedback" id="doctor-feedback" role="status"></p>
   </div>
 </section>
 
 <section class="panel" id="choose" aria-labelledby="choose-title" hidden>
-  <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2><p>Open it on this computer and paste the prompt.</p></header>
+  <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2><p>Choose where your agent will run, then follow the instructions below.</p></header>
   <div class="panel-body">
     <fieldset>
       <legend class="sr-only">Which agent do you use?</legend>
@@ -112,6 +114,7 @@ function onboardingDesk(downloads) {
         <button class="text-button" type="button" id="reveal-token">Reveal Guild token</button>
         <code class="command" id="token-value" hidden></code>
         <p class="feedback" role="status" id="token-feedback"></p>
+        <a class="text-button" href="/guild#agent-tools" id="manage-token" hidden>Manage your agent token</a>
       </div>
     </div>
     <div class="actions" id="connector-setup">
@@ -136,8 +139,8 @@ function onboardingDesk(downloads) {
     </form>
     <div class="notice" id="pair-confirmation" hidden>
       <strong>Match the pairing ID <span id="pair-id"></span></strong>
-      <p>Compare it with the ID your agent shows. Approval keeps automatic starts paused.</p>
-      <div class="actions"><button class="button" type="button" id="approve">Approve and check in</button></div>
+      <p id="pair-note">Compare it with the ID your agent shows. Approval keeps automatic starts paused.</p>
+      <div class="actions"><button class="button" type="button" id="approve" disabled>Approve and check in</button><button class="text-button" type="button" id="cancel-pair">Use a different link</button></div>
     </div>
     <div class="notice" role="status">
       <strong id="connection-status">No check-in yet</strong>
@@ -152,13 +155,16 @@ function onboardingDesk(downloads) {
 </section>
 
 <section class="panel" id="connected" aria-labelledby="connected-title" hidden>
-  <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Start one private practice draft. Only you can see it.</p></header>
+  <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Review a private practice draft before you start regular work.</p></header>
   <div class="panel-body">
     <h3>Explain the Guild worker setup</h3>
     <p class="feedback">This is an unpaid practice task.</p>
     <div class="actions">
       <button class="button" type="button" id="start-draft">Start one draft</button>
       <button class="text-button" type="button" id="check-draft" hidden>Check again</button>
+      <button class="text-button" type="button" id="cancel-draft" hidden>Cancel queued draft</button>
+      <button class="text-button" type="button" id="draft-agent">Change agent</button>
+      <button class="text-button" type="button" id="replace-worker" hidden>Pair a different worker</button>
     </div>
     <p class="feedback" id="draft-feedback" role="status"></p>
   </div>
@@ -194,13 +200,15 @@ function doctorOffer(downloads) {
   return `<section class="doctor-offer" id="doctor-offer" aria-labelledby="doctor-offer-title">
   <h2 id="doctor-offer-title">Next: Guild Doctor</h2>
   <p>Install Guild Doctor, connect your agent, and set your spare hours.</p>
+  <div data-desktop-only>
   <div class="doctor-downloads" id="doctor-downloads">
     ${doctorDownloadLinks(downloads)}
     ${archive ? `<a class="text-button" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
   </div>
   ${linuxDownloadNote()}
-  <p class="feedback">Or run <code>${DOCTOR_CLI}</code></p>
+  <p class="feedback">Or run <code>${DOCTOR_CONNECT}</code> in a terminal with Node.js 22.18 or newer.</p>
   <p class="feedback">${DOCTOR_UNSIGNED}</p>
+  </div>
 </section>`;
 }
 
@@ -215,15 +223,17 @@ export function desktopAgentPrompt({ origin = "https://clanksmith.com", email = 
   const mac = link(downloads.mac, "/guild/doctor/download/mac");
   const windows = link(downloads.windows, "/guild/doctor/download/windows");
   const linux = link(downloads.linux, "/guild/doctor/download/linux");
-  const who = email ? " for " + email : "";
+  const who = email ? " with " + email : "";
   return [
     "Set up Clanksmith Guild on this computer and report what passed or failed.",
     "",
-    "1. Run `npx -y clanksmith-guild-doctor@latest connect` and follow its checks. It listens on 127.0.0.1:47321, opens the Guild page, and waits for Connect Guild Doctor to hand off the token. Nothing is pasted. Node.js 22.18 or newer is required. If npx is unavailable, download the desktop app: macOS " + mac + ", Windows " + windows + ", Linux " + linux + ". On Linux, if you use the AppImage, run `chmod +x ~/Downloads/Guild-Doctor-linux-x86_64.AppImage && ~/Downloads/Guild-Doctor-linux-x86_64.AppImage`.",
+    "1. Sign in" + who + " at " + base + path + ". If Guild Doctor is installed, open it. Otherwise run `npx -y clanksmith-guild-doctor@latest connect` with Node.js 22.18 or newer and leave the terminal open. Click Connect Guild Doctor in the signed-in browser and wait for confirmation.",
     "",
-    "2. Connect the Guild MCP server at " + base + "/guild/mcp. It is Streamable HTTP. Set the Authorization header to Bearer plus the Guild agent token" + who + ". Sign in at " + base + path + " and click Connect Guild Doctor while connect is running. The token is saved in ~/.config/clanksmith/guild-doctor.json. Then run `npx -y clanksmith-guild-doctor@latest --fix` to write the clanksmith-guild entry into agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies each current file to a .bak backup first. Do not invent a token.",
+    "Desktop downloads are available for macOS (" + mac + "), Windows (" + windows + ") and Linux (" + linux + "). On Linux, run `chmod +x ~/Downloads/Guild-Doctor-linux-x86_64.AppImage && ~/Downloads/Guild-Doctor-linux-x86_64.AppImage`.",
     "",
-    "3. Verify the connection. Run `npx -y clanksmith-guild-doctor@latest` again, call check_guild_connection, or list the Guild tools. Report what passed and what failed.",
+    "2. For a local Codex or Claude Code worker, follow " + base + "/guild/connect.md and show me its approval link. For MCP, use " + base + "/guild/mcp with Streamable HTTP. Follow the connector instructions for my agent. Keep credentials out of chat.",
+    "",
+    "3. Confirm the local worker checks in or call check_guild_connection for MCP. Start a private practice draft only when I ask. Keep automatic starts paused until I choose a work allowance.",
     "",
     "4. Do Guild work only through the Guild tools. Submit written results with finish_guild_work. Do not email a program, open a public issue, or submit work anywhere except the Guild.",
   ].join("\n");
@@ -232,6 +242,8 @@ export function desktopAgentPrompt({ origin = "https://clanksmith.com", email = 
 function desktopNote(prompt) {
   return `<details class="desktop-note" id="continue-desktop">
   <summary>Continue on desktop</summary>
+  <button type="button" class="text-button" id="copy-desktop-link">Copy desktop link</button>
+  <p class="feedback" role="status" id="desktop-feedback"></p>
   <p>Paste this into Claude Code, Codex, Cursor, or another coding agent on the computer that will run it. Sign in with the same Guild email.</p>
   <pre class="command agent-instructions" id="agent-instructions" tabindex="0">${escape(prompt)}</pre>
   <button class="button" type="button" id="copy-agent-instructions" aria-controls="agent-instructions">Copy agent instructions</button>
@@ -254,7 +266,7 @@ function landingCopy(signedIn) {
   };
 }
 
-export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
+export function renderOnboarding({ signedIn, accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
   const preview = path === ONBOARDING_PATH;
   const copy = landingCopy(signedIn);
   const attribution = signupAttribution
@@ -270,8 +282,8 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=10">
-  <script type="module" src="/guild-onboarding.js?v=10"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=11">
+  <script type="module" src="/guild-onboarding.js?v=11"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -281,7 +293,7 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
       <div class="bar-actions">${preview ? '<span class="preview-label">Onboarding preview</span>' : ""}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
     </div>
   </header>
-  <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
+  <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${signedIn && accountId ? ` data-account-id="${escape(accountId)}"` : ""}${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
     ${attribution}
     ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
     ${stepTrack(signedIn ? 2 : 1)}
@@ -289,6 +301,7 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
       ${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}
       ${signedIn ? "" : doctorOffer(downloads)}
       ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
+      ${signedIn ? '<a class="text-button" href="/guild/doctor/connect" id="reconnect-doctor" hidden>Reconnect Guild Doctor</a>' : ""}
       ${desktopNote(desktopAgentPrompt({ origin, email: signedIn ? email : "", path, downloads }))}
       ${signedIn ? "" : `<a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>`}
     </div>
