@@ -11,6 +11,16 @@ const PORT = 47321;
 const PROTOCOL = "clanksmith-guild-doctor";
 const home = homedir();
 const here = dirname(fileURLToPath(import.meta.url));
+const selfTest = process.argv.includes("--doctor-self-test");
+
+if (process.platform === "linux") {
+  // Wayland and X11. Chromium picks the session instead of defaulting to X11.
+  app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+}
+if (selfTest) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch("ozone-platform", "headless");
+}
 
 let tray;
 let windowRef;
@@ -142,12 +152,12 @@ function showWindow() {
     return;
   }
   windowRef = new BrowserWindow({
-    width: 460,
-    height: 720,
+    width: 480,
+    height: 760,
     show: true,
     autoHideMenuBar: true,
     title: "Guild Doctor",
-    backgroundColor: "#eeeeec",
+    backgroundColor: "#f4f1ea",
     webPreferences: {
       preload: join(here, "preload.js"),
       contextIsolation: true,
@@ -157,7 +167,7 @@ function showWindow() {
   });
   windowRef.loadFile(join(here, "index.html"));
   windowRef.on("close", (event) => {
-    if (!app.isQuitting) {
+    if (!app.isQuitting && tray) {
       event.preventDefault();
       windowRef.hide();
     }
@@ -181,7 +191,29 @@ function queuedLink() {
   if (fromArgv) acceptLink(fromArgv);
 }
 
-if (!app.requestSingleInstanceLock()) {
+function startTray() {
+  try {
+    tray = new Tray(trayImage("warn"));
+  } catch (error) {
+    console.error("Guild Doctor could not create a tray icon. The window will stay open.");
+    return;
+  }
+  tray.setToolTip("Guild Doctor");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open Guild Doctor", click: showWindow },
+    { label: "Check again", click: () => check().catch(() => {}) },
+    { type: "separator" },
+    { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
+  ]));
+  tray.on("click", showWindow);
+}
+
+if (selfTest) {
+  app.whenReady().then(() => {
+    console.log("guild-doctor-ready");
+    app.exit(0);
+  });
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
@@ -197,15 +229,7 @@ if (!app.requestSingleInstanceLock()) {
   else app.setAsDefaultProtocolClient(PROTOCOL);
 
   app.whenReady().then(() => {
-    tray = new Tray(trayImage("warn"));
-    tray.setToolTip("Guild Doctor");
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "Open Guild Doctor", click: showWindow },
-      { label: "Check again", click: () => check().catch(() => {}) },
-      { type: "separator" },
-      { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
-    ]));
-    tray.on("click", showWindow);
+    startTray();
     startLoopback();
     showWindow();
     queuedLink();
@@ -242,5 +266,6 @@ ipcMain.handle("guild-doctor:sign-in", () => {
 });
 
 app.on("window-all-closed", () => {
-  // The tray keeps the process up. Closing the window does not quit.
+  // The tray keeps the process up. With no tray, closing the window quits.
+  if (!tray) app.quit();
 });

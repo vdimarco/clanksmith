@@ -34,7 +34,9 @@ node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 
 ## Tray app
 
-`apps/guild-doctor` is the Electron tray app for Windows, macOS, and Linux. It runs the same checks at launch and every 15 minutes, including the heartbeat. The tray icon is green, amber, or red. A notification fires when a check gets worse. The window lists each check, shows this member's capacity settings and heartbeat status, and can save those two numbers or apply the local config fix.
+`apps/guild-doctor` is the Electron tray app for Windows, macOS, and Linux. It runs the same checks at launch and every 15 minutes, including the heartbeat. The tray icon is green, amber, or red. A notification fires when a check gets worse. The window opens on a sign-in screen, then lists each check with pass, check, or fail, a fix button when one is available, spare hours, and an online or offline state. It can save those two numbers or apply the local config fix.
+
+On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). If the desktop has no tray, the window stays open and closing it quits the app. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
 
 ## Spare capacity
 
@@ -48,13 +50,28 @@ First run opens the Guild sign-in page. On the onboarding page, Connect Guild Do
 
 Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.1.0` that is `guild-doctor-v0.1.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the three assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.2.0` that is `guild-doctor-v0.2.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
 
 ```
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-win-x64.exe
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-mac-x64.dmg
-https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-linux-x86_64.AppImage
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-win-x64.exe
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-mac-x64.dmg
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x86_64.AppImage
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x64.tar.gz
 ```
+
+The Linux AppImage is built with electron-builder AppImage toolset `1.0.3`, a static runtime. It does not need `libfuse.so.2`, so it starts on Arch and other systems that ship fuse3 only. Set the Worker secret to that AppImage after the release exists:
+
+```
+npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc
+```
+
+Value:
+
+```
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x86_64.AppImage
+```
+
+The macOS and Windows secrets use the same tag with `Guild-Doctor-mac-x64.dmg` and `Guild-Doctor-win-x64.exe`. The onboarding page adds a Linux `.tar.gz` link when the Linux secret ends in `Guild-Doctor-linux-x86_64.AppImage`. Extract that archive and run `sh launch.sh`.
 
 The CLI is still unpublished. npm publish, and the three Worker download secrets, stay manual:
 
@@ -80,6 +97,6 @@ To sign a later build:
 
 - macOS: a Developer ID Application certificate. Set `CSC_LINK` to the exported `.p12` and `CSC_KEY_PASSWORD`. Notarize with `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Electron Builder picks these up when `CSC_IDENTITY_AUTO_DISCOVERY` is left on.
 - Windows: an Authenticode certificate (`CSC_LINK` and `CSC_KEY_PASSWORD`) or Azure Trusted Signing. Set `signAndEditExecutable` back to true in `apps/guild-doctor/package.json` for that build.
-- Linux: there is no Gatekeeper equivalent. An AppImage is still unsigned.
+- Linux: there is no Gatekeeper equivalent. The AppImage and the `.tar.gz` are still unsigned. The AppImage does not need libfuse2.
 
 The workflow sets `CSC_IDENTITY_AUTO_DISCOVERY=false` so CI does not try to sign and does not fail for a missing certificate.

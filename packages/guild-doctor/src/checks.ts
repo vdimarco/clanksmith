@@ -89,7 +89,7 @@ export async function probeMcp(origin: string, token: string, fetchImpl: FetchLi
       params: {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "clanksmith-guild-doctor", version: "0.1.0" },
+        clientInfo: { name: "clanksmith-guild-doctor", version: DOCTOR_VERSION },
       },
     }),
     signal: AbortSignal.timeout(8000),
