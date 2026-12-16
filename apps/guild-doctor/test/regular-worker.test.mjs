@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { getWorkerIdentity, readWorkerIdentity } from "../src/auto-worker.js";
+import { launchRegularWorker, regularWorkerStatus } from "../src/regular-worker.js";
+
+async function until(predicate) {
+  for (let i = 0; i < 250; i++) {
+    if (await predicate()) return;
+    await sleep(20);
+  }
+  assert.fail("Timed out waiting for the isolated worker");
+}
+
+// Restrict discovery to a synthetic CLI. All worker requests use the local
+// responder, including the read-only check made before each poll.
+async function fixture(t, { paired = true, holdDraft = false } = {}) {
+  const home = await mkdtemp(join(tmpdir(), "regular doctor "));
+  const runs = [];
+  t.after(async () => {
+    await Promise.all(runs.map(run => run.stop()));
+    await rm(home, { recursive: true, force: true });
+  });
+  const log = join(home, "calls");
+  const cli = join(home, process.platform === "win32" ? "node_modules/@openai/codex/bin/codex.js" : "agent.js");
+  await mkdir(dirname(cli), { recursive: true });
+  await writeFile(cli, `
+    let brief = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", chunk => brief += chunk);
+    process.stdin.on("end", () => {
+      require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({ brief, cwd: process.cwd() }) + "\\n");
+      if (${holdDraft}) return setTimeout(() => process.exit(1), 15000);
+      console.log("A simulated private draft for the Guild review queue.");
+    });
+  `, { mode: 0o700 });
+  if (process.platform !== "win32") await symlink(cli, join(home, "codex"));
+  const identity = paired ? await getWorkerIdentity(home) : null;
+  const calls = [];
+  const states = [];
+  const status = { accountId: "a".repeat(64), workLimit: 1, agent: "codex" };
+  const job = {
+    ok: true, state: "assigned", claimId: randomUUID(), attemptId: randomUUID(),
+    job: { id: "example-brief", workBrief: "Write a short explanation of low tides." },
+  };
+  const respond = {
+    "doctor-status": () => Response.json(status),
+    next: () => Response.json(job),
+    finish: () => Response.json({ ok: true }),
+    failed: () => Response.json({ ok: true }),
+  };
+  const options = {
+    home, directories: [home], origin: "http://127.0.0.1:34567", agent: "codex", accountId: status.accountId,
+    onState: state => states.push(state),
+    fetchImpl: async (url, init) => {
+      const action = url.replace(options.origin + "/guild/work/", "");
+      calls.push({ action, init, body: init.body && JSON.parse(init.body) });
+      return respond[action](init);
+    },
+  };
+  async function start(extra) {
+    const run = await launchRegularWorker({ ...options, ...extra });
+    runs.push(run);
+    return run;
+  }
+  return { home, log, calls, states, status, job, respond, identity, options, start };
+}
+
+test("regular checks and launches never create a missing pairing or send it to another origin", async t => {
+  const { options, start, home, calls, log } = await fixture(t, { paired: false });
+  assert.equal(await regularWorkerStatus(options), null);
+  await assert.rejects(start(), /paired agent/);
+  assert.equal(await readWorkerIdentity(home), null);
+  await getWorkerIdentity(home);
+  const origin = "https://unrelated.invalid";
+  assert.equal(await regularWorkerStatus({ ...options, origin }), null);
+  await assert.rejects(start({ origin }), /paired agent/);
+  await assert.rejects(start({ directories: [] }), /paired agent/);
+  assert.equal(calls.length, 0);
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("missing, malformed, rejected or mismatched allowance and pairing stop before the first poll", async t => {
+  const { start, calls, states, respond, log, status } = await fixture(t);
+  for (const mismatch of [
+    { accountId: "another" }, { agent: "claude" }, { agent: "unknown" },
+    ...[undefined, true, "1", -1, 1.5, 25].map(workLimit => ({ workLimit })),
+  ]) {
+    respond["doctor-status"] = () => Response.json({ ...status, ...mismatch });
+    const count = states.length;
+    const run = await start();
+    await until(() => states.length > count);
+    assert.equal(states.at(-1).phase, "error");
+    await run.done;
+  }
+  respond["doctor-status"] = () => Response.json({ ...status, error: "private details" }, { status: 403 });
+  const count = states.length;
+  const run = await start();
+  await until(() => states.length > count);
+  assert.equal(states.at(-1).phase, "error");
+  await run.done;
+  assert.ok(calls.every(c => c.action === "doctor-status"));
+  assert.doesNotMatch(JSON.stringify(states), /private details|gwr_|gld_/);
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("a zero daily limit stays paused and Stop interrupts the idle timer", async t => {
+  const { status, options, start, calls, states, log } = await fixture(t);
+  status.workLimit = 0;
+  assert.deepEqual(await regularWorkerStatus(options), { agent: "codex", workLimit: 0 });
+  const run = await start();
+  await until(() => states.length);
+  assert.match(states[0].message, /paused/);
+  await Promise.all([run.stop(), run.stop()]);
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "doctor-status"]);
+  assert.deepEqual(states.map(s => s.phase), ["running"]);
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("positive allowance runs one draft only, then rechecks the limit before another poll", async t => {
+  const { status, start, respond, calls, identity, states, log, job } = await fixture(t);
+  respond.finish = () => {
+    status.workLimit = 0;
+    return Response.json({ ok: true });
+  };
+  const run = await start();
+  await until(() => states.some(s => /paused/.test(s.message)));
+  await run.stop();
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next", "finish", "doctor-status"]);
+  for (const { action, init } of calls) {
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers.authorization ?? init.headers.Authorization, "Bearer " + identity.token);
+    assert.equal(init.method || "GET", action === "doctor-status" ? "GET" : "POST");
+  }
+  assert.deepEqual(calls[1].body, { worker_id: identity.workerId, draft_only: true, revisions: false });
+  const delivery = calls[2].body;
+  assert.equal(delivery.claim_id, job.claimId);
+  assert.equal(delivery.attempt_id, job.attemptId);
+  assert.equal(delivery.worker_id, identity.workerId);
+  assert.equal(delivery.author, "codex");
+  assert.match(delivery.result, /simulated private draft/);
+  const invocation = JSON.parse(await readFile(log, "utf8"));
+  assert.ok(invocation.brief.startsWith(job.job.workBrief));
+  assert.doesNotMatch(JSON.stringify({ states, invocation }), /gwr_|gld_|gwc_/);
+  await assert.rejects(stat(invocation.cwd), { code: "ENOENT" });
+});
+
+test("malformed or rejected assignments never reach the local CLI or expose request details", async t => {
+  const { start, calls, states, respond, job, log } = await fixture(t);
+  for (const next of [
+    () => Response.json({ ...job, attemptId: "invalid" }),
+    () => Response.json({ ...job, error: "private details" }, { status: 403 }),
+    () => { throw Error("private details"); },
+  ]) {
+    respond.next = next;
+    states.length = calls.length = 0;
+    const run = await start();
+    await until(() => states.some(s => s.phase === "error"));
+    await run.done;
+    assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next"]);
+    assert.doesNotMatch(JSON.stringify(states), /private details|gwr_|gld_/);
+  }
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("continuous work still cancels an in-flight poll without starting a draft", async t => {
+  const { status, start, respond, calls, states, log } = await fixture(t);
+  status.workLimit = "continuous";
+  respond.next = ({ signal }) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  const run = await start();
+  await until(() => calls.length === 2);
+  await run.stop();
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next"]);
+  assert.ok(calls[1].init.signal.aborted);
+  assert.equal(states.at(-1).phase, "running");
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("canceling during a draft releases the interrupted assignment and never submits it", async t => {
+  const { start, log, calls, states, identity, job } = await fixture(t, { holdDraft: true });
+  const run = await start();
+  await until(() => stat(log).catch(() => null));
+  await run.stop();
+  assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next", "failed"]);
+  assert.equal(calls[2].init.signal.aborted, false);
+  assert.equal(calls[2].body.reason, "interrupted");
+  assert.equal(calls[2].body.worker_id, identity.workerId);
+  assert.equal(calls[2].body.claim_id, job.claimId);
+  assert.equal(calls[2].body.attempt_id, job.attemptId);
+  assert.equal(states.some(s => s.phase === "error"), false);
+});

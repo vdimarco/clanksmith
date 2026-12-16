@@ -1,6 +1,6 @@
 import { recentCampaignTags } from "./campaign-capture.js";
 import { copyText } from "./guild-copy.js";
-import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel } from "./guild-doctor-handoff.js?v=11";
+import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel, doctorSetup, doctorSetupId, setupConflict } from "./guild-doctor-handoff.js?v=12";
 
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
@@ -12,6 +12,10 @@ const stages = ["doctor", "choose", "waiting", "connected", "first-draft"];
 const DOCTOR_URL = "http://127.0.0.1:47321";
 const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+const params = new URL(location.href).searchParams;
+const reconnect = params.get("doctor") === "connect";
+const setupId = reconnect && !onboarding.dataset.pair ? doctorSetupId(params.get("setup")) : "";
 
 function doctorOs() {
   const ua = navigator.userAgent || "";
@@ -79,7 +83,8 @@ function bindSignIn(form) {
     status.textContent = "Sending your sign-in link…";
     try {
       const fields = Object.fromEntries(new FormData(form));
-      if (new URL(location.href).searchParams.get("doctor") === "connect") fields.doctor = "connect";
+      if (reconnect) fields.doctor = "connect";
+      if (setupId) fields.setup = setupId;
       if (onboardingPath === ROOT + "/paid" && !Object.keys(fields).some(key => key.startsWith("utm_"))) {
         Object.assign(fields, recentCampaignTags(window));
       }
@@ -141,7 +146,9 @@ function bindDesk() {
   let state;
   let pair = onboarding.dataset.pair || "";
   let reviewingReplacement = false;
-  const reconnect = new URL(location.href).searchParams.get("doctor") === "connect";
+  let automatic = Boolean(setupId && !mobile);
+  let waitingForPractice = 0;
+  let previousFailure;
   let doctorSignedIn = false;
   let connecting;
   let capacitySaved = false;
@@ -223,9 +230,31 @@ function bindDesk() {
       show("connected");
     }
     if (practice?.status === "submitted") {
+      if (automatic && stage !== "first-draft") {
+        history.replaceState(null, "", onboardingPath);
+        byId("draft-lead").textContent = "Regular work is paused. To begin, save a daily limit below and select Start worker in Guild Doctor.";
+        settings.closest("details").open = true;
+        byId("first-draft").querySelector('a[href="/guild#capacity"]').hidden = true;
+      }
       if (stage !== "first-draft") syncSettings();
       byId("practice-draft").textContent = practice.result;
       show("first-draft", !initial);
+      return;
+    }
+    if (automatic) {
+      const failed = practice?.status === "failed" && previousFailure !== practice.expiresAt;
+      if (running || failed || Date.now() >= waitingForPractice) waitingForPractice = 0;
+      const active = running || Boolean(waitingForPractice);
+      byId("connected-title").textContent = active ? "Practice draft in progress" : "Practice draft interrupted";
+      byId("start-draft").hidden = true;
+      byId("check-draft").hidden = false;
+      byId("cancel-draft").hidden = true;
+      byId("replace-worker").hidden = true;
+      byId("draft-agent").hidden = active;
+      byId("draft-agent").textContent = "Use manual setup";
+      byId("draft-feedback").textContent = running ? "Your agent is writing the private draft. Keep Guild Doctor open." :
+        active ? "Guild Doctor is starting your agent. This page will update automatically." :
+        "The draft didn’t finish. Check Guild Doctor and start a new setup there to retry, or check again for a late result.";
       return;
     }
     byId("connected-title").textContent = running ? "Practice draft in progress" : ready ? "Your agent checked in" : "Reconnect your agent";
@@ -277,7 +306,7 @@ function bindDesk() {
     pollUntil = Date.now() + 10 * 60 * 1000;
     if (polling) return;
     polling = setInterval(async () => {
-      const waiting = stage === "waiting" || (stage === "connected" && ["queued", "open"].includes(state?.practice?.status));
+      const waiting = stage === "waiting" || (stage === "connected" && (waitingForPractice || ["queued", "open"].includes(state?.practice?.status)));
       if (!waiting || Date.now() >= pollUntil) {
         clearInterval(polling);
         polling = undefined;
@@ -343,7 +372,10 @@ function bindDesk() {
     clearPair();
     show("choose");
   });
-  byId("draft-agent").addEventListener("click", () => show("choose"));
+  byId("draft-agent").addEventListener("click", () => {
+    if (automatic) return manualSetup();
+    show("choose");
+  });
   byId("replace-worker").addEventListener("click", () => {
     if (channel() !== "local") selectAgent("codex");
     waitForAgent(true);
@@ -396,6 +428,11 @@ function bindDesk() {
       await request("settings", "POST", { limit: limit === "continuous" ? limit : Number(limit), research: settings.elements.research.checked });
       await refresh();
       syncSettings();
+      if (automatic) {
+        byId("draft-lead").textContent = state.workLimit
+          ? "Daily limit saved. Select Start worker in Guild Doctor when you’re ready. A running worker uses the new limit automatically."
+          : "Regular work is paused. To begin, save a daily limit below and select Start worker in Guild Doctor.";
+      }
       feedback.textContent = "Work settings saved.";
     });
   });
@@ -406,7 +443,7 @@ function bindDesk() {
     showPair();
     startPolling();
   }
-  refresh({ initial: true }).then(() => {
+  if (!automatic) refresh({ initial: true }).then(() => {
     if (stage === "connected" && ["queued", "open"].includes(state?.practice?.status)) startPolling();
   }).catch(error => {
     const feedbackId = stage === "waiting" ? "wait-feedback" : stage === "doctor" ? "doctor-feedback" : "copy-feedback";
@@ -421,6 +458,7 @@ function bindDesk() {
   let confirmSwitch = false;
 
   if (mobile) {
+    if (setupId) manualSetup();
     byId("doctor-title").textContent = "Continue on a computer";
     byId("doctor-lead").textContent = "Copy the link and sign in with the same Guild email on the computer that runs your agent. You can also save your availability here.";
   } else {
@@ -445,7 +483,7 @@ function bindDesk() {
   }
 
   function maybeAdvanceFromDoctor() {
-    if (stage === "doctor" && doctorSignedIn && capacitySaved && !capacityDirty) leaveDoctor();
+    if (!automatic && stage === "doctor" && doctorSignedIn && capacitySaved && !capacityDirty) leaveDoctor();
   }
 
   async function loadCapacity() {
@@ -462,7 +500,7 @@ function bindDesk() {
   }
 
   async function refreshCapacity() {
-    if (stage !== "doctor" || document.hidden || capacityDirty || save.disabled) return;
+    if (automatic || stage !== "doctor" || document.hidden || capacityDirty || save.disabled) return;
     await loadCapacity().catch(error => { byId("capacity-feedback").textContent = error.message; });
   }
   refreshCapacity();
@@ -509,6 +547,47 @@ function bindDesk() {
     return false;
   }
 
+  async function probeDoctor(signal) {
+    try {
+      const response = await fetch(DOCTOR_URL + "/status", {
+        cache: "no-store", targetAddressSpace: "loopback",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+      });
+      return response.ok ? await response.json() : null;
+    } catch { return null; }
+  }
+
+  async function connectDoctor(signal, output, replace, expected) {
+    const accountId = state.accountId;
+    const app = await probeDoctor(signal);
+    if (expected && !doctorSetup(app, setupId, expected))
+      throw new Error("Doctor setup changed or expired.");
+    const currentAccount = app?.accountId || "";
+    let before;
+    const result = await attemptDoctorConnect({
+      accountId, replace: expected ? replace === currentAccount : replace,
+      probe: async () => app,
+      fetchToken: async () => {
+        const snapshot = await request("/guild/doctor");
+        if (snapshot.accountId !== accountId || signal.aborted) return null;
+        before = Math.max(snapshot.now - 1, snapshot.capacity?.lastSeen || 0);
+        return request("doctor", "POST", { accountId });
+      },
+      postToken: async token => {
+        output.textContent = "Verifying Guild Doctor with your Guild account…";
+        const response = await fetch(DOCTOR_URL + "/connect", {
+          method: "POST", targetAddressSpace: "loopback",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, accountId, origin: location.origin }),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(40000)]),
+        });
+        const body = await response.json().catch(() => null);
+        return response.ok ? body : { ok: false, error: body?.error };
+      },
+    });
+    return { result, accountId, before, currentAccount };
+  }
+
   connect.addEventListener("click", async () => {
     if (connecting) return;
     connecting = new AbortController();
@@ -521,37 +600,7 @@ function bindDesk() {
     try {
       if (!state) await refresh();
       if (signal.aborted) return;
-      const accountId = state.accountId;
-      let before;
-      const result = await attemptDoctorConnect({
-        accountId, replace: confirmSwitch,
-        probe: async () => {
-          try {
-            const response = await fetch(DOCTOR_URL + "/status", {
-              cache: "no-store", targetAddressSpace: "loopback",
-              signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-            });
-            return response.ok ? await response.json() : null;
-          } catch { return null; }
-        },
-        fetchToken: async () => {
-          const snapshot = await request("/guild/doctor");
-          if (snapshot.accountId !== accountId || signal.aborted) return null;
-          before = Math.max(snapshot.now - 1, snapshot.capacity?.lastSeen || 0);
-          return request("doctor", "POST", { accountId });
-        },
-        postToken: async token => {
-          feedback.textContent = "Verifying Guild Doctor with your Guild account…";
-          const response = await fetch(DOCTOR_URL + "/connect", {
-            method: "POST", targetAddressSpace: "loopback",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ token, accountId, origin: location.origin }),
-            signal: AbortSignal.any([signal, AbortSignal.timeout(40000)]),
-          });
-          const body = await response.json().catch(() => null);
-          return response.ok ? body : { ok: false, error: body?.error };
-        },
-      });
+      const { result, accountId, before } = await connectDoctor(signal, feedback, confirmSwitch);
       if (signal.aborted) return;
       confirmSwitch = result.state === "confirm";
       if (result.state === "offline") {
@@ -601,19 +650,144 @@ function bindDesk() {
         confirmSwitch ? "Replace saved sign-in" : doctorButtonLabel("idle");
     }
   });
+
+  function manualSetup() {
+    automatic = false;
+    waitingForPractice = 0;
+    byId("automatic-setup").hidden = true;
+    byId("manual-setup").hidden = false;
+    byId("doctor-title").textContent = "Install Guild Doctor";
+    byId("automatic-account").hidden = true;
+    byId("doctor-lead").hidden = false;
+    byId("continue-desktop").hidden = false;
+    byId("draft-agent").textContent = "Change agent";
+    if (mobile) return;
+    history.replaceState(null, "", onboardingPath);
+    show("doctor");
+    refreshCapacity();
+  }
+
+  if (!automatic) return;
+  const consent = byId("automatic-connect");
+  const check = byId("automatic-check");
+  const manual = byId("automatic-manual");
+  const note = byId("automatic-feedback");
+  let proposal;
+  let replaceAccount;
+  let keepDraft;
+  manual.addEventListener("click", manualSetup);
+
+  function resumePractice() {
+    if (!["queued", "open"].includes(state.practice?.status)) return false;
+    if (state.practice.status === "queued" || state.practice.agent === "mcp") {
+      automatic = false;
+      selectAgent(state.practice.agent === "mcp" ? "mcp" : "codex");
+    }
+    leaveDoctor();
+    return true;
+  }
+
+  async function prepareSetup() {
+    manual.disabled = true;
+    consent.hidden = check.hidden = true;
+    replaceAccount = undefined;
+    note.textContent = "Looking for Guild Doctor on this computer. Allow local network access if asked.";
+    try {
+      await refresh();
+      if (resumePractice()) return;
+      const app = await probeDoctor(AbortSignal.timeout(10000));
+      proposal = doctorSetup(app, setupId);
+      keepDraft = state.practice?.status === "submitted";
+      if (keepDraft && !proposal) return leaveDoctor();
+      if (!proposal) throw new Error("Open a new setup in Guild Doctor on this computer and allow local network access if asked.");
+      const conflict = setupConflict(state, proposal);
+      if (conflict) throw new Error(conflict);
+      const name = agents[proposal.agent];
+      byId("automatic-pair").textContent = proposal.connection.slice(-8);
+      byId("automatic-description").textContent = "Compare this ID with Guild Doctor. " + (keepDraft
+        ? "You already have a private draft. Connecting this worker keeps that draft and leaves regular work paused."
+        : "Doctor will use your signed-in " + name + " CLI on this computer for one unpaid private draft. Regular work stays paused.");
+      byId("automatic-details").hidden = false;
+      consent.textContent = "Connect " + name + (keepDraft ? " and keep my draft" : " and run one private draft");
+      consent.hidden = false;
+      note.textContent = "";
+    } catch (error) {
+      note.textContent = error.message;
+      check.hidden = false;
+    } finally {
+      manual.disabled = false;
+    }
+  }
+
+  check.addEventListener("click", prepareSetup);
+  consent.addEventListener("click", () => run(consent, note, async () => {
+    manual.disabled = true;
+    try {
+      note.textContent = "Checking your Guild account…";
+      await refresh();
+      if (resumePractice()) return;
+      if (keepDraft !== (state.practice?.status === "submitted")) throw new Error("Your practice status changed.");
+      const conflict = setupConflict(state, proposal);
+      if (conflict) throw new Error(conflict);
+      const { result, accountId, currentAccount } = await connectDoctor(AbortSignal.timeout(65000), note, replaceAccount, proposal);
+      if (result.state === "confirm") {
+        replaceAccount = currentAccount;
+        consent.textContent = keepDraft ? "Replace saved sign-in and keep my draft" : "Replace saved sign-in and run one private draft";
+        note.textContent = result.message;
+        return;
+      }
+      if (result.state !== "connected") throw new Error(result.message || "Guild Doctor could not verify this account.");
+      selectAgent(proposal.agent);
+      paintStep("choose");
+      note.textContent = "Pairing " + agents[proposal.agent] + " with regular work paused…";
+      const { connection, agent } = proposal;
+      const approval = await request("automatic", "POST", { connection, agent, setupId });
+      if (!approval.ok) throw new Error(approval.error || "Doctor could not pair this worker.");
+      paintStep("waiting");
+      note.textContent = keepDraft ? "Connecting Guild Doctor…" : "Starting one private draft in Guild Doctor…";
+      const response = await fetch(DOCTOR_URL + "/setup", {
+        method: "POST", targetAddressSpace: "loopback",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: setupId, accountId }),
+        signal: AbortSignal.timeout(40000),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.ok) throw new Error(data?.error || "Guild Doctor could not start your agent.");
+      // A retry can start while the previous attempt is still marked failed.
+      // Let the next status request identify the outcome of the new attempt.
+      previousFailure = state.practice?.status === "failed" ? state.practice.expiresAt : undefined;
+      waitingForPractice = Date.now() + 45000;
+      show("connected");
+      render();
+      startPolling();
+    } catch (error) {
+      paintStep("doctor");
+      consent.hidden = true;
+      check.hidden = false;
+      byId("automatic-details").hidden = true;
+      note.textContent = (error.name === "TimeoutError" ? "Guild Doctor took too long." : error.message) +
+        " Check again or start a new setup in Guild Doctor.";
+    } finally {
+      manual.disabled = false;
+    }
+  }));
+  prepareSetup();
 }
 
 if (mobile) {
+  byId("continue-desktop").hidden = false;
   for (const element of document.querySelectorAll("[data-desktop-only]")) element.hidden = true;
   const link = byId("copy-desktop-link");
   link.className = "button";
   if (byId("doctor-offer")) byId("doctor-offer").append(link, byId("desktop-feedback"));
-  else byId("skip-doctor").before(link, byId("desktop-feedback"));
+  else if (byId("skip-doctor")) byId("skip-doctor").before(link, byId("desktop-feedback"));
+  else byId("preview-login").after(link, byId("desktop-feedback"));
   byId("continue-desktop").querySelector("summary").textContent = "Instructions for your desktop agent";
 }
 byId("copy-desktop-link").addEventListener("click", () => {
   const url = new URL(onboardingPath, location.origin);
-  if (new URL(location.href).searchParams.get("doctor") === "connect") url.searchParams.set("doctor", "connect");
+  if (reconnect) url.searchParams.set("doctor", "connect");
+  if (setupId) url.searchParams.set("setup", setupId);
   copy(url.toString(), byId("desktop-feedback"));
 });
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
 import { doctorDownloadUrls, linuxArchiveUrl } from "./doctor.mjs";
@@ -345,4 +346,161 @@ test("legacy installer URLs follow the stable release and preserve custom paths"
   assert.equal(linuxArchiveUrl(urls.linux), releases + "latest/download/Guild-Doctor-linux-x64.tar.gz");
   assert.equal(urls.mac, custom);
   assert.equal(urls.windows, pinned);
+});
+
+const origin = "https://clanksmith.com";
+
+function guildRoute(env, path, headers = {}, body) {
+  return handleGuild(new Request(origin + "/guild/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { origin, accept: "application/json", "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  }), env);
+}
+
+test("Doctor launch survives email confirmation and a return visit without pairing on page load", async () => {
+  const { env, book } = world();
+  const id = crypto.randomUUID();
+  const launch = "doctor/connect?setup=" + id;
+  const checkRedirect = response => {
+    assert.equal(response.status, 303);
+    const url = new URL(response.headers.get("location"));
+    assert.equal(url.pathname, "/guild/onboarding/start");
+    assert.equal(url.searchParams.get("doctor"), "connect");
+    assert.equal(url.searchParams.get("setup"), id);
+  };
+  checkRedirect(await guildRoute(env, launch));
+  const invalid = await guildRoute(env, "doctor/connect?setup=expired");
+  assert.equal(new URL(invalid.headers.get("location")).searchParams.has("setup"), false);
+  const join = await guildRoute(env, "onboarding/start/join", {}, {
+    email: "doctor-setup@example.com", doctor: "connect", setup: id,
+  });
+  const { devLink } = await join.json();
+  const preview = await handleGuild(new Request(devLink), env);
+  assert.equal(preview.status, 200);
+  assert.equal(cookieFrom(preview), "");
+  const entered = await handleGuild(new Request(devLink, { method: "POST" }), env);
+  checkRedirect(entered);
+  const headers = { cookie: "guild_session=" + cookieFrom(entered) };
+  checkRedirect(await guildRoute(env, launch, headers));
+  const page = await handleGuild(new Request(entered.headers.get("location"), { headers }), env);
+  const html = await page.text();
+  assert.match(html, /id="automatic-setup">/);
+  assert.match(html, /id="manual-setup" hidden/);
+  assert.match(html, /doctor-setup@example\.com/);
+  assert.equal(book.state.members[0].workerKey, undefined);
+  assert.equal(book.state.members[0].doctorSetup, undefined);
+});
+
+async function doctorLaunch() {
+  const { env, book } = world();
+  const session = { cookie: "guild_session=" + await signIn(env, origin + "/guild/onboarding/start/join") };
+  const token = "gwr_" + "7".repeat(64);
+  const worker = { authorization: "Bearer " + token };
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const progress = async () => (await guildRoute(env, "onboarding/status", session)).json();
+  const { accountId } = await progress();
+  const setupId = crypto.randomUUID();
+  const workerId = crypto.randomUUID();
+  const approve = (changes, headers = session) => guildRoute(env, "onboarding/automatic", headers, {
+    accountId, setupId, connection, agent: "claude", ...changes,
+  });
+  const start = (changes, headers = worker) => guildRoute(env, "work/doctor-practice", headers, {
+    accountId, setupId, worker_id: workerId, ...changes,
+  });
+  const status = (headers = worker) => guildRoute(env, "work/doctor-status", headers);
+  const deliver = (action, draft, body) => guildRoute(env, "work/" + action, worker, {
+    worker_id: workerId, claim_id: draft.claimId, attempt_id: draft.attemptId, version: 0, ...body,
+  });
+  return { book, member: book.state.members[0], session, accountId, workerId, connection, approve, start, status, progress, deliver };
+}
+
+test("Doctor approval requires the signed-in account, and only its paired worker can start practice", async () => {
+  const { approve, start, status, session, progress, member } = await doctorLaunch();
+  assert.equal((await approve({}, {})).status, 401);
+  assert.equal((await approve({ accountId: "previous-account" })).status, 409);
+  for (const changes of [{ accountId: undefined }, { setupId: "invalid" }, { agent: "mcp" }, { connection: "" }])
+    assert.equal((await approve(changes)).status, 400);
+  assert.equal((await progress()).workerPaired, false);
+  assert.equal((await start()).status, 401);
+  assert.equal((await approve()).status, 200);
+  assert.equal((await start({}, session)).status, 401);
+  assert.equal((await status(session)).status, 401);
+  for (const changes of [{ accountId: undefined }, { accountId: "previous-account" }, { setupId: crypto.randomUUID() }, { worker_id: "" }])
+    assert.equal((await start(changes)).status, 409);
+  assert.equal((await progress()).practice, null);
+  assert.equal(member.doctorSetup.usedAt, undefined);
+  assert.equal((await status()).status, 409);
+});
+
+test("Doctor approval cannot replace a worker, change an allowance or revive an expired launch", async () => {
+  const { approve, start, progress, member, connection } = await doctorLaunch();
+  member.workLimit = 3;
+  assert.equal((await approve()).status, 400);
+  assert.equal((await progress()).workLimit, 3);
+  assert.equal((await progress()).workerPaired, false);
+  member.workLimit = 0;
+  assert.equal((await approve()).status, 200);
+  // Simulate elapsed time so an accidental expiry extension is observable
+  // even when both requests execute during the same millisecond.
+  member.doctorSetup.expiresAt -= 60000;
+  const expiresAt = member.doctorSetup.expiresAt;
+  assert.equal((await approve()).status, 200);
+  assert.equal(member.doctorSetup.expiresAt, expiresAt);
+  assert.equal((await approve({ agent: "codex" })).status, 400);
+  assert.equal((await approve({ connection: "gwc_" + "b".repeat(64), replace: true })).status, 400);
+  assert.equal((await progress()).workerPairingId, connection.slice(-8));
+  member.workLimit = 1;
+  assert.equal((await start()).status, 409);
+  member.workLimit = 0;
+  member.doctorSetup.expiresAt = Date.now() - 1;
+  assert.equal((await start()).status, 409);
+  assert.equal((await approve()).status, 400);
+  assert.equal((await progress()).practice, null);
+});
+
+test("a retried Doctor launch returns the same private attempt, with status available only after submission", async () => {
+  const { approve, start, status, progress, deliver, accountId, workerId, book } = await doctorLaunch();
+  assert.equal((await approve()).status, 200);
+  const draft = await (await start()).json();
+  assert.equal(draft.state, "assigned");
+  assert.equal(draft.workerId, workerId);
+  assert.equal(draft.job.id, "guild-onboarding-practice");
+  assert.equal(draft.attemptId, draft.claimId);
+  assert.equal((await progress()).practice.status, "open");
+  assert.equal((await status()).status, 409);
+  assert.equal((await approve()).status, 200);
+  assert.equal((await approve({ setupId: crypto.randomUUID() })).status, 400);
+  assert.equal((await start({ worker_id: crypto.randomUUID() })).status, 409);
+  const replay = await (await start()).json();
+  for (const key of ["state", "workerId", "claimId", "attemptId", "expiresAt", "job"]) assert.deepEqual(replay[key], draft[key]);
+  const result = "Compare the eight-character pairing ID, approve the worker, and wait for the first Guild check-in.";
+  const finish = () => deliver("finish", draft, { author: "claude", result }).then(response => response.json());
+  assert.deepEqual((await finish()).receipt, { kind: "practice", claimId: draft.claimId, status: "submitted" });
+  assert.equal((await finish()).replayed, true);
+  assert.equal((await (await start()).json()).state, "submitted");
+  const state = await progress();
+  assert.equal(state.practice.status, "submitted");
+  assert.equal(state.practice.result, result);
+  assert.equal(state.workLimit, 0);
+  assert.deepEqual(await (await status()).json(), { accountId, agent: "claude", workLimit: 0 });
+  assert.equal(book.state.claims.length, 0);
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("interrupted Doctor practice requires a fresh approval before a new attempt", async () => {
+  const { approve, start, status, progress, deliver } = await doctorLaunch();
+  assert.equal((await approve()).status, 200);
+  const draft = await (await start()).json();
+  assert.equal((await deliver("failed", draft, { reason: "interrupted" })).status, 200);
+  assert.equal((await progress()).practice.status, "failed");
+  assert.equal((await status()).status, 409);
+  assert.equal((await start()).status, 409);
+  const setupId = crypto.randomUUID();
+  assert.equal((await approve({ setupId })).status, 200);
+  assert.equal((await start()).status, 409);
+  const next = await (await start({ setupId })).json();
+  assert.equal(next.state, "assigned");
+  assert.notEqual(next.claimId, draft.claimId);
+  assert.equal((await progress()).workLimit, 0);
 });

@@ -56,11 +56,26 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
 </section>`;
 }
 
-function onboardingDesk(downloads) {
+function onboardingDesk(downloads, email, automatic) {
   const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="panel" id="doctor" aria-labelledby="doctor-title">
-  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p id="doctor-lead">Open the app on this computer, then connect it to your Guild account. You can also set up your agent without Doctor.</p><p id="doctor-connected" role="status" hidden>Save your capacity below or in the app to continue.</p></header>
-  <div class="panel-body">
+  <header class="panel-heading">
+    <h2 id="doctor-title" tabindex="-1">${automatic ? "Connect with Guild Doctor" : "Install Guild Doctor"}</h2>
+    <p id="automatic-account"${automatic ? "" : " hidden"}>Signed in as <strong>${escape(email)}</strong></p>
+    <p id="doctor-lead"${automatic ? " hidden" : ""}>Open the app on this computer, then connect it to your Guild account. You can also set up your agent without Doctor.</p>
+    <p id="doctor-connected" role="status" hidden>Save your capacity below or in the app to continue.</p>
+  </header>
+  <div class="panel-body" id="automatic-setup"${automatic ? "" : " hidden"}>
+    <div class="instructions" id="automatic-details" hidden>
+      <h3>Pairing ID <code id="automatic-pair"></code></h3>
+      <p id="automatic-description"></p>
+    </div>
+    <p class="feedback" id="automatic-feedback" role="status">Looking for Guild Doctor on this computer. Allow local network access if asked.</p>
+    <button class="button" type="button" id="automatic-connect" hidden></button>
+    <button class="button secondary" type="button" id="automatic-check" hidden>Check again</button>
+    <button class="text-button" type="button" id="automatic-manual">Use manual setup</button>
+  </div>
+  <div class="panel-body" id="manual-setup"${automatic ? " hidden" : ""}>
     <div class="doctor-setup" data-desktop-only>
       <div class="doctor-actions">
         <a class="button secondary" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
@@ -171,7 +186,7 @@ function onboardingDesk(downloads) {
 </section>
 
 <section class="panel" id="first-draft" aria-labelledby="draft-title" hidden>
-  <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p>Your agent returned this practice draft for your review.</p></header>
+  <header class="panel-heading"><h2 id="draft-title" tabindex="-1">Your first draft is ready</h2><p id="draft-lead">Your agent returned this practice draft for your review.</p></header>
   <div class="panel-body">
     <article class="draft"><h3>Explain the Guild worker setup</h3><p>Private practice draft</p><pre id="practice-draft"></pre></article>
     <details class="settings">
@@ -239,8 +254,8 @@ export function desktopAgentPrompt({ origin = "https://clanksmith.com", email = 
   ].join("\n");
 }
 
-function desktopNote(prompt) {
-  return `<details class="desktop-note" id="continue-desktop">
+function desktopNote(prompt, automatic) {
+  return `<details class="desktop-note" id="continue-desktop"${automatic ? " hidden" : ""}>
   <summary>Continue on desktop</summary>
   <button type="button" class="text-button" id="copy-desktop-link">Copy desktop link</button>
   <p class="feedback" role="status" id="desktop-feedback"></p>
@@ -266,7 +281,8 @@ function landingCopy(signedIn) {
   };
 }
 
-export function renderOnboarding({ signedIn, accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
+export function renderOnboarding({ signedIn, setup = "", accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
+  const automatic = Boolean(setup && !pair);
   const preview = path === ONBOARDING_PATH;
   const copy = landingCopy(signedIn);
   const attribution = signupAttribution
@@ -282,8 +298,8 @@ export function renderOnboarding({ signedIn, accountId = "", path = ONBOARDING_P
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=11">
-  <script type="module" src="/guild-onboarding.js?v=11"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=12">
+  <script type="module" src="/guild-onboarding.js?v=12"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -298,11 +314,11 @@ export function renderOnboarding({ signedIn, accountId = "", path = ONBOARDING_P
     ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
     ${stepTrack(signedIn ? 2 : 1)}
     <div class="flow">
-      ${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}
-      ${signedIn ? "" : doctorOffer(downloads)}
+      ${signedIn ? onboardingDesk(downloads, email, automatic) : onboardingSignIn({ path, pair, siteKey, utm })}
+      ${signedIn ? "" : automatic ? '<p class="quiet">Guild Doctor is waiting. Confirm your email on this computer to continue.</p>' : doctorOffer(downloads)}
       ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
       ${signedIn ? '<a class="text-button" href="/guild/doctor/connect" id="reconnect-doctor" hidden>Reconnect Guild Doctor</a>' : ""}
-      ${desktopNote(desktopAgentPrompt({ origin, email: signedIn ? email : "", path, downloads }))}
+      ${desktopNote(desktopAgentPrompt({ origin, email: signedIn ? email : "", path, downloads }), automatic)}
       ${signedIn ? "" : `<a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>`}
     </div>
   </main>

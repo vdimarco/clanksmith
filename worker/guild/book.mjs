@@ -3387,7 +3387,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", connectDoctor = false, onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", connectDoctor = false, doctorSetupId = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status === "removed") return { ok: false, error: "Join the guild first." };
@@ -3404,6 +3404,7 @@ export class GuildBook {
         utm,
         ...(onboardingPreview ? { onboardingPreview: true } : {}),
         ...(connectDoctor ? { connectDoctor: true } : {}),
+        ...(connectDoctor && doctorSetupId ? { doctorSetupId } : {}),
         ...(onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(onboardingPaid ? { onboardingPaid: true } : {}),
         createdAt: now,
@@ -3452,7 +3453,7 @@ export class GuildBook {
       };
       this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", connectDoctor: link.connectDoctor === true, ...onboarding };
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", connectDoctor: link.connectDoctor === true, doctorSetupId: link.doctorSetupId || "", ...onboarding };
     });
   }
 
@@ -3770,7 +3771,10 @@ export class GuildBook {
         if (previewPair && member.workLimit && !replace) return { ok: false, error: "Pause automatic starts in your Guild desk before pairing here." };
         if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
-        if (member.workerKey !== connection.slice(4)) delete member.lastPairedWorkPoll;
+        if (member.workerKey !== connection.slice(4)) {
+          delete member.lastPairedWorkPoll;
+          delete member.doctorSetup;
+        }
         recordAgentAdded(member, now, blocked);
         member.workerKey = connection.slice(4);
       }
@@ -3845,6 +3849,75 @@ export class GuildBook {
         research: member.allowResearch === true,
         practice: status ? { status, agent: practice.agent, expiresAt: practice.expiresAt || 0, result: status === "submitted" ? practice.result : "" } : null,
       };
+    });
+  }
+
+  // Only the signed-in member can authorize this pairing. Approval never
+  // replaces a worker or changes an existing allowance, even on retry.
+  approveDoctorPractice({ memberId, workerKey, setupId, agent, blocked = false, now = Date.now() }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !/^[0-9a-f]{64}$/.test(workerKey) || !setupId || !["codex", "claude"].includes(agent))
+        return { ok: false, error: "Restart setup from Guild Doctor." };
+      if (member.workLimit) return { ok: false, error: "Pause automatic starts before setting up practice." };
+      if ((member.workerKey && member.workerKey !== workerKey) ||
+          this.state.members.some(row => row.id !== memberId && row.workerKey === workerKey))
+        return { ok: false, error: "A different worker or membership is already paired. Manage the pairing from your Guild desk." };
+      const previous = member.doctorSetup;
+      if (previous?.id === setupId) {
+        if (previous.agent !== agent || previous.workerKey !== workerKey || previous.expiresAt <= now)
+          return { ok: false, error: "Start a fresh setup from Guild Doctor." };
+        return { ok: true };
+      }
+      if (["queued", "open"].includes(practiceStatus(member.onboardingPractice, now)))
+        return { ok: false, error: "A practice draft is already in progress." };
+      if (this.state.claims.some(row => row.memberId === memberId && row.automatic && row.status === "open" && (!row.expiresAt || row.expiresAt > now)))
+        return { ok: false, error: "Finish your current assignment before starting practice." };
+      if (!member.workerKey) {
+        recordAgentAdded(member, now, blocked);
+        delete member.lastPairedWorkPoll;
+        member.workerKey = workerKey;
+      }
+      member.workLimit = 0;
+      member.doctorSetup = { id: setupId, workerKey, agent, expiresAt: now + 10 * 60000 };
+      return { ok: true };
+    });
+  }
+
+  startDoctorPractice({ memberId, workerKey, setupId, workerId, now = Date.now() }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      const setup = member?.doctorSetup;
+      if (member?.status !== "active" || !setup || !workerId || member.workerKey !== workerKey ||
+          setup.workerKey !== workerKey || setup.id !== setupId || setup.expiresAt <= now || member.workLimit)
+        return { ok: false, error: "Approval changed or expired. Restart setup from Guild Doctor." };
+      const status = practiceStatus(member.onboardingPractice, now);
+      if (status === "submitted") return { ok: true, state: "submitted" };
+      if (this.state.claims.some(row => row.memberId === memberId && row.automatic && row.status === "open" && (!row.expiresAt || row.expiresAt > now)))
+        return { ok: false, error: "Finish the open assignment first." };
+      // A dropped response can be recovered only by the same approved worker.
+      const practice = member.onboardingPractice;
+      if (status === "open" && practice.setupId === setupId && practice.workerId === workerId) {
+        const { claimId, expiresAt } = practice;
+        return { ok: true, state: "assigned", job: ONBOARDING_JOB, claimId, attemptId: claimId, workerId, expiresAt };
+      }
+      if (setup.usedAt || ["queued", "open"].includes(status))
+        return { ok: false, error: "This setup already started. Check the existing practice draft." };
+      const claimId = crypto.randomUUID();
+      const expiresAt = now + 30 * 60000;
+      setup.usedAt = now;
+      member.lastWorkPoll = member.lastPairedWorkPoll = now;
+      member.onboardingPractice = { status: "open", agent: "local", claimId, workerId, expiresAt, setupId };
+      return { ok: true, state: "assigned", job: ONBOARDING_JOB, claimId, attemptId: claimId, workerId, expiresAt };
+    });
+  }
+
+  doctorWorkerStatus({ memberId, workerKey }) {
+    return this.readOnly(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || member.workerKey !== workerKey || member.doctorSetup?.workerKey !== workerKey ||
+          member.onboardingPractice?.status !== "submitted") return null;
+      return { agent: member.doctorSetup.agent, workLimit: member.workLimit || 0 };
     });
   }
 

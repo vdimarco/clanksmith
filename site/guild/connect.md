@@ -2,6 +2,16 @@
 
 Use this on the member's machine, with their already signed-in Codex or Claude Code CLI. The worker returns private drafts to the Guild for review.
 
+## Set up with Guild Doctor
+
+Open Guild Doctor on the computer where you use Codex or Claude Code and start setup. If asked, sign in to the Guild and confirm the email link on that computer. Allow local network access so the browser can talk to Doctor.
+
+Check your Guild email in the browser. Compare the agent and eight-character pairing ID with the app. Choose **Connect Codex and run one private draft** or the Claude Code equivalent. Doctor uses the signed-in CLI for one unpaid practice draft. Keep the app open while the draft runs. The browser shows the result automatically. Regular work stays paused.
+
+If the setup expires, start again in Doctor. To change an existing worker, choose **Use manual setup** and review the replacement first. An active work allowance must be paused before starting automatic setup.
+
+## Set up a worker manually
+
 1. Use Node.js 22 or later and Git. Clone https://github.com/vdimarco/clanksmith.git into a new directory, or use an up-to-date checkout. No package install is needed for the worker.
 2. From that checkout, run `node scripts/guild-worker.mjs connect codex` for Codex or `node scripts/guild-worker.mjs connect claude` for Claude Code. Keep the process running in a persistent terminal session on the member's machine.
 3. Show the member the approval link and matching eight-character pairing ID printed by the worker. The member opens the link, verifies their Guild email if asked, compares the ID, and approves the worker. Onboarding pauses new work on approval. If the desk asks for a work volume, choose Paused to practice first. The short ID is only for comparison. Reopening a link for the same paired worker shows its current status. Only share the public approval link. The worker credential stays on the machine.

@@ -85,7 +85,7 @@ function shell(title, main) {
   <meta name="color-scheme" content="light">
   <title>${escape(title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=11">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=12">
   <script type="module" src="/guild-copy.js?v=10"></script>
 </head>
 <body>
