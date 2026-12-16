@@ -9,6 +9,8 @@ const prizeView = (() => {
   let pending;
   let previous;
   let latest;
+  let visited = false;
+  let connected = false;
   function make(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -27,6 +29,12 @@ const prizeView = (() => {
   async function open(id, target) {
     const feedback = el(dialog.open ? "review-help" : "atlas-alert");
     try {
+      // A board can stop between polls. Confirm the local destination is
+      // still available before asking the browser to open it.
+      if (target === "plan") {
+        await refresh();
+        if (!connected || el("prizes").hidden || (id !== "board" && !latest?.some(plan => plan.id === id))) return;
+      }
       if (await api?.openPrize(id, target)) return;
     } catch { /* Don't forward system errors into the window. */ }
     feedback.textContent = "Could not open this local page. Check that Prize Atlas is running.";
@@ -130,46 +138,62 @@ const prizeView = (() => {
     projects.children[i]?.querySelector("button")?.focus({ preventScroll: true });
   });
   dialog.addEventListener("close", () => { current = undefined; checkVisible(); });
+  el("atlas-connect").addEventListener("click", () => refresh());
   el("atlas-board").addEventListener("click", () => open("board", "plan"));
   el("prize-report").addEventListener("click", () => open(current.id, "report"));
 
-  async function load() {
+  function boardStatus(available, note, detail = "") {
+    connected = available;
+    const status = el("atlas-status");
+    status.dataset.connected = String(available);
+    status.textContent = note;
+    el("atlas-alert").textContent = detail;
+    el("atlas-connect").hidden = available;
+    el("atlas-board").hidden = el("atlas-privacy").hidden = !available;
+  }
+  function unavailable(manual, invalid = false) {
+    const note = invalid ? "Check that your local board has readable plans, then try again."
+      : manual || connected ? "Start Prize Atlas on this computer and check again to review local plans."
+      : "Optional. Guild projects work without a local board.";
+    boardStatus(false, note);
+    previous = latest = undefined;
+    projects.replaceChildren();
+  }
+  async function load(manual) {
     const state = await api.prizeAtlas();
     if (dialog.open) return;
-    const connected = state.status === "connected";
-    const status = el("atlas-status");
+    if (state.status !== "connected") return unavailable(manual, state.status === "invalid");
     const checked = new Date().toLocaleTimeString(undefined, { hour:"numeric", minute:"2-digit" });
-    status.textContent = connected ? "Prize Atlas  ·  Synced " + checked : "Prize Atlas  ·  Disconnected";
-    status.dataset.connected = String(connected);
-    const alert = el("atlas-alert");
-    alert.textContent = !connected ? (state.status === "invalid"
-      ? "Doctor couldn’t read the local plans. Check the board, then choose Check now."
-      : "Start Prize Atlas on this computer. Doctor will check again in 30 seconds.")
-      : !state.projects.length ? "Save a First Letters or Rule 30 plan in Prize Atlas to see it here." : "";
-    if (connected && previous === state.revision) return;
+    boardStatus(true, "Synced at " + checked, state.projects.length ? ""
+      : "Save a First Letters or Rule 30 plan in Prize Atlas to see it here.");
+    if (previous === state.revision) return;
     const updated = await Promise.all(state.projects.map(task));
     if (dialog.open) return;
     latest = updated;
     previous = state.revision;
     populate();
   }
-  function refresh() {
+  function refresh(manual = true) {
     if (pending || dialog.open || !api) return pending;
     projects.setAttribute("aria-busy", "true");
-    pending = load().catch(() => {
-      el("atlas-status").textContent = "Prize Atlas unavailable";
-      el("atlas-status").dataset.connected = "false";
-      el("atlas-alert").textContent = "Could not read your plans. Choose Check now to retry.";
-      previous = undefined;
-      projects.replaceChildren();
-    }).finally(() => {
+    el("atlas-connect").disabled = true;
+    pending = load(manual).catch(() => unavailable(manual)).finally(() => {
       pending = undefined;
       projects.setAttribute("aria-busy", "false");
+      el("atlas-connect").disabled = false;
+      updateClock();
     });
     return pending;
   }
-  function checkVisible() {
-    if (!el("prizes").hidden && !document.hidden) return refresh();
+  // Discover an existing board on the first visit only. After a miss or
+  // disconnect, wait for a manual check instead of polling an unused service.
+  function visit() {
+    if (visited && !connected) return;
+    visited = true;
+    return refresh(false);
   }
-  return { refresh, checkVisible };
+  function checkVisible() {
+    if (connected && !el("prizes").hidden && !document.hidden) return refresh(false);
+  }
+  return { visit, refresh, checkVisible, syncing: () => connected };
 })();

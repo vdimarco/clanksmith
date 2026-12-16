@@ -386,7 +386,7 @@ async function nextAuthenticatedWork(env, member, args) {
 
 async function finishAndGrade(env, args) {
   const result = await deskCall(env, "finishWork", args);
-  if (!result?.passedGate) return result;
+  if (!result?.passedGate || result.ownerReviewOnly) return result;
   try {
     const text = result.proofVerified ? String(result.writeup || "") : args?.result;
     if (result.proofVerified && !String(text).trim()) return result;
@@ -977,6 +977,22 @@ async function reviewConnection(request, env) {
   return connectionHelp(request, "Copy the full Clanksmith approval link from your local worker. If you use Grok Bot, open the connector section of your Guild desk.", "/guild#agent-tools");
 }
 
+async function postPrizeProject(request, env) {
+  if (!request.headers.get("origin") && request.headers.get("sec-fetch-site") !== "same-origin")
+    return fail(request, "Use the form on your Guild dashboard.", 403);
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  try {
+    const result = await deskCall(env, "setPrizeProject", {
+      memberId: ready.member.id, project: ready.input?.project, enabled: ready.input?.enabled,
+    });
+    if (!result.ok) return fail(request, result.error, 400);
+    return redirect(new URL("/guild/dashboard?notice=prize-saved#prizes", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function postWorkLimit(request, env, ctx) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
@@ -1003,6 +1019,18 @@ async function postWorkLimit(request, env, ctx) {
     ? "/guild/dashboard?notice=saved"
     : connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity";
   return wantsJson(request) ? json(result) : redirect(new URL(next, request.url).toString());
+}
+
+async function postNudges(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const nudges = ready.input?.nudges;
+  if (!["off", "on"].includes(nudges)) return fail(request, "Choose a reminder setting.", 400);
+  try {
+    const result = await deskCall(env, "setNudges", { memberId: ready.member.id, enabled: nudges === "on" });
+    if (!result.ok) return fail(request, result.error, 400);
+    return redirect(new URL("/guild/dashboard?notice=reminders#reminders", request.url).toString());
+  } catch (error) { return deskDown(request, error); }
 }
 
 function setupPath(member, env) {
@@ -1946,7 +1974,7 @@ async function postWallet(request, env) {
       const saved = await deskCall(env, "setPayoutWallet", { memberId: ready.member.id, address: verified.address, source: "privy" });
       if (!saved.ok) return fail(request, saved.error, 400);
       if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
-      return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+      return redirect(new URL(ready.input.next === "/guild/dashboard" ? "/guild/dashboard?notice=saved#wallet" : "/guild?notice=saved#wallet", request.url).toString());
     }
     const saved = await deskCall(env, "setPayoutWallet", {
       memberId: ready.member.id,
@@ -1955,7 +1983,7 @@ async function postWallet(request, env) {
     });
     if (!saved.ok) return fail(request, saved.error, 400);
     if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
-    return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+    return redirect(new URL(ready.input.next === "/guild/dashboard" ? "/guild/dashboard?notice=saved#wallet" : "/guild?notice=saved#wallet", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -2375,7 +2403,9 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/prize-project") return request.method === "POST" ? postPrizeProject(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/reminders") return request.method === "POST" ? postNudges(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/capacity") return request.method === "POST" ? postCapacity(request, env, "/guild?notice=capacity#capacity") : json({ error: "method" }, 405);
   if (["/guild/work/doctor-practice", "/guild/work/doctor-status"].includes(path))
     return doctorWorkerRequest(request, env, path.slice("/guild/work/".length));

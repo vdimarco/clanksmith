@@ -1,15 +1,21 @@
 #prizes .page-title{gap:12px;margin:3px 0 19px}
-#atlas-status{display:flex;align-items:center;margin-top:6px;font-size:13px;white-space:pre-wrap}
-#atlas-status:before{content:"";width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--warn)}
-#atlas-status[data-connected=true]:before{background:var(--green)}
-#atlas-board{flex:none}
-#prize-projects{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#prizes .page-title p{margin-top:6px}
+.guild-projects,#prize-projects{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.guild-projects .card{display:flex;flex-direction:column}
+.guild-projects .project-copy{margin:16px 0;flex:1}
+.project-example{border-top:1px solid var(--line);padding-top:12px;font-size:13px}
+#atlas{border-top:1px solid #d7ddd6;padding:19px 2px 0;margin-top:22px}
+#atlas-status,#atlas-alert{margin-top:5px;font-size:13px}
+#atlas-status[data-connected=true]{display:flex;align-items:center;gap:7px}
+#atlas-status[data-connected=true]:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--green)}
+#atlas button{flex:none}
+#prize-projects:not(:empty){margin-top:15px}
 .project{display:flex;flex-direction:column;min-width:0}
 .project-heading{display:flex;gap:14px;align-items:center}
 .project-heading h3{font-size:20px;letter-spacing:-.65px}
 .project-heading small{margin-top:1px;font-size:14px}
 .project-art{width:72px;height:58px;border-radius:11px;flex:none;background:#fff1d7 url("papyrus.svg") center/cover no-repeat}
-[data-project="rule30-periodicity"] .project-art{background:#e1f1ea url("cells.svg") center/cover no-repeat}
+.project-art.cells,[data-project="rule30-periodicity"] .project-art{background:#e1f1ea url("cells.svg") center/cover no-repeat}
 .project-progress{margin-top:19px;font-size:13px;color:var(--muted)}
 .project-progress b{color:var(--ink)}
 .project progress{margin:7px 0 0;height:5px}
@@ -46,16 +52,22 @@
   .project-art{width:59px;height:48px}
 }
 @media(max-width:750px){
-  #prize-projects{grid-template-columns:minmax(0,1fr);gap:13px}
+  .guild-projects,#prize-projects{grid-template-columns:minmax(0,1fr);gap:13px}
   .project-next{margin-bottom:16px}
 }
 @media(max-width:480px){
   nav{gap:2px}
   nav button svg{display:none}
   nav button{padding-inline:4px}
-  #prizes .page-title{align-items:flex-start;flex-wrap:wrap}
   #prizes h2{font-size:24px}
   #atlas-status{font-size:12px}
   #atlas-board{padding-inline:10px}
   .project-heading h3{font-size:18px}
+}
+#prize-membership{margin-top:14px;gap:22px;background:#fff6e8;border-color:#eadfc9}
+#prize-membership h3 svg{color:#a24510}
+#prize-membership p{font-size:13px;margin-top:5px}
+#prize-membership button{flex:none}
+@media(max-width:575px){
+  #prize-membership,#atlas>.line{align-items:flex-start;flex-direction:column;gap:12px}
 }

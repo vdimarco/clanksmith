@@ -23,7 +23,7 @@ function show(view) {
     else button.removeAttribute("aria-current");
   }
   window.scrollTo(0, 0);
-  if (view === "prizes") prizeView.refresh();
+  if (view === "prizes") prizeView.visit();
   updateClock();
   if (view === "settings" && bridge) readPreferences();
 }
@@ -74,8 +74,12 @@ $("show-history").addEventListener("click", () => $("history").showModal());
 
 function updateClock() {
   $("checked").textContent = checkedAt ? "Checked " + age(checkedAt) : "";
-  $("next-check").textContent = !$("prizes").hidden ? "Board refreshes every 30 sec" : report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
-    ? "Retrying in 1 min" : "Checks every 15 min";
+  if (!$("prizes").hidden) {
+    $("next-check").textContent = prizeView.syncing() ? "Board refreshes every 30 sec" : "Local board checks on request";
+  } else {
+    $("next-check").textContent = report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
+      ? "Retrying in 1 min" : "Checks every 15 min";
+  }
 }
 function paint() {
   const { agents, agent, phase, busy, regular, paired, pairingId, activity, submitted, lastPollAt, pairingStatus } = setup;
@@ -91,12 +95,11 @@ function paint() {
   const waiting = phase === "detecting" || pairingStatus === "checking" || !report;
   const canPair = !busy && !paired && !managed && !waiting && !interrupted && pairingStatus !== "unavailable";
   const name = (agent || paired) === "codex" ? "Codex" : "Claude Code";
-  const online = report?.capacity?.online;
   const presence = $("presence");
   const signedIn = report?.checks.some(c => c.id === "sign-in" && c.status === "ok");
-  const offline = connected && report.capacity && !online;
-  presence.textContent = interrupted ? "Reconnecting" : !report ? "Checking" : !connected ? signedIn ? "Check connection" : "Setup"
-    : online ? "Doctor online" : offline ? "Doctor offline" : "Guild connected";
+  const offline = connected && report.capacity?.online === false;
+  presence.textContent = interrupted ? "Reconnecting" : !report ? "Checking" : !connected ? signedIn ? "Check connection" : "Signed out"
+    : offline ? "Doctor offline" : "Guild connected";
   presence.dataset.tone = interrupted || offline ? "warn" : connected ? "ok" : "idle";
   updateClock();
   $("welcome").hidden = busy || !report || (connected && !changingAccount) || Boolean(interrupted);
@@ -105,6 +108,10 @@ function paint() {
   $("reconnect").hidden = busy || !connected;
   $("reconnect").textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
   $("desk").hidden = !connected;
+  const workerLocation = $("worker-location");
+  workerLocation.textContent = regular || ready ? "Local worker" : busy ? "Local practice"
+    : managed ? "Paired worker" : "";
+  workerLocation.hidden = !workerLocation.textContent;
   $("account-detail").textContent = interrupted ? "Waiting for the Guild to reconnect." :
     connected ? "Connected to the Guild on this computer." : "Connect your account from Overview.";
   $("setup").dataset.error = phase === "error";
@@ -125,9 +132,15 @@ function paint() {
   let detail = setup.message || "";
   let hint = "";
   if (regular) {
-    title = phase === "stopping" ? "Stopping worker…" : activity === "retrying" ? "Reconnecting worker"
-      : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " worker running";
-    hint = [lastPollAt ? "Last poll " + age(lastPollAt) : "", submitted ? submitted + " submitted this run" : ""].filter(Boolean).join(" · ");
+    title = phase === "stopping" ? "Stopping worker…" : phase === "starting" ? "Starting " + name
+      : activity === "retrying" ? "Reconnecting worker"
+      : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " is running";
+    if (phase === "starting") detail = "Checking the pairing and work limit on this computer.";
+    if (phase === "running") hint = [
+      lastPollAt ? "Last poll " + age(lastPollAt) : "",
+      submitted != null ? submitted + " submitted this run" : "",
+      setup.retryAt > Date.now() ? "Next poll at " + localTime(setup.retryAt) : "",
+    ].filter(Boolean).join(" · ");
   } else if (busy) {
     title = phase === "pending" ? "Approve " + name : name + " practice";
   } else if (interrupted || pairingStatus === "unavailable") {
@@ -136,20 +149,21 @@ function paint() {
   } else if (waiting) {
     detail = "Looking for your agent and Guild connection.";
   } else if (ready) {
-    title = phase === "submitted" ? "Practice complete" : name + " worker ready";
+    title = phase === "submitted" ? "Practice complete" : name + " is ready to start";
     hint = limit === "continuous" ? "Starting allows continuous work using your signed-in CLI."
       : limit ? "Starting can use your agent credits for up to " + limit + (limit === 1 ? " new job" : " new jobs") + " a day."
-      : "New jobs are paused. Choose a daily limit in Work settings to allow work.";
+      : limit === 0 ? "New jobs are paused. Choose a daily limit in Work settings to allow work."
+      : "Review your daily limit in Work settings before starting. Work can use your agent credits.";
   } else if (managed) {
     title = "Monitoring your Guild";
     if (phase !== "error") detail = work.lastPairedWorkPoll
       ? "Your paired worker last checked for jobs " + age(work.lastPairedWorkPoll) + "."
-      : "Your worker is paired. Waiting for its first check-in.";
-    hint = !limit || work.hold === "paused" ? "New jobs are paused." :
+      : "Waiting for your paired worker’s first check-in.";
+    hint = limit === 0 || work.hold === "paused" ? "New jobs are paused." :
       work.hold === "daily_limit" ? "Daily limit reached. It resets at midnight UTC." :
       work.hold === "capacity_full" ? "All job slots are in use." :
-      ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
-        ? "It found no matching jobs on that poll." :
+      work.lastPairedWorkPoll && ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
+        ? "No matching jobs were available at that check." :
       work.waitReason === "draft_cooldown" ? "The Guild is holding new drafts until the cooldown ends." :
       work.eligible != null ? work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible for this account." : "";
   } else if (!agents.length) {
@@ -160,6 +174,7 @@ function paint() {
     hint = reviewingSetup ? "Only approve a matching worker ID. The practice draft uses your agent credits." : "Approve one private, unpaid practice draft in your browser. It uses your agent credits. New jobs stay paused.";
   }
   if (phase === "error") title = "Worker needs attention";
+  $("setup").dataset.regular = Boolean(regular);
   $("setup-title").textContent = title;
   $("setup-status").textContent = detail;
   $("setup-hint").textContent = hint;
@@ -170,6 +185,10 @@ function onSetup(next) {
   const previous = setup;
   setup = next;
   if (next.busy) reviewingSetup = false;
+  if (previous.phase === "detecting" && next.phase !== "detecting" && next.agents.length) {
+    const names = next.agents.map(id => id === "codex" ? "Codex" : "Claude Code");
+    record(names.join(" and ") + " detected", "monitor");
+  }
   if (next.phase === "error" && previous.phase !== "error") record("Worker needs attention", "warn", "fail");
   if (next.phase === "submitted" && previous.phase !== next.phase) record("Practice submitted", "ok", "ok");
   if (next.regular && !previous.regular) record("Starting local worker", "play");
@@ -195,8 +214,9 @@ function renderCapacity(value) {
   $("hours").textContent = value.set ? value.hoursPerWeek : "–";
   $("capacity-summary").textContent = value.set ? "" : "Set capacity to offer open slots and weekly hours.";
   const cap = report.work?.research;
-  $("research").hidden = !cap || !report.work.allowResearch;
-  if (cap && report.work.allowResearch) {
+  // A volunteer plan also uses the cap when general research is off.
+  $("research").hidden = !cap || (!report.work.allowResearch && !cap.used);
+  if (!$("research").hidden) {
     $("research-value").textContent = cap.used + " / " + cap.cap;
     $("research-meter").max = Math.max(1, cap.cap);
     $("research-meter").value = cap.used;
@@ -319,8 +339,10 @@ function renderPreferences(value) {
   $("alerts").checked = value.alerts;
   $("resume").checked = value.resume;
   $("resume").disabled = !value.resume && !value.canResume;
-  $("resume-help").textContent = (value.canResume || value.resume ? "Stop worker turns this off. " : "Start a local worker first. ") +
-    "Resuming can use agent credits under your saved work limit.";
+  $("resume-help").textContent = (value.resume ? "Stopping the worker turns off automatic resume. " :
+    value.canResume ? "Resume this worker after Doctor verifies the same account and agent. " :
+    "Start a worker on this computer to enable automatic resume. ") +
+    "Your saved work limit applies and work can use agent credits.";
 }
 async function readPreferences() {
   try { renderPreferences(await bridge.preferences()); }
@@ -351,7 +373,9 @@ function action(id, operation) {
   });
 }
 for (const id of ["codex", "claude"]) action(id, () => bridge.beginSetup(id));
-for (const id of ["desk", "work-settings"]) action(id, () => bridge.workSettings());
+action("work-settings", () => bridge.workSettings());
+action("desk", () => bridge.dashboard("overview"));
+for (const id of ["prize-opt-in", "choose-projects"]) action(id, () => bridge.dashboard("prizes"));
 action("start-worker", () => bridge.startWorker());
 action("cancel-setup", () => bridge.cancelSetup());
 action("signin", () => bridge.signIn());

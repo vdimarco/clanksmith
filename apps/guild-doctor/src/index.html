@@ -18,51 +18,60 @@
         <button data-view="health"><i data-icon="pulse"></i>Health<span id="issue-count" hidden></span></button>
         <button data-view="settings"><i data-icon="settings"></i>Settings</button>
       </nav>
-      <button id="desk" class="outline" hidden>Guild desk<i data-icon="external"></i></button>
+      <button id="desk" class="outline" hidden>Dashboard<i data-icon="external"></i></button>
     </div>
   </header>
   <main class="wrap">
     <p id="listener" class="banner" role="alert"></p>
     <p id="message" class="banner" role="status"></p>
     <section id="overview" aria-label="Overview">
-      <section id="setup" class="vista">
-        <div class="scene"></div>
-        <div class="intro">
-          <div class="overline"><span id="presence" role="status">Checking</span><span id="checked"></span></div>
-          <h2 id="setup-title">Checking your setup…</h2>
-          <p id="setup-status" role="status"></p>
-          <p id="pairing-id" hidden></p>
-          <p id="setup-hint"></p>
-          <div class="actions">
-            <button id="start-worker" class="primary" hidden><i data-icon="play"></i>Start worker</button>
-            <button id="codex" class="primary" hidden>Set up Codex<i data-icon="arrow"></i></button>
-            <button id="claude" class="outline" hidden>Set up Claude Code</button>
-            <button id="cancel-setup" class="primary" hidden>Cancel setup</button>
-            <button id="work-settings" class="outline" hidden>Work settings<i data-icon="external"></i></button>
-            <button id="back" class="outline" hidden>Back</button>
-            <button id="inspect" class="primary" data-view="health" hidden>View health<i data-icon="arrow"></i></button>
+      <div class="focus">
+        <section id="setup" class="vista">
+          <div class="scene" aria-hidden="true"></div>
+          <div class="intro">
+            <div class="overline"><span id="presence" role="status">Checking</span><span id="worker-location" hidden></span></div>
+            <h2 id="setup-title">Checking your setup…</h2>
+            <p id="setup-status" role="status"></p>
+            <p id="pairing-id" hidden></p>
+            <p id="setup-hint"></p>
+            <div class="actions">
+              <button id="start-worker" class="primary" hidden><i data-icon="play"></i>Start worker</button>
+              <button id="codex" class="primary" hidden>Set up Codex<i data-icon="arrow"></i></button>
+              <button id="claude" class="outline" hidden>Set up Claude Code</button>
+              <button id="cancel-setup" class="primary" hidden>Cancel setup</button>
+              <button id="work-settings" class="outline" hidden>Work settings<i data-icon="external"></i></button>
+              <button id="back" class="outline" hidden>Back</button>
+              <button id="inspect" class="primary" data-view="health" hidden>View health<i data-icon="arrow"></i></button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+        <button id="health-summary" data-view="health">
+          <span id="health-icon"><i data-icon="pulse"></i></span>
+          <span class="health-description"><strong id="check-title">System health</strong><span id="summary" role="status">Checking your Guild setup…</span></span>
+          <span id="segments" aria-hidden="true"></span>
+          <span id="checked"></span>
+          <i data-icon="chevron"></i>
+        </button>
+      </div>
 
-      <section id="welcome" class="card" hidden>
-        <div class="line">
-          <div>
-            <h3 id="welcome-title">Already a Guild member?</h3>
-            <p>Connect this computer to monitor an existing setup.</p>
-          </div>
-          <button id="signin" class="outline">Sign in</button>
-        </div>
-        <details id="token-entry">
-          <summary>Use an existing Guild token</summary>
-          <form id="token-form" autocomplete="off">
-            <label>Guild agent token<input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="gld_…"></label>
-            <p>Doctor verifies your token before saving it on this computer.</p>
-            <button type="submit" class="primary">Verify and connect</button>
-          </form>
-        </details>
-      </section>
       <div class="panels">
+        <section id="welcome" class="card" hidden>
+          <div class="line">
+            <div>
+              <h3 id="welcome-title">Already a Guild member?</h3>
+              <p>Sign in to monitor your existing Guild setup.</p>
+            </div>
+            <button id="signin" class="outline">Sign in</button>
+          </div>
+          <details id="token-entry">
+            <summary>Use an existing Guild token</summary>
+            <form id="token-form" autocomplete="off">
+              <label>Guild agent token<input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="gld_…"></label>
+              <p>Doctor verifies your token before saving it on this computer.</p>
+              <button type="submit" class="primary">Verify and connect</button>
+            </form>
+          </details>
+        </section>
         <section id="capacity-panel" class="card" hidden>
           <div class="line">
             <h3><i data-icon="layers"></i>Workload</h3>
@@ -76,7 +85,7 @@
           <div id="limits">
             <div class="line"><span>Daily job limit</span><b id="daily-limit">–</b></div>
             <div id="research" hidden>
-              <div class="line"><span>Research starts</span><b id="research-value"></b></div>
+              <div class="line"><span>Research starts today</span><b id="research-value"></b></div>
               <progress id="research-meter" aria-label="Research starts today"></progress>
               <p id="research-reset"></p>
             </div>
@@ -91,26 +100,65 @@
           <ol id="events" class="events"></ol>
           <p id="empty-log">Waiting for your first check.</p>
         </section>
-        <button id="health-summary" class="card" data-view="health">
-          <span id="health-icon"><i data-icon="pulse"></i></span>
-          <span><strong id="check-title">System health</strong><span id="summary" role="status">Checking your Guild setup…</span></span>
-          <span id="segments" aria-hidden="true"></span>
-          <i data-icon="chevron"></i>
-        </button>
       </div>
+
+      <section id="prize-summary" class="card" aria-labelledby="prize-heading">
+        <span class="prize-symbol"><i data-icon="trophy"></i></span>
+        <div>
+          <h3 id="prize-heading">Prize research</h3>
+          <p>Explore unpaid Guild projects or review local plans.</p>
+        </div>
+        <div class="actions">
+          <button id="open-prizes" class="outline" data-view="prizes">Open Prizes<i data-icon="arrow"></i></button>
+          <button id="prize-opt-in" class="link" title="Choose prize projects on your Guild dashboard">Member opt-in<i data-icon="external"></i></button>
+        </div>
+      </section>
     </section>
 
     <section id="prizes" aria-labelledby="prizes-title" hidden>
-      <div class="page-title line">
-        <div>
-          <h2 id="prizes-title">Prize research</h2>
-          <p id="atlas-status" role="status">Reading Prize Atlas…</p>
-        </div>
-        <button class="outline" id="atlas-board">Open board<i data-icon="external"></i></button>
+      <div class="page-title">
+        <h2 id="prizes-title">Prize research</h2>
+        <p>Volunteer for one or both Guild projects. Participation is optional and unpaid.</p>
       </div>
-      <p class="banner" id="atlas-alert" role="alert"></p>
-      <div id="prize-projects"></div>
-      <p id="atlas-privacy"><i data-icon="monitor"></i>Local only. Reviewing a task leaves the board unchanged and uses no worker credits.</p>
+      <div class="guild-projects">
+        <article class="card">
+          <div class="project-heading">
+            <div class="project-art cells" aria-hidden="true"></div>
+            <div><h3>Rule 30</h3><small>Repeating patterns</small></div>
+          </div>
+          <p class="project-copy">Plan a finite test for repeats in the center column. Choose which periods to check, when to stop and how to record the first mismatch.</p>
+          <p class="project-example">Include a repeating example and a near miss. A finite match alone can’t prove the pattern continues.</p>
+        </article>
+        <article class="card">
+          <div class="project-heading">
+            <div class="project-art" aria-hidden="true"></div>
+            <div><h3>Vesuvius Challenge</h3><small>First Letters</small></div>
+          </div>
+          <p class="project-copy">Plan a blinded comparison of possible letter strokes in hypothetical scroll images. Mix in blank patches and artificial strokes as controls.</p>
+          <p class="project-example">Describe how two independent readers would mark each patch and when a disagreement needs review.</p>
+        </article>
+      </div>
+      <section id="prize-membership" class="card line">
+        <div>
+          <h3><i data-icon="trophy"></i>Opt in on your Guild dashboard</h3>
+          <p>Your worker can draft one private plan per project. Your existing limits apply and drafting can use agent credits. Nothing goes to a contest.</p>
+        </div>
+        <button id="choose-projects" class="primary">Choose projects<i data-icon="external"></i></button>
+      </section>
+
+      <section id="atlas" aria-labelledby="atlas-title">
+        <div class="line">
+          <div>
+            <h3 id="atlas-title"><i data-icon="monitor"></i>Local Prize Atlas</h3>
+            <p id="atlas-status" role="status">Optional. Guild projects work without a local board.</p>
+          </div>
+          <button class="outline" id="atlas-connect">Check for board<i data-icon="refresh"></i></button>
+          <button class="outline" id="atlas-board" hidden>Open board<i data-icon="external"></i></button>
+        </div>
+        <p id="atlas-alert" role="status"></p>
+        <div id="prize-projects"></div>
+        <p id="atlas-privacy" hidden>Reviews stay on this computer. They use no worker credits and leave the local board unchanged.</p>
+      </section>
     </section>
     <section id="health" hidden>
       <div class="page-title line">
@@ -128,7 +176,7 @@
         <label class="line"><span>Launch at login<small>Start Doctor in the background to check your Guild every 15 minutes.</small></span>
           <input type="checkbox" role="switch" id="login"></label>
         <p id="login-message"></p>
-        <label class="line"><span>Resume this worker when Doctor opens<small id="resume-help">Start a local worker first. Resuming can use your agent credits under your saved work limit.</small></span>
+        <label class="line"><span>Resume the local worker when Doctor opens<small id="resume-help">Start a worker on this computer to enable automatic resume. Your saved work limit applies and work can use agent credits.</small></span>
           <input type="checkbox" role="switch" id="resume" disabled></label>
         <label class="line"><span>Desktop notifications<small>Get an alert when a check gets worse or your worker stops unexpectedly.</small></span>
           <input type="checkbox" role="switch" id="alerts"></label>

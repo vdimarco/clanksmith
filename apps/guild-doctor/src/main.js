@@ -336,6 +336,13 @@ ipcMain.handle("guild-doctor:preferences", (_event, key, enabled) => {
   return settings();
 });
 ipcMain.handle("guild-doctor:start-worker", () => setup.startWorker());
+ipcMain.handle("guild-doctor:dashboard", async (_event, section) => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin) || !["overview", "prizes"].includes(section)) throw new Error("Invalid dashboard destination.");
+  const url = origin + "/guild/dashboard" + (section === "prizes" ? "#prizes" : "");
+  if (!windowTest) await openGuild(url);
+  return true;
+});
 ipcMain.handle("guild-doctor:work-settings", async () => {
   const origin = doctor.originOf(session.credential().origin);
   if (!session.signedIn() || !worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
@@ -407,6 +414,8 @@ if (selfTest) {
         document.getElementById("prize-mark").click();
         if (document.querySelector("#prize-projects .reviewed")) return false;
         if (await window.guildDoctor.openPrize("other", "plan")) return false;
+        if (!await window.guildDoctor.dashboard("prizes") || !await window.guildDoctor.dashboard("overview")) return false;
+        if (await window.guildDoctor.dashboard("other").then(() => true, () => false)) return false;
         document.querySelector("nav [data-view=health]").click();
         if (!visible("health") || visible("overview")) return false;
         document.querySelector("nav [data-view=settings]").click();
