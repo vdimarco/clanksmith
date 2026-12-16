@@ -5390,6 +5390,167 @@ test("a reported tool list and a named tool_unavailable failure skip briefs that
   assert.equal(kept.settings.memberBps, 8000);
 });
 
+async function fairGameFixture() {
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const tokenHash = "e".repeat(64);
+  await target.setWorkLimit({ memberId, limit: "continuous", research: false, connection: "gwc_" + tokenHash, now });
+  const leads = ["example/board/issues/13", "expensify/app/issues/37"].map((path, index) => ({
+    url: "https://github.com/" + path, title: index ? "Sort the expense list" : "Export the timesheet", kind: "code_bounty",
+    payer: index ? "Expensify" : "Example", payerScore: 2, platform: "algora", reward: "250 USD posted reward", currency: "USD",
+  }));
+  const { jobs } = await importLeads([], leads, now);
+  const [job, other] = jobs.map(leadOffer);
+  assert.ok(job && other);
+  const poll = { memberId, workerId: crypto.randomUUID(), pairedWorker: true, draftOnly: true,
+    requireWorkerId: true, jobs: [], fairGameJobs: [job], now };
+  return { target, poll, tokenHash, job, other };
+}
+
+test("Fair Game drafts respect pairing, ordinary start gates and the member's daily allowance", async () => {
+  const { target, poll, tokenHash, job, other } = await fairGameFixture();
+  const { memberId, now, workerId } = poll;
+  assert.equal((await target.findWorker({ tokenHash })).workLimit, "continuous");
+  for (const change of [{ pairedWorker: false }, { draftOnly: false }, { workerId: "worker" },
+    { workerId: "mcp" }, { catalogAvailable: false }, { fairGameJobs: [] }]) {
+    assert.notEqual((await target.nextWork({ ...poll, ...change })).state, "assigned");
+  }
+  for (const change of [{ validUntil: now }, { draftCompatible: false }, { testMode: "live" },
+    { testMode: "unresolved" }, { commissioned: true }, { sourceUrl: other.sourceUrl }]) {
+    assert.notEqual((await target.nextWork({ ...poll, fairGameJobs: [{ ...job, ...change }] })).state, "assigned");
+  }
+  await target.setWorkLimit({ memberId, limit: 0, now });
+  assert.equal((await target.findWorker({ tokenHash })).workLimit, 0);
+  assert.equal((await target.nextWork(poll)).state, "paused");
+  await target.setWorkLimit({ memberId, limit: 1, now });
+  assert.equal((await target.findWorker({ tokenHash })).workLimit, 1);
+  await target.setMemberCapacity({ memberId, maxConcurrent: 0, hoursPerWeek: 10 });
+  assert.equal((await target.nextWork(poll)).reason, "capacity_full");
+  await target.setMemberCapacity({ memberId, maxConcurrent: 1, hoursPerWeek: 10 });
+  assert.equal(target.state.claims.length, 0);
+  const first = await target.nextWork(poll);
+  assert.equal(first.job.id, job.id);
+  assert.equal(first.job.workBrief, job.workBrief);
+  assert.equal(target.state.claims[0].amount, null);
+  assert.equal((await target.nextWork({ ...poll, workerId: crypto.randomUUID(), jobs: [other], fairGameJobs: [] })).state, "daily_limit");
+  assert.equal((await target.finishWork({ memberId, workerId, claimId: first.claimId, attemptId: first.attemptId,
+    pairedWorker: true, now: now + 1, result: "Check the first line of the exported data in src/Timesheet.tsx." })).passedGate, true);
+  assert.equal((await target.nextWork({ ...poll, fairGameJobs: [other], now: now + 2 })).state, "daily_limit");
+  assert.equal(target.state.claims.length, 1);
+});
+
+test("Fair Game replays and rework stay with the paired worker when the feed disappears", async () => {
+  const { target, poll, job } = await fairGameFixture();
+  const { memberId, now, workerId } = poll;
+  const [first, replay] = await Promise.all([target.nextWork(poll), target.nextWork(poll)]);
+  assert.equal(first.state, "assigned");
+  assert.equal(first.fairGame, true);
+  assert.equal(first.claimId, replay.claimId);
+  assert.equal(target.state.claims.length, 1);
+  const { claimId, attemptId } = first;
+  const later = now + 11 * 60 * 1000;
+  const resume = { ...poll, fairGameJobs: [], now: later };
+  const outsiders = [{ pairedWorker: false }, { draftOnly: false }, { workerId: crypto.randomUUID() }];
+  for (const change of outsiders) assert.notEqual((await target.nextWork({ ...resume, ...change })).claimId, claimId);
+  assert.equal(target.state.claims[0].workerSeenAt, now);
+  const delivery = { memberId, claimId, workerId, attemptId, now: later, pairedWorker: true,
+    result: "Check the expected column names in the CSV header in src/Timesheet.tsx." };
+  for (const change of [{ pairedWorker: false }, { workerId: crypto.randomUUID() }]) {
+    const denied = { ...delivery, ...change };
+    assert.equal((await target.checkWork(denied)).ok, false);
+    assert.equal((await target.finishWork(denied)).ok, false);
+    assert.equal((await target.declineWork({ ...denied, reason: "Can't finish." })).ok, false);
+    assert.equal((await target.updateWorkerDraft({ ...denied, action: "failed", reason: "model_failed" })).ok, false);
+  }
+  assert.equal((await target.nextWork(resume)).job.workBrief, job.workBrief);
+  assert.equal((await target.finishWork(delivery)).submissionRevision, 1);
+  const dashboard = await target.dashboard({ memberId, jobs: [], now: later });
+  assert.equal(dashboard.claims[0].workResult, delivery.result);
+  assert.equal(dashboard.claims[0].url, job.programUrl);
+  assert.equal((await target.adminState({ jobs: [], now: later })).claims[0].workResult, delivery.result);
+  const other = await activeMember(target, { handle: "other", email: "other@example.com" });
+  assert.deepEqual((await target.dashboard({ memberId: other.id, jobs: [], now: later })).claims, []);
+  const back = await target.returnToRework({ claimId, submissionRevision: 1, note: "Name the columns.", now: later + 1 });
+  assert.equal(back.ok, true);
+  const mcp = await target.agentView({ memberId, jobs: [], now: later + 2 });
+  assert.deepEqual(mcp.rework, []);
+  assert.deepEqual(mcp.claims, []);
+  for (const change of outsiders) assert.notEqual((await target.nextWork({ ...resume, ...change, now: later + 2 })).claimId, claimId);
+  const returned = await target.nextWork({ ...resume, now: later + 3 });
+  assert.equal(returned.claimId, claimId);
+  assert.equal(returned.fairGame, true);
+  assert.notEqual(returned.attemptId, attemptId);
+  assert.match(returned.job.workBrief, /Name the columns/);
+  assert.equal((await target.finishWork({ ...delivery, now: later + 4 })).code, "obsolete_attempt");
+  const finished = await target.finishWork({ ...delivery, now: later + 5, attemptId: returned.attemptId,
+    result: "In src/Timesheet.tsx, check that Date and Duration are the first two columns." });
+  assert.equal(finished.submissionRevision, 2);
+  const revision = { ...delivery, action: "request-revision", version: 0, feedback: "Describe the sort order.", now: later + 6 };
+  assert.equal((await target.updateWorkerDraft({ ...revision, pairedWorker: false })).ok, false);
+  assert.equal((await target.updateWorkerDraft(revision)).ok, true);
+  const ask = { ...resume, revisions: true, now: later + 7 };
+  for (const change of outsiders) assert.notEqual((await target.nextWork({ ...ask, ...change })).claimId, claimId);
+  assert.equal((await target.nextWork(ask)).state, "revision");
+  assert.equal(target.state.claims.length, 1);
+});
+
+test("Fair Game deduplicates public offers and historical claims by source id or GitHub issue", async () => {
+  const { target, poll, job, other } = await fairGameFixture();
+  const { memberId, now } = poll;
+  const alias = { ...job, id: "board-export", sourceUrl: "https://github.com/Example/Board/issues/13/?x=1#details",
+    programUrl: "", validUntil: now - 1 };
+  assert.notEqual((await target.nextWork({ ...poll, jobs: [alias] })).state, "assigned");
+  const expensify = { ...other, id: "gh-expensify-37", sourceUrl: "", programUrl: "", workBrief: "Public board copy" };
+  const publicWork = await target.nextWork({ ...poll, fairGameJobs: [other], jobs: [expensify] });
+  assert.equal(publicWork.job.id, expensify.id);
+  assert.equal(publicWork.fairGame, undefined);
+  assert.equal(target.state.claims[0].fairGame, undefined);
+  await target.updateWorkerDraft({ ...poll, action: "failed", claimId: publicWork.claimId, reason: "model_failed", now: now + 1 });
+  const tomorrow = { ...poll, now: now + 86400000 };
+  assert.notEqual((await target.nextWork({ ...tomorrow, fairGameJobs: [other] })).state, "assigned");
+  const picked = await target.nextWork({ ...tomorrow, fairGameJobs: [job, job] });
+  assert.equal(picked.job.id, job.id);
+  await target.updateWorkerDraft({ ...tomorrow, action: "failed", claimId: picked.claimId, reason: "model_failed", now: tomorrow.now + 1 });
+  const publicAlias = { ...alias, validUntil: job.validUntil };
+  const nextDay = { ...tomorrow, now: tomorrow.now + 86400000 };
+  assert.notEqual((await target.nextWork(nextDay)).state, "assigned");
+  assert.notEqual((await target.nextWork({ ...nextDay, jobs: [publicAlias], fairGameJobs: [], pairedWorker: false })).state, "assigned");
+  assert.deepEqual((await target.agentView({ memberId, jobs: [publicAlias], now: nextDay.now })).jobs, []);
+  assert.equal((await target.claim({ memberId, job: publicAlias, now: nextDay.now })).ok, false);
+  assert.equal(target.state.claims.length, 2);
+});
+
+test("Fair Game does not reassign an idle lease with saved progress or start another copy after expiry", async () => {
+  const { target, poll } = await fairGameFixture();
+  const { memberId, workerId, now } = poll;
+  const { claimId, attemptId } = await target.nextWork(poll);
+  const check = await target.checkWork({ memberId, claimId, attemptId, workerId, pairedWorker: true, now: now + 1,
+    result: "Add a test to src/Timesheet.tsx that expects a CSV header and two data rows." });
+  assert.equal(check.pass, true);
+  const extended = await target.nextWork({ ...poll, now: now + 26 * 60000 });
+  assert.ok(extended.expiresAt > now + DRAFT_IDLE_MS);
+  const idle = await target.nextWork({ ...poll, workerId: crypto.randomUUID(), now: now + DRAFT_IDLE_MS + 2 });
+  assert.notEqual(idle.state, "assigned");
+  assert.equal(target.state.claims[0].workerId, workerId);
+  assert.notEqual((await target.nextWork({ ...poll, now: now + 2 * 86400000 })).state, "assigned");
+  assert.equal(target.state.claims.length, 1);
+});
+
+test("Fair Game paid work remains withheld during a worker quality pause", async () => {
+  const { target, poll, job } = await fairGameFixture();
+  const { memberId, workerId, now } = poll;
+  for (let i = 0; i < 3; i++) {
+    const picked = await target.nextWork({ ...poll, fairGameJobs: [], now: now + i * 2,
+      jobs: [{ ...job, id: "failed-" + i, programUrl: "", sourceUrl: "", workBrief: "Export data" }] });
+    assert.equal((await target.updateWorkerDraft({ memberId, workerId, claimId: picked.claimId, action: "failed",
+      reason: "model_failed", detail: "timeout", now: now + i * 2 + 1 })).ok, true);
+  }
+  assert.equal((await target.nextWork({ ...poll, now: now + 6 })).state, "waiting");
+  assert.equal(target.state.claims.length, 3);
+  assert.equal((await target.nextWork({ ...poll, now: now + 7 * 3600000 })).job.id, job.id);
+});
+
 async function pausedPrivateRework() {
   const now = Date.parse("2026-12-16T15:00:00Z");
   const target = book();
