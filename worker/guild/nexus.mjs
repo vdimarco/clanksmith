@@ -94,8 +94,9 @@ export async function assessNexus(input, env, fetchImpl = globalThis.fetch) {
   const signal = AbortSignal.timeout(40000);
   let response;
   try {
+    // Workers support manual redirects. Reject the 3xx below without forwarding credentials.
     response = await fetchImpl(endpoint, {
-      method: "POST", redirect: "error", signal,
+      method: "POST", redirect: "manual", signal,
       headers: { "content-type": "application/json", authorization: "Bearer " + key },
       body: JSON.stringify({
         model: "auto", temperature: 0, reasoning_effort: "low", max_tokens: 1800,

@@ -28,7 +28,7 @@ test("Nexus sends only the supplied brief and draft once and returns an advisory
   const [[url, init]] = calls;
   assert.equal(url, "https://api.fireworks.ai/inference/v1/chat/completions");
   assert.equal(init.method, "POST");
-  assert.equal(init.redirect, "error");
+  assert.equal(init.redirect, "manual");
   assert.ok(init.signal instanceof AbortSignal);
   assert.equal(init.headers.authorization, "Bearer fixture-only");
   const { messages, ...options } = JSON.parse(init.body);
@@ -121,6 +121,7 @@ test("provider errors never leak details or trigger retries, secondary models or
   for (const [fetch, message] of [
     [() => { throw new Error(secret); }, "Nexus request failed"],
     [() => { throw new DOMException(secret, "TimeoutError"); }, "Nexus request timed out"],
+    [() => Response.redirect("https://example.invalid/", 307), "Nexus HTTP 307"],
     [() => new Response(secret, { status: 429 }), "Nexus HTTP 429"],
     [() => new Response(secret), "Invalid Nexus response"],
   ]) {
