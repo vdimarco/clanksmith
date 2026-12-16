@@ -46,13 +46,20 @@ First run opens the Guild sign-in page. On the onboarding page, Connect Guild Do
 
 ## One-step publish
 
-This repository does not publish the CLI or the installers. GitHub Actions only uploads the three installers as workflow artifacts on a pull request. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
+Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-When you want them public, do this once from a machine that is allowed to publish:
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.1.0` that is `guild-doctor-v0.1.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the three assets.
+
+```
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-win-x64.exe
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-mac-x64.dmg
+https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.1.0/Guild-Doctor-linux-x86_64.AppImage
+```
+
+The CLI is still unpublished. npm publish, and the three Worker download secrets, stay manual:
 
 ```sh
 cd packages/guild-doctor && npm pkg delete private && npm publish --access public
-gh release create guild-doctor-v0.1.0 Guild-Doctor-*.dmg Guild-Doctor-*.exe Guild-Doctor-*.AppImage
 npx wrangler secret put GUILD_DOCTOR_URL_MAC --config worker/wrangler.jsonc
 npx wrangler secret put GUILD_DOCTOR_URL_WINDOWS --config worker/wrangler.jsonc
 npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc
@@ -60,16 +67,16 @@ npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc
 
 Use the release asset URLs as the secret values. Until those secrets are set, the onboarding buttons open placeholder pages under `/guild/doctor/download/`.
 
-Sign the installers before that release. The workflow does not sign them.
+The workflow does not sign the installers.
 
 ## Code signing
 
-Signing is not set up. Unsigned installers warn:
+Signing is not set up. The published installers are unsigned. Unsigned installers warn:
 
 - macOS Gatekeeper says the app is from an unidentified developer, or that it cannot be opened.
 - Windows SmartScreen says Windows protected your PC.
 
-What you need before a public download:
+To sign a later build:
 
 - macOS: a Developer ID Application certificate. Set `CSC_LINK` to the exported `.p12` and `CSC_KEY_PASSWORD`. Notarize with `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Electron Builder picks these up when `CSC_IDENTITY_AUTO_DISCOVERY` is left on.
 - Windows: an Authenticode certificate (`CSC_LINK` and `CSC_KEY_PASSWORD`) or Azure Trusted Signing. Set `signAndEditExecutable` back to true in `apps/guild-doctor/package.json` for that build.
