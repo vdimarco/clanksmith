@@ -15,17 +15,28 @@ before switching over. Use `GUILD_CODEX_MODEL=gpt-6-luna` for Luna or leave the
 model unset for GPT-6.2 Sol. A job can use additional model calls for retries and
 quality repair. Set `GUILD_AUTO_REVISE=1` only for a worker already doing revisions.
 
-To check a specific project, set `GUILD_OPENAI_PROJECT` to its project ID
-before verification. The optional read-only check asks the OpenAI models
-endpoint for that project. It does not generate output or change billing.
-Use a dedicated project key. The project check confirms access and does not
-override the key's default project for CLI requests. Verification reports
-only fixed diagnostic categories. A generic rejection cannot tell you how
-many credits remain.
+Choose a provider before verification. There is no automatic fallback.
+
+- `GUILD_PROVIDER=codex` (default) runs the Codex CLI using the key's default
+  project. Optional `GUILD_OPENAI_PROJECT` checks catalog access only in this mode.
+- `GUILD_PROVIDER=responses` sends text directly to the OpenAI Responses API
+  with the same dedicated key. Set `GUILD_OPENAI_PROJECT` to the project's ID.
+  Both the catalog check and text generation specify this project. Requests
+  disable tools, set `store: false`, and limit output to 256 tokens for the
+  readiness check or 4096 for a draft, including reasoning. The worker reports
+  `openai-responses` as the author. Deploy the matching Guild backend first
+  to preserve attribution and the existing independent review rules.
+
+[ChatGPT subscription API credits](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)
+cover eligible Responses API usage. Codex CLI usage with an API key is excluded.
+Check grant expiration and spending limits before enabling polling. Both
+modes can incur API charges. Verification only logs fixed diagnostic categories.
+A generic rejection cannot tell you how many credits remain.
 
 1. Deploy with `GUILD_MODE=verify` (default). The worker checks its pairing with a
-   read-only GET, confirms the volume identity and runs one short, non-job Codex
-   check for each new key or pairing. An older pairing can return a valid
+   read-only GET, confirms the volume identity and runs one short, non-job generation
+   for each new provider, model, project, key or pairing. A cached check
+   reuses a previously successful result, with no new generation. An older pairing can return a valid
    practice-required response. Verification never calls the job queue.
 2. Wait for `Verification complete` in deployment logs. A running container alone
    does not prove that it can draft. Keep the previous worker running until the
