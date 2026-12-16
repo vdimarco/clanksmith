@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { linuxArchiveUrl } from "./doctor.mjs";
+import { doctorDownloadUrls, linuxArchiveUrl } from "./doctor.mjs";
 import { handleGuild } from "../guild.mjs";
 
 const TOKEN = "review-secret";
@@ -177,7 +177,7 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   assert.match(html, /id="spare-capacity"/);
   assert.match(html, /Max concurrent jobs/);
   assert.match(html, /Hours offered each week/);
-  assert.match(html, /Offer spare hours\. Work is matched to your capacity, and paid jobs are split on accepted work\./);
+  assert.match(html, /Zero pauses new assignments\. Weekly hours help the Guild plan work\./);
   assert.match(html, /Installers are unsigned/);
   assert.match(html, /Rosetta/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
@@ -226,4 +226,123 @@ test("the linux archive link is the tar.gz published next to the static AppImage
   assert.equal(linuxArchiveUrl(appimage), "https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x64.tar.gz");
   assert.equal(linuxArchiveUrl("https://clanksmith.com/guild/doctor/download/linux"), "");
   assert.equal(linuxArchiveUrl(""), "");
+});
+
+test("browser sign-in survives email confirmation, dashboard visits, reconnects and primary token rotation", async () => {
+  const { book, env } = world();
+  const origin = "https://clanksmith.com";
+  const start = origin + "/guild/onboarding/start";
+  const join = await handleGuild(new Request(start + "/join", {
+    method: "POST", headers: { origin, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ email: "doctor@example.com", doctor: "connect" }),
+  }), env);
+  const entered = await handleGuild(new Request((await join.json()).devLink, { method: "POST" }), env);
+  assert.equal(entered.headers.get("location"), start + "?doctor=connect");
+  const cookie = "guild_session=" + cookieFrom(entered);
+  const member = book.state.members[0];
+  const get = (path, headers = { cookie }) => handleGuild(new Request(origin + "/guild/" + path, { headers }), env);
+  const issue = (accountId, session = cookie) => handleGuild(new Request(origin + "/guild/onboarding/doctor", {
+    method: "POST", headers: { origin, "content-type": "application/json", accept: "application/json", cookie: session },
+    body: JSON.stringify({ accountId }),
+  }), env);
+  const primary = member.revealToken;
+  assert.match(primary, /^gld_/);
+  assert.equal((await get("dashboard")).status, 200);
+  assert.equal(member.revealToken, primary);
+  assert.equal((await get("doctor/connect")).headers.get("location"), start + "?doctor=connect");
+  assert.equal((await get("doctor/connect", {})).headers.get("location"), start + "?doctor=connect");
+  const { accountId } = await (await get("onboarding/status")).json();
+  assert.ok(accountId && accountId !== member.id && !accountId.includes("@"));
+  assert.equal((await issue("old-account")).status, 409);
+  assert.ok((await (await get("onboarding/start")).text()).includes('data-account-id="' + accountId + '"'));
+  for (const path of ["onboarding/token", "onboarding/settings", "doctor/capacity"]) {
+    const stale = await handleGuild(new Request(origin + "/guild/" + path, {
+      method: "POST", headers: { origin, "content-type": "application/json", cookie },
+      body: JSON.stringify({ accountId: "old-account", limit: 1, research: true, maxConcurrent: 1, hoursPerWeek: 5 }),
+    }), env);
+    assert.equal(stale.status, 409);
+  }
+  assert.equal(member.capacityOffer, undefined);
+  assert.equal(member.workLimit, undefined);
+  assert.equal((await issue(accountId, "")).status, 401);
+  assert.equal(member.doctorTokenHashes, undefined);
+  const first = await (await issue(accountId)).json();
+  assert.equal(first.accountId, accountId);
+  assert.match(first.token, /^gld_/);
+  assert.notEqual(first.token, primary);
+  assert.equal(member.revealToken, primary);
+  assert.equal(await book.takeReveal({ memberId: member.id }), primary);
+  const second = await (await issue(accountId)).json();
+  assert.notEqual(second.token, first.token);
+  assert.equal(member.revealToken, "");
+  const doctor = token => get("doctor", { authorization: "Bearer " + token });
+  for (const token of [primary, first.token, second.token]) {
+    assert.equal((await (await doctor(token)).json()).accountId, accountId);
+    assert.ok(!JSON.stringify(member).includes(token));
+  }
+  assert.equal(member.lastMcpCheckin, undefined);
+  await book.rotateToken({ memberId: member.id, agentTokenHash: "next", agentToken: "replacement" });
+  for (const token of [primary, first.token, second.token]) assert.equal((await doctor(token)).status, 401);
+});
+
+test("pairing replacement requires consent, resets check-in and respects another member's pairing", async () => {
+  const { book, env } = world();
+  const cookie = "guild_session=" + await signIn(env);
+  const member = book.state.members[0];
+  const pair = (letter, replace = false) => handleGuild(new Request("https://clanksmith.com/guild/onboarding/pair", {
+    method: "POST", headers: { origin: "https://clanksmith.com", "content-type": "application/json", cookie },
+    body: JSON.stringify({ connection: "gwc_" + letter.repeat(64), replace }),
+  }), env);
+  assert.equal((await pair("a")).status, 200);
+  member.lastPairedWorkPoll = Date.now();
+  member.workLimit = 2;
+  assert.equal((await pair("a")).status, 200);
+  assert.equal((await pair("b")).status, 400);
+  assert.equal(member.workLimit, 2);
+  book.state.members.push({ id: "other", status: "active", workerKey: "c".repeat(64) });
+  assert.equal((await pair("c", true)).status, 400);
+  assert.equal((await pair("b", true)).status, 200);
+  const state = await book.onboardingState({ memberId: member.id });
+  assert.equal(state.localReady, false);
+  assert.equal(state.workLimit, 0);
+  assert.equal(state.workerPairingId, "bbbbbbbb");
+});
+
+test("practice waits for a recent agent, expires, can be cancelled and protects work in progress", async () => {
+  const { book, env } = world();
+  await signIn(env);
+  const member = book.state.members[0];
+  const memberId = member.id;
+  const now = Date.now();
+  const queue = (agent = "mcp", cancel = false) => book.queueOnboardingPractice({ memberId, agent, cancel, now });
+  member.lastMcpCheckin = now - 7 * 3600000;
+  assert.equal((await book.onboardingState({ memberId, now })).mcpReady, false);
+  assert.equal((await queue()).ok, false);
+  member.lastMcpCheckin = now;
+  assert.equal((await queue()).ok, true);
+  assert.equal((await queue("local")).ok, false);
+  assert.equal((await book.onboardingState({ memberId, now: now + 1800000 })).practice.status, "failed");
+  assert.equal((await queue("mcp", true)).ok, true);
+  assert.equal((await book.onboardingState({ memberId, now })).practice, null);
+  assert.equal((await queue()).ok, true);
+  const work = await book.nextWork({ memberId, jobs: [], now, allowOnboarding: true });
+  assert.equal(work.state, "assigned");
+  assert.equal((await queue("mcp", true)).ok, false);
+  assert.equal(member.onboardingPractice.claimId, work.claimId);
+});
+
+test("legacy installer URLs follow the stable release and preserve custom paths", () => {
+  const releases = "https://github.com/vdimarco/clanksmith/releases/";
+  const linux = "Guild-Doctor-linux-x86_64.AppImage";
+  const custom = "https://downloads.example/Guild.dmg";
+  const pinned = releases + "download/guild-doctor-v0.3.0/Guild-Doctor-win-x64.exe";
+  const urls = doctorDownloadUrls({
+    GUILD_DOCTOR_URL_LINUX: releases + "download/guild-doctor-v0.2.0/" + linux,
+    GUILD_DOCTOR_URL_MAC: custom,
+    GUILD_DOCTOR_URL_WINDOWS: pinned,
+  });
+  assert.equal(urls.linux, releases + "latest/download/" + linux);
+  assert.equal(linuxArchiveUrl(urls.linux), releases + "latest/download/Guild-Doctor-linux-x64.tar.gz");
+  assert.equal(urls.mac, custom);
+  assert.equal(urls.windows, pinned);
 });

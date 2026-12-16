@@ -99,9 +99,7 @@ footer { margin-top: 8px; padding-top: 16px; font-size: 13px; color: var(--muted
 .doctor-offer > p { margin-top: 6px; color: var(--muted); }
 .doctor-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; }
 .doctor-downloads .button { width: auto; text-decoration: none; }
-#doctor-connected { background: var(--ok-bg); }
-#doctor-connected strong { color: var(--ok); }
-#spare-capacity { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+#spare-capacity { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; padding-top: 18px; border-top: 1px solid var(--line); }
 #spare-capacity h3 { font: 650 16px/1.2 var(--sans); }
 .form-field { display: grid; gap: 6px; font-weight: 600; }
 .form-field input { min-height: 48px; width: 100%; padding: 8px 12px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 12px; font: inherit; }
@@ -129,3 +127,14 @@ footer { margin-top: 8px; padding-top: 16px; font-size: 13px; color: var(--muted
   .doctor-downloads .button { width: 100%; }
   .doctor-offer { padding: 16px; }
 }
+.doctor-setup, .doctor-actions { display: grid; gap: 10px; min-width: 0; }
+.doctor-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+#open-doctor:disabled:not([aria-busy]) { cursor: default; }
+#doctor-install-help summary { padding-block: 8px; font-weight: 600; }
+#doctor-install-help .command { margin-top: 8px; }
+#doctor-offline, #doctor-feedback:not(:empty) { background: var(--tint); padding: 12px; border-radius: 10px; }
+#doctor-offline, .flow > *, .doctor-setup > * { overflow-wrap: anywhere; min-width: 0; }
+#spare-capacity > :not(label) { grid-column: 1 / -1; }
+.panel-heading h2, #continue-desktop { scroll-margin-top: 84px; }
+#doctor-offer #copy-desktop-link { width: 100%; margin-top: 12px; }
+#agent-instructions { margin-bottom: 12px; }

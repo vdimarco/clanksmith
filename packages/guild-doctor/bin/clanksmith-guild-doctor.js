@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = dirname(fileURLToPath(import.meta.url));
-const dist = join(root, "..", "dist", "cli.js");
-const src = join(root, "..", "src", "cli.ts");
-const target = existsSync(dist) ? dist : src;
-const mod = await import(pathToFileURL(target).href);
-const code = await mod.main(process.argv.slice(2));
-process.exit(code);
+const dist = new URL("../dist/cli.js", import.meta.url);
+const src = new URL("../src/cli.ts", import.meta.url);
+try {
+  const { main } = await import(existsSync(dist) ? dist.href : src.href);
+  process.exitCode = await main(process.argv.slice(2));
+} catch {
+  console.error("Guild Doctor could not complete the check. Check the installation and try again.");
+  process.exitCode = 1;
+}

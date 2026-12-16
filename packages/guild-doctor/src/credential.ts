@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULT_ORIGIN } from "./types.ts";
 
@@ -20,7 +21,12 @@ export function loadCredential(home: string): { token: string; origin: string } 
 
 export function saveCredential(home: string, value: { token: string; origin: string }) {
   const path = credentialPath(home);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ token: value.token, origin: value.origin }, null, 2) + "\n");
-  try { chmodSync(path, 0o600); } catch { /* Windows may ignore the mode. */ }
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = path + "." + randomUUID();
+  try {
+    writeFileSync(temp, JSON.stringify({ token: value.token, origin: value.origin }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }

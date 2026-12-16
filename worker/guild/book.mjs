@@ -22,7 +22,7 @@ import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup } from "./signup-audience.mjs";
-import { capacityForMember, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
+import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 
 export { formatDue };
@@ -675,8 +675,16 @@ const ONBOARDING_JOB = {
   workBrief: "Write a short private checklist that helps a new Clanksmith Guild member connect an agent. Explain that the agent gives the member an approval link and an eight-character pairing ID. The member compares that ID, approves the worker, and keeps it running until the Guild receives its first check-in. Return only the draft text. Do not submit anything publicly, change files, or claim that you ran tests.",
 };
 
+function matchesAgent(row, tokenHash) {
+  return row.agentTokenHash && (row.agentTokenHash === tokenHash || row.doctorTokenHashes?.includes(tokenHash));
+}
+
+function recentCheckin(stamp, now) {
+  return Boolean(stamp && now - stamp < 6 * HOUR_MS);
+}
+
 function practiceStatus(practice, now) {
-  if (practice?.status === "open" && practice.expiresAt <= now) return "failed";
+  if (["queued", "open"].includes(practice?.status) && practice.expiresAt <= now) return "failed";
   return practice?.status || "";
 }
 
@@ -1057,6 +1065,7 @@ export function saveBook(sql, state) {
 export const RESEARCH_DAILY_CAP = 8;
 
 const WAITING_COPY = {
+  capacity_full: "No open slots for new jobs. Finish an active claim or adjust Max concurrent jobs in Guild Doctor.",
   no_jobs: "No jobs are open.",
   catalog_unavailable: "The jobs catalog is temporarily unavailable. Existing submissions can still be delivered.",
   worker_incompatible: "The held assignment requires a compatible worker.",
@@ -1084,7 +1093,8 @@ export const ELIGIBILITY_TEXT = {
   death_cooldown: "A recent failed claim is in cooldown, so that job is skipped.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
-  no_working_member: "Work is paused or the daily start limit is reached.",
+  capacity_full: WAITING_COPY.capacity_full,
+  no_working_member: "Work is paused or a daily or concurrent job limit has been reached.",
   no_jobs: WAITING_COPY.no_jobs,
   catalog_unavailable: WAITING_COPY.catalog_unavailable,
   worker_incompatible: WAITING_COPY.worker_incompatible,
@@ -2584,7 +2594,7 @@ function withResearchGeneration(jobs, claims) {
 
 const ELIGIBILITY_REASONS = [
   "no_work_brief", "unresolved", "live", "closed", "expired", "research_opt_out", "declined",
-  "research_cap", "no_compatible_work", "death_cooldown", "already_claimed", "draft_cooldown", "no_working_member",
+  "research_cap", "no_compatible_work", "death_cooldown", "already_claimed", "draft_cooldown", "capacity_full", "no_working_member",
 ];
 
 // The same gates nextWork uses, in the same order. An empty string means the job can be assigned.
@@ -2815,7 +2825,7 @@ export class GuildBook {
   readMemberByTokenHash({ tokenHash }) {
     return this.readOnly(() => {
       if (!tokenHash) return null;
-      const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
+      const member = this.state.members.find((row) => matchesAgent(row, tokenHash));
       if (!member || member.status !== "active") return null;
       return { id: member.id };
     });
@@ -2845,7 +2855,8 @@ export class GuildBook {
         count,
         text: ELIGIBILITY_TEXT[reason] || WAITING_COPY[reason] || reason,
       }));
-      const waitReason = member.lastWait?.reason || "";
+      const staleCapacityWait = member.lastWait?.reason === "capacity_full" && row.hold !== "capacity_full";
+      const waitReason = staleCapacityWait ? "" : member.lastWait?.reason || "";
       return {
         ok: true,
         now: at,
@@ -3042,7 +3053,7 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", connectDoctor = false, onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status === "removed") return { ok: false, error: "Join the guild first." };
@@ -3058,6 +3069,7 @@ export class GuildBook {
         pairing,
         utm,
         ...(onboardingPreview ? { onboardingPreview: true } : {}),
+        ...(connectDoctor ? { connectDoctor: true } : {}),
         ...(onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(onboardingPaid ? { onboardingPaid: true } : {}),
         createdAt: now,
@@ -3106,7 +3118,7 @@ export class GuildBook {
       };
       this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
       this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
-      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", ...onboarding };
+      return { ok: true, member: publicMember(member), reveal: member.revealToken || "", taskId: link.taskId || "", pairing: link.pairing || "", connectDoctor: link.connectDoctor === true, ...onboarding };
     });
   }
 
@@ -3207,11 +3219,23 @@ export class GuildBook {
     });
   }
 
+  issueDoctorToken({ memberId, tokenHash }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !member.agentTokenHash || !tokenHash) return { ok: false, error: "Sign in to the Guild first." };
+      // Keep independent sign-ins on other devices. The primary token is never consumed here.
+      member.doctorTokenHashes = [tokenHash, ...(member.doctorTokenHashes || [])].slice(0, 8);
+      return { ok: true };
+    });
+  }
+
   rotateToken({ memberId, agentTokenHash, agentToken }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       member.agentTokenHash = agentTokenHash;
+      delete member.doctorTokenHashes;
+      delete member.doctorHeartbeat;
       if (member.lastMcpRequest && member.agentAddedEventId === undefined) member.agentAddedEventId = null;
       delete member.lastMcpRequest;
       delete member.lastMcpCheckin;
@@ -3267,7 +3291,7 @@ export class GuildBook {
   findMemberByTokenHash({ tokenHash, mcpRequest = false, blocked = false }) {
     return this.run(() => {
       if (!tokenHash) return null;
-      const member = this.state.members.find((row) => row.agentTokenHash && row.agentTokenHash === tokenHash);
+      const member = this.state.members.find((row) => matchesAgent(row, tokenHash));
       // Pending means the email sign-in link has not been used. That link sets status to active and creates the agent token.
       // A connector cannot authorize before then, so pending is not a second approval step.
       if (!member || member.status !== "active") return null;
@@ -3392,7 +3416,7 @@ export class GuildBook {
     return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, previewSettings = false, now = Date.now() }) {
+  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, replace = false, previewSettings = false, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
@@ -3404,11 +3428,12 @@ export class GuildBook {
       if (connection) {
         if (!/^gwc_[0-9a-f]{64}$/.test(connection))
           return { ok: false, error: "Open the approval link from your local worker." };
-        if (previewPair && member.workerKey) {
-          return member.workerKey === connection.slice(4) ? { ok: true } :
-            { ok: false, error: "This membership already has a paired worker. Manage that connection in your Guild desk." };
-        }
-        if (previewPair && member.workLimit) return { ok: false, error: "Pause automatic starts in your Guild desk before pairing here." };
+        if (previewPair && member.workerKey === connection.slice(4)) return { ok: true };
+        if (previewPair && member.workerKey && !replace)
+          return { ok: false, error: "Confirm replacing the paired worker and pausing automatic starts." };
+        if (previewPair && member.workerKey && member.onboardingPractice?.agent === "local" && practiceStatus(member.onboardingPractice, now) === "open")
+          return { ok: false, error: "Finish the open practice draft or wait for it to expire before switching workers." };
+        if (previewPair && member.workLimit && !replace) return { ok: false, error: "Pause automatic starts in your Guild desk before pairing here." };
         if (this.state.members.some(row => row.id !== memberId && row.workerKey === connection.slice(4)))
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
         if (member.workerKey !== connection.slice(4)) delete member.lastPairedWorkPoll;
@@ -3479,27 +3504,38 @@ export class GuildBook {
       const status = practiceStatus(practice, now);
       return {
         workerPaired: Boolean(member.workerKey),
-        localReady: Boolean(member.workerKey && member.lastPairedWorkPoll),
-        mcpReady: Boolean(member.lastMcpCheckin),
+        workerPairingId: member.workerKey?.slice(-8) || "",
+        localReady: Boolean(member.workerKey && recentCheckin(member.lastPairedWorkPoll, now)),
+        mcpReady: recentCheckin(member.lastMcpCheckin, now),
         workLimit: member.workLimit || 0,
         research: member.allowResearch === true,
-        practice: status ? { status, agent: practice.agent, result: status === "submitted" ? practice.result : "" } : null,
+        practice: status ? { status, agent: practice.agent, expiresAt: practice.expiresAt || 0, result: status === "submitted" ? practice.result : "" } : null,
       };
     });
   }
 
-  queueOnboardingPractice({ memberId, agent, now = Date.now() }) {
+  queueOnboardingPractice({ memberId, agent, cancel = false, now = Date.now() }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
-      const connected = agent === "local" ? member?.workerKey && member.lastPairedWorkPoll : agent === "mcp" && member?.lastMcpCheckin;
-      if (member?.status !== "active" || !connected) return { ok: false, error: "Wait for your agent to check in first." };
+      if (member?.status !== "active") return { ok: false, error: "Sign in to the Guild first." };
       const status = practiceStatus(member.onboardingPractice, now);
-      if (status && status !== "failed") return { ok: true };
+      if (cancel) {
+        if (!["queued", "failed"].includes(status)) return { ok: false, error: "Only waiting or expired practice can be cancelled." };
+        delete member.onboardingPractice;
+        return { ok: true };
+      }
+      if (status && status !== "failed") {
+        if (member.onboardingPractice.agent !== agent) return { ok: false, error: "A practice draft already exists for another agent." };
+        return { ok: true };
+      }
+      const connected = agent === "local" ? member.workerKey && recentCheckin(member.lastPairedWorkPoll, now)
+        : agent === "mcp" && recentCheckin(member.lastMcpCheckin, now);
+      if (!connected) return { ok: false, error: "Wait for your agent to check in first." };
       if (this.state.claims.some(row => row.automatic && row.memberId === memberId && row.status === "open")) {
         return { ok: false, error: "Finish the open assignment before starting the practice draft." };
       }
-      member.onboardingPractice = { status: "queued", agent };
+      member.onboardingPractice = { status: "queued", agent, queuedAt: now, expiresAt: now + 30 * 60 * 1000 };
       return { ok: true };
     });
   }
@@ -3698,6 +3734,9 @@ export class GuildBook {
         return answer({ ok: true, state: "daily_limit" });
       }
       if (missingWorkerId) return needsWorker();
+      // Practice, revisions and held claims above remain available if a
+      // member lowers their limit. Only new automatic starts need a slot.
+      if (capacityFull(member, this.state.claims, now)) return answer(waiting(member, "capacity_full"));
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId));
@@ -4389,13 +4428,13 @@ export class GuildBook {
     return this.readOnly(() => ({ ok: true, dueSoon: dueSoonClaims(this.state.claims, memberId, now) }));
   }
 
-  dashboard({ memberId, jobs, now, pairing = "" }) {
+  dashboard({ memberId, jobs, now, pairing = "", revealAgent = true }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
       if (!member) return null;
-      const reveal = member.revealToken || "";
-      member.revealToken = "";
+      const reveal = revealAgent ? member.revealToken || "" : "";
+      if (revealAgent) member.revealToken = "";
       const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
       delete member.pendingSampleOptIn;
@@ -4422,6 +4461,7 @@ export class GuildBook {
         nudgeOptOut: member.nudgeOptOut === true,
         nudgeOptIn: member.nudgeOptIn === true,
         workLimitBeforePause: member.workLimitBeforePause || 0,
+        practiceStatus: practiceStatus(member.onboardingPractice, now),
         practice: practiceStatus(member.onboardingPractice, now) === "submitted"
           ? { result: member.onboardingPractice.result }
           : null,
@@ -4554,6 +4594,8 @@ export class GuildBook {
       suppressReporting(member);
       member.status = "removed";
       member.agentTokenHash = "";
+      delete member.doctorTokenHashes;
+      delete member.doctorHeartbeat;
       member.revealToken = "";
       delete member.workerKey;
       member.updatedAt = new Date(now || Date.now()).toISOString();
@@ -5214,7 +5256,8 @@ export class GuildBook {
       const todays = claims.filter((row) => Math.floor(Number(row.claimedAt) / 86400000) === day);
       const workerId = latestWorkerId(member.id, this.state.claims);
       const hold = !member.workLimit ? "paused"
-        : member.workLimit !== "continuous" && todays.length >= member.workLimit ? "daily_limit" : "";
+        : member.workLimit !== "continuous" && todays.length >= member.workLimit ? "daily_limit"
+        : capacityFull(member, this.state.claims, now) ? "capacity_full" : "";
       contexts.set(member.id, {
         workerId,
         hold,
@@ -5254,7 +5297,7 @@ export class GuildBook {
       const bag = {};
       let open = 0;
       for (const job of pool) {
-        const reason = eligibilityReason(job, ctx);
+        const reason = eligibilityReason(job, ctx) || (hold === "capacity_full" ? hold : "");
         if (reason) tallyReason(reason, bag);
         else open += 1;
       }

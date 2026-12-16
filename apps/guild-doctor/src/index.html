@@ -56,6 +56,18 @@
     #capacity-feedback:empty, #summary:empty { display: none; }
     #summary { color: var(--muted); font-size: 13px; }
     #welcome .actions button { width: 100%; }
+    #token-form, #capacity-form { display: grid; gap: 10px; }
+    #token-form { padding-top: 10px; }
+    #token-form input { width: 100%; min-height: 40px; padding: 8px; border-radius: 10px; border: 1px solid var(--line-strong); }
+    #capacity-form .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    #capacity-form label, #capacity-form input, main > * { min-width: 0; }
+    #capacity-form input { width: 100%; }
+    summary { font-size: 13px; font-weight: 600; cursor: pointer; }
+    .detail, .fix, #message, #summary, #fix-feedback { overflow-wrap: anywhere; }
+    #message, #listener, #fix-feedback { font-size: 13px; padding: 10px 12px; background: var(--sheet); border-left: 3px solid var(--orange); white-space: pre-line; }
+    #message:empty, #listener:empty, #fix-feedback:empty { display: none; }
+    #quit { margin-left: auto; }
+    @media (max-width: 380px) { #capacity-form .fields { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -64,26 +76,41 @@
     <p id="presence" role="status">Checking</p>
   </header>
   <main>
-    <section id="welcome">
-      <h2>Sign in on this computer</h2>
-      <p>Guild Doctor checks your Guild setup and stays available from the tray. The sign-in token stays on this machine.</p>
+    <p id="summary" role="status">Checking your Guild setup…</p>
+    <p id="listener" role="alert"></p>
+    <p id="message" role="status"></p>
+    <section id="welcome" hidden>
+      <h2 id="welcome-title">Sign in on this computer</h2>
+      <p>Sign in to the Guild in your browser, then select Connect Guild Doctor. Keep this window open while you connect.</p>
       <div class="actions"><button type="button" id="signin">Sign in</button></div>
+      <details id="token-entry">
+        <summary>Use an existing Guild token</summary>
+        <form id="token-form" autocomplete="off">
+          <label>Guild agent token<input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="gld_…"></label>
+          <p>Guild Doctor verifies this token before saving it on this computer. Use the token from your Guild desk or the agent setup step.</p>
+          <button type="submit">Verify and connect</button>
+        </form>
+      </details>
     </section>
     <section id="capacity-panel" hidden>
       <h2>Spare hours</h2>
       <p id="capacity-status"></p>
       <form id="capacity-form">
-        <label>Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" min="0" max="24" placeholder="1" required></label>
-        <label>Hours each week<input id="hours-per-week" name="hoursPerWeek" type="number" min="0" max="168" placeholder="10" required></label>
+        <div class="fields">
+          <label>Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" min="0" max="24" placeholder="1" required></label>
+          <label>Hours each week<input id="hours-per-week" name="hoursPerWeek" type="number" min="0" max="168" placeholder="10" required></label>
+        </div>
         <div class="actions"><button type="submit">Save spare hours</button></div>
         <p id="capacity-feedback" role="status"></p>
       </form>
     </section>
+    <p id="fix-feedback" role="status"></p>
     <ul id="checks"></ul>
-    <p id="summary"></p>
     <div class="actions">
       <button type="button" class="secondary" id="again">Check again</button>
       <button type="button" class="secondary" id="fix" hidden>Fix local configs</button>
+      <button type="button" class="secondary" id="reconnect" hidden>Reconnect</button>
+      <button type="button" class="secondary" id="quit">Quit</button>
     </div>
   </main>
   <script src="renderer.js"></script>

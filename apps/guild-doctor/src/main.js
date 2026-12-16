@@ -1,58 +1,57 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell } from "electron";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { applyLocalFixes, createConnectServer, loadCredential, originOf, runChecks, saveCapacity, saveCredential, tokenOk, CONNECT_PORT } from "clanksmith-guild-doctor";
+import * as doctor from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
 import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
+import { createSession } from "./session.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
-const PORT = CONNECT_PORT;
 const PROTOCOL = "clanksmith-guild-doctor";
-const home = homedir();
 const here = dirname(fileURLToPath(import.meta.url));
 const selfTest = process.argv.includes("--doctor-self-test");
 const windowTest = process.argv.includes("--doctor-window-test");
+const home = windowTest ? join(app.getPath("temp"), "guild-doctor-window-" + process.pid) : homedir();
 
-if (process.platform === "linux") {
-  // Wayland and X11. Chromium picks the session instead of defaulting to X11.
-  app.commandLine.appendSwitch("ozone-platform-hint", "auto");
-}
+if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform-hint", "auto");
 if (selfTest || windowTest) {
   app.disableHardwareAcceleration();
-  app.commandLine.appendSwitch("ozone-platform", "headless");
+  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    app.commandLine.appendSwitch("ozone-platform", "headless");
+  }
 }
 
 let tray;
 let windowRef;
-let lastReport;
 let listener;
-
+let quitting = false;
+let loopbackIssue = "";
+let feedback = "";
+let queuedUrl = process.argv.find(arg => arg.startsWith(PROTOCOL + ":"));
 const rank = { ok: 0, warn: 1, fail: 2 };
 
-function credential() {
-  return loadCredential(home) || { token: "", origin: "https://clanksmith.com" };
+function send(channel, ...args) {
+  if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send("guild-doctor:" + channel, ...args);
 }
 
-function worse(previous, next) {
-  if (!previous) return next.checks.some((row) => row.status !== "ok");
-  return next.checks.some((row) => {
-    const old = previous.checks.find((item) => item.id === row.id);
-    return rank[row.status] > rank[old?.status || "ok"];
+function message(text) {
+  feedback = text;
+  send("message", text);
+}
+
+function notify(previous, report) {
+  if (!previous || !Notification.isSupported()) return;
+  const worse = report.checks.filter(row => {
+    const old = previous.checks.find(item => item.id === row.id);
+    return old && rank[row.status] > rank[old.status];
   });
-}
-
-function notify(report) {
-  if (!Notification.isSupported()) return;
-  const broken = report.checks.filter((row) => row.status !== "ok").map((row) => row.title);
-  if (!broken.length) return;
+  if (!worse.length) return;
   try {
-    new Notification({ title: "Guild Doctor", body: "Needs attention: " + broken.join(", ") + "." }).show();
-  } catch {
-    // A missing notification daemon still leaves the tray icon on the new color.
-  }
+    new Notification({ title: "Guild Doctor", body: "Needs attention: " + worse.map(row => row.title).join(", ") + "." }).show();
+  } catch { /* The tray still shows the latest status. */ }
 }
 
 function trayImage(status) {
@@ -61,29 +60,32 @@ function trayImage(status) {
   return image;
 }
 
-async function check() {
-  const saved = credential();
-  const previous = lastReport;
-  const report = await runChecks({ token: saved.token, origin: saved.origin, home });
-  const broke = worse(previous, report);
-  lastReport = report;
-  tray?.setImage(trayImage(report.worst));
-  tray?.setToolTip("Guild Doctor: " + report.worst);
-  windowRef?.webContents.send("guild-doctor:report", report);
-  if (broke) notify(report);
-  return report;
+const session = createSession({
+  home, doctor, message,
+  publish(report, previous, changed) {
+    tray?.setImage(trayImage(report.worst));
+    tray?.setToolTip("Guild Doctor: " + report.worst);
+    send("report", report, changed);
+    if (!windowTest) notify(previous, report);
+  },
+});
+
+function backgroundCheck() {
+  session.check().catch(() => message("The checks did not finish. Click Check again."));
 }
 
 function registerLinuxScheme() {
   if (process.platform !== "linux" || !process.env.APPIMAGE) return;
   try {
-    const dir = join(home, ".local", "share", "applications");
+    const dir = join(process.env.XDG_DATA_HOME || join(home, ".local", "share"), "applications");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "guild-doctor.desktop"), linuxDesktopFile(process.env.APPIMAGE));
-    spawn("xdg-mime", ["default", "guild-doctor.desktop", "x-scheme-handler/clanksmith-guild-doctor"], { stdio: "ignore" });
-  } catch {
-    // The page can still use the connect command when the desktop file cannot be written.
-  }
+    const file = join(dir, "guild-doctor.desktop");
+    const previous = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const updated = linuxDesktopFile(process.env.APPIMAGE, previous, app.getVersion());
+    if (previous !== updated) writeFileSync(file, updated);
+    const child = spawn("xdg-mime", ["default", "guild-doctor.desktop", "x-scheme-handler/" + PROTOCOL], { stdio: "ignore" });
+    child.on("error", () => console.warn("Could not register the Guild Doctor link handler."));
+  } catch { /* Browser handoff still works with the app already open. */ }
 }
 
 async function openGuild(url) {
@@ -96,16 +98,34 @@ async function openGuild(url) {
   return shell.openExternal(url);
 }
 
-function startLoopback() {
-  createConnectServer({
-    home,
-    port: PORT,
-    signedIn: () => lastReport?.checks?.find((row) => row.id === "sign-in")?.status === "ok",
-    onSaved: () => { check().catch(() => {}); },
-  }).then((started) => {
-    listener = started;
-  }).catch(() => {
-    console.error("Guild Doctor could not listen on 127.0.0.1:" + PORT + ".");
+async function startLoopback() {
+  try {
+    listener = await doctor.createConnectServer({
+      home, port: doctor.CONNECT_PORT,
+      signedIn: session.signedIn, status: session.status,
+      verify: session.verify, onSaved: session.onSaved,
+    });
+  } catch {
+    loopbackIssue = "Browser sign-in is unavailable on port " + doctor.CONNECT_PORT + ". Close any other Guild Doctor session and reopen this app, or enter your existing token below.";
+    send("listener", loopbackIssue);
+  }
+}
+
+// On Linux Electron can construct a Tray even when the desktop has no tray
+// host. Check the watcher on close so the app never hides into an absent tray.
+function closeWindow(event) {
+  if (quitting || !tray) return;
+  event.preventDefault();
+  if (process.platform !== "linux") {
+    windowRef.hide();
+    return;
+  }
+  execFile("gdbus", ["call", "--session", "--dest", "org.freedesktop.DBus",
+    "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.NameHasOwner",
+    "org.kde.StatusNotifierWatcher"], { timeout: 1200 }, (error, out) => {
+    if (quitting || !windowRef || windowRef.isDestroyed()) return;
+    if (!error && /\btrue\b/.test(out)) windowRef.hide();
+    else app.quit();
   });
 }
 
@@ -113,12 +133,12 @@ function showWindow() {
   if (windowRef && !windowRef.isDestroyed()) {
     windowRef.show();
     windowRef.focus();
-    return;
+    return windowRef;
   }
-  windowRef = new BrowserWindow({
+  const win = windowRef = new BrowserWindow({
     width: 480,
     height: 760,
-    show: true,
+    show: !windowTest,
     autoHideMenuBar: true,
     title: "Guild Doctor",
     backgroundColor: "#f4f1ea",
@@ -126,51 +146,67 @@ function showWindow() {
       preload: join(here, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
-  windowRef.loadFile(join(here, "index.html"));
-  windowRef.on("close", (event) => {
-    if (!app.isQuitting && tray) {
-      event.preventDefault();
-      windowRef.hide();
-    }
+  win.on("close", closeWindow);
+  win.on("closed", () => { windowRef = undefined; });
+  win.webContents.on("did-finish-load", () => {
+    if (loopbackIssue) send("listener", loopbackIssue);
+    if (feedback) send("message", feedback);
   });
+  win.loadFile(join(here, "index.html")).catch(() => {
+    console.error("Guild Doctor could not load its window.");
+    app.exit(1);
+  });
+  return win;
 }
 
 function acceptLink(url) {
+  if (!app.isReady()) { queuedUrl = url; return; }
+  showWindow();
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== PROTOCOL + ":") return;
-    const token = new URLSearchParams(parsed.hash.replace(/^#/, "")).get("token") || parsed.searchParams.get("token") || "";
-    if (!tokenOk(token)) return;
-    saveCredential(home, { token, origin: "https://clanksmith.com" });
-    check().catch(() => {});
-    showWindow();
-  } catch { /* ignore a malformed deep link */ }
-}
-
-function queuedLink() {
-  const fromArgv = process.argv.find((arg) => arg.startsWith(PROTOCOL + ":"));
-  if (fromArgv) acceptLink(fromArgv);
+    const token = new URLSearchParams(parsed.hash.slice(1)).get("token") || parsed.searchParams.get("token");
+    if (token) session.connect(token).catch(() => message("Could not complete sign-in. Please try again."));
+  } catch { message("Open the Guild sign-in page and try again."); }
 }
 
 function startTray() {
   try {
     tray = new Tray(trayImage("warn"));
-  } catch (error) {
-    console.error("Guild Doctor could not create a tray icon. The window will stay open.");
-    return;
+    tray.setToolTip("Guild Doctor");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open Guild Doctor", click: showWindow },
+      { label: "Check again", click: backgroundCheck },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]));
+    tray.on("click", showWindow);
+  } catch {
+    tray?.destroy();
+    tray = undefined;
   }
-  tray.setToolTip("Guild Doctor");
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "Open Guild Doctor", click: showWindow },
-    { label: "Check again", click: () => check().catch(() => {}) },
-    { type: "separator" },
-    { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
-  ]));
-  tray.on("click", showWindow);
 }
+
+ipcMain.handle("guild-doctor:check", () => session.check());
+ipcMain.handle("guild-doctor:fix", () => session.fix());
+ipcMain.handle("guild-doctor:capacity", (_event, value) => session.saveCapacity(value));
+ipcMain.handle("guild-doctor:token", (_event, token) => session.connect(token, doctor.originOf(session.credential().origin)));
+ipcMain.handle("guild-doctor:sign-in", async () => {
+  const url = doctor.connectPage(session.credential().origin);
+  try {
+    await openGuild(url);
+    message("In your browser, sign in and select Connect Guild Doctor. Leave this window open.");
+  } catch {
+    message("Could not open the browser. Open " + url + " and select Connect Guild Doctor.");
+  }
+});
+ipcMain.on("guild-doctor:quit", () => app.quit());
+app.on("before-quit", () => { quitting = true; });
+app.on("will-quit", () => { listener?.close().catch(() => {}); });
+app.on("window-all-closed", () => { if (!tray) app.quit(); });
 
 if (selfTest) {
   app.whenReady().then(() => {
@@ -179,27 +215,27 @@ if (selfTest) {
   });
 } else if (windowTest) {
   app.whenReady().then(async () => {
-    const win = new BrowserWindow({
-      show: true,
-      width: 480,
-      height: 760,
-      webPreferences: {
-        preload: join(here, "preload.cjs"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
-      },
-    });
-    await win.loadFile(join(here, "index.html"));
+    const win = showWindow();
     const kind = await win.webContents.executeJavaScript("typeof window.guildDoctor");
     console.log("guild-doctor-preload " + kind);
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    if (kind !== "object") throw new Error("Missing Electron preload.");
+    const ready = await win.webContents.executeJavaScript(`
+      (async () => {
+        const report = await window.guildDoctor.check();
+        const checks = document.querySelectorAll("#checks li");
+        const pass = report.checks.length > 0 && !document.getElementById("welcome").hidden;
+        document.getElementById("again").click();
+        return pass && checks.length === report.checks.length;
+      })()
+    `);
+    if (!ready) throw new Error("Renderer did not display the checks.");
+    console.log("guild-doctor-window ready");
     if (process.env.GUILD_DOCTOR_SHOT) {
       const image = await win.webContents.capturePage();
       writeFileSync(process.env.GUILD_DOCTOR_SHOT, image.toPNG());
     }
-    app.exit(kind === "object" ? 0 : 1);
-  }).catch((error) => {
+    app.exit(0);
+  }).catch(error => {
     console.error(error);
     app.exit(1);
   });
@@ -207,10 +243,11 @@ if (selfTest) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
-    const link = argv.find((arg) => arg.startsWith(PROTOCOL + ":"));
-    if (link) acceptLink(link);
-    showWindow();
+    const url = argv.find(arg => arg.startsWith(PROTOCOL + ":"));
+    if (url) acceptLink(url);
+    else showWindow();
   });
+  app.on("activate", () => { if (app.isReady()) showWindow(); });
   app.on("open-url", (event, url) => {
     event.preventDefault();
     acceptLink(url);
@@ -219,48 +256,13 @@ if (selfTest) {
     if (process.defaultApp) app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [process.argv[1]]);
     else app.setAsDefaultProtocolClient(PROTOCOL);
   }
-
   app.whenReady().then(() => {
     registerLinuxScheme();
     startTray();
     startLoopback();
     showWindow();
-    queuedLink();
-    check().catch(() => {});
-    setInterval(() => check().catch(() => {}), INTERVAL_MS);
+    if (queuedUrl) acceptLink(queuedUrl);
+    // The renderer requests the initial check once its IPC listener is ready.
+    setInterval(backgroundCheck, INTERVAL_MS);
   });
 }
-
-ipcMain.handle("guild-doctor:check", () => check());
-ipcMain.handle("guild-doctor:fix", async () => {
-  const saved = credential();
-  if (!saved.token) return { ok: false, error: "Sign in first." };
-  const fixes = applyLocalFixes({ home, token: saved.token, origin: saved.origin });
-  const report = await check();
-  return { ok: true, report, fixes };
-});
-ipcMain.handle("guild-doctor:capacity", async (_event, value) => {
-  const saved = credential();
-  if (!saved.token) return { ok: false, error: "Sign in first." };
-  try {
-    const result = await saveCapacity({
-      token: saved.token,
-      origin: saved.origin,
-      maxConcurrent: Number(value?.maxConcurrent),
-      hoursPerWeek: Number(value?.hoursPerWeek),
-    });
-    const report = await check();
-    return { ...result, report };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "Could not save capacity." };
-  }
-});
-ipcMain.handle("guild-doctor:sign-in", () => {
-  const saved = credential();
-  return openGuild(originOf(saved.origin) + "/guild/doctor/connect");
-});
-
-app.on("window-all-closed", () => {
-  // The tray keeps the process up. With no tray, closing the window quits.
-  if (!tray) app.quit();
-});

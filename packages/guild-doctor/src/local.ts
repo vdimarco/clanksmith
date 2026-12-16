@@ -1,4 +1,7 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { parse, type TomlTable } from "smol-toml";
 import { dirname, join } from "node:path";
 import { DEFAULT_ORIGIN, GUILD_MCP_NAME } from "./types.ts";
 
@@ -17,6 +20,7 @@ export type LocalAssessment = {
   targets: ConfigTarget[];
   correct: string[];
   wrong: string[];
+  missing: string[];
   unreadable: string[];
   status: "ok" | "warn" | "fail";
   detail: string;
@@ -75,125 +79,192 @@ function bearer(token: string) {
   return "Bearer " + token;
 }
 
-function entryOk(entry: unknown, origin: string, token: string) {
-  if (!entry || typeof entry !== "object") return false;
-  const row = entry as { url?: unknown; headers?: Record<string, unknown> };
-  const url = String(row.url || "");
-  const headers = row.headers || {};
-  const auth = String(headers.Authorization || headers.authorization || "");
-  if (url !== mcpUrl(origin)) return false;
-  if (!token) return auth.startsWith("Bearer gld_");
-  return auth === bearer(token);
+type Plan =
+  | { state: "correct" }
+  | { state: "unreadable"; reason: string }
+  | { state: "missing" | "wrong"; next: string };
+
+function manual(reason: string): Plan {
+  return { state: "unreadable", reason };
 }
 
-function jsonEntry(parsed: unknown, format: ConfigFormat) {
-  if (!parsed || typeof parsed !== "object") return undefined;
-  const root = parsed as Record<string, unknown>;
-  const bag = format === "vscode-servers" ? root.servers : root.mcpServers;
-  if (!bag || typeof bag !== "object") return undefined;
-  return (bag as Record<string, unknown>)[GUILD_MCP_NAME];
+function isTable(value: unknown): value is TomlTable {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
 }
 
-function tomlOk(text: string, origin: string, token: string) {
-  const url = mcpUrl(origin).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const urlOk = new RegExp("^url\\s*=\\s*\"" + url + "\"\\s*$", "m").test(text);
-  if (!urlOk) return false;
-  if (!token) return /^Authorization\s*=\s*"Bearer gld_[^"]+"\s*$/m.test(text);
-  const auth = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp("^Authorization\\s*=\\s*\"Bearer " + auth + "\"\\s*$", "m").test(text);
+function authorizationKeys(headers: object) {
+  return Object.keys(headers).filter((key) => key.toLowerCase() === "authorization");
 }
 
-function readTarget(target: ConfigTarget, origin: string, token: string): "correct" | "wrong" | "missing" | "unreadable" {
-  if (!target.exists) return "missing";
-  if (target.format === "codex-toml") {
-    try {
-      return tomlOk(readFileSync(target.path, "utf8"), origin, token) ? "correct" : "wrong";
-    } catch {
-      return "unreadable";
+function matchesAuth(value: unknown, token: string) {
+  return typeof value === "string" && (token ? value === bearer(token) : /^Bearer gld_\S+$/.test(value));
+}
+
+// These keys are fixed identifiers or a case variant of Authorization.
+function tomlName(key: string) {
+  return `(?:${key}|"${key}"|'${key}')`;
+}
+
+// Only propose edits for unambiguous single-line string assignments in a
+// named table. The parsed result must match the exact intended change below.
+function setTomlString(source: string, path: string[], key: string, value: string, replacing: boolean) {
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split("\n");
+  const header = new RegExp("^\\s*\\[\\s*" + path.map(tomlName).join("\\s*\\.\\s*") + "\\s*\\]\\s*(?:#.*)?\\r?$");
+  const start = lines.findIndex((line) => header.test(line));
+  const quoted = JSON.stringify(value);
+  if (start < 0) {
+    if (replacing) return null;
+    const prefix = source ? source + (source.endsWith("\n") ? eol : eol + eol) : "";
+    return prefix + "[" + path.join(".") + "]" + eol + key + " = " + quoted + eol;
+  }
+  if (!replacing) {
+    lines.splice(start + 1, 0, key + " = " + quoted + (eol === "\r\n" ? "\r" : ""));
+    return lines.join("\n");
+  }
+  const assignment = new RegExp("^(\\s*" + tomlName(key) + "\\s*=\\s*)(?:\"(?:[^\"\\\\]|\\\\.)*\"|'[^']*')(\\s*(?:#.*)?\\r?)$");
+  for (let i = start + 1; i < lines.length && !/^\s*\[/.test(lines[i]); i++) {
+    const match = assignment.exec(lines[i]);
+    if (match) {
+      lines[i] = match[1] + quoted + match[2];
+      return lines.join("\n");
     }
   }
+  return null;
+}
+
+function codexPlan(source: string, origin: string, token: string): Plan {
+  const parseOptions = { integersAsBigInt: true } as const;
+  const config = parse(source, parseOptions);
+  const servers = config.mcp_servers ?? Object.create(null) as TomlTable;
+  const unsafe = () => manual("Codex has a custom Guild configuration. Update that entry manually to preserve its settings.");
+  if (!isTable(servers)) return unsafe();
+  const server = servers[GUILD_MCP_NAME] ?? Object.create(null) as TomlTable;
+  if (!isTable(server)) return unsafe();
+  if (server.enabled === false) return manual("The Guild connector is disabled in Codex. Enable it in Codex if you want to use it.");
+  const headers = server.http_headers ?? Object.create(null) as TomlTable;
+  const envHeaders = server.env_http_headers ?? Object.create(null) as TomlTable;
+  if (!isTable(headers) || !isTable(envHeaders) || authorizationKeys(envHeaders).length ||
+      "command" in server || "args" in server || "bearer_token_env_var" in server ||
+      ("enabled" in server && server.enabled !== true)) return unsafe();
+  const keys = authorizationKeys(headers);
+  if (keys.length > 1) return unsafe();
+  const authKey = keys[0] ?? "Authorization";
+  const url = mcpUrl(origin);
+  const path = ["mcp_servers", GUILD_MCP_NAME];
+  const state = GUILD_MCP_NAME in servers ? "wrong" : "missing";
+  const urlOk = server.url === url;
+  const authOk = matchesAuth(headers[authKey], token);
+  if (urlOk && authOk) return { state: "correct" };
+
+  let next: string | null = source;
+  if (!urlOk) next = setTomlString(next, path, "url", url, "url" in server);
+  if (next !== null && !authOk) next = setTomlString(next, [...path, "http_headers"], authKey, bearer(token), keys.length > 0);
+  if (next === null) return unsafe();
+
+  // Never serialize the whole document. Preserve comments, user-selected
+  // options and unrelated sections, including multiline strings with fake headers.
+  config.mcp_servers = servers;
+  servers[GUILD_MCP_NAME] = server;
+  server.url = url;
+  server.http_headers = headers;
+  if (!authOk) headers[authKey] = bearer(token);
   try {
-    const parsed = JSON.parse(readFileSync(target.path, "utf8"));
-    const entry = jsonEntry(parsed, target.format);
-    if (!entry) return "missing";
-    return entryOk(entry, origin, token) ? "correct" : "wrong";
+    if (!isDeepStrictEqual(parse(next, parseOptions), config)) return unsafe();
   } catch {
-    return "unreadable";
+    return unsafe();
+  }
+  return { state, next };
+}
+
+function jsonPlan(source: string, target: ConfigTarget, origin: string, token: string): Plan {
+  const root = target.exists ? JSON.parse(source) : {};
+  const key = target.format === "vscode-servers" ? "servers" : "mcpServers";
+  if (!isTable(root) || (key in root && !isTable(root[key]))) return manual(target.label + " has an unsupported config format.");
+  const servers = root[key] ?? {};
+  if (!isTable(servers)) return manual(target.label + " has an unsupported server list.");
+  const entry = servers[GUILD_MCP_NAME] ?? {};
+  if (!isTable(entry) || "command" in entry || entry.disabled === true || entry.enabled === false) {
+    return manual(target.label + " has a custom or disabled Guild entry. Review it in the agent.");
+  }
+  const headers = entry.headers ?? {};
+  if (!isTable(headers) || authorizationKeys(headers).length > 1) {
+    return manual(target.label + " has custom Guild headers. Review them in the agent.");
+  }
+  const authKey = authorizationKeys(headers)[0] ?? "Authorization";
+  if (entry.url === mcpUrl(origin) && matchesAuth(headers[authKey], token)) return { state: "correct" };
+  const state = GUILD_MCP_NAME in servers ? "wrong" : "missing";
+  servers[GUILD_MCP_NAME] = { ...entry, type: "http", url: mcpUrl(origin), headers: { ...headers, [authKey]: bearer(token) } };
+  root[key] = servers;
+  return { state, next: JSON.stringify(root, null, 2) + "\n" };
+}
+
+function inspect(target: ConfigTarget, origin: string, token: string): { source: string; plan: Plan } {
+  try {
+    const source = target.exists ? readFileSync(target.path, "utf8") : "";
+    const plan = target.format === "codex-toml" ? codexPlan(source, origin, token) : jsonPlan(source, target, origin, token);
+    return { source, plan };
+  } catch {
+    // Parse errors can contain excerpts from a config. Keep those local.
+    return { source: "", plan: manual(target.label + " has a config Guild Doctor could not read. Check its syntax and permissions.") };
   }
 }
 
-export function assessLocal(options: {
+type LocalOptions = {
   home: string;
   origin?: string;
   token?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-}): LocalAssessment {
+  target?: string;
+};
+
+function installedTargets(options: LocalOptions) {
+  return configTargets(options.home, options.platform, options.env)
+    .filter((item) => item.installed && (options.target === undefined || item.id === options.target));
+}
+
+export function assessLocal(options: LocalOptions): LocalAssessment {
   const origin = (options.origin || DEFAULT_ORIGIN).replace(/\/$/, "");
   const token = options.token || "";
-  const targets = configTargets(options.home, options.platform, options.env).filter((target) => target.installed);
+  const targets = installedTargets(options);
   const correct: string[] = [];
   const wrong: string[] = [];
+  const missing: string[] = [];
   const unreadable: string[] = [];
-  let missing = 0;
+  const reasons: string[] = [];
+  const result = { targets, correct, wrong, missing, unreadable };
   for (const target of targets) {
-    const state = readTarget(target, origin, token);
-    if (state === "correct") correct.push(target.label);
-    else if (state === "unreadable") unreadable.push(target.label);
-    else if (state === "missing") missing += 1;
-    else wrong.push(target.label);
-    if (state === "missing") wrong.push(target.label);
+    const { plan } = inspect(target, origin, token);
+    result[plan.state].push(target.label);
+    if (plan.state === "unreadable") reasons.push(plan.reason);
   }
   if (!targets.length) {
     return {
-      targets, correct, wrong, unreadable,
+      ...result,
       status: "warn",
-      detail: "No Claude Desktop, Claude Code, Cursor, Codex, VS Code, or Windsurf config was found on this computer.",
+      detail: options.target ? "The selected agent was not found on this computer."
+        : "No Claude Desktop, Claude Code, Cursor, Codex, VS Code, or Windsurf config was found on this computer.",
       fix: "Install one of those agents, or skip this check if your agent is remote, such as Grok Bot.",
       fixable: false,
     };
   }
-  if (unreadable.length && !correct.length) {
+  if (correct.length && !wrong.length && !unreadable.length) {
     return {
-      targets, correct, wrong, unreadable,
-      status: "fail",
-      detail: unreadable.join(", ") + " has a config Guild Doctor could not read. The file was left unchanged.",
-      fix: "Repair that config so it is valid, then run Guild Doctor again.",
-      fixable: false,
+      ...result, status: "ok", detail: "The Guild MCP entry is present and correct in " + correct.join(", ") + ".",
+      fix: NONE, fixable: false,
     };
   }
-  const needsWrite = wrong.length > 0 || missing > 0;
-  if (!needsWrite && !unreadable.length) {
-    return {
-      targets, correct, wrong, unreadable,
-      status: "ok",
-      detail: "The Guild MCP entry is present and correct in " + correct.join(", ") + ".",
-      fix: NONE,
-      fixable: false,
-    };
-  }
-  if (!token) {
-    return {
-      targets, correct, wrong, unreadable,
-      status: "fail",
-      detail: "The Guild MCP entry is missing or does not match " + mcpUrl(origin) + " in " + [...new Set(wrong)].join(", ") + ".",
-      fix: "Sign in with your Guild link first. Guild Doctor can then write the entry and keep a backup of the current file.",
-      fixable: false,
-    };
-  }
-  const names = [...new Set([...wrong, ...unreadable])];
+  const names = [...wrong, ...missing];
+  const detail = names.length ? "The Guild MCP entry is missing or incorrect in " + names.join(", ") + "." : "";
+  const fixable = Boolean(names.length && token);
   return {
-    targets, correct, wrong: names, unreadable,
-    status: "fail",
-    detail: "The Guild MCP entry is missing or incorrect in " + names.join(", ") + "."
-      + (unreadable.length ? " Unreadable files are left unchanged." : ""),
-    fix: "Write the Guild MCP entry for " + mcpUrl(origin) + ". Guild Doctor copies the current file to a .bak backup first.",
-    fixable: wrong.length > 0,
+    ...result, status: "fail", fixable,
+    detail: [detail, ...reasons].filter(Boolean).join(" "),
+    fix: !names.length ? "Guild Doctor left the configuration unchanged. Review it and check again."
+      : !token ? "Sign in with your Guild link before updating the connector."
+      : "Write the Guild MCP entry for " + mcpUrl(origin) + " in " + names.join(", ") + ". Guild Doctor backs up existing files first.",
   };
-}
-
-function guildJsonEntry(origin: string, token: string) {
-  return { type: "http", url: mcpUrl(origin), headers: { Authorization: bearer(token) } };
 }
 
 function backupPath(path: string, now: Date) {
@@ -207,89 +278,42 @@ function backupPath(path: string, now: Date) {
   return candidate;
 }
 
-function protect(path: string) {
-  try { chmodSync(path, 0o600); } catch { /* Windows may ignore the mode. */ }
-}
-
-function writeJson(target: ConfigTarget, origin: string, token: string) {
-  const key = target.format === "vscode-servers" ? "servers" : "mcpServers";
-  let parsed: Record<string, unknown> = {};
-  if (target.exists) {
-    parsed = JSON.parse(readFileSync(target.path, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("The config is not a JSON object.");
+// Only commit a validated, complete replacement. Preserve an exact backup and
+// leave files edited concurrently by the agent untouched.
+function writeConfig(target: ConfigTarget, source: string, next: string, now: Date) {
+  mkdirSync(dirname(target.path), { recursive: true });
+  if (!target.exists) {
+    writeFileSync(target.path, next, { flag: "wx", mode: 0o600 });
+    return "";
   }
-  const bag = parsed[key];
-  const servers = bag && typeof bag === "object" && !Array.isArray(bag) ? { ...(bag as Record<string, unknown>) } : {};
-  servers[GUILD_MCP_NAME] = guildJsonEntry(origin, token);
-  parsed[key] = servers;
-  writeFileSync(target.path, JSON.stringify(parsed, null, 2) + "\n");
-  protect(target.path);
-}
-
-function stripTomlSections(text: string) {
-  const names = new Set(["mcp_servers.clanksmith-guild", "mcp_servers.clanksmith-guild.http_headers"]);
-  const lines = text.split(/\r?\n/);
-  const kept: string[] = [];
-  let skipping = false;
-  for (const line of lines) {
-    const header = /^\[(.+)\]\s*$/.exec(line);
-    if (header) skipping = names.has(header[1]);
-    if (!skipping) kept.push(line);
+  if (!lstatSync(target.path).isFile()) throw new Error("Update this linked configuration manually.");
+  const temp = target.path + ".tmp-" + randomUUID();
+  const backup = backupPath(target.path, now);
+  try {
+    writeFileSync(temp, next, { flag: "wx", mode: 0o600 });
+    if (!readFileSync(target.path).equals(Buffer.from(source))) throw new Error("The configuration changed. Check it again before fixing.");
+    writeFileSync(backup, source, { flag: "wx", mode: 0o600 });
+    renameSync(temp, target.path);
+  } finally {
+    if (existsSync(temp)) unlinkSync(temp);
   }
-  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  return backup;
 }
 
-function writeToml(target: ConfigTarget, origin: string, token: string) {
-  const current = target.exists ? readFileSync(target.path, "utf8") : "";
-  const base = stripTomlSections(current);
-  const block = [
-    "[mcp_servers.clanksmith-guild]",
-    "url = \"" + mcpUrl(origin) + "\"",
-    "",
-    "[mcp_servers.clanksmith-guild.http_headers]",
-    "Authorization = \"Bearer " + token + "\"",
-    "",
-  ].join("\n");
-  const next = (base ? base.replace(/\s*$/, "\n\n") : "") + block;
-  writeFileSync(target.path, next);
-  protect(target.path);
-}
-
-export function applyLocalFixes(options: {
-  home: string;
-  token: string;
-  origin?: string;
-  platform?: NodeJS.Platform;
-  env?: NodeJS.ProcessEnv;
-  now?: Date;
-}): FixResult[] {
-  const assessment = assessLocal(options);
-  if (!assessment.fixable) {
-    return assessment.targets.map((target) => ({ path: target.path, action: "skipped" as const }));
-  }
+export function applyLocalFixes(options: LocalOptions & { token: string; now?: Date }): FixResult[] {
   const origin = (options.origin || DEFAULT_ORIGIN).replace(/\/$/, "");
   const now = options.now || new Date();
-  const results: FixResult[] = [];
-  for (const target of assessment.targets) {
-    const state = readTarget(target, origin, options.token);
-    if (state === "correct" || state === "unreadable") {
-      results.push({ path: target.path, action: "skipped" });
-      continue;
-    }
+  return installedTargets(options).map((target): FixResult => {
+    const { path } = target;
+    if (!options.token) return { path, action: "skipped" };
+    const { source, plan } = inspect(target, origin, options.token);
+    if (plan.state === "correct") return { path, action: "skipped" };
+    if (plan.state === "unreadable") return { path, action: "skipped", error: plan.reason };
     try {
-      mkdirSync(dirname(target.path), { recursive: true });
-      let backup = "";
-      if (target.exists) {
-        backup = backupPath(target.path, now);
-        copyFileSync(target.path, backup);
-        protect(backup);
-      }
-      if (target.format === "codex-toml") writeToml(target, origin, options.token);
-      else writeJson(target, origin, options.token);
-      results.push({ path: target.path, action: target.exists ? "updated" : "created", ...(backup ? { backup } : {}) });
+      const backup = writeConfig(target, source, plan.next, now);
+      return { path, action: target.exists ? "updated" : "created", ...(backup ? { backup } : {}) };
     } catch (error) {
-      results.push({ path: target.path, action: "failed", error: error instanceof Error ? error.message : "Could not write the config." });
+      return { path, action: "failed", error: error instanceof Error ? error.message : "Could not write the config." };
     }
-  }
-  return results;
+  });
 }

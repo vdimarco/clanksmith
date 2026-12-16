@@ -9,7 +9,7 @@ import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
 import { sumCapacity } from "./capacity.mjs";
-import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
+import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -402,10 +402,10 @@ function currentWork(dash) {
 
 function doctorDesk(capacity) {
   if (capacity?.online) {
-    return `<p class="doctor-line" id="doctor"><a data-doctor-download href="/guild/doctor/download">Guild Doctor online, reinstall</a></p>`;
+    return `<p class="doctor-line" id="doctor"><a data-doctor-download href="/guild/doctor/download">Guild Doctor online, reinstall</a> · <a href="/guild/doctor/connect">Reconnect Guild Doctor</a></p>`;
   }
   const lead = capacity?.stale
-    ? "Guild Doctor last checked in too long ago. Install it again, or leave it running on the computer that runs your agent."
+    ? "Guild Doctor last checked in too long ago. Open it on the computer that runs your agent, then reconnect."
     : "Guild Doctor has not checked in. Install it on the computer that runs your agent.";
   return `<section class="card doctor-card" id="doctor" aria-labelledby="doctor-title">
 <h2 class="d" id="doctor-title">Install Guild Doctor</h2>
@@ -413,7 +413,8 @@ function doctorDesk(capacity) {
 <div class="doctor-downloads" id="doctor-downloads">
 ${doctorDownloadLinks(DOCTOR_DOWNLOADS, { primaryClass: "btn hot", secondaryClass: "os-link" })}
 </div>
-<p>Or run <code>${DOCTOR_CLI}</code></p>
+<p><a class="btn" href="/guild/doctor/connect">Connect Guild Doctor</a></p>
+<p>Or run <code>${DOCTOR_CONNECT}</code> in a terminal with Node.js 22.18 or newer.</p>
 <p class="meta">${DOCTOR_UNSIGNED}</p>
 </section>`;
 }
@@ -440,7 +441,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const focus = currentWork(dash);
   const jobs = (dash.jobs || []).map((job) => jobArticle(job, { form: job.id !== focus.jobId })).join("");
   const capacityTitle = pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent";
-  const capacityOpen = Boolean(pairing) || notice === "approval-link" || notice === "paired" || notice === "work-limit";
+  const capacityOpen = Boolean(pairing) || notice === "approval-link" || notice === "paired" || notice === "work-limit" || notice === "capacity";
   const estimate = hasCommissions
     ? "Estimates use your share of commissions you can still start today. You receive that share only if the work is accepted and the sponsor pays."
     : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start.";
@@ -465,6 +466,7 @@ ${doctorDesk(dash.spareCapacity)}
 ${focus.html}
 <p class="now-earn">Owed: ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
 ${practice ? '<p><a href="#practice-result">Practice draft</a></p>' : ""}
+${["queued", "open", "failed"].includes(dash.practiceStatus) && dash.onboardingPath ? `<p>Practice draft ${dash.practiceStatus === "open" ? "in progress" : dash.practiceStatus}. <a href="${esc(dash.onboardingPath)}">Resume setup</a></p>` : ""}
 </section>
 ${reveal && !dash.practice ? setupBlock({ origin, token: reveal }) : ""}
 <details class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}${capacityOpen ? " open" : ""}>
@@ -931,6 +933,7 @@ function renderPeople(overview, showAll, testIds) {
       const excluded = formatReasons(row.eligibility.reasons);
       bits.push("Eligible " + row.eligibility.eligible + (excluded ? " (" + excluded + ")" : ""));
       if (row.eligibility.hold === "daily_limit") bits.push("Daily limit");
+      if (row.eligibility.hold === "capacity_full") bits.push("No open slots");
     }
     if (row.waiting) bits.push(row.waiting);
     const flags = [

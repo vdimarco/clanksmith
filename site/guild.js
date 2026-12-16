@@ -128,18 +128,23 @@ if (activityLink) {
 function doctorOs() {
   const ua = navigator.userAgent || "";
   if (/Windows/i.test(ua)) return "windows";
-  if (/Android/i.test(ua)) return "linux";
-  if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
+  if (/Android|iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return "";
+  if (/Mac/i.test(ua)) return "mac";
   return "linux";
 }
 
 function paintDoctorDownloads() {
   const os = doctorOs();
   for (const link of document.querySelectorAll("[data-doctor-download]")) {
-    link.href = "/guild/doctor/download/" + os;
+    if (os) link.href = "/guild/doctor/download/" + os;
+    else {
+      link.href = "/guild/doctor/connect";
+      link.textContent = "Desktop setup";
+    }
   }
   const root = document.getElementById("doctor-downloads");
   if (!root) return;
+  if (!os) { root.hidden = true; return; }
   const full = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
   const short = { mac: "macOS", windows: "Windows", linux: "Linux" };
   const links = [...root.querySelectorAll("[data-os]")];
@@ -153,3 +158,13 @@ function paintDoctorDownloads() {
 }
 
 paintDoctorDownloads();
+
+// A fragment targeting the details element itself does not expand its form.
+function openDeskSection() {
+  const id = location.hash.slice(1);
+  if (!["capacity", "agent-tools", "token", "claims", "profile", "earnings", "jobs"].includes(id)) return;
+  const section = document.getElementById(id)?.closest("details");
+  if (section) section.open = true;
+}
+window.addEventListener("hashchange", openDeskSection);
+openDeskSection();

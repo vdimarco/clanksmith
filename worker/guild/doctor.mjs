@@ -16,6 +16,13 @@ function cleanUrl(value, fallback) {
   try {
     const url = new URL(text);
     if (url.protocol !== "https:" && url.protocol !== "http:") return fallback;
+    // These original installer links are pinned in deployed Worker settings.
+    // Follow stable releases while leaving custom hosts and newer pins alone.
+    const legacy = "/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/";
+    if (url.origin === "https://github.com" && url.pathname.startsWith(legacy) &&
+        [APPIMAGE_NAME, "Guild-Doctor-win-x64.exe", "Guild-Doctor-mac-x64.dmg"].includes(url.pathname.slice(legacy.length))) {
+      url.pathname = "/vdimarco/clanksmith/releases/latest/download/" + url.pathname.slice(legacy.length);
+    }
     return url.toString();
   } catch {
     return fallback;
@@ -78,14 +85,14 @@ function shell(title, main) {
   <meta name="color-scheme" content="light">
   <title>${escape(title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=10">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=11">
   <script type="module" src="/guild-copy.js?v=10"></script>
 </head>
 <body>
   <header class="bar">
     <div class="bar-inner">
       <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
-      <div class="bar-actions"><a class="text-button" href="/guild/onboarding">Guild setup</a></div>
+      <div class="bar-actions"><a class="text-button" href="/guild/doctor/connect">Guild setup</a></div>
     </div>
   </header>
   <main>
@@ -120,7 +127,7 @@ export function renderDoctorHolding(os) {
   <div class="panel-body">
     <code class="command">${os === "linux" ? DOCTOR_CONNECT : DOCTOR_CLI}</code>
     ${linuxNote}
-    <p><a class="text-button" href="/guild/onboarding">Back to Guild setup</a></p>
+    <p><a class="text-button" href="/guild/doctor/connect">Back to Guild setup</a></p>
   </div>
 </section>`);
 }

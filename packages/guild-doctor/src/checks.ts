@@ -6,6 +6,7 @@ const NONE = "No change needed.";
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export type DoctorSnapshot = {
+  accountId?: string;
   ok: true;
   now: number;
   payoutSet: boolean;
@@ -33,6 +34,7 @@ export type RunOptions = {
   token?: string;
   origin?: string;
   home: string;
+  target?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   now?: number;
@@ -62,9 +64,9 @@ export function safeOrigin(value: string) {
 function ago(ms: number) {
   const minutes = Math.round(ms / 60000);
   if (minutes < 1) return "just now";
-  if (minutes < 60) return minutes + " minutes ago";
+  if (minutes < 60) return minutes + (minutes === 1 ? " minute ago" : " minutes ago");
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return hours + " hours ago";
+  if (hours < 48) return hours + (hours === 1 ? " hour ago" : " hours ago");
   return Math.round(hours / 24) + " days ago";
 }
 
@@ -99,14 +101,17 @@ export async function probeMcp(origin: string, token: string, fetchImpl: FetchLi
   return { status: response.status, name: String(name) };
 }
 
+function signInHelp(origin: string) {
+  return "Run npx -y clanksmith-guild-doctor@latest connect and finish sign-in at " + origin + "/guild/doctor/connect. If you have your Guild token, run npx clanksmith-guild-doctor --login for a hidden prompt or set GUILD_DOCTOR_TOKEN.";
+}
+
 function signedOut(origin: string): Check[] {
-  const fix = "Run npx -y clanksmith-guild-doctor@latest connect. It opens " + origin + "/guild/doctor/connect and waits for Connect Guild Doctor. Nothing is pasted.";
   return [
-    check("sign-in", "Sign-in", "fail", "Guild Doctor does not have a Guild token yet.", fix),
-    check("mcp", "Guild MCP", "fail", "Guild Doctor has not checked " + origin + "/guild/mcp because there is no token.", "Sign in first. The same Guild token is what the MCP connector uses."),
-    check("agent", "Agent connected", "fail", "Guild Doctor cannot see whether your agent has called the Guild.", "Sign in first."),
-    check("worker", "Worker picking up work", "fail", "Guild Doctor cannot see the last next_guild_work call.", "Sign in first."),
-    check("wallet", "Payout wallet", "fail", "Guild Doctor cannot see whether a payout wallet is saved.", "Sign in first."),
+    check("sign-in", "Sign-in", "fail", "Guild Doctor does not have a Guild token yet.", signInHelp(origin)),
+    check("mcp", "Guild MCP", "warn", "Waiting for sign-in to check " + origin + "/guild/mcp.", "Sign in first."),
+    check("agent", "Agent connected", "warn", "Agent activity has not been checked.", "Sign in first."),
+    check("worker", "Worker picking up work", "warn", "The last next_guild_work call has not been checked.", "Sign in first."),
+    check("wallet", "Payout wallet", "warn", "The payout wallet has not been checked.", "Sign in first."),
   ];
 }
 
@@ -135,14 +140,18 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
   const cap = work.research;
   const capLine = "Research starts today: " + cap.used + " of " + cap.cap + "."
     + (cap.capped ? " The daily research cap is reached. New research starts at midnight UTC." : "");
-  const last = snapshot.agent.lastWorkPoll || 0;
-  const holdLine = work.hold === "paused"
+  const last = Math.max(snapshot.agent.lastWorkPoll || 0, snapshot.agent.lastPairedWorkPoll || 0);
+  const paused = work.hold === "paused" || work.workLimit === 0 || work.workLimit === "0";
+  const holdLine = paused
     ? "New work is paused until you choose an allowance."
     : work.hold === "daily_limit"
       ? "The daily start limit is reached. It resets at midnight UTC."
       : "";
+  if (work.hold === "capacity_full") {
+    return check("worker", "Worker picking up work", "warn", "No free slots for new assignments. " + capLine,
+      "Finish active work or raise Max concurrent jobs in Guild Doctor.");
+  }
   if (!last) {
-    const paused = work.hold === "paused" || work.workLimit === 0 || work.workLimit === "0";
     return check(
       "worker",
       "Worker picking up work",
@@ -154,69 +163,80 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
     );
   }
   const age = Math.max(0, now - last);
+  // The board count is for the membership. The last poll can have stricter
+  // requirements, e.g. a paired worker can only take compatible drafts.
+  const wait = work.wait;
+  const workerWait = wait && ["no_compatible_work", "worker_incompatible", "draft_cooldown", "catalog_unavailable"].includes(wait.reason);
   const lines = [
     "Last next_guild_work call was " + ago(age) + ".",
     holdLine,
     capLine,
-    work.wait?.message || "",
+    !holdLine && wait?.message && (workerWait || !work.eligible) ? "At the last poll the worker reported “" + wait.message + "”" : "",
   ];
   if (!holdLine && work.eligible === 0) {
     const reasons = (work.reasonLines || []).map((row) => row.count + " " + (row.count === 1 ? "job" : "jobs") + ": " + row.text);
     lines.push(reasons.length ? reasons.join(" ") : "Nothing is eligible right now.");
   } else if (!holdLine) {
-    lines.push(work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible.");
+    lines.push(work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible for this membership.");
   }
   const detail = lines.filter(Boolean).join(" ");
-  const stale = age > RECENT_MS && work.workLimit !== 0 && work.workLimit !== "0";
-  const blocked = Boolean(holdLine || cap.capped || work.eligible === 0);
-  if (stale) {
-    return check("worker", "Worker picking up work", "warn", detail, "Leave the agent running so it calls next_guild_work on its schedule.");
-  }
-  if (work.hold === "paused") {
+  if (paused) {
     return check("worker", "Worker picking up work", "warn", detail, "Choose a work allowance on the Guild desk. Guild Doctor does not change that setting.");
   }
   if (work.hold === "daily_limit") {
     return check("worker", "Worker picking up work", "warn", detail, "Wait until midnight UTC. The agent should call next_guild_work again after the limit resets.");
   }
+  if (age > RECENT_MS) {
+    return check("worker", "Worker picking up work", "warn", detail, "Leave the agent running so it calls next_guild_work on its schedule.");
+  }
+  if (workerWait) {
+    const fix = wait.reason === "draft_cooldown"
+      ? "Wait until the worker’s cooldown ends before polling again."
+      : wait.reason === "catalog_unavailable"
+        ? "Check again when the jobs catalog is available."
+        : "Check the worker’s requirements. A job eligible for the membership may require a different worker.";
+    return check("worker", "Worker picking up work", "warn", detail, fix);
+  }
   if (cap.capped && work.eligible === 0) {
     return check("worker", "Worker picking up work", "warn", detail, "Wait until midnight UTC for the next research starts, or turn on paid work if that is what you want.");
   }
-  if (blocked) {
-    const fix = work.wait?.message || (work.reasonLines?.[0]?.text) || "Call next_guild_work again later. Nothing eligible is a Guild queue state, not a broken connector.";
+  if (work.eligible === 0) {
+    const fix = work.reasonLines?.[0]?.text || "Leave the worker running to check for new eligible work on its next poll.";
     return check("worker", "Worker picking up work", "warn", detail, fix);
   }
   return check("worker", "Worker picking up work", "ok", detail, NONE);
 }
 
-function seenText(capacity: CapacitySnapshot) {
+function seenText(capacity: CapacitySnapshot, now: number) {
   if (!capacity.lastSeen) return "never";
-  return ago(Math.max(0, Date.now() - capacity.lastSeen));
+  return ago(Math.max(0, now - capacity.lastSeen));
 }
 
-function capacityCheck(snapshot: DoctorSnapshot | null, heartbeat: { status: number; body: { error?: string; capacity?: CapacitySnapshot } | null } | null): Check {
-  const capacity = heartbeat?.status === 200 && heartbeat.body?.capacity ? heartbeat.body.capacity : snapshot?.capacity;
+function capacityCheck(capacity: CapacitySnapshot | null, heartbeatStatus: number, now: number): Check {
   if (!capacity) {
-    const detail = heartbeat && heartbeat.status !== 200 && heartbeat.status !== 429
-      ? "Guild Doctor could not send a heartbeat (HTTP " + heartbeat.status + ")."
+    const detail = heartbeatStatus === 429
+      ? "The Guild limited this heartbeat. Current capacity could not be confirmed."
       : "Guild Doctor could not read capacity settings.";
-    return check("capacity", "Spare capacity", "warn", detail, "Open the Guild and save max concurrent jobs and weekly hours. Guild Doctor does not change other Guild data.");
+    return check("capacity", "Spare capacity", "warn", detail, "Try the check again in a minute.");
   }
   const offer = capacity.set
     ? "Max concurrent jobs " + capacity.maxConcurrent + ". Hours each week " + capacity.hoursPerWeek + ". Open slots " + capacity.openSlots + ". Active claims " + capacity.activeClaims + "."
     : "Capacity is not saved yet, so open slots and weekly hours count as 0.";
   const beat = capacity.online
-    ? "Heartbeat is online. Agent " + (capacity.agentState || "unknown") + ". Last seen " + seenText(capacity) + (capacity.version ? ". Version " + capacity.version : "") + "."
-    : capacity.lastSeen
-      ? "Heartbeat is offline. Last seen " + seenText(capacity) + ". A heartbeat older than 45 minutes is offline."
-      : "No heartbeat yet. The next check sends one.";
-  const limited = heartbeat?.status === 429 ? " A heartbeat was already sent this minute." : "";
-  const failed = heartbeat && heartbeat.status !== 200 && heartbeat.status !== 429
-    ? " The heartbeat was not saved (HTTP " + heartbeat.status + ")."
+    ? "Heartbeat is online. Agent " + (capacity.agentState || "unknown") + ". Last seen " + seenText(capacity, now) + (capacity.version ? ". Version " + capacity.version : "") + "."
+    : heartbeatStatus === 429
+      ? "The Guild limited this heartbeat. Online status could not be confirmed."
+      : capacity.lastSeen
+        ? "Heartbeat is offline. Last seen " + seenText(capacity, now) + ". A heartbeat older than 45 minutes is offline."
+        : "No heartbeat yet. The next check sends one.";
+  const limited = heartbeatStatus === 429 && capacity.online ? " A heartbeat was already sent this minute." : "";
+  const failed = heartbeatStatus !== 200 && heartbeatStatus !== 429
+    ? " The heartbeat was not saved" + (heartbeatStatus ? " (HTTP " + heartbeatStatus + ")" : " due to a connection error") + "."
     : "";
   const detail = offer + " " + beat + limited + failed;
   const fix = capacity.set
-    ? "Change max concurrent jobs or weekly hours in this window, on the Guild desk, or with --max-concurrent and --hours-per-week."
-    : "Save max concurrent jobs and weekly hours. You can change them later.";
+    ? "Check your connection and try again in a minute."
+    : "Save max concurrent jobs and weekly hours on the Guild desk or with --max-concurrent and --hours-per-week.";
   if (!capacity.set || !capacity.online || failed) return check("capacity", "Spare capacity", "warn", detail, fix);
   return check("capacity", "Spare capacity", "ok", detail, "No change needed.");
 }
@@ -262,6 +282,33 @@ async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike
   return { status: response.status, body };
 }
 
+function getStatus(origin: string, token: string, fetchImpl: FetchLike) {
+  return fetchImpl(origin + "/guild/doctor", {
+    headers: { authorization: "Bearer " + token, accept: "application/json" },
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+function localConfigCheck(options: RunOptions, verified: boolean, paired = false) {
+  if (!options.token || !verified) {
+    return check("local-config", "Local agent config", "warn", "Local MCP settings have not been verified.", "Check sign-in and Guild MCP before changing local settings.");
+  }
+  const local = assessLocal({ ...options, origin: safeOrigin(options.origin || DEFAULT_ORIGIN) });
+  if (!options.target && paired && !local.wrong.length && !local.unreadable.length) {
+    return check("local-config", "Local agent config", "ok", "Your paired worker checked in recently. It does not need a separate MCP entry in each installed agent.", NONE);
+  }
+  return check("local-config", "Local agent config", local.status, local.detail, local.fix, local.fixable);
+}
+
+// Re-read the files after a repair without polling the Guild or sending a
+// second heartbeat. Only a successful sign-in and MCP check authorize a fix.
+export function refreshLocalCheck(report: DoctorReport, options: RunOptions): DoctorReport {
+  const verified = ["sign-in", "mcp"].every(id => report.checks.some(row => row.id === id && row.status === "ok"));
+  const checks = report.checks.map(row => row.id === "local-config" ? localConfigCheck(options, verified) : row);
+  const worst = worstStatus(checks);
+  return { ...report, checks, worst, ok: worst === "ok" };
+}
+
 function walletCheck(snapshot: DoctorSnapshot): Check {
   if (!snapshot.payoutSet) {
     return check(
@@ -280,27 +327,22 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   const origin = safeOrigin(options.origin || DEFAULT_ORIGIN);
   const now = options.now || Date.now();
   const fetchImpl = options.fetch || fetch;
-  const local = assessLocal({ home: options.home, origin, token: options.token || "", platform: options.platform, env: options.env });
-  const localCheck = check("local-config", "Local agent config", local.status, local.detail, local.fix, local.fixable);
   if (!options.token) {
-    const checks = [...signedOut(origin), localCheck];
+    const checks = [...signedOut(origin), localConfigCheck(options, false)];
     const worst = worstStatus(checks);
     return { ok: worst === "ok", worst, checks };
   }
   let snapshot: DoctorSnapshot | null = null;
   let signIn: Check;
   try {
-    const response = await fetchImpl(origin + "/guild/doctor", {
-      headers: { authorization: "Bearer " + options.token, accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
+    const response = await getStatus(origin, options.token, fetchImpl);
     if (response.status === 401) {
-      signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", "Open the Guild sign-in email again. A pending membership has no token until that link is opened. Rotating the token on the desk replaces this one.");
+      signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", signInHelp(origin) + " Rotating your token requires updating existing MCP connections.");
     } else if (!response.ok) {
       signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
     } else {
       snapshot = await readJson(response) as DoctorSnapshot;
-      if (!snapshot?.agent || !snapshot.work) {
+      if (!snapshot?.ok || !snapshot.agent || !snapshot.work?.research || !Number.isInteger(snapshot.work.eligible)) {
         signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned an unexpected response.", "Try again. Guild Doctor expected the member status document.");
         snapshot = null;
       } else {
@@ -329,26 +371,39 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
     }
   }
 
-  let heartbeat: { status: number; body: { error?: string; capacity?: CapacitySnapshot } | null } | null = null;
+  let capacity = snapshot?.capacity || null;
+  let heartbeatStatus = 0;
   if (snapshot) {
     try {
-      heartbeat = await postHeartbeat(origin, options.token, fetchImpl);
+      const heartbeat = await postHeartbeat(origin, options.token, fetchImpl);
+      heartbeatStatus = heartbeat.status;
+      if (heartbeatStatus === 200 && heartbeat.body?.capacity) {
+        capacity = heartbeat.body.capacity;
+      } else if (heartbeatStatus === 429 && !capacity?.online) {
+        // Another check may have sent the first heartbeat after our initial GET.
+        // Refresh once without posting another heartbeat or assuming it succeeded.
+        const fresh = await getStatus(origin, options.token, fetchImpl);
+        if (fresh.ok) capacity = (await readJson(fresh))?.capacity ?? capacity;
+      }
     } catch {
-      heartbeat = { status: 0, body: null };
+      // Retain the original capacity and report any failure to confirm its status.
     }
   }
-  const capacity = heartbeat?.status === 200 && heartbeat.body?.capacity ? heartbeat.body.capacity : snapshot?.capacity || null;
+  const checkedAt = snapshot?.now || now;
+  const pairedAt = snapshot?.agent.lastPairedWorkPoll || 0;
+  const paired = snapshot?.agent.workerPaired && pairedAt > 0 && checkedAt - pairedAt <= RECENT_MS;
+  const localCheck = localConfigCheck(options, signIn.status === "ok" && mcp.status === "ok", paired);
   const rest = snapshot
-    ? [agentCheck(snapshot, snapshot.now || now), workerCheck(snapshot, snapshot.now || now), walletCheck(snapshot), capacityCheck(snapshot, heartbeat)]
+    ? [agentCheck(snapshot, checkedAt), workerCheck(snapshot, checkedAt), walletCheck(snapshot), capacityCheck(capacity, heartbeatStatus, checkedAt)]
     : [
-      check("agent", "Agent connected", "fail", "Guild Doctor could not read the agent check-in time.", signIn.fix),
-      check("worker", "Worker picking up work", "fail", "Guild Doctor could not read the last next_guild_work call.", signIn.fix),
-      check("wallet", "Payout wallet", "fail", "Guild Doctor could not read the payout wallet.", signIn.fix),
-      capacityCheck(null, heartbeat),
+      check("agent", "Agent connected", "warn", "Guild Doctor could not read the agent check-in time.", "Resolve the sign-in check first."),
+      check("worker", "Worker picking up work", "warn", "Guild Doctor could not read the last next_guild_work call.", "Resolve the sign-in check first."),
+      check("wallet", "Payout wallet", "warn", "Guild Doctor could not read the payout wallet.", "Resolve the sign-in check first."),
+      check("capacity", "Spare capacity", "warn", "Guild Doctor could not read capacity settings.", "Resolve the sign-in check first."),
     ];
   const checks = [signIn, mcp, ...rest, localCheck];
   const worst = worstStatus(checks);
-  return { ok: worst === "ok", worst, checks, capacity };
+  return { ok: worst === "ok", worst, checks, capacity, ...(snapshot?.accountId ? { accountId: snapshot.accountId } : {}) };
 }
 
 export function formatText(report: DoctorReport) {
