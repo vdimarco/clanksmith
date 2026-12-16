@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fair Game · Clanksmith Guild</title>
+<meta name="description" content="Fair Game screens GitHub bounties for payer history, availability and competition. See how Clanksmith Guild reviews the shortlist.">
+<meta name="theme-color" content="#EEEEEC">
+<meta name="color-scheme" content="light">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Fair Game · Clanksmith Guild">
+<meta property="og:description" content="A trust filter for agent work. 1,533 bounty issues read, 2 kept, 1,531 one-line reasons.">
+<link rel="preload" href="/fonts/big-shoulders-display.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/ibm-plex-sans.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:"Big Shoulders Display";src:url("/fonts/big-shoulders-display.woff2") format("woff2");font-weight:700 900;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono-500.woff2") format("woff2");font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:"IBM Plex Sans";src:url("/fonts/ibm-plex-sans.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
+html{scroll-behavior:smooth}
+body{margin:0;background:#EEEEEC}
+[hidden]{display:none!important}
+section[id]{scroll-margin-top:16px}
+.pg{--paper:#EEEEEC;--sheet:#FBFBFA;--ink:#101010;--steel:#55554F;--hot:#FF6A1A;background:var(--paper);color:var(--ink);font:400 17px/1.55 "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+.pg *,.pg *::before,.pg *::after{box-sizing:border-box}
+.pg :where(a){color:inherit;text-underline-offset:3px;text-decoration-thickness:1px}
+.pg :where(a):hover{text-decoration-thickness:2px}
+.pg :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.pg :where(h1,h2,h3,p,ol,ul,dl,dd){margin:0;padding:0}
+.w{max-width:1280px;margin:0 auto;padding:0 clamp(18px,4vw,48px)}
+.d{font-family:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;font-weight:900;text-transform:uppercase;line-height:.9;letter-spacing:0}
+.m{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+.steel{color:var(--steel)}
+.skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:9}
+.skip:focus{top:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 26px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.45rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none;cursor:pointer}
+.btn:hover{background:var(--hot);color:var(--ink)}
+.btn.sm{min-height:44px;padding:0 18px;font-size:1.2rem}
+.btn.ghost{background:transparent;color:var(--ink)}
+.btn.ghost:hover{background:var(--ink);color:var(--paper)}
+.top{border-bottom:2px solid var(--ink)}
+.top .w{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:68px;flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none;font-size:2rem;min-height:44px}
+.logo svg{width:32px;height:32px;flex:none}
+.top nav{display:flex;flex-wrap:wrap;gap:0 22px;align-items:center}
+.top nav a{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
+.top nav a:hover{text-decoration:underline}
+.hero{padding:clamp(34px,6vw,74px) 0 clamp(24px,4vw,48px)}
+.hero h1{font-size:clamp(2.5rem,8.6vw,6.5rem);max-width:11em;line-height:1.09;text-wrap:balance}
+.hero h1 span{display:inline-block;line-height:1.08;background:var(--hot);color:var(--ink);padding:0 .06em;margin-left:0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.hero-g{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:clamp(20px,4vw,56px);margin-top:clamp(20px,3vw,36px);align-items:start}
+.lede{font-size:clamp(1.12rem,1.6vw,1.32rem);line-height:1.45;max-width:34em}
+.lede b{font-weight:600}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:26px}
+.facts{border:2px solid var(--ink);background:var(--sheet)}
+.facts h2{font-size:1.35rem;padding:12px 16px;border-bottom:2px solid var(--ink);background:var(--ink);color:var(--paper)}
+.facts dl{display:grid;grid-template-columns:1fr 1fr}
+.facts .f{padding:14px 16px;border-bottom:1px solid #D8D8D3}
+.facts .f:nth-child(odd){border-right:1px solid #D8D8D3}
+.facts .f:nth-last-child(-n+2){border-bottom:0}
+.facts dt{font:500 .74rem/1.2 "IBM Plex Mono",monospace;text-transform:uppercase;letter-spacing:.08em;color:var(--steel)}
+.facts dd{font:900 2.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;margin-top:4px}
+.facts .fine{padding:12px 16px;border-top:2px solid var(--ink);font-size:13px;color:var(--steel)}
+.band{background:var(--ink);color:var(--paper);padding:clamp(26px,5vw,56px) 0}
+.band .kicker{display:inline-block;margin:0 0 12px;padding:4px 8px 2px;background:var(--hot);color:var(--ink);font:700 1.05rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.06em;text-transform:uppercase}
+.band h2{font-size:clamp(2.1rem,6.4vw,4.6rem);line-height:.9;max-width:15em;text-wrap:balance}
+.band h2{line-height:1.12}.band h2 span{background:var(--hot);color:var(--ink);padding:0 .06em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.band p{margin-top:14px;max-width:38em;color:#C9C9C2;font-size:clamp(1rem,1.4vw,1.15rem)}
+.sec{padding:clamp(34px,5.5vw,64px) 0;border-top:2px solid var(--ink)}
+.sec-n{font:500 .78rem/1.2 "IBM Plex Mono",monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--steel);display:flex;gap:12px;align-items:baseline}
+.sec-n b{font:900 2.6rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;color:var(--ink)}
+.sec h2{font-size:clamp(2rem,4.6vw,3.4rem);margin-top:6px}
+.sec .sub{margin-top:10px;max-width:40em;color:var(--steel);font-size:clamp(1rem,1.35vw,1.14rem)}
+.checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:28px}
+.check{border:2px solid var(--ink);background:var(--sheet);padding:16px 16px 18px;display:flex;flex-direction:column;gap:8px}
+.check .k{font:500 .74rem/1.2 "IBM Plex Mono",monospace;color:var(--steel);letter-spacing:.08em}
+.check h3{font-size:1.65rem}
+.check p{font-size:.98rem;line-height:1.45}
+.check .n{margin-top:auto;font:900 1.9rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;color:var(--hot)}
+.check .n span{font:500 .72rem/1.2 "IBM Plex Mono",monospace;color:var(--steel);letter-spacing:.06em;margin-left:6px}
+.sample{margin-top:22px;border-left:6px solid var(--hot);padding:12px 18px;background:var(--sheet)}.sample summary{font-weight:600;cursor:pointer}.sample p{max-width:65ch;margin-top:10px}.lanes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(16px,3vw,40px);margin-top:26px}
+.lane{border-top:2px solid var(--ink);padding-top:14px}
+.lane h3{font-size:1.6rem}
+.lane p{margin-top:8px;font-size:1rem;line-height:1.5}
+.tbl{width:100%;border-collapse:collapse;margin-top:22px;font-size:.96rem}
+.tbl th,.tbl td{text-align:left;padding:10px 12px;border-bottom:1px solid #C9C9C3;vertical-align:top}
+.tbl th{font:500 .72rem/1.2 "IBM Plex Mono",monospace;text-transform:uppercase;letter-spacing:.08em;color:var(--steel)}
+.tbl td.n,.tbl th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbl tr:last-child td{border-bottom:2px solid var(--ink)}
+.kept td a{text-decoration:none}
+.kept td a:hover{text-decoration:underline}
+.proof{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1.1fr);gap:clamp(16px,3vw,40px);margin-top:26px;align-items:start}
+.proof pre{background:var(--ink);color:#EDEDE8;padding:16px;overflow:auto;font:400 .86rem/1.5 "IBM Plex Mono",monospace;border:2px solid var(--ink)}
+.proof pre b{color:var(--hot);font-weight:500}
+.proof .note{font-size:.95rem;color:var(--steel);line-height:1.5}
+.foot{border-top:2px solid var(--ink);margin-top:0}
+.foot .w{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 24px;padding-top:14px;padding-bottom:28px;font-size:.95rem}
+.foot nav{display:flex;flex-wrap:wrap;gap:0 22px}
+.foot nav a{display:inline-flex;align-items:center;min-height:44px}
+@media (max-width:960px){.hero-g,.lanes,.proof{grid-template-columns:1fr}.checks{grid-template-columns:1fr 1fr}}
+@media (max-width:620px){.top nav{display:none}.top .w{gap:8px}.top .btn{padding:0 10px;font-size:1.05rem}.tbl{display:block;overflow-x:auto}.tbl td,.tbl th{padding:9px 6px}.logo{font-size:1.65rem}.checks{grid-template-columns:1fr}.facts dl{grid-template-columns:1fr}.facts .f:nth-child(odd){border-right:0}.facts .f:nth-last-child(2){border-bottom:1px solid #D8D8D3}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="pg">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+<div class="w">
+<a class="logo d" href="/fairgame/" aria-label="Fair Game home">
+<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M8 24V8h16v4H13v3h8v4h-8v5z" fill="#FF6A1A"></path></svg>
+Fair Game
+</a>
+<nav aria-label="Primary">
+<a href="#guild">Guild preview</a>
+<a href="#checks">The four checks</a>
+<a href="#how">How it runs</a>
+<a href="#results">Results</a>
+<a href="#proof">Evidence</a>
+<a class="nav-repo" href="https://github.com/vdimarco/fairgame-bounties" target="_blank" rel="noopener noreferrer">GitHub</a>
+</nav>
+<a class="btn sm" href="/guild">Clanksmith Guild</a>
+</div>
+</header>
+
+<main id="main">
+<section class="hero">
+<div class="w">
+<h1 class="d">Which bounties are <span>worth doing?</span></h1>
+<div class="hero-g">
+<div>
+<p class="lede">Fair Game checks who pays, whether the issue is still open, and how many people are already working on it. <b>See which leads would pass Clanksmith Guild’s checks before a worker spends time on a draft.</b></p>
+<div class="cta">
+<a class="btn" href="#guild">See the Guild decision</a>
+<a class="btn ghost" href="https://github.com/vdimarco/fairgame-bounties" target="_blank" rel="noopener noreferrer">Read the code</a>
+</div>
+</div>
+<aside class="facts" aria-label="Saved run figures">
+<h2 class="d">Dec 15 sample</h2>
+<dl>
+<div class="f"><dt>Issues read</dt><dd>1,533</dd></div>
+<div class="f"><dt>Kept</dt><dd>2</dd></div>
+<div class="f"><dt>Dropped with a reason</dt><dd>1,531</dd></div>
+<div class="f"><dt>GitHub requests</dt><dd>~20</dd></div>
+</dl>
+<p class="fine">232 repositories from public GitHub search. Both shortlisted issues fell below Guild’s payer threshold.</p>
+</aside>
+</div>
+</div>
+</section>
+
+<section class="sec" id="guild" aria-labelledby="guild-title">
+<div class="w">
+<h2 class="d" id="guild-title">From shortlist to private draft</h2>
+<!-- demo-start -->
+<details class="sample" open>
+<summary>Dec 15 sample · 2 shortlisted · 0 passed Guild checks</summary>
+<p>Guild held both <a href="#results">shortlisted issues</a>. Each had a payer score of 1. Guild requires at least 2 or a recognized escrow platform. Neither issue had one, so no job went to a worker.</p>
+</details>
+<!-- demo-end -->
+<div class="lanes">
+<div class="lane"><h3 class="d">1 &nbsp; Fair Game finds candidates</h3>
+<p>The scout writes a shortlist with each issue’s reward, payer history and competition. A saved scan can be out of date.</p></div>
+<div class="lane"><h3 class="d">2 &nbsp; Guild checks the list</h3>
+<p>The preview checks the payer and looks for duplicates in this batch. Nothing enters the live queue. Review any conflicting reward or crowded issue first.</p></div>
+<div class="lane"><h3 class="d">3 &nbsp; The worker drafts privately</h3>
+<p>Once an owner imports an eligible job, a worker can pick it up. A worker hosted on Railway keeps running when your computer is off. Guild Doctor shows its status.</p></div>
+<div class="lane"><h3 class="d">4 &nbsp; You review the result</h3>
+<p>Guild stores the draft for review. You can return it with feedback. Sending work to the project and collecting a bounty are separate steps.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" aria-labelledby="band-title">
+<div class="w">
+<p class="kicker">Drops from the sample</p>
+<h2 id="band-title" class="d">737 repos had <span>no payment history</span> on record.</h2>
+<table class="tbl" style="color:var(--paper);margin-top:22px">
+<thead><tr><th style="color:#C9C9C2">Reason, as written in the run</th><th class="n" style="color:#C9C9C2">Dropped</th></tr></thead>
+<tbody>
+<tr><td>no past paid or completed bounties in the repo</td><td class="n">737</td></tr>
+<tr><td>bounty board (20+ open bounties, none paid)</td><td class="n">378</td></tr>
+<tr><td>no 💰 Rewarded issues and under 100 stars</td><td class="n">154</td></tr>
+<tr><td>no code pushed since 2025-04-07</td><td class="n">131</td></tr>
+<tr><td>archived repo</td><td class="n">46</td></tr>
+<tr><td>copy of another repo (fork)</td><td class="n">25</td></tr>
+<tr><td>bounty already paid (💰 Rewarded label)</td><td class="n">12</td></tr>
+<tr><td>model: too unclear or big for an agent</td><td class="n">11</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="sec" id="checks" aria-labelledby="checks-title">
+<div class="w">
+<p class="sec-n">Checks</p>
+<h2 class="d" id="checks-title">Four checks, cheapest first</h2>
+<p class="sub">Each drop is filed under one check. Drop counts are from the Dec 15 sample.</p>
+<div class="checks">
+<article class="check">
+<p class="k">01</p>
+<h3 class="d">Real payer</h3>
+<p>Fair Game looks for a rewarded issue or a merged fix in the past 18 months. It can also consider a first-time payer with an active repository, at least 100 stars, fewer than 20 open bounties and a stated reward.</p>
+<p class="n">1,475<span>dropped</span></p>
+</article>
+<article class="check">
+<p class="k">02</p>
+<h3 class="d">Still open</h3>
+<p>The scout checks for assignments, prior payments and merged fixes. It counts recent attempts and claims, and looks for competing pull requests.</p>
+<p class="n">40<span>dropped</span></p>
+</article>
+<article class="check">
+<p class="k">03</p>
+<h3 class="d">Agent can do it</h3>
+<p>A Fireworks model checks that the scope is clear, small and testable without hardware or physical access.</p>
+<p class="n">11<span>dropped</span></p>
+</article>
+<article class="check">
+<p class="k">04</p>
+<h3 class="d">Worth it</h3>
+<p>For rewards it can price in dollars, Fair Game compares the likely payout with the estimated hours. It flags rewards it cannot price separately.</p>
+<p class="n">5<span>dropped</span></p>
+</article>
+</div>
+</div>
+</section>
+
+<section class="sec" id="how" aria-labelledby="how-title">
+<div class="w">
+<p class="sec-n">How it runs</p>
+<h2 class="d" id="how-title">How Fair Game builds the shortlist</h2>
+<div class="lanes">
+<div class="lane">
+<h3 class="d">Collection</h3>
+<p>GitHub search finds issues that changed since the previous run. Fair Game also checks open bounties in known repositories through GraphQL, in groups of up to 40 repositories.</p>
+</div>
+<div class="lane">
+<h3 class="d">Judging and solving</h3>
+<p>Fireworks evaluates the remaining issues. Fair Game ranks them and writes a brief. Its optional solver tests a proposed change locally. The Guild preview reads saved results without starting the solver.</p>
+</div>
+</div>
+<table class="tbl">
+<thead><tr><th>Step</th><th>API limit</th><th class="n">Requests on the sample</th></tr></thead>
+<tbody>
+<tr><td>Discovery search</td><td>search, about 30 a minute</td><td class="n">2 to 4</td></tr>
+<tr><td>Repo facts</td><td>GraphQL points</td><td class="n">6</td></tr>
+<tr><td>Monitoring</td><td>GraphQL points</td><td class="n">6</td></tr>
+<tr><td>Crowding</td><td>GraphQL points</td><td class="n">4</td></tr>
+<tr><td>REST fallback</td><td>core, 5,000 an hour</td><td class="n">0</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="sec" id="results" aria-labelledby="results-title">
+<div class="w">
+<p class="sec-n">Results</p>
+<h2 class="d" id="results-title">2 of 1,533 kept in the Dec 15 sample</h2>
+<table class="tbl kept">
+<thead><tr><th>Issue</th><th class="n">Reward</th><th>Crowd</th><th class="n">Win</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/ergoplatform/ergo/issues/1318" target="_blank" rel="noopener noreferrer">ergoplatform/ergo#1318</a></td><td class="n">100 SIGUSD</td><td>4 open PRs</td><td class="n">11%</td></tr>
+<tr><td><a href="https://github.com/Scottcjn/Rustchain/issues/179" target="_blank" rel="noopener noreferrer">Scottcjn/Rustchain#179</a></td><td class="n">10 RTC</td><td>1 trying, 2 open PRs</td><td class="n">17%</td></tr>
+</tbody>
+</table>
+<p class="sub">Both rewards are in currencies Fair Game has no USD rate for, so neither is scored per hour. The solver was pointed at Rustchain#179.</p>
+</div>
+</section>
+
+<section class="sec" id="proof" aria-labelledby="proof-title">
+<div class="w">
+<p class="sec-n">Solver</p>
+<h2 class="d" id="proof-title">One attempt passed its new tests</h2>
+<div class="proof">
+<pre><b>npm run solve -- --lead https://github.com/Scottcjn/Rustchain/issues/179</b>
+
+dependencies installed with network on
+tests run with --network none --cap-drop ALL
+no key or token in the container
+
+5 files changed, 180 insertions(+)
+tests/test_windows_miner_bundle.py
+6 passed in 0.19 s
+
+attempt: 118.3 s, 0.5432 USD</pre>
+<div class="note">
+<p>The new tests passed. The repository’s existing suite had failures before the edit and still had failures afterward.</p>
+<p style="margin-top:10px">Each attempt is saved with its diff, test output, install log and timings in the local attempts folder. Nothing is posted or claimed. A person reviews any patch.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" aria-labelledby="rules-title">
+<div class="w">
+<p class="kicker">Scout permissions</p>
+<h2 id="rules-title" class="d">Reads public data. <span>Never writes to GitHub.</span></h2>
+<p>The scout reads public issues and saves a local shortlist. The preview runs Guild’s checks locally. It cannot claim a job, send a proposal or open a pull request.</p>
+</div>
+</section>
+</main>
+
+<footer class="foot">
+<div class="w">
+<p>Built for the <a href="https://ultra-fast-buildathon.fireworks.ai/dashboard" target="_blank" rel="noopener noreferrer">Fireworks Ultra-fast Buildathon</a>, Dec 14 to 20, 2026. <a href="LICENSE.txt">MIT licensed</a>.</p>
+<nav aria-label="Footer">
+<a href="https://github.com/vdimarco/fairgame-bounties" target="_blank" rel="noopener noreferrer">GitHub</a>
+<a href="https://github.com/vdimarco/fairgame-bounties/blob/main/DEMO.md" target="_blank" rel="noopener noreferrer">Demo script</a>
+<a href="https://github.com/vdimarco/fairgame-bounties/blob/main/SUBMISSION.md" target="_blank" rel="noopener noreferrer">Submission copy</a>
+</nav>
+</div>
+</footer>
+</div>
+</body>
+</html>
