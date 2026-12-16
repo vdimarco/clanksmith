@@ -12,7 +12,12 @@
 // the lowest tier on the job, its stored reward table, or the claim's copied
 // brief. It is not a guess and it is not the program maximum. The median is
 // built only from posted rewards, never from caps or floors. A claim with none
-// of these stays unpriced. Nothing here changes a grade, a status, or a payout.
+// of these stays unpriced. A proposal draft clears its own amount. The job's pay
+// line is kept on the claim as offerMark, "payLine|amount|currency", and a
+// [$n] bounty tag in the claim or job title is a posted dollar amount. Those
+// two price claims only. An unpaid research or benchmark line stays unpriced.
+// Open-job ranking does not use them. Nothing here changes a grade, a status,
+// or a payout.
 
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
@@ -97,6 +102,61 @@ function amountSource(kind, record) {
   const line = String(record?.payLine || "").replace(/\s+/g, " ").trim();
   if (!line) return kind;
   return (kind + ":" + line).slice(0, 96);
+}
+
+// Draft claims carry status. Jobs do not, so offer marks and title tags stay
+// out of the offer ranking.
+function claimRecord(record) {
+  return Boolean(record?.status || record?.memberId || record?.offerMark);
+}
+
+function unpaidText(record) {
+  if (!record || typeof record !== "object") return "";
+  const listing = String(record.offerMark || "").split("\n")[0];
+  return [record.payLine, listing, record.title].map((part) => String(part || "")).join("\n");
+}
+
+function saysUnpaid(record, job) {
+  return /\bunpaid\b/i.test(unpaidText(record) + "\n" + unpaidText(job));
+}
+
+// The first line is the listing as offered: pay line, amount, currency.
+function offerListing(record) {
+  const line = String(record?.offerMark || "").split("\n")[0];
+  const match = line.match(/^([^|\n]*)\|([^|\n]*)\|([^|\n]*)$/);
+  if (!match || (!match[1].trim() && !match[2].trim())) return null;
+  return {
+    id: String(record?.sourceJobId || record?.jobId || ""),
+    payLine: match[1],
+    amount: match[2],
+    currency: match[3],
+  };
+}
+
+function titleTagUsd(record) {
+  if (!record || typeof record !== "object") return null;
+  const title = String(record.title || "");
+  if (!title || CAP_PHRASE.test(title) || /\bpool\b/i.test(title)) return null;
+  const match = title.match(/\[\$(\d{1,3}(?:,\d{3})+|\d+)\]/);
+  if (!match) return null;
+  const amount = Number(match[1].replace(/,/g, ""));
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return amount;
+}
+
+function payerFromJobPath(value) {
+  const match = String(value || "").match(/(?:^|\/)(?:draft-)?gh-([A-Za-z0-9]+)-\d+\/?$/);
+  if (!match) return "";
+  return match[1].charAt(0).toUpperCase() + match[1].slice(1);
+}
+
+function withPayer(annotated, claim, job) {
+  if (String(annotated?.payer || "").trim()) return annotated;
+  const payer = payerOf(claim) || payerOf(job)
+    || payerFromJobPath(claim?.url) || payerFromJobPath(job?.url)
+    || payerFromJobPath(claim?.sourceUrl) || payerFromJobPath(job?.sourceUrl);
+  if (!payer) return annotated;
+  return { ...annotated, payer };
 }
 
 function linkedJob(claim, jobs) {
@@ -206,7 +266,26 @@ function pricedAmount(record, job, pool) {
       maxCurrency = fromJob.currency;
     }
   }
-  let evBasis = "priced";
+  // The draft wiped the claim price. Use the stored listing, then a title tag.
+  // A cap stays a cap. Unpaid research is not given a number.
+  if (amount == null && maxReward == null && claimRecord(record) && !saysUnpaid(record, job)) {
+    const stored = offerListing(record);
+    const read = stored ? rewardReading(stored) : null;
+    if (read?.postedUsd != null) {
+      amount = read.postedUsd;
+      evAmountSource = "job_program";
+    } else if (read?.maxReward != null) {
+      maxReward = read.maxReward;
+      maxCurrency = read.currency;
+    } else {
+      const tagged = titleTagUsd(record) ?? (job && job !== record ? titleTagUsd(job) : null);
+      if (tagged != null) {
+        amount = tagged;
+        evAmountSource = "title_tag";
+      }
+    }
+  }
+  let evBasis = evAmountSource === "title_tag" || evAmountSource === "job_program" ? evAmountSource : "priced";
   if (amount == null) {
     const ownFloor = concreteFloor(record);
     const linkedFloor = ownFloor || !job || job === record ? null : concreteFloor(job);
@@ -247,12 +326,12 @@ export function annotateExpectedValues(claims, jobs = []) {
     if (isProximityRecord(claim) || isProximityRecord(job)) {
       const pinned = proximityOfferUsd(job) ?? proximityOfferUsd(claim) ?? 0;
       const ev = claim?.status === "verified" ? pinned : 0;
-      return {
+      return withPayer({
         ...claim,
         ev,
         evBasis: ev > 0 ? "proximity" : "unpriced",
         evAmountSource: "proximity",
-      };
+      }, claim, job);
     }
     const basis = pricedAmount(claim, job, pool);
     const annotated = { ...claim, ev: expectedUsd(basis.amount, claim, job), evBasis: basis.evBasis, evAmountSource: basis.evAmountSource };
@@ -260,7 +339,7 @@ export function annotateExpectedValues(claims, jobs = []) {
       annotated.maxReward = basis.maxReward;
       if (!annotated.currency && basis.maxCurrency) annotated.currency = basis.maxCurrency;
     }
-    return annotated;
+    return withPayer(annotated, claim, job);
   });
 }
 

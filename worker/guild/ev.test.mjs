@@ -641,3 +641,163 @@ test("a stated reward floor prices a claim and a cap with no tier stays unpriced
   assert.equal(book.state.claims.find((row) => row.id === "from-table").ev, undefined);
   assert.deepEqual(view.overview.evBasis, { priced: 1, reward_floor: 1, unpriced: 1 });
 });
+
+test("claims take a payer and a price from a stored listing or a title bounty", async () => {
+  const listed = annotateExpectedValues([{
+    id: "exp",
+    status: "accepted",
+    title: "Proposal draft: Sort the list",
+    sourceJobId: "gh-expensify-102630",
+    payLine: "Private draft for review",
+    amount: null,
+    offerMark: "$250 posted reward|250|USD\nDraft an offline plan.\n",
+    grade: { score: 100 },
+    payerScore: 1,
+  }]);
+  assert.equal(listed[0].evBasis, "job_program");
+  assert.equal(listed[0].evAmountSource, "job_program");
+  assert.equal(listed[0].payer, "Expensify");
+  // $250 posted, grade 100, payer score 1, accepted: 250 * 1 * 0.25 * 0.8.
+  assert.equal(listed[0].ev, 50);
+  assert.equal(listed[0].amount, null);
+
+  const tagged = annotateExpectedValues([{
+    id: "tag",
+    status: "accepted",
+    title: "Proposal draft: [$1,250] Missing state",
+    payLine: "Private draft for review",
+    amount: "",
+    grade: { score: 80 },
+  }]);
+  assert.equal(tagged[0].evBasis, "title_tag");
+  assert.equal(tagged[0].evAmountSource, "title_tag");
+  assert.equal(Boolean(tagged[0].payer), false);
+  // $1,250 tag, grade 80, default payer score, accepted: 1250 * 0.8 * 0.5 * 0.8.
+  assert.equal(tagged[0].ev, 400);
+
+  const fromTitleOnJob = annotateExpectedValues([{
+    id: "job-title",
+    status: "accepted",
+    title: "Proposal draft: Sort the list",
+    sourceJobId: "gh-expensify-9",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 100 },
+    payerScore: 1,
+  }], [{
+    id: "gh-expensify-9",
+    title: "[$250] Sort the list",
+    url: "/jobs/gh-expensify-9",
+    programUrl: "https://github.com/Expensify/App/issues/9",
+  }]);
+  assert.equal(fromTitleOnJob[0].evBasis, "title_tag");
+  assert.equal(fromTitleOnJob[0].ev, 50);
+  assert.equal(fromTitleOnJob[0].payer, "Expensify");
+
+  const research = annotateExpectedValues([{
+    id: "sat",
+    status: "accepted",
+    title: "Research: 3-SAT benchmark: 8 variables, 34 clauses, batch 1",
+    sourceJobId: "math-3sat-8-34-1",
+    payLine: "Private draft for review",
+    amount: "",
+    offerMark: "Unpaid P versus NP research||\nRun the trial.\n",
+    grade: { score: 100 },
+  }]);
+  assert.equal(research[0].evBasis, "unpriced");
+  assert.equal(research[0].ev, 0);
+  assert.equal(Boolean(research[0].payer), false);
+
+  const cap = annotateExpectedValues([{
+    id: "cap",
+    status: "accepted",
+    title: "Proposal draft: Sky bug bounty",
+    sourceJobId: "lead-sky",
+    payLine: "Private draft for review",
+    amount: null,
+    offerMark: "up to $10000000|10000000|USD\nnotes\n",
+    grade: { score: 100 },
+    payerScore: 1,
+  }]);
+  assert.equal(cap[0].evBasis, "program_max");
+  assert.equal(cap[0].ev, 0);
+  assert.equal(cap[0].maxReward, 10000000);
+
+  const payerOnly = annotateExpectedValues([{
+    id: "lead-claim",
+    status: "accepted",
+    title: "Proposal draft: Widget",
+    sourceJobId: "lead-widget",
+    payLine: "thanks",
+    grade: { score: 80 },
+  }], [{
+    id: "lead-widget",
+    payerName: "Widget",
+    programUrl: "https://immunefi.com/bug-bounty/widget/information",
+    url: "/jobs/lead-widget",
+  }]);
+  assert.equal(payerOnly[0].payer, "Widget");
+  assert.equal(payerOnly[0].evBasis, "unpriced");
+  assert.equal(payerOnly[0].ev, 0);
+
+  const offers = jobExpectedValues([
+    { id: "gh-expensify-1", title: "[$250] Sort", payLine: "", amount: "", currency: "" },
+  ]);
+  assert.equal(offers[0].evBasis, "unpriced");
+  assert.equal(offers[0].ev, 0);
+
+  const now = Date.parse("2026-12-16T09:46:00.000Z");
+  const desk = new GuildBook();
+  desk.state.claims.push({
+    id: "row",
+    status: "accepted",
+    title: "Proposal draft: Sort the list",
+    sourceJobId: "gh-expensify-102630",
+    jobId: "draft-gh-expensify-102630",
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    payer: null,
+    url: "",
+    deliverableUrl: "",
+    offerMark: "$250 posted reward|250|USD\nbrief\n",
+    grade: { score: 100 },
+    payerScore: 1,
+    memberId: "m1",
+  }, {
+    id: "open-research",
+    status: "accepted",
+    title: "Research: 3-SAT benchmark: 6 variables, 18 clauses, batch 1",
+    sourceJobId: "math-3sat-6-18-1",
+    payLine: "Private draft for review",
+    amount: "",
+    offerMark: "Unpaid P versus NP research||\nRun the trial.\n",
+    grade: { score: 100 },
+  });
+  const savedAmount = desk.state.claims[0].amount;
+  const savedPayer = desk.state.claims[0].payer;
+  const admin = await desk.adminState({
+    now,
+    jobs: [{
+      id: "gh-expensify-102630",
+      title: "Sort the list",
+      url: "/jobs/gh-expensify-102630",
+      sourceUrl: "https://github.com/Expensify/App/issues/102630",
+      programUrl: "https://github.com/Expensify/App/issues/102630",
+      payerName: "Expensify",
+    }],
+  });
+  const row = admin.claims.find((item) => item.id === "row");
+  assert.equal(row.evBasis, "job_program");
+  assert.equal(row.evAmountSource, "job_program");
+  assert.equal(row.payer, "Expensify");
+  assert.equal(row.ev, 50);
+  assert.equal(row.url, "/jobs/gh-expensify-102630");
+  assert.equal(row.offerMark, undefined);
+  assert.equal(row.amount, null);
+  assert.equal(admin.claims.find((item) => item.id === "open-research").evBasis, "unpriced");
+  assert.equal(desk.state.claims[0].amount, savedAmount);
+  assert.equal(desk.state.claims[0].payer, savedPayer);
+  assert.equal(desk.state.claims[0].offerMark.includes("$250 posted reward"), true);
+  assert.deepEqual(admin.overview.payerCounts, { "(none)": 1, Expensify: 1 });
+});

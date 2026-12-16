@@ -2228,6 +2228,15 @@ function countClaimEvBasis(claims) {
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+function countClaimPayers(claims) {
+  const counts = {};
+  for (const claim of claims || []) {
+    const name = String(claim?.payer || "").replace(/\s+/g, " ").trim() || "(none)";
+    counts[name] = (counts[name] || 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+}
+
 export class GuildBook {
   constructor(state, options = {}) {
     this.state = normalize(state);
@@ -4690,17 +4699,28 @@ export class GuildBook {
       const catalog = Array.isArray(jobs) ? jobs : [];
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
+        const offerMark = String(claim.offerMark || "");
         return {
           ...view,
           ...outsidePayoutView(claim),
+          // The public view hides this. EV still needs the stored pay line.
+          ...(offerMark ? { offerMark } : {}),
           ...(Array.isArray(claim.workHolds) && claim.workHolds.length ? { workHolds: claim.workHolds } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
-      }), catalog).map((claim) => ({
-        ...claim,
-        // Computed for this read. The stored claim is unchanged.
-        workHours: claimWorkHours(claim, now),
-      }));
+      }), catalog).map((claim) => {
+        const row = {
+          ...claim,
+          // Computed for this read. The stored claim is unchanged.
+          workHours: claimWorkHours(claim, now),
+        };
+        if (!String(row.url || "").trim()) {
+          const jobUrl = String(catalogJob(claim, catalog)?.url || "").trim();
+          if (jobUrl) row.url = jobUrl.slice(0, 300);
+        }
+        delete row.offerMark;
+        return row;
+      });
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,
@@ -4728,6 +4748,7 @@ export class GuildBook {
       }));
       overview.capacity = guildCapacitySummary(members);
       overview.evBasis = countClaimEvBasis(claims);
+      overview.payerCounts = countClaimPayers(claims);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
