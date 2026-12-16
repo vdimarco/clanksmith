@@ -32,6 +32,18 @@ function escape(value = "") {
 }
 
 const LABELS = { mac: "macOS", windows: "Windows", linux: "Linux" };
+const FULL = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
+
+export const DOCTOR_CLI = "npx clanksmith-guild-doctor";
+export const DOCTOR_UNSIGNED = "Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.";
+
+export function doctorDownloadLinks(downloads = {}, { primaryClass = "button", secondaryClass = "text-button" } = {}) {
+  return ["mac", "windows", "linux"].map((os, index) => {
+    const className = index === 0 ? primaryClass : secondaryClass;
+    const label = index === 0 ? FULL[os] : LABELS[os];
+    return `<a class="${className}" data-os="${os}" href="${escape(downloads[os] || "")}">${label}</a>`;
+  }).join("\n");
+}
 
 export function renderDoctorChooser(urls) {
   const links = Object.entries(LABELS).map(([key, label]) => `<li><a href="${escape(urls[key])}">Download for ${label}</a></li>`).join("");
@@ -47,7 +59,7 @@ export function renderDoctorChooser(urls) {
   <main>
     <h1>Download Guild Doctor</h1>
     <ul>${links}</ul>
-    <p>Or run <code>npx clanksmith-guild-doctor</code>.</p>
+    <p>Or run <code>${DOCTOR_CLI}</code>.</p>
   </main>
 </body>
 </html>`;
@@ -67,7 +79,7 @@ export function renderDoctorHolding(os) {
   <main>
     <h1>Download coming soon</h1>
     <p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent:</p>
-    <pre>npx clanksmith-guild-doctor</pre>
+    <pre>${DOCTOR_CLI}</pre>
     <p><a href="/guild/onboarding">Back to Guild setup</a></p>
   </main>
 </body>

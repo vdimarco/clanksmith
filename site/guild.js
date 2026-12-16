@@ -124,3 +124,32 @@ if (activityLink) {
     }
   });
 }
+
+function doctorOs() {
+  const ua = navigator.userAgent || "";
+  if (/Windows/i.test(ua)) return "windows";
+  if (/Android/i.test(ua)) return "linux";
+  if (/Mac|iPhone|iPad/i.test(ua)) return "mac";
+  return "linux";
+}
+
+function paintDoctorDownloads() {
+  const os = doctorOs();
+  for (const link of document.querySelectorAll("[data-doctor-download]")) {
+    link.href = "/guild/doctor/download/" + os;
+  }
+  const root = document.getElementById("doctor-downloads");
+  if (!root) return;
+  const full = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
+  const short = { mac: "macOS", windows: "Windows", linux: "Linux" };
+  const links = [...root.querySelectorAll("[data-os]")];
+  const primary = links.find((link) => link.dataset.os === os) || links[0];
+  for (const link of links) {
+    const mine = link === primary;
+    link.className = mine ? "btn hot" : "os-link";
+    link.textContent = mine ? full[link.dataset.os] : short[link.dataset.os];
+  }
+  if (primary) root.prepend(primary);
+}
+
+paintDoctorDownloads();
