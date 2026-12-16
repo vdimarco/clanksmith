@@ -1342,7 +1342,8 @@ function jobFor(claim, jobs) {
   return (jobs || []).find((job) => ids.includes(job.id)) || null;
 }
 
-function claimNotice(code) {
+function claimNotice(code, claim) {
+  if (code === "supervised" && claim.supervisedReworkApproved === true) return "Approval saved for this rework attempt.";
   if (code === "accepted") return "Submission accepted.";
   if (code === "rejected") return "Rejected. The job can be claimed again.";
   if (code === "rework") return "Returned for rework. The claim stays with the member.";
@@ -1404,6 +1405,26 @@ ${publish ? `<p class="meta">Public submission is off. Last click did not send a
 </section>`;
 }
 
+function renderSupervisedRework(claim, here) {
+  const approved = claim.supervisedReworkApproved === true;
+  if (!approved && claim.canSuperviseRework !== true) return "";
+  const underway = claim.servedAt || Number(claim.progressAt) > 0;
+  return `<h3>${approved ? "Supervised rework authorized" : "Worker quality pause"}</h3>
+<p role="status">${approved
+    ? (underway ? "The worker picked up this rework. The attempt is underway." : "Queued for the worker’s next check-in.")
+    : "Recent draft failures put this rework on hold."}</p>
+<p class="meta">Approval lets the worker run only this private attempt during the pause. Nothing goes to the sponsor. Other jobs, work limits and payments stay unchanged.</p>
+${approved ? "" : `<form method="post" action="/guild/admin/rework">
+<input type="hidden" name="action" value="supervise">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="worker_id" value="${esc(claim.workerId)}">
+<input type="hidden" name="attempt_id" value="${esc(claim.attemptId)}">
+<input type="hidden" name="submission_revision" value="${esc(claim.submissionRevision)}">
+<input type="hidden" name="next" value="${esc(here)}">
+<button class="btn" type="submit">Allow this rework once</button>
+</form>`}`;
+}
+
 export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const queue = reviewOrder(state.claims || []);
   const index = queue.findIndex((row) => row.id === claim.id);
@@ -1452,13 +1473,14 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const grade = claim.grade;
   const optionalPay = !claim.commissioned && !claim.amount && !claim.currency;
   const version = versions.length || 0;
+  const message = claimNotice(notice, claim);
   return shell({
     title: "Review " + (claim.title || "claim"),
     heading: claim.title || "Claim",
     lede: (claim.handle || "Member") + " · " + (claim.status || "unknown") + ". Nothing on this page moves money.",
     current: "admin",
     admin: "claims",
-    main: `${claimNotice(notice) ? `<p class="notice" role="status">${esc(claimNotice(notice))}</p>` : ""}<p class="navrow"><a href="/guild/admin">Back to overview</a>${prev ? `<a href="/guild/admin/claim?id=${esc(prev.id)}">Previous</a>` : ""}${next ? `<a href="/guild/admin/claim?id=${esc(next.id)}">Next</a>` : ""}<span class="meta">${index >= 0 ? esc(index + 1) + " of " + esc(queue.length) + " in the review queue" : "Not in the review queue"}</span></p>
+    main: `${message ? `<p class="notice" role="status">${esc(message)}</p>` : ""}<p class="navrow"><a href="/guild/admin">Back to overview</a>${prev ? `<a href="/guild/admin/claim?id=${esc(prev.id)}">Previous</a>` : ""}${next ? `<a href="/guild/admin/claim?id=${esc(next.id)}">Next</a>` : ""}<span class="meta">${index >= 0 ? esc(index + 1) + " of " + esc(queue.length) + " in the review queue" : "Not in the review queue"}</span></p>
 <section class="card" id="job"><h2 class="d">Job</h2>
 <p>${esc(claim.title || claim.jobId || "Claim")}</p>
 <p class="meta">${esc(payLine || reward || "No reward recorded")}</p>
@@ -1502,6 +1524,7 @@ ${ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.curren
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>
+${renderSupervisedRework(claim, here)}
 ${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/guild/admin/auto-review/undo">
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">

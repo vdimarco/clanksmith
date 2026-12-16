@@ -5390,6 +5390,109 @@ test("a reported tool list and a named tool_unavailable failure skip briefs that
   assert.equal(kept.settings.memberBps, 8000);
 });
 
+async function pausedPrivateRework() {
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const workerId = crypto.randomUUID();
+  await target.setWorkLimit({ memberId, limit: "continuous", research: false, connection: "gwc_" + "b".repeat(64), now });
+  const job = id => ({
+    id: "gh-expensify-" + id, title: "Expense sorting " + id, payLine: "$250 posted reward",
+    amount: "", currency: "USD", testMode: "local", validUntil: now + 86400000,
+    draftCompatible: true, workBrief: "Propose a local check of the default expense sort.",
+  });
+  const jobs = [job("rework"), job("spare")];
+  const poll = { memberId, workerId, pairedWorker: true, draftOnly: true, requireWorkerId: true, jobs };
+  const first = await target.nextWork({ ...poll, jobs: [jobs[0]], now });
+  assert.equal(first.state, "assigned");
+  const { claimId } = first;
+  const original = await target.finishWork({
+    memberId, workerId, claimId, pairedWorker: true, requireIdentity: true, attemptId: first.attemptId, now: now + 1,
+    author: "openai-responses", result: "Check the initial sort order of two dated rows in src/ExpenseList.tsx.",
+  });
+  assert.equal(original.submissionRevision, 1);
+  for (let i = 0; i < 3; i++) {
+    const at = now + 2 + 2 * i;
+    const picked = await target.nextWork({ ...poll, jobs: [job("failed-" + i)], now: at });
+    assert.equal(picked.state, "assigned");
+    assert.equal((await target.updateWorkerDraft({
+      action: "failed", memberId, workerId, claimId: picked.claimId, attemptId: picked.attemptId,
+      requireIdentity: true, reason: "model_failed", detail: "timeout", now: at + 1,
+    })).ok, true);
+  }
+  const returned = await target.returnToRework({ claimId, submissionRevision: 1, note: "Name the expected first row.", now: now + 8 });
+  assert.equal(returned.ok, true);
+  const attemptId = returned.claim.attemptId;
+  assert.notEqual(attemptId, first.attemptId);
+  const approve = { action: "supervise", claimId, workerId, attemptId, submissionRevision: 1, now: now + 10 };
+  return { target, poll, approve, claim: target.state.claims.find(row => row.id === claimId) };
+}
+
+test("supervised rework lets only the paired worker revise one held draft during a paid draft pause", async () => {
+  const { target, poll, approve, claim } = await pausedPrivateRework();
+  const { now, claimId, attemptId } = approve;
+  assert.equal((await target.nextWork({ ...poll, now: now - 1 })).state, "waiting");
+  assert.equal((await target.returnToRework(approve)).ok, true);
+  assert.equal((await target.returnToRework({ ...approve, now: now + 1 })).replayed, true);
+  for (const other of [{ pairedWorker: false }, { draftOnly: false }, { workerId: crypto.randomUUID() }]) {
+    const denied = await target.nextWork({ ...poll, ...other, now: now + 2 });
+    assert.notEqual(denied.claimId, claimId);
+  }
+  assert.equal(claim.servedAt, undefined);
+  const served = await target.nextWork({ ...poll, now: now + 3 });
+  assert.equal(served.state, "assigned");
+  assert.equal(served.claimId, claimId);
+  assert.equal(served.attemptId, attemptId);
+  assert.match(served.job.workBrief, /Name the expected first row/);
+  assert.equal((await target.nextWork({ ...poll, now: now + 4 })).attemptId, attemptId);
+  const delivery = {
+    memberId: poll.memberId, workerId: poll.workerId, claimId, attemptId, pairedWorker: true, requireIdentity: true,
+    author: "openai-responses", result: "In src/ExpenseList.tsx, add rows dated May 2 and May 3. Expect May 3 first.", now: now + 5,
+  };
+  assert.equal((await target.finishWork({ ...delivery, attemptId: claimId })).code, "obsolete_attempt");
+  assert.equal((await target.finishWork({ ...delivery, result: "short" })).code, "quality_gate");
+  const finished = await target.finishWork(delivery);
+  assert.equal(finished.passedGate, true);
+  assert.deepEqual(finished.receipt, { claimId, attemptId, revision: 2, status: "submitted" });
+  assert.equal((await target.finishWork({ ...delivery, now: now + 6 })).replayed, true);
+  assert.equal(claim.submissionRevision, 2);
+  assert.equal((await target.returnToRework({ ...approve, now: now + 7 })).ok, false);
+  assert.equal((await target.nextWork({ ...poll, now: now + 8 })).state, "waiting");
+  const again = await target.returnToRework({ claimId, submissionRevision: 2, note: "Add a tie case.", now: now + 9 });
+  assert.equal(again.ok, true);
+  assert.notEqual(again.claim.attemptId, attemptId);
+  assert.equal((await target.returnToRework({ ...approve, submissionRevision: 2, now: now + 10 })).ok, false);
+  assert.equal((await target.nextWork({ ...poll, now: now + 11 })).state, "waiting");
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal(target.state.claims.length, 4);
+});
+
+test("supervised rework rejects stale approvals and requires an unserved private proposal", async () => {
+  const { target, approve, poll, claim } = await pausedPrivateRework();
+  for (const mismatch of [{ workerId: crypto.randomUUID() }, { attemptId: crypto.randomUUID() },
+    { submissionRevision: 2 }, { now: claim.expiresAt }]) {
+    assert.equal((await target.returnToRework({ ...approve, ...mismatch })).ok, false);
+  }
+  for (const change of [{ automatic: false }, { commissioned: true }, { amount: "50", currency: "USD" },
+    { draftCompatible: false }, { workResult: "" }, { reworkAt: 0 }, { submissionRevision: 0 }, { servedAt: approve.now }]) {
+    const copy = new GuildBook(structuredClone(target.state));
+    Object.assign(copy.state.claims.find(row => row.id === approve.claimId), change);
+    assert.equal((await copy.returnToRework({ ...approve, submissionRevision: change.submissionRevision ?? 1 })).ok, false);
+  }
+  const unpaused = new GuildBook(structuredClone(target.state));
+  unpaused.state.claims = unpaused.state.claims.filter(row => row.status !== "failed");
+  assert.equal((await unpaused.returnToRework(approve)).ok, false);
+  const closed = new GuildBook(structuredClone(target.state));
+  closed.state.closedJobs[claim.sourceJobId] = { reason: "closed", at: approve.now };
+  assert.equal((await closed.returnToRework(approve)).ok, false);
+  assert.equal((await target.returnToRework(approve)).ok, true);
+  for (const change of [{ attemptId: crypto.randomUUID() }, { submissionRevision: 2 }]) {
+    const copy = new GuildBook(structuredClone(target.state));
+    Object.assign(copy.state.claims.find(row => row.id === approve.claimId), change);
+    assert.equal((await copy.nextWork({ ...poll, now: approve.now + 1 })).state, "waiting");
+  }
+});
+
 test("a paused worker is not served a draft priced only from the source job, including rework", async () => {
   const now = Date.parse("2026-12-16T14:50:00Z");
   const day = 24 * 60 * 60 * 1000;

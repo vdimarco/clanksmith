@@ -1828,7 +1828,9 @@ async function adminRework(request, env) {
   let input;
   try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
   try {
+    const supervise = input.action === "supervise";
     const result = await deskCall(env, "returnToRework", {
+      ...(supervise ? { action: "supervise", workerId: input.worker_id, attemptId: input.attempt_id } : {}),
       submissionRevision: formSubmissionRevision(request, input),
       claimId: String(input.claim_id || ""),
       note: input.note,
@@ -1837,7 +1839,7 @@ async function adminRework(request, env) {
     console.log(JSON.stringify({ event: "guild.rework", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to return this submission.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=rework"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=" + (supervise ? "supervised" : "rework")));
   } catch (error) {
     return deskDown(request, error);
   }
