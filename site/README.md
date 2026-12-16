@@ -51,3 +51,13 @@ The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random
 The private batch never enters public job lists. Only the matching authenticated pair sees the offers during the normal next-work poll. They compete with other work in Guild’s existing ranking. Daily limits, concurrency, cooldown and quality pauses still apply. Repeated scans cannot allocate an already drafted issue. Railway continues its existing private draft process. Nothing submits to GitHub or authorizes payment.
 
 Open `/guild/admin/fairgame` as the owner to see the last scan, filter counts, qualifying offers, the recorded work limit, and the paired worker’s last sampled check-in. A check-in with no assignment is expected when nothing qualifies or the worker is paused. The feed stores its latest snapshot and check-in separately for up to a day. The standard claim history remains the record of actual drafts.
+
+### Nexus second review
+
+In **Review → Workers**, an owner can choose **Review pending with Nexus**. This queues the current submitted drafts across the Guild, regardless of the worker filter. Use **Disagreements** to find differences of 15 points or more. The gap is Nexus minus Guild. A machine check on a proof and an assessment of the writing measure different things.
+
+The owner-only `POST /guild/admin/nexus` queues one review per saved revision. The Guild desk processes three requests at a time in an alarm. Closing the page leaves the batch running. Check progress at `GET /guild/admin/nexus`. A transient failure gets one retry. The owner can retry remaining failures by starting another batch. Completed reviews for unchanged submissions are reused. A changed brief, revision or draft invalidates the comparison. Starting a new batch is an explicit owner action.
+
+Nexus Auto receives the saved assignment brief and current draft text through the Fireworks chat completions API. The request excludes the original score, member record, private practice, prize plans, proximity work and routine benchmark receipts. Email addresses are redacted and suspected credentials block processing. Missing original briefs remain unscored. No current listing or title stands in for an original brief.
+
+Configure the optional `GUILD_NEXUS_KEY` as a secret on the existing Worker or in the production deployment workflow. The owner page reports costs supplied by Fireworks for saved results only. The model cannot change the original grade, start work, satisfy an independent review, approve, reject, publish or pay.

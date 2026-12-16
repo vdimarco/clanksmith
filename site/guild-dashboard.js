@@ -1,5 +1,6 @@
 // Search only the rendered history. No query or open-draft state leaves the tab.
 const owner = document.querySelector(".worker-dashboard") !== null;
+const shortcut = { "in-review": "review", "open-claims": "active", rejected: "closed", drafts: "drafts", disagreements: "disagreements" };
 const page = 10;
 let filter = "all";
 let limit = page;
@@ -17,6 +18,7 @@ function bindHistory() {
     active: "No active assignments.",
     drafts: "No private drafts saved yet.",
     review: "Nothing is in review.",
+    disagreements: "No score disagreements.",
     closed: "No closed assignments yet.",
     all: empty.textContent,
   };
@@ -49,18 +51,21 @@ function bindHistory() {
 function display() {
   const query = search.value.trim().toLowerCase();
   const selected = worker?.value;
-  const counts = { all: 0, active: 0, drafts: 0, review: 0, closed: 0 };
+  const counts = { all: 0, active: 0, drafts: 0, review: 0, closed: 0, disagreements: 0 };
   matches = [];
   for (const item of items) {
     const draft = item.hasAttribute("data-draft");
+    const disagreement = item.hasAttribute("data-disagreement");
     const relevant = (!selected || item.dataset.worker === selected)
       && (!query || item.textContent.toLowerCase().includes(query) || item.id.toLowerCase().includes(query));
     if (relevant) {
       counts.all++;
       counts[item.dataset.group]++;
       if (draft) counts.drafts++;
+      if (disagreement) counts.disagreements++;
     }
-    const group = filter === "all" || (filter === "drafts" ? draft : item.dataset.group === filter);
+    const group = filter === "all" || item.dataset.group === filter
+      || (filter === "drafts" && draft) || (filter === "disagreements" && disagreement);
     if (relevant && group) {
       matches.push(item);
       item.hidden = matches.length > limit;
@@ -88,14 +93,15 @@ function display() {
 
 function resetPage() {
   limit = page;
-  if (location.hash) window.history.replaceState(null, "", location.pathname + location.search);
+  const key = Object.keys(shortcut).find(key => shortcut[key] === filter);
+  const hash = key ? "#" + key : "";
+  if (location.hash !== hash) window.history.replaceState(null, "", location.pathname + location.search + hash);
   display();
 }
 
 function followReceipt() {
   const id = location.hash.slice(1);
   const target = document.getElementById(id);
-  const shortcut = { "in-review": "review", "open-claims": "active", rejected: "closed", drafts: "drafts" };
   const entry = target?.closest("details");
   if (Object.hasOwn(shortcut, id) || items.includes(entry) || entry?.matches(".benchmark")) {
     filter = shortcut[id] || "all";
@@ -154,7 +160,7 @@ async function checkActivity() {
   finally { checking = false; }
 }
 
-// Only the owner page is read-only. Refresh its snapshot on demand, keeping
+// Refresh the owner's snapshot on demand, keeping
 // current filters and open claims in memory even as new claims arrive.
 async function refreshWorkers(event) {
   if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -199,8 +205,20 @@ bindHistory();
 display();
 updateTimes();
 window.addEventListener("hashchange", followReceipt);
+// The current shortcut also clears any narrower search or worker selection.
+document.addEventListener("click", event => {
+  const href = event.target.closest("a")?.getAttribute("href");
+  if (href === location.hash && Object.hasOwn(shortcut, href.slice(1))) followReceipt();
+});
 followReceipt();
 if (owner) document.getElementById("refresh-workers").addEventListener("click", refreshWorkers);
+else document.getElementById("refresh-activity").addEventListener("click", event => {
+  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (Object.hasOwn(shortcut, location.hash.slice(1))) {
+    event.preventDefault();
+    location.reload();
+  }
+});
 setInterval(checkActivity, 60000);
 document.addEventListener("visibilitychange", checkActivity);
 window.addEventListener("focus", checkActivity);

@@ -10,6 +10,7 @@ import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
+import { enqueueNexus, finishNexus, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -972,7 +973,7 @@ function claimActivity(c, member, now) {
   return [
     c.id, c.status, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
     c.revisionRequest?.startedAt, c.revisionRequest?.failure, c.reviewRetryAt, c.versions?.length,
-    c.grade?.score, c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
+    c.nexusReview?.at, c.nexusReview?.state, c.grade?.score, c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
     submissionReviewStatus(c, member, now)?.owner, c.status === "open" && c.expiresAt <= now,
   ];
 }
@@ -1006,6 +1007,10 @@ function publicClaim(claim, member, now = Date.now()) {
   };
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
+  // Keep leases, fingerprints and metering private to the desk.
+  delete view.nexusReview;
+  const advisory = nexusView(claim);
+  if (advisory) view.nexus = advisory;
   delete view.supervisedRework;
   delete view.fairGame;
   delete view.issueUrl;
@@ -1436,6 +1441,7 @@ function retireIndependentHold(claim) {
 }
 
 function startSubmission(claim, now) {
+  delete claim.nexusReview;
   delete claim.supervisedRework;
   rememberPriorWorkHold(claim);
   archiveAutoReview(claim);
@@ -3291,6 +3297,22 @@ export class GuildBook {
     });
   }
 
+  enqueueNexus({ now }) {
+    return this.run(() => enqueueNexus(this.state.claims, now));
+  }
+
+  nexusStatus() {
+    return this.readOnly(() => nexusStatus(this.state.claims));
+  }
+
+  reserveNexus({ now }) {
+    return this.run(() => reserveNexus(this.state.claims, now));
+  }
+
+  finishNexus(args) {
+    return this.run(() => finishNexus(this.state.claims, args));
+  }
+
   dashboardActivity({ memberId, now }) {
     return this.readOnly(() => {
       const member = this.member(memberId);
@@ -3333,8 +3355,10 @@ export class GuildBook {
         const view = publicClaim(c, m, now);
         // Keep this view independent of contact, agent, attempt and payment fields.
         const row = { handle: m?.handle || "Member" };
-        if (view.status === "submitted") {
-          if (view.grade) row.grade = { score: view.grade.score, source: view.grade.source, rationale: view.grade.rationale };
+        if (view.status === "submitted" || view.nexus?.state === "complete") {
+          if (view.nexus) row.nexus = view.nexus;
+          if (view.nexus && view.nexus.state !== "private" && typeof view.reviewBrief === "string") row.reviewBrief = view.reviewBrief;
+          if (view.grade) row.grade = { score: view.grade.score, source: view.grade.source, rationale: view.grade.rationale, model: view.grade.model };
           if (view.proof) row.proof = { kernel: view.proof.kernel, static: view.proof.static };
           row.reworkEnded = Boolean(view.reworkClosed || view.reworkDeclined);
         }
