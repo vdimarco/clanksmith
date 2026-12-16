@@ -1998,6 +1998,16 @@ function explainWait({ commissions, jobs, allowResearch, researchCapped, now, ca
   return "no_eligible_work";
 }
 
+function countClaimEvBasis(claims) {
+  const counts = {};
+  for (const claim of claims || []) {
+    const basis = claim?.evBasis;
+    if (typeof basis !== "string" || !basis) continue;
+    counts[basis] = (counts[basis] || 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+}
+
 export class GuildBook {
   constructor(state, options = {}) {
     this.state = normalize(state);
@@ -4473,6 +4483,7 @@ export class GuildBook {
         capacity: capacityForMember(member, this.state.claims, now),
       }));
       overview.capacity = guildCapacitySummary(members);
+      overview.evBasis = countClaimEvBasis(claims);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,

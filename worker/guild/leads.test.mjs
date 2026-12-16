@@ -477,6 +477,18 @@ test("refresh reads the program page once and the overview ranks the stored floo
     id: "m-sky", status: "active", email: "sky@example.com", handle: "sky",
     workLimit: "continuous", allowResearch: false,
   });
+  book.state.claims.push({
+    id: "sky-draft",
+    memberId: "m-sky",
+    status: "submitted",
+    title: "Proposal draft: Sky",
+    jobId: "sky-measured",
+    sourceJobId: "lead-e203afbf6bfc5bbb",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    submittedAt: 1,
+  });
   const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
     method: "POST",
     headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
@@ -491,6 +503,14 @@ test("refresh reads the program page once and the overview ranks the stored floo
   assert.equal(admin.status, 200);
   assert.equal(body.overview.leads_total, 3);
   assert.equal(body.overview.leads_with_reward_floor, 1);
+  const skyClaim = body.claims.find((row) => row.id === "sky-draft");
+  assert.equal(skyClaim.amount, null);
+  assert.equal(skyClaim.evBasis, "reward_floor");
+  assert.equal(skyClaim.maxReward, 10000000);
+  assert.equal(skyClaim.ev, 100);
+  assert.match(skyClaim.evAmountSource, /^job:reward floor /);
+  assert.match(skyClaim.evAmountSource, /\$1,000/);
+  assert.equal(body.overview.evBasis.reward_floor, 1);
   const ranked = body.overview.nextJobOrder.find((row) => row.id === "lead-e203afbf6bfc5bbb");
   assert.equal(ranked.rewardFloor.amount, "1000");
   assert.equal(ranked.rewardFloor.currency, "USD");

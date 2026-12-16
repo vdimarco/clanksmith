@@ -1980,8 +1980,9 @@ test("a stated reward floor ranks a lead above unpaid practice and leaves claim 
     amount: null,
     grade: { score: 80 },
   }, { jobs: [tiered] });
-  assert.equal(claimEv.evBasis, "program_max");
-  assert.equal(claimEv.ev, 0);
+  assert.equal(claimEv.evBasis, "reward_floor");
+  // Lowest stated tier is $1K. Grade 80, payer score 1, submitted: 1000 * 0.8 * 0.25 * 0.5.
+  assert.equal(claimEv.ev, 100);
 });
 
 test("a crowded job ranks below an equal reward, and a duplicative or released draft is discounted", async () => {
