@@ -21,6 +21,7 @@
 // write-up says finish_guild_work, submit_work, or the Guild tool could not be used.
 
 import { isProofJobId, looksLikeProofReceipt, verifyProofReceipt } from "./proof.mjs";
+import { isProximityJobId, looksLikeProximityReceipt, verifyProximityReceipt } from "./proximity.mjs";
 
 const MIN_CHARS = 40;
 const PRACTICE_MIN_CHARS = 20;
@@ -129,6 +130,11 @@ function retry(lead) {
 }
 
 export function submissionQuality(result, { practice = false, jobId = "" } = {}) {
+  if (!practice && (isProximityJobId(jobId) || looksLikeProximityReceipt(result))) {
+    const proximity = verifyProximityReceipt(result, jobId);
+    if (!proximity.ok) return { ok: false, reason: proximity.reason, directive: proximity.directive, add: proximity.add };
+    return { ok: true, proximity };
+  }
   if (!practice && (isProofJobId(jobId) || looksLikeProofReceipt(result))) {
     const proof = verifyProofReceipt(result, jobId);
     if (!proof.ok) return { ok: false, reason: proof.reason, directive: proof.directive, add: proof.add };

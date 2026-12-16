@@ -1,3 +1,5 @@
+import { isProximityJobId } from "./proximity.mjs";
+
 // Proof research targets and the checks the Guild can run without a Lean binary.
 // A Cloudflare Worker cannot run lake or the Lean kernel. This module locks the
 // statement, rejects sorry and custom axioms, and decides finite counterexamples.
@@ -289,7 +291,9 @@ export function isProofJobId(id) {
 
 export function isCappedResearchId(id) {
   const raw = String(id || "").replace(/^draft-/, "");
-  return /^math-3sat-\d+-\d+-\d+(?:-r[1-9]\d*)?$/.test(raw) || Boolean(proofId(raw));
+  // prox- ids share this cap. research-cap.mjs is left as it is so the open
+  // review-hold change can land without editing this predicate's callers.
+  return /^math-3sat-\d+-\d+-\d+(?:-r[1-9]\d*)?$/.test(raw) || Boolean(proofId(raw)) || isProximityJobId(raw);
 }
 
 export function proofTarget(id) {

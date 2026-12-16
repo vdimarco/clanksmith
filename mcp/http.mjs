@@ -18,7 +18,7 @@ function cors(headers) {
   return next;
 }
 
-export async function handleMcp(request, { dispatch, createServer }) {
+export async function handleMcp(request, { dispatch, createServer, maxBody = MAX_MCP_BODY_BYTES } = {}) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors() });
   if (request.method === "GET" && url.pathname === "/") {
@@ -38,7 +38,7 @@ export async function handleMcp(request, { dispatch, createServer }) {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > MAX_MCP_BODY_BYTES) {
+        if (size > maxBody) {
           await reader.cancel();
           return new Response("MCP request too large\n", { status: 413, headers: cors({ "content-type": "text/plain; charset=utf-8" }) });
         }

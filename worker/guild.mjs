@@ -7,6 +7,7 @@ import { postHogConfig } from "./ads.mjs";
 import { competitionFields } from "./guild/competition.mjs";
 import { closedRounds, readPipeline, readPipelineRefresh, researchJobs } from "./guild/pipeline.mjs";
 import { palomarLookupUrl, proofJobs } from "./guild/proof.mjs";
+import { loadProximityJobs, PROXIMITY_RESULT_MAX, PROXIMITY_SEED_KEY, proximityEvUsd, seedProximityJobs } from "./guild/proximity.mjs";
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
@@ -45,7 +46,7 @@ import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./
 import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
 
 const MAX_BODY = 8192;
-const PROOF_BODY = 128 * 1024;
+const PROXIMITY_BODY = PROXIMITY_RESULT_MAX;
 export const GUILD_RATE_LIMIT = 60;
 const HOUR_MS = 60 * 60 * 1000;
 const ADMIN_TTL_S = 12 * 60 * 60;
@@ -550,7 +551,8 @@ export async function guildJobs(env) {
     validUntil: job.validUntil, ...listingFacts(job), ...competitionFields(job),
   }));
   const imported = leads.map(leadOffer);
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs].map(withRepoBrief).map(withTestMode);
+  const proximity = await loadProximityJobs(env);
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withTestMode);
 }
 
 function listingFacts(job) {
@@ -1047,7 +1049,7 @@ async function capacityRequest(request, env, action) {
     return json({ error: "Connect your Guild token." }, 401);
   }
   let input;
-  try { input = await readBody(request, action === "finish" || action === "check" ? PROOF_BODY : MAX_BODY); } catch {
+  try { input = await readBody(request, action === "finish" || action === "check" ? PROXIMITY_BODY : MAX_BODY); } catch {
     if (action === "next") await rememberServe(env, { kind: "next", outcome: "error", reason: "invalid_body", memberId: member.id });
     return json({ error: "Invalid result." }, 400);
   }
@@ -1528,6 +1530,67 @@ async function adminRegrade(request, env) {
   }
 }
 
+async function adminProximityPending(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  try {
+    const result = await deskCall(env, "listProximityPending", {});
+    console.log(JSON.stringify({ event: "guild.proximity_pending", result: "ok", count: result.submissions?.length || 0, sent: false }));
+    return json({ ok: true, sent: false, submissions: result.submissions || [] });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminProximityVerdict(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request, 64 * 1024); } catch (error) { return json({ ok: false, error: "That verdict is too large." }, error.status || 413); }
+  const claimId = String(input.claim_id || input.claimId || "");
+  const verdict = {
+    pass: input.pass,
+    reasons: input.reasons,
+    axioms: input.axioms,
+    build_seconds: input.build_seconds,
+    log_excerpt: input.log_excerpt,
+    bits: input.bits,
+  };
+  try {
+    const result = await deskCall(env, "recordProximityVerdict", { claimId, verdict, now: Date.now() });
+    console.log(JSON.stringify({ event: "guild.proximity_verdict", result: result.ok ? (result.status || "ok") : "no", sent: false }));
+    return json({
+      ok: result.ok === true,
+      sent: false,
+      status: result.status || "",
+      replayed: result.replayed === true,
+      reasons: result.reasons || [],
+      bits: result.bits ?? null,
+      error: result.error || "",
+    }, result.ok ? 200 : 400);
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function adminProximitySeed(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  if (!env?.GUILD?.put) return json({ ok: false, error: "Guild storage is not configured." }, 503);
+  let already = null;
+  try { already = await env.GUILD.get(PROXIMITY_SEED_KEY); } catch { already = null; }
+  try { await env.GUILD.put(PROXIMITY_SEED_KEY, "1"); }
+  catch { return json({ ok: false, error: "The seed flag could not be saved." }, 503); }
+  const jobs = seedProximityJobs(proximityEvUsd(env)).map((row) => ({
+    id: row.id,
+    kind: row.proximityKind,
+    track: row.track,
+    offered: row.proximityKind !== "lower-step",
+  }));
+  console.log(JSON.stringify({ event: "guild.proximity_seed", result: "ok", sent: false, jobs: jobs.length }));
+  return json({ ok: true, sent: false, seeded: true, replayed: already === "1", evUsd: proximityEvUsd(env), jobs });
+}
+
 async function adminProofKernel(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1864,6 +1927,7 @@ async function guildMcp(request, env, ctx) {
   }
   return handleMcp(request, {
     createServer: createGuildServer,
+    maxBody: PROXIMITY_BODY,
     async dispatch(name, args) {
       if (name === "check_guild_connection") {
         const checked = await memberFromAgent(request, env, true);
@@ -2125,6 +2189,9 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/regrade") return request.method === "POST" ? adminRegrade(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/auto-review/undo") return request.method === "POST" ? adminUndoAutoReview(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proximity/pending") return request.method === "GET" ? adminProximityPending(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proximity/verdict") return request.method === "POST" ? adminProximityVerdict(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/proximity-seed") return request.method === "POST" ? adminProximitySeed(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-kernel") return request.method === "POST" ? adminProofKernel(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);

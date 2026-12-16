@@ -777,6 +777,7 @@ function renderOverviewCards(state, now) {
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
 ${leads}
 <p><a href="/guild/admin/leads">All leads</a></p>
+${state.overview?.proximity ? renderProximityOverview(state.overview.proximity) : ""}
 </section>`;
 }
 
@@ -980,6 +981,7 @@ ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on
 ${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
+${renderProximityOverview(overview.proximity)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
@@ -1235,6 +1237,20 @@ function claimNotice(code) {
   if (code === "lookup-failed") return "The registry lookup did not complete. Nothing was submitted.";
   if (code === "undone") return "Automatic decision undone. The claim is back in the review queue.";
   return "";
+}
+
+function renderProximityOverview(proximity) {
+  const row = proximity || {};
+  const kinds = row.byKind || {};
+  const kindLine = ["upper-family-search", "lean-lemma", "lower-step", "cleanup"]
+    .map((kind) => kind + " " + (kinds[kind] ?? 0))
+    .join(". ");
+  const locked = (row.locked || []).length;
+  return `<div id="proximity-prize"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Proximity Prize</h3>
+<p>${row.seeded ? "Catalog on." : "Catalog off until the owner seeds it."} Knob ${esc(row.knobUsd ?? 0)} USD. Offer total ${esc(row.offerEv ?? 0)} USD. Claim total ${esc(row.claimEv ?? 0)} USD.</p>
+<p class="meta">${esc(kindLine)}. Pending verification ${esc(row.pending ?? 0)}. Verified ${esc(row.verified ?? 0)}. Open ${esc(row.open ?? 0)}. Lower-step locked ${esc(locked)}.</p>
+<p class="meta">These totals sit beside the review queue. A knob of 0 USD leaves the review queue unchanged. The owner box verifies receipts. The Guild does not submit them externally.</p>
+</div>`;
 }
 
 function renderProofOverview(proof) {
