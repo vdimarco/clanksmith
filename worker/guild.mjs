@@ -26,6 +26,8 @@ import {
   ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH,
   isOnboardingPath, memberOnboardingPath, onboardingEnabled, organicOnboardingEnabled, paidOnboardingEnabled, renderOnboarding,
 } from "./guild/onboarding.mjs";
+import { dispatchConversions } from "./guild/conversions.mjs";
+import { privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
@@ -40,6 +42,8 @@ import {
 } from "./guild/pages.mjs";
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
+import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
+import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
 
 const MAX_BODY = 8192;
 const PROXIMITY_BODY = PROXIMITY_RESULT_MAX;
@@ -301,9 +305,11 @@ export async function deskCall(env, method, args) {
 }
 
 export function retrySignupAlerts(env) {
-  return deliverSignupAlerts(env, {
-    call: (method, args) => deskCall(env, method, args),
-  }).catch(() => {
+  const call = (method, args) => deskCall(env, method, args);
+  return Promise.all([
+    deliverSignupAlerts(env, { call }),
+    dispatchConversions(env, call).catch(() => console.log(JSON.stringify({ event: "guild.conversion", result: "retry" }))),
+  ]).catch(() => {
     console.log(JSON.stringify({ event: "guild.signup_alert", result: "error" }));
   });
 }
@@ -478,7 +484,7 @@ async function adminUndoAutoReview(request, env) {
     console.log(JSON.stringify({ event: "guild.auto_review_undo", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, status: result.status } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Nothing to undo.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=undone#overview"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=undone"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -582,7 +588,7 @@ async function memberFromCookie(request, env) {
 async function memberFromAgent(request, env, mcpRequest = false) {
   const token = bearer(request) || (request.headers.get("x-guild-token") || "").trim();
   if (!token.startsWith("gld_")) return null;
-  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token), mcpRequest });
+  return deskCall(env, "findMemberByTokenHash", { tokenHash: await sha256(token), mcpRequest, blocked: privacySignal(request) });
 }
 
 function noticeCode(error) {
@@ -658,11 +664,15 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   }
   const announceSignup = !onboarding.onboardingPreview || onboarding.onboardingOrganic || onboarding.onboardingPaid;
   const utm = announceSignup ? readUtm(input, request) : {};
+  const blocked = privacySignal(request) || input.measurement_blocked === "1";
+  const testAddress = /^(?:v(?:\+[^@]+)?@ug\.hn)$|@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
+  const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
+      measurement: { allowed, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -739,6 +749,7 @@ async function enterGuild(request, env, ctx) {
       sessionHash: await sha256(session),
       sessionExpires: now + SESSION_TTL_MS,
       agentTokenHash: await sha256(agentToken),
+      blocked: privacySignal(request),
       agentToken,
       origin: new URL(request.url).origin,
       now,
@@ -936,7 +947,7 @@ async function reviewConnection(request, env) {
   return connectionHelp(request, "Copy the full Clanksmith approval link from your local worker. If you use Grok Bot, open the connector section of your Guild desk.", "/guild#agent-tools");
 }
 
-async function postWorkLimit(request, env) {
+async function postWorkLimit(request, env, ctx) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
   const value = String(ready.input.limit ?? "");
@@ -955,7 +966,8 @@ async function postWorkLimit(request, env) {
     ? "" : ready.input.measurement_visit || "";
   const research = Object.hasOwn(ready.input, "research") ? ready.input.research === "on" : undefined;
   const nudges = Object.hasOwn(ready.input, "nudges") ? ready.input.nudges === "on" : undefined;
-  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection });
+  const result = await deskCall(env, "setWorkLimit", { memberId: ready.member.id, measurementVisit, limit: value === "continuous" ? value : Number(value), reviewLimit: ready.input.review_limit, research, nudges, connection, blocked: privacySignal(request) });
+  if (connection && result.ok) scheduleSignupAlerts(env, ctx);
   if (!result.ok) return fail(request, result.error, 400);
   const next = ready.input.next === "/guild/dashboard"
     ? "/guild/dashboard?notice=saved"
@@ -988,6 +1000,7 @@ async function onboardingRequest(request, env, ctx, path) {
       signedIn, path: landingPath, pair, siteKey: env.TURNSTILE_SITE_KEY,
       utm: organic || paid ? readUtm({}, request) : {}, signupAttribution,
       agentAddedEventId: paid && signedIn ? member.connections.agentAddedEventId : "",
+      downloads: doctorDownloadUrls(env),
     }));
   }
   if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
@@ -1007,7 +1020,8 @@ async function onboardingRequest(request, env, ctx, path) {
   if (action === "pair") {
     const connection = localApprovalCode(String(ready.input.connection || "").trim(), new URL(request.url).origin);
     if (!connection) return json({ error: "Use the full approval link from your local worker." }, 400);
-    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true });
+    result = await deskCall(env, "setWorkLimit", { memberId, limit: 0, research: false, connection, previewPair: true, blocked: privacySignal(request) });
+    if (result.ok) scheduleSignupAlerts(env, ctx);
   } else if (action === "practice") {
     result = await deskCall(env, "queueOnboardingPractice", { memberId, agent: ready.input.agent });
   } else if (action === "settings") {
@@ -1257,7 +1271,7 @@ async function adminClaim(request, env) {
   }
 }
 
-async function adminPage(request, env) {
+async function adminPage(request, env, section = "overview") {
   const auth = await adminAuth(request, env);
   if (!auth.ok && auth.login) return html(renderLogin());
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -1290,11 +1304,31 @@ async function adminPage(request, env) {
       jobs = [];
     }
     const state = await deskCall(env, "adminState", { now, jobs });
+    state.adsReportingConfigured = Boolean(env.OPENAI_ADS_CAPI_KEY?.trim());
     const pipeline = await readPipelineRefresh(env.GUILD);
     if (pipeline && state?.overview) state.overview.pipeline = pipeline;
-    if (wantsJson(request) || new URL(request.url).searchParams.get("format") === "json") return json(state);
-    const view = new URL(request.url).searchParams.get("view") || "";
-    return html(renderAdmin({ state, notice: new URL(request.url).searchParams.get("notice") || "", view }));
+    const url = new URL(request.url);
+    // Automations read this exact document. Subpages do not get a second JSON shape.
+    if (section === "overview" && (wantsJson(request) || url.searchParams.get("format") === "json")) return json(state);
+    if (section === "overview" && url.searchParams.get("view")) {
+      url.pathname = "/guild/admin/claims";
+      return redirect(url.toString());
+    }
+    let signups = null;
+    if (section === "members") {
+      try { signups = await deskCall(env, "signupRoster"); }
+      catch { signups = null; }
+    }
+    return html(renderAdmin({
+      state,
+      notice: url.searchParams.get("notice") || "",
+      view: url.searchParams.get("view") || "",
+      page: section,
+      jobs,
+      now,
+      signups,
+      show: url.searchParams.get("show") || "",
+    }));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1336,7 +1370,7 @@ async function adminReview(request, env, ctx) {
     if (wantsJson(request)) return json(result.ok ? { ok: true, ledger: result.ledger || null, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to update this submission.", 400);
     const notices = { accept: "accepted", reject: "rejected", revise: "revision-queued" };
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=" + notices[decision] + "#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=" + notices[decision]));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1352,7 +1386,7 @@ async function adminReopen(request, env) {
     console.log(JSON.stringify({ event: "guild.reopen", result: result.ok ? (result.reopened ? "ok" : "replayed") : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, id: result.id, reopened: result.reopened === true, replayed: result.replayed === true } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to reopen that job.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=reopened#closed"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/outcomes?notice=reopened"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1490,7 +1524,7 @@ async function adminRegrade(request, env) {
     console.log(JSON.stringify({ event: "guild.regrade", result: results.some((row) => row.ok) ? "ok" : "no", count: results.length }));
     if (wantsJson(request)) return json(payload, payload.ok ? 200 : 400);
     const notice = results.some((row) => row.ok) ? "regraded" : "regrade-failed";
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=" + notice + "#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=" + notice));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1655,7 +1689,7 @@ async function adminGradeCheck(request, env) {
     };
     console.log(JSON.stringify({ event: "guild.grade_check", result: payload.ok ? "ok" : "fallback", status: payload.status }));
     if (wantsJson(request)) return json(payload);
-    return redirect(new URL("/guild/admin?notice=" + (payload.ok ? "grade-ok" : "grade-failed") + "#closed", request.url).toString());
+    return redirect(new URL("/guild/admin/outcomes?notice=" + (payload.ok ? "grade-ok" : "grade-failed"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1676,7 +1710,7 @@ async function adminRework(request, env) {
     console.log(JSON.stringify({ event: "guild.rework", result: result.ok ? "ok" : "no" }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, claim: result.claim } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to return this submission.", 400);
-    return redirect(safeAdminNext(request, input.next, "/guild/admin?notice=rework#queue"));
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=rework"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1726,7 +1760,7 @@ async function adminResendSignin(request, env) {
   const payload = { ok: true, sent };
   if (dev) payload.devLink = link.toString();
   if (wantsJson(request)) return json(payload);
-  return redirect(new URL("/guild/admin?notice=resent#members", request.url).toString());
+  return redirect(new URL("/guild/admin/members?notice=resent", request.url).toString());
 }
 
 async function postWallet(request, env) {
@@ -1781,7 +1815,7 @@ async function adminMembership(request, env, reinstate = false) {
     console.log(JSON.stringify({ event: reinstate ? "guild.reinstate" : "guild.remove", result: result.ok ? "ok" : "no", released: result.released || 0 }));
     if (wantsJson(request)) return json(result.ok ? { ok: true, replayed: result.replayed === true, released: result.released || 0 } : { ok: false, error: result.error }, result.ok ? 200 : 400);
     if (!result.ok) return fail(request, result.error || "Unable to remove that member.", 400);
-    return redirect(safeAdminNext(request, input.next, reinstate ? "/guild/admin#members" : "/guild/admin?notice=removed#members"));
+    return redirect(safeAdminNext(request, input.next, reinstate ? "/guild/admin/members" : "/guild/admin/members?notice=removed"));
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1803,7 +1837,7 @@ async function adminPaid(request, env, ctx) {
     await sendQueuedPayout(env, ctx, result.ledger);
     if (wantsJson(request)) return json({ ok: true, ledger: result.ledger });
     const notice = result.referenceAdded ? "payment-reference" : "paid";
-    return redirect(new URL("/guild/admin?notice=" + notice + "#ledger", request.url).toString());
+    return redirect(new URL("/guild/admin/ledger?notice=" + notice, request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1841,7 +1875,7 @@ async function adminCommission(request, env) {
     amount: String(input.amount || "").trim(), currency: String(input.currency || "").trim().toUpperCase(),
     memberId: String(input.member_id || ""), expiresAt: Date.parse(input.deadline + "T23:59:59.999Z"), now: Date.now() });
   if (!result.ok) return fail(request, result.error, 400);
-  return wantsJson(request) ? json(result) : redirect(new URL("/guild/admin#commissions", request.url).toString());
+  return wantsJson(request) ? json(result) : redirect(new URL("/guild/admin/ledger", request.url).toString());
 }
 
 async function adminSettings(request, env) {
@@ -1852,7 +1886,7 @@ async function adminSettings(request, env) {
   try {
     const result = await deskCall(env, "setSplit", { memberPercent: Number(input.member_percent) });
     if (wantsJson(request)) return json(result, result.ok ? 200 : 400);
-    return redirect(new URL("/guild/admin?notice=" + (result.ok ? "split" : "missing"), request.url).toString());
+    return redirect(new URL("/guild/admin/settings?notice=" + (result.ok ? "split" : "missing"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1879,7 +1913,7 @@ async function exportSignups(request, env) {
   return json({ signups, members });
 }
 
-async function guildMcp(request, env) {
+async function guildMcp(request, env, ctx) {
   const { handleMcp } = await import("../mcp/http.mjs");
   const { createGuildServer } = await import("../mcp/guild.mjs");
   if (request.method === "OPTIONS") {
@@ -1897,6 +1931,7 @@ async function guildMcp(request, env) {
     async dispatch(name, args) {
       if (name === "check_guild_connection") {
         const checked = await memberFromAgent(request, env, true);
+        if (checked) scheduleSignupAlerts(env, ctx);
         return checked
           ? { ok: true, connected: true, workLimit: checked.workLimit ?? 0 }
           : { ok: false, error: "Connect with your Guild agent token." };
@@ -1921,6 +1956,7 @@ async function guildMcp(request, env) {
       const result = await performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
       if (result?.ok && name === "my_status") {
         await memberFromAgent(request, env, true);
+        scheduleSignupAlerts(env, ctx);
         return { ...result, catalogAvailable };
       }
       return result;
@@ -1945,6 +1981,150 @@ function guildPath(pathname) {
   return pathname.replace(/\/+$/, "") || "/";
 }
 
+const ADMIN_PAGES = {
+  "/guild/admin": "overview",
+  "/guild/admin/members": "members",
+  "/guild/admin/claims": "claims",
+  "/guild/admin/leads": "leads",
+  "/guild/admin/ledger": "ledger",
+  "/guild/admin/attribution": "attribution",
+  "/guild/admin/outcomes": "outcomes",
+  "/guild/admin/settings": "settings",
+};
+
+async function guildDoctor(request, env, path) {
+  if (path === "/guild/doctor/heartbeat") return postHeartbeat(request, env);
+  if (path === "/guild/doctor/capacity") {
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    return postCapacity(request, env, "");
+  }
+  if (path === "/guild/doctor/connect") {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    let member = null;
+    try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+    if (!member) return redirect(new URL("/guild", request.url).toString());
+    const next = memberOnboardingPath(member, env) || "/guild";
+    const url = new URL(next, request.url);
+    if (next === "/guild") url.hash = "agent-tools";
+    return redirect(url.toString());
+  }
+  if (path === "/guild/doctor/download" || path.startsWith("/guild/doctor/download/")) {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+    return doctorDownload(request, env, path.slice("/guild/doctor/download/".length));
+  }
+  if (path !== "/guild/doctor") return json({ error: "Not found." }, 404);
+  if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method" }, 405);
+  return doctorStatusResponse(request, env);
+}
+
+function doctorDownload(request, env, os) {
+  const urls = doctorDownloadUrls(env);
+  if (os !== "mac" && os !== "windows" && os !== "linux") return html(renderDoctorChooser(urls));
+  const target = urls[os];
+  const self = new URL("/guild/doctor/download/" + os, request.url).href;
+  if (target && target !== self) return redirect(target);
+  return html(renderDoctorHolding(os));
+}
+
+async function doctorActor(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const now = Date.now();
+  try {
+    if (bearerToken) {
+      if (!bearerToken.startsWith("gld_")) return { error: json({ error: "Connect with your guild agent token." }, 401) };
+      const member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+      if (!member?.id) return { error: json({ error: "Connect with your guild agent token." }, 401) };
+      return { member, now };
+    }
+    if (!originOk(request)) return { error: fail(request, "That request came from the wrong site.", 403) };
+    const raw = readCookie(request, "guild_session");
+    if (!raw) return { error: fail(request, "Sign in first. Use the link we emailed you.", 401) };
+    const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(raw), now });
+    if (!member?.id) return { error: fail(request, "Sign in first. Use the link we emailed you.", 401) };
+    return { member, now };
+  } catch (error) {
+    return { error: deskDown(request, error) };
+  }
+}
+
+async function postHeartbeat(request, env) {
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  if (!bearerToken.startsWith("gld_")) return json({ error: "Connect with your guild agent token." }, 401);
+  let input;
+  try { input = await readBody(request); } catch (error) { return json({ error: "That form is too large." }, error.status || 413); }
+  if (!cleanVersion(input.version)) return json({ error: "Send the Guild Doctor version." }, 400);
+  let member = null;
+  try {
+    member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
+  try {
+    const result = await deskCall(env, "recordHeartbeat", { memberId: member.id, version: input.version, now: Date.now() });
+    if (!result?.ok) return json({ error: result?.error || "Connect with your guild agent token." }, result?.status === 429 ? 429 : 401);
+    return json({
+      ok: true,
+      at: result.at,
+      state: result.state,
+      version: result.version,
+      online: result.online === true,
+      capacity: result.capacity,
+    });
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function postCapacity(request, env, redirectTo) {
+  const actor = await doctorActor(request, env);
+  if (actor.error) return actor.error;
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const parsed = parseCapacityInput(input);
+  if (!parsed.ok) return fail(request, parsed.error, 400);
+  try {
+    const result = await deskCall(env, "setMemberCapacity", { memberId: actor.member.id, ...parsed.value });
+    if (!result?.ok) return fail(request, result?.error || "Could not save capacity.", 400);
+    if (wantsJson(request) || !redirectTo) return json({ ok: true, capacity: result.capacity });
+    return redirect(new URL(redirectTo, request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
+async function doctorStatusResponse(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const bearerToken = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  const now = Date.now();
+  let member = null;
+  try {
+    if (bearerToken) {
+      if (!bearerToken.startsWith("gld_")) return json({ error: "Connect with your guild agent token." }, 401);
+      member = await deskCall(env, "readMemberByTokenHash", { tokenHash: await sha256(bearerToken) });
+    } else {
+      const raw = readCookie(request, "guild_session");
+      if (!raw) return json({ error: "Connect with your guild agent token." }, 401);
+      member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(raw), now });
+    }
+  } catch (error) {
+    return deskDown(request, error);
+  }
+  if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
+  let jobs = [];
+  try { jobs = await guildJobs(env); } catch { jobs = []; }
+  try {
+    const status = await deskCall(env, "doctorStatus", { memberId: member.id, jobs, now });
+    if (!status) return json({ error: "Connect with your guild agent token." }, 401);
+    return json(status);
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 export async function handleGuild(request, env, ctx) {
   try {
     return await handleGuildRequest(request, env, ctx);
@@ -1961,7 +2141,8 @@ async function handleGuildRequest(request, env, ctx) {
     try { return await onboardingRequest(request, env, ctx, path); }
     catch (error) { return deskDown(request, error); }
   }
-  if (path === "/guild/mcp") return guildMcp(request, env);
+  if (path === "/guild/doctor" || path.startsWith("/guild/doctor/")) return guildDoctor(request, env, path);
+  if (path === "/guild/mcp") return guildMcp(request, env, ctx);
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {
     if (request.method === "POST") {
@@ -1989,8 +2170,9 @@ async function handleGuildRequest(request, env, ctx) {
     if (request.method === "GET" || request.method === "HEAD") return memberDashboard(request, env);
     return json({ error: "method" }, 405);
   }
-  if (path === "/guild/admin") {
-    if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env);
+  if (path === "/guild/admin/settings" && request.method === "POST") return adminSettings(request, env);
+  if (Object.hasOwn(ADMIN_PAGES, path)) {
+    if (request.method === "GET" || request.method === "HEAD") return adminPage(request, env, ADMIN_PAGES[path]);
     return json({ error: "method" }, 405);
   }
   if (path === "/guild/admin/claim") {
@@ -2002,7 +2184,6 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/paid") return request.method === "POST" ? adminPaid(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/admin/outcome") return request.method === "POST" ? adminOutcome(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/commission") return request.method === "POST" ? adminCommission(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/admin/settings") return request.method === "POST" ? adminSettings(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/rework") return request.method === "POST" ? adminRework(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reopen") return request.method === "POST" ? adminReopen(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/grade-check") return request.method === "POST" ? adminGradeCheck(request, env) : json({ error: "method" }, 405);
@@ -2021,7 +2202,8 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
-  if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/capacity") return request.method === "POST" ? postCapacity(request, env, "/guild?notice=capacity#capacity") : json({ error: "method" }, 405);
   if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);

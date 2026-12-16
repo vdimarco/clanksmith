@@ -1,0 +1,30 @@
+{
+  "name": "clanksmith-guild-doctor",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Check that a Clanksmith Guild agent can sign in, reach the Guild, and pick up work.",
+  "type": "module",
+  "bin": {
+    "clanksmith-guild-doctor": "./bin/clanksmith-guild-doctor.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/checks.test.ts test/cli.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,36 @@
+export type CheckStatus = "ok" | "warn" | "fail";
+
+export type Check = {
+  id: string;
+  title: string;
+  status: CheckStatus;
+  detail: string;
+  fix: string;
+  fixable: boolean;
+};
+
+export type DoctorReport = {
+  ok: boolean;
+  worst: CheckStatus;
+  checks: Check[];
+  capacity?: CapacitySnapshot | null;
+};
+
+export const DEFAULT_ORIGIN = "https://clanksmith.com";
+export const RECENT_MS = 6 * 60 * 60 * 1000;
+export const GUILD_MCP_NAME = "clanksmith-guild";
+export const DOCTOR_VERSION = "0.2.0";
+
+export type CapacitySnapshot = {
+  maxConcurrent: number;
+  hoursPerWeek: number;
+  openSlots: number;
+  activeClaims: number;
+  set: boolean;
+  lastSeen: number | null;
+  online: boolean;
+  stale: boolean;
+  agentState: "idle" | "busy" | "unknown" | string;
+  reportedState?: string;
+  version: string;
+};

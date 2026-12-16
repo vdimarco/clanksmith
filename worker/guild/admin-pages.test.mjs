@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { GuildBook } from "./book.mjs";
+import { handleGuild } from "../guild.mjs";
+
+const TOKEN = "review-secret";
+const DAY = 24 * 60 * 60 * 1000;
+
+const PAGES = [
+  ["/guild/admin", "Overview"],
+  ["/guild/admin/members", "Members"],
+  ["/guild/admin/claims", "Claims"],
+  ["/guild/admin/leads", "Leads"],
+  ["/guild/admin/ledger", "Ledger"],
+  ["/guild/admin/attribution", "Ads"],
+  ["/guild/admin/outcomes", "Outcomes"],
+  ["/guild/admin/settings", "Settings"],
+];
+
+const TOP_KEYS = [
+  "adsReportingConfigured",
+  "attribution",
+  "claims",
+  "closedJobs",
+  "commissions",
+  "ledger",
+  "members",
+  "outcomes",
+  "overview",
+  "settings",
+];
+
+const MEMBER_KEYS = [
+  "agent",
+  "capacity",
+  "createdAt",
+  "email",
+  "handle",
+  "id",
+  "isTest",
+  "payout",
+  "payoutSource",
+  "skills",
+  "status",
+  "updatedAt",
+];
+
+const PREVIOUS_MEMBER_KEYS = [
+  "agent",
+  "createdAt",
+  "email",
+  "handle",
+  "id",
+  "isTest",
+  "payout",
+  "payoutSource",
+  "skills",
+  "status",
+  "updatedAt",
+];
+
+function memoryKv() {
+  const store = new Map();
+  return {
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) { store.set(key, String(value)); },
+    async list() { return { keys: [], list_complete: true }; },
+  };
+}
+
+function world() {
+  const book = new GuildBook();
+  const now = Date.now();
+  const newer = new Date(now - 60 * 60 * 1000).toISOString();
+  const older = new Date(now - 3 * DAY).toISOString();
+  book.state.members.push({
+    id: "new",
+    email: "new.member@example.com",
+    handle: "newbie",
+    skills: "code",
+    agent: "codex",
+    payout: "",
+    payoutSource: "",
+    status: "pending",
+    createdAt: newer,
+    updatedAt: newer,
+    utmSource: "chatgpt",
+    utmMedium: "paid",
+    utmCampaign: "guild_d",
+    utmContent: "ad_12c9e2ee0c04819c81e7605b9bff68e1",
+    funnel: {
+      requested: now - 60 * 60 * 1000,
+      utm: {
+        source: "chatgpt",
+        medium: "paid",
+        campaign: "guild_d",
+        content: "ad_12c9e2ee0c04819c81e7605b9bff68e1",
+      },
+      ad: "ad_12c9e2ee0c04819c81e7605b9bff68e1",
+      paid: true,
+      events: {},
+    },
+  }, {
+    id: "old",
+    email: "older.member@example.com",
+    handle: "older",
+    skills: "code",
+    agent: "claude-code",
+    payout: "older.near",
+    payoutSource: "external",
+    status: "active",
+    createdAt: older,
+    updatedAt: older,
+    workerKey: "paired",
+    funnel: {
+      verified: now - 3 * DAY,
+      agent_added: now - 2 * DAY,
+      utm: { source: "newsletter", medium: "email", campaign: "spring", content: "" },
+      events: {},
+    },
+  });
+  book.state.claims.push({
+    id: "c-open",
+    status: "open",
+    memberId: "old",
+    handle: "older",
+    title: "Open sample claim",
+    jobId: "draft-sample",
+    claimedAt: now - 60 * 60 * 1000,
+    expiresAt: now + DAY,
+  });
+  const env = {
+    GUILD: memoryKv(),
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: TOKEN,
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+  };
+  return { book, env };
+}
+
+test("GET /guild/admin JSON shape stays the same for format=json and Accept", async () => {
+  const { env } = world();
+  const headers = { authorization: "Bearer " + TOKEN };
+  const byFormat = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", { headers }), env);
+  const byAccept = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { ...headers, accept: "application/json" },
+  }), env);
+  assert.equal(byFormat.status, 200);
+  assert.equal(byAccept.status, 200);
+  assert.match(byFormat.headers.get("content-type"), /application\/json/);
+  assert.match(byAccept.headers.get("content-type"), /application\/json/);
+  const formatBody = await byFormat.json();
+  const acceptBody = await byAccept.json();
+  assert.deepEqual(Object.keys(formatBody).sort(), TOP_KEYS);
+  assert.deepEqual(Object.keys(acceptBody).sort(), TOP_KEYS);
+  assert.deepEqual(Object.keys(formatBody.settings).sort(), ["guildBps", "memberBps"]);
+  assert.deepEqual(Object.keys(formatBody.outcomes).sort(), ["paid", "paidUsdTotal", "pending", "rejected"]);
+  const member = formatBody.members.find((row) => row.id === "new");
+  assert.deepEqual(Object.keys(member).sort(), MEMBER_KEYS);
+  for (const key of PREVIOUS_MEMBER_KEYS) assert.equal(Object.hasOwn(member, key), true, key);
+  assert.equal(member.email, "new.member@example.com");
+  assert.equal(member.handle, "newbie");
+  assert.equal(member.skills, "code");
+  assert.equal(member.agent, "codex");
+  assert.equal(member.payout, "");
+  assert.equal(member.payoutSource, "");
+  assert.equal(member.status, "pending");
+  assert.equal(member.isTest, false);
+  assert.equal(member.capacity.set, false);
+  assert.equal(member.capacity.openSlots, 0);
+  assert.equal(member.capacity.hoursPerWeek, 0);
+  assert.equal(member.capacity.online, false);
+  assert.equal(formatBody.overview.capacity.filter, "real");
+  assert.equal(formatBody.members.length, 2);
+  assert.equal(member.source, undefined);
+  assert.equal(member.ad, undefined);
+  assert.equal(member.agentConnected, undefined);
+  assert.equal(formatBody.signups, undefined);
+  assert.equal(JSON.stringify(member).includes("Autopilot"), false);
+  assert.equal(JSON.stringify(member).includes("guild_d"), false);
+  assert.equal(JSON.stringify(formatBody).includes(TOKEN), false);
+  assert.deepEqual(shape(formatBody), shape(acceptBody));
+
+  const html = await handleGuild(new Request("https://clanksmith.com/guild/admin/members", { headers }), env);
+  assert.match(html.headers.get("content-type"), /text\/html/);
+  const again = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", { headers }), env);
+  const after = await again.json();
+  assert.deepEqual(Object.keys(after).sort(), TOP_KEYS);
+  assert.deepEqual(Object.keys(after.members.find((row) => row.id === "new")).sort(), MEMBER_KEYS);
+  assert.deepEqual(shape(after), shape(formatBody));
+});
+
+test("admin subpages keep the same refusal as /guild/admin", async () => {
+  const closedEnv = { GUILD_BOOK: new GuildBook() };
+  const open = world().env;
+  for (const [path] of PAGES) {
+    if (path === "/guild/admin") continue;
+    for (const [env, init] of [
+      [closedEnv, undefined],
+      [open, { headers: { authorization: "Bearer wrong" } }],
+      [open, undefined],
+    ]) {
+      const denied = await handleGuild(new Request("https://clanksmith.com" + path, init), env);
+      const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin", init), env);
+      assert.equal(denied.status, admin.status, path);
+      assert.equal(denied.headers.get("content-type"), admin.headers.get("content-type"), path);
+      assert.equal(await denied.text(), await admin.text(), path);
+    }
+    const query = await handleGuild(new Request("https://clanksmith.com" + path + "?access_token=" + TOKEN), open);
+    const adminQuery = await handleGuild(new Request("https://clanksmith.com/guild/admin?access_token=" + TOKEN), open);
+    assert.equal(query.status, 401);
+    assert.equal(query.status, adminQuery.status);
+    assert.equal(await query.text(), await adminQuery.text());
+  }
+});
+
+test("each admin subpage is a deep link with the same nav", async () => {
+  const { env } = world();
+  const headers = { authorization: "Bearer " + TOKEN };
+  for (const [path, label] of PAGES) {
+    const page = await handleGuild(new Request("https://clanksmith.com" + path, { headers }), env);
+    assert.equal(page.status, 200, path);
+    assert.match(page.headers.get("content-type"), /text\/html/);
+    const html = await page.text();
+    assert.match(html, /aria-label="Guild admin"/);
+    assert.match(html, new RegExp(`aria-current="page">${label}`));
+    assert.match(html, /href="\/guild\/admin\/members"/);
+    assert.match(html, /min-height:44px/);
+    assert.match(html, /@media \(max-width:760px\)/);
+    assert.equal(html.includes(TOKEN), false);
+    assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
+    const asJson = await handleGuild(new Request("https://clanksmith.com" + path + "?format=json", {
+      headers: { ...headers, accept: "application/json" },
+    }), env);
+    if (path === "/guild/admin") {
+      assert.match(asJson.headers.get("content-type"), /application\/json/);
+    } else {
+      assert.match(asJson.headers.get("content-type"), /text\/html/, path);
+    }
+  }
+  const unknown = await handleGuild(new Request("https://clanksmith.com/guild/admin/not-a-page", { headers }), env);
+  assert.equal(unknown, null);
+});
+
+test("members lists newest signups first with a new badge and attribution", async () => {
+  const { env } = world();
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/members", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const html = await page.text();
+  const newbie = html.indexOf("new.member@example.com");
+  const older = html.indexOf("older.member@example.com");
+  assert.ok(newbie >= 0 && older > newbie);
+  const fresh = html.slice(html.lastIndexOf("<article", newbie), older);
+  assert.match(fresh, /flag">New</);
+  assert.match(fresh, /Not verified/);
+  assert.match(fresh, /Source chatgpt/);
+  assert.match(fresh, /Campaign guild_d/);
+  assert.match(fresh, /Ad Autopilot/);
+  assert.match(fresh, /Agent connected: no/);
+  assert.match(fresh, /newbie/);
+  const aged = html.slice(older, html.indexOf('id="working-members"'));
+  assert.doesNotMatch(aged, /flag">New</);
+  assert.match(aged, /Verified/);
+  assert.match(aged, /Source newsletter/);
+  assert.match(aged, /Campaign spring/);
+  assert.match(aged, /Agent connected: yes/);
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/admin", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  const overview = await home.text();
+  assert.match(overview, /<b>2<\/b>Real signups/);
+  assert.match(overview, /2 total/);
+  assert.match(overview, /<b>1<\/b>New in 24 hours/);
+  assert.match(overview, /<b>2<\/b>New in 7 days/);
+  assert.match(overview, /<b>1<\/b>Open claims/);
+  assert.match(overview, /href="\/guild\/admin\/members"/);
+  assert.match(overview, /Open new signups/);
+});
+
+test("members hides test and removed signups until show=all", async () => {
+  const { book, env } = world();
+  const stamp = new Date().toISOString();
+  book.state.members.push(
+    { id: "agentmail", email: "bot@agentmail.to", handle: "bot", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, utmSource: "direct", workLimit: "continuous" },
+    { id: "resend", email: "box@resend.dev", handle: "box", skills: "", agent: "other", payout: "", payoutSource: "", status: "pending", createdAt: stamp, updatedAt: stamp },
+    { id: "owner", email: "v@ug.hn", handle: "vee", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, workLimit: 1 },
+    { id: "plus", email: "v+guild@ug.hn", handle: "veeplus", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp },
+    { id: "staff", email: "ops@clanksmith.com", handle: "ops", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp },
+    { id: "utm", email: "trial@example.com", handle: "trial", skills: "", agent: "other", payout: "", payoutSource: "", status: "pending", createdAt: stamp, updatedAt: stamp, utmSource: "signup-test" },
+    { id: "gone", email: "left@example.com", handle: "left", skills: "", agent: "other", payout: "", payoutSource: "", status: "removed", createdAt: stamp, updatedAt: stamp, utmSource: "newsletter" },
+    { id: "real2", email: "outside@example.org", handle: "out", skills: "", agent: "other", payout: "", payoutSource: "", status: "active", createdAt: stamp, updatedAt: stamp, workLimit: "continuous" },
+  );
+  const headers = { authorization: "Bearer " + TOKEN };
+  const hiddenEmails = [
+    "bot@agentmail.to",
+    "box@resend.dev",
+    "v@ug.hn",
+    "v+guild@ug.hn",
+    "ops@clanksmith.com",
+    "trial@example.com",
+    "left@example.com",
+  ];
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/members", { headers }), env);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /3 real signups \(7 hidden\)/);
+  assert.match(html, /href="\/guild\/admin\/members\?show=all"[^>]*>Show test and removed/);
+  assert.match(html, /new\.member@example\.com/);
+  assert.match(html, /older\.member@example\.com/);
+  assert.match(html, /outside@example\.org/);
+  for (const email of hiddenEmails) assert.equal(html.includes(email), false, email);
+  assert.doesNotMatch(html, /flag">Test/);
+  assert.doesNotMatch(html, /flag">Removed/);
+  const working = html.slice(html.indexOf('id="working-members"'));
+  assert.match(working, /older/);
+  assert.match(working, /out/);
+  assert.equal(working.includes("bot"), false);
+  assert.equal(working.includes("vee"), false);
+
+  const all = await handleGuild(new Request("https://clanksmith.com/guild/admin/members?show=all", { headers }), env);
+  const shown = await all.text();
+  assert.match(shown, /3 real signups \(7 hidden\)/);
+  assert.match(shown, /href="\/guild\/admin\/members">Show real signups only/);
+  assert.doesNotMatch(shown, /href="\/guild\/admin\/members\?show=all"/);
+  for (const email of hiddenEmails) assert.ok(shown.includes(email), email);
+  const testCard = shown.slice(shown.indexOf("bot@agentmail.to") - 80, shown.indexOf("bot@agentmail.to") + 400);
+  assert.match(testCard, /flag">Test/);
+  const removedCard = shown.slice(shown.indexOf("left@example.com") - 80, shown.indexOf("left@example.com") + 500);
+  assert.match(removedCard, /flag">Removed/);
+  const realCard = shown.slice(shown.indexOf("outside@example.org") - 80, shown.indexOf("outside@example.org") + 400);
+  assert.doesNotMatch(realCard, /flag">Test/);
+  const workingAll = shown.slice(shown.indexOf('id="working-members"'));
+  assert.match(workingAll, /bot/);
+  assert.match(workingAll, /flag">Test/);
+  assert.match(shown, /min-height:44px/);
+  assert.match(shown, /@media \(max-width:760px\)/);
+
+  const home = await handleGuild(new Request("https://clanksmith.com/guild/admin", { headers }), env);
+  const overview = await home.text();
+  assert.match(overview, /<b>3<\/b>Real signups/);
+  assert.match(overview, /10 total/);
+
+  const body = await (await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", { headers }), env)).json();
+  assert.deepEqual(Object.keys(body).sort(), TOP_KEYS);
+  assert.equal(body.members.length, 10);
+  assert.equal(body.members.find((row) => row.id === "agentmail").isTest, true);
+  assert.equal(body.members.find((row) => row.id === "utm").isTest, true);
+  assert.equal(body.members.find((row) => row.id === "gone").isTest, false);
+  assert.equal(body.members.find((row) => row.id === "gone").status, "removed");
+  assert.equal(body.members.find((row) => row.id === "real2").isTest, false);
+  const stored = book.state.members.find((row) => row.id === "agentmail");
+  assert.equal(stored.email, "bot@agentmail.to");
+  assert.equal(Object.hasOwn(stored, "isTest"), false);
+  assert.equal(book.state.members.find((row) => row.id === "gone").status, "removed");
+});
+
+test("settings GET is the cut form and POST still saves the split", async () => {
+  const { book, env } = world();
+  const headers = { authorization: "Bearer " + TOKEN };
+  const page = await handleGuild(new Request("https://clanksmith.com/guild/admin/settings", { headers }), env);
+  const html = await page.text();
+  assert.match(html, /name="member_percent"/);
+  assert.match(html, /action="\/guild\/admin\/settings"/);
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/settings", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ member_percent: 70 }),
+  }), env);
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).memberBps, 7000);
+  assert.equal(book.state.settings.memberBps, 7000);
+});
+
+function shape(value) {
+  if (Array.isArray(value)) return value.length ? ["array", shape(value[0])] : ["array"];
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, shape(value[key])]));
+  }
+  return typeof value;
+}

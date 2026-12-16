@@ -7,6 +7,9 @@ import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
+import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
+import { sumCapacity } from "./capacity.mjs";
+import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -40,6 +43,15 @@ body{margin:0;background:#EEEEEC}
 .top nav{display:flex;gap:4px;flex-wrap:wrap}
 .top nav a{display:flex;align-items:center;min-height:44px;padding:0 10px;font-weight:500;font-size:.95rem;text-decoration:none}
 .top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);font-weight:700;white-space:nowrap}
+.doctor-nav{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--hot);color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap}
+.doctor-card{border-width:3px;border-top:8px solid var(--hot)}
+.doctor-card h2{font-size:clamp(2rem,7vw,3rem)}
+.doctor-downloads{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px}
+.doctor-downloads .btn{text-decoration:none}
+.os-link{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
+.doctor-line{margin-top:16px;font-weight:600}
+.now-earn{margin-top:10px}
+details.card > summary{font:900 1.45rem/.95 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;letter-spacing:0}
 .nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
 main{padding:28px 0 64px}
 h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
@@ -98,8 +110,25 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .prose a,.prose code{word-break:break-word}
 .navrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
 .navrow a{display:inline-flex;align-items:center;min-height:44px}
+.admin-nav{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:2px solid var(--ink);padding:8px 0}
+.admin-nav ul{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
+.admin-nav a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none;font-weight:600;white-space:nowrap}
+.admin-nav a[aria-current="page"]{background:var(--hot)}
+.signup{display:grid;gap:8px}
+.signup .card{margin-top:0}
+.signup .flag{margin:0}
+.signup label{display:flex;align-items:center;gap:10px;flex:none;font-size:1rem}
+.signup input[type=checkbox]{width:1.25rem;min-height:1.25rem;flex:none}
+.capacity-wrap{overflow-x:auto;margin-top:12px}
+.capacity-table{width:100%;border-collapse:collapse;font-size:.92rem}
+.capacity-table th,.capacity-table td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--ink);vertical-align:top;white-space:nowrap}
+.capacity-table th{font-size:.75rem;letter-spacing:.04em;text-transform:uppercase}
 @media (max-width:760px){
 .top nav a:not(.nav-guild){display:none}
+.doctor-nav{width:auto}
+.doctor-downloads .os-link{width:auto}
+.admin-nav ul{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.admin-nav a{flex:0 0 auto}
 .btn,.inline button{width:100%}
 form.inline{display:grid}
 input,select,textarea{font-size:16px}
@@ -116,7 +145,7 @@ function linkText(url) {
   return esc(url).replaceAll("/", "/<wbr>");
 }
 
-function shell({ title, heading, lede, main, current }) {
+function shell({ title, heading, lede, main, current, admin = "" }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -127,6 +156,7 @@ function shell({ title, heading, lede, main, current }) {
 <meta name="theme-color" content="#EEEEEC">
 <style>${CSS}</style>
 ${current === "desk" || current === "home" ? '<script type="module" src="/guild.js"></script>' : ""}
+${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""}
 </head>
 <body>
 <div class="pg">
@@ -134,14 +164,16 @@ ${current === "desk" || current === "home" ? '<script type="module" src="/guild.
 <header class="top">
 <div class="w">
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
+${current === "desk" || current === "home" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
 <a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
-${current === "admin" ? `<a href="/guild/admin" aria-current="page">Review</a>` : ""}
+${current === "admin" ? `<a href="/guild/admin"${admin === "overview" ? ` aria-current="page"` : ""}>Review</a>` : ""}
 ${current === "home" ? `<a href="/guild/dashboard" aria-current="page">Dashboard</a>` : `<a href="/guild/dashboard">Dashboard</a>`}
 </nav>
 </div>
 </header>
+${current === "admin" ? adminNav(admin) : ""}
 <main id="main"><div class="w">
 <h1 class="d">${heading}</h1>
 ${lede ? `<p class="lede">${lede}</p>` : ""}
@@ -172,6 +204,7 @@ const NOTICES = {
   submitted: "Submission received. It waits for review.",
   rotated: "New token ready. Copy it now. The previous token no longer works.",
   saved: "Profile saved.",
+  capacity: "Spare capacity saved.",
   "bad-link": "Enter an https link to the work.",
   expired: "That claim has expired.",
   "sample-limit": "Daily sample limit saved.",
@@ -186,12 +219,12 @@ export function noticeText(code) {
 function setupBlock({ origin, token }) {
   const grok = grokRoutineLink();
   if (!token) {
-    return `<section class="card" id="setup">
-<h2 class="d">Hourly work</h2>
+    return `<details class="card" id="setup">
+<summary>Hourly work</summary>
 <p>The one-tap connector link is shown once, when you open the sign-in email. It adds the Guild connector. Save a work allowance before starting the routine.</p>
 <p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
 <p class="meta"><a href="/guild/dashboard">Open your dashboard</a>. <a href="#setup">One-tap setup</a> stays on this desk.</p>
-</section>`;
+</details>`;
   }
   const link = cursorInstallLink(origin, token);
   const config = genericMcpConfig(origin, token);
@@ -313,6 +346,74 @@ function draftReview(claim) {
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
 }
 
+const DOCTOR_DOWNLOADS = {
+  mac: "/guild/doctor/download/mac",
+  windows: "/guild/doctor/download/windows",
+  linux: "/guild/doctor/download/linux",
+};
+
+function jobArticle(job, { form = true } = {}) {
+  let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
+  if (!form) {
+    action += `<p class="meta"><a href="#task-${esc(job.id)}">Shown at the top of this desk.</a></p>`;
+  } else if (job.state === "open") {
+    action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
+  } else if (job.state === "yours") {
+    action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
+  }
+  const id = form ? ` id="task-${esc(job.id)}"` : "";
+  return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
+}
+
+function claimFocus(claim) {
+  const dueLine = claim.expiresAt ? " Due " + due(claim.expiresAt) + "." : "";
+  const note = claim.note ? `<p>${esc(claim.note)}</p>` : "";
+  const state = claim.status === "submitted" ? "In review" : "Open claim";
+  return `<p><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
+}
+
+function currentWork(dash) {
+  const claims = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
+  const rework = claims.find((claim) => claim.status === "open" && String(claim.note || "").trim());
+  const yours = (dash.jobs || []).find((job) => job.state === "yours");
+  const openClaim = claims.find((claim) => claim.status === "open");
+  const reviewing = claims.find((claim) => claim.status === "submitted");
+  const next = (dash.jobs || []).find((job) => job.state === "open");
+  if (rework) return { html: claimFocus(rework), jobId: "" };
+  if (yours) return { html: jobArticle(yours), jobId: yours.id };
+  if (openClaim) return { html: claimFocus(openClaim), jobId: "" };
+  if (reviewing) return { html: claimFocus(reviewing), jobId: "" };
+  if (next) return { html: jobArticle(next), jobId: next.id };
+  return { html: `<p class="meta">No current claim. <a href="#jobs">Browse jobs</a>.</p>`, jobId: "" };
+}
+
+function doctorDesk(capacity) {
+  if (capacity?.online) {
+    return `<p class="doctor-line" id="doctor"><a data-doctor-download href="/guild/doctor/download">Guild Doctor online, reinstall</a></p>`;
+  }
+  const lead = capacity?.stale
+    ? "Guild Doctor last checked in too long ago. Install it again, or leave it running on the computer that runs your agent."
+    : "Guild Doctor has not checked in. Install it on the computer that runs your agent.";
+  return `<section class="card doctor-card" id="doctor" aria-labelledby="doctor-title">
+<h2 class="d" id="doctor-title">Install Guild Doctor</h2>
+<p>${lead}</p>
+<div class="doctor-downloads" id="doctor-downloads">
+${doctorDownloadLinks(DOCTOR_DOWNLOADS, { primaryClass: "btn hot", secondaryClass: "os-link" })}
+</div>
+<p>Or run <code>${DOCTOR_CLI}</code></p>
+<p class="meta">${DOCTOR_UNSIGNED}</p>
+</section>`;
+}
+
+function doctorCapacityLine(capacity) {
+  if (capacity?.online) return 'Guild Doctor heartbeat is online. <a href="#doctor">Reinstall</a>.';
+  return 'Guild Doctor is offline until it checks in. <a href="#doctor">Download Guild Doctor</a>.';
+}
+
+function spotMoney(rows) {
+  return money(rows).replace(/\.$/, "");
+}
+
 export function renderDashboard({ origin, dash, notice, pairing = "", wallet = null }) {
   const member = dash.member;
   const volumes = dash.volumes || workVolumes(dash.workLimit);
@@ -323,15 +424,13 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const success = dash.signupAttribution
     ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Connect a worker and choose a work allowance when you are ready.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
-  const jobs = (dash.jobs || []).map((job) => {
-    let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
-    if (job.state === "open") {
-      action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
-    } else if (job.state === "yours") {
-      action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
-    }
-    return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
-  }).join("");
+  const focus = currentWork(dash);
+  const jobs = (dash.jobs || []).map((job) => jobArticle(job, { form: job.id !== focus.jobId })).join("");
+  const capacityTitle = pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent";
+  const capacityOpen = Boolean(pairing) || notice === "approval-link" || notice === "paired" || notice === "work-limit";
+  const estimate = hasCommissions
+    ? "Estimates use your share of commissions you can still start today. You receive that share only if the work is accepted and the sponsor pays."
+    : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start.";
   const practice = dash.practice
     ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
     : "";
@@ -341,15 +440,21 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   return shell({
     title: "Your Clanksmith guild desk",
     heading: "Your guild desk",
-    lede: "Your agent picks up eligible jobs and returns private drafts for review. You choose how much work it can start each day.",
+    lede: "Your agent picks up eligible jobs. Guild Doctor, your current claim, and earnings are first.",
     current: "desk",
     main: `
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${doctorDesk(dash.spareCapacity)}
+<section class="card" id="now">
+<h2 class="d">Current work</h2>
+${focus.html}
+<p class="now-earn">Owed: ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
+${practice ? '<p><a href="#practice-result">Practice draft</a></p>' : ""}
+</section>
 ${reveal && !dash.practice ? setupBlock({ origin, token: reveal }) : ""}
-<p><a class="btn" href="/guild/dashboard">Open your dashboard</a>${practice ? ' <a class="btn ghost" href="#practice-result">View practice draft</a>' : ""}</p>
-<section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
-<h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent"}</h2>
+<details class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}${capacityOpen ? " open" : ""}>
+<summary>${capacityTitle}</summary>
 ${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
 ${dash.alreadyPaired || (dash.workerPaired && notice === "paired") ? '<p class="notice" role="status">This worker is already paired. You can use your existing work volume.</p>' : ""}
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
@@ -370,7 +475,7 @@ ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : 
 ${volumes.map(({ label, description, limit, potential }) => `<label class="volume-choice"><input type="radio" name="limit" value="${esc(limit)}" required${dash.workLimit === limit ? " checked" : ""}><span><strong>${esc(label)}</strong><small>${esc(description)}</small>${hasCommissions ? `<small>Your potential share today: ${potential.length ? money(potential) : "0"}.</small>` : ""}</span></label>`).join("")}
 <label class="volume-choice"><input type="radio" name="limit" value="0" required${!dash.workLimit ? " checked" : ""}><span><strong>Paused</strong><small>Stop new starts.</small></span></label>
 </fieldset>
-<p class="meta">${hasCommissions ? "Estimates use the fees and member split for available commissions within each volume’s remaining starts today. You receive that share if you secure the work, it is accepted and the sponsor pays." : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start."} Proposal drafts and idle research carry no agreed fee.</p>
+<p class="meta">${estimate} Proposal drafts and idle research carry no agreed fee.</p>
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
 <input type="hidden" name="research" value="off">
 <label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
@@ -380,10 +485,18 @@ ${volumes.map(({ label, description, limit, potential }) => `<label class="volum
 <p class="meta">Commissions come first, then proposal drafts. When research is enabled, an idle worker takes a Lean proof or counterexample target first, then a 3-SAT benchmark. Proof targets and 3-SAT batches share the daily cap of ${RESEARCH_DAILY_CAP}. A finished 3-SAT batch opens the next batch. A submitted proof target stays in review.</p>
 <button class="btn hot" type="submit">${pairing ? "Approve worker and save allowance" : "Save work volume"}</button>
 </form>
+<h3>Spare capacity</h3>
+<p>How many jobs your agent can hold at once, and how many hours a week you are offering. Guild Doctor sends this here. It is not posted anywhere else.</p>
+<form method="post" action="/guild/capacity">
+<label>Max concurrent jobs<input name="max_concurrent" inputmode="numeric" min="0" max="24" placeholder="1" required value="${esc(capValue(dash.spareCapacity, "maxConcurrent"))}"></label>
+<label>Hours each week<input name="hours_per_week" inputmode="numeric" min="0" max="168" placeholder="10" required value="${esc(capValue(dash.spareCapacity, "hoursPerWeek"))}"></label>
+<button class="btn" type="submit">Save spare capacity</button>
+</form>
+<p class="meta">Open slots right now: ${esc(dash.spareCapacity?.openSlots ?? 0)}. Active claims: ${esc(dash.spareCapacity?.activeClaims ?? 0)}. ${doctorCapacityLine(dash.spareCapacity)}</p>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
-</section>
-<section class="card" id="token">
-<h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
+</details>
+<details class="card" id="token"${reveal ? " open" : ""}>
+<summary id="agent-tools">Connect Grok Bot or another MCP agent</summary>
 <p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
 <p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last successful MCP check-in: " + esc(when(dash.lastMcpRequest)) + "." : "No successful MCP check-in for this token yet."}</p>
 <p><a class="btn" href="${esc(grokCheckinLink())}">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
@@ -394,12 +507,12 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. Only the Guild owner may submit externally. Use record_upstream_link to report an existing owner submission link or an undeliverable_reason on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
-</section>
-<section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
-<h2 class="d">Work history</h2>
+</details>
+<details class="card" id="claims"${dash.practice ? " open" : ""}${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
+<summary>Work history</summary>
 ${practice}
 ${claims}
-</section>
+</details>
 ${(!reveal && !dash.lastMcpRequest && !dash.workerPaired && !dash.practice) ? setupBlock({ origin, token: "" }) : ""}
 ${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
@@ -420,15 +533,15 @@ ${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div cla
 </section>
 </details>
 ${!member.payout ? `<p class="notice"><a href="#profile">Add payout details</a> when you are ready to receive credit for accepted work.</p>` : ""}
-<section class="card" id="earnings">
-<h2 class="d">Earnings</h2>
+<details class="card" id="earnings">
+<summary>Earnings ledger</summary>
 <p>Owed: ${money(dash.earnings?.owed)}</p>
 <p>Paid: ${money(dash.earnings?.paid)}</p>
 ${ledger}
 <p class="meta">The ledger records the split. Nothing on this page moves money. The owner marks a row paid by hand.</p>
-</section>
-<section class="card" id="profile">
-<h2 class="d">Profile</h2>
+</details>
+<details class="card" id="profile">
+<summary>Profile</summary>
 <form method="post" action="/guild/profile">
 <label>Skills (optional)<input name="skills" maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
 <label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -436,7 +549,7 @@ ${ledger}
 <button class="btn" type="submit">Save profile</button>
 </form>
 <form method="post" action="/guild/logout"><button class="btn ghost" type="submit">Sign out</button></form>
-</section>`,
+</details>`,
   });
 }
 
@@ -556,6 +669,23 @@ function deliveryLine(delivery) {
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
 }
 
+function attributionSection(state) {
+  if (!state.attribution) return "";
+  const totals = rows => rows.map(row => esc(row.amount) + " " + esc(row.currency)).join(", ") || "None recorded";
+  const groups = state.attribution.map(g => {
+    const reporting = Object.entries(g.reporting).map(([status, n]) => esc(n) + " " + esc(status)).join(" · ");
+    return `<article class="row"><div><h3>${esc(g.source)}</h3>
+<p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
+<p class="meta">${g.claims} claims · ${g.accepted} accepted · ${g.externalPayments} external payments</p>
+<p class="meta">External receipts · ${totals(g.receipts)}<br>Guild ledger share · ${totals(g.guildSplit)}<br>Member payouts · ${totals(g.membersPaid)}</p>
+${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></article>`;
+  }).join("");
+  return `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2>
+<p class="meta">First signup source for new members since tracking began. API acceptance and ad credit are separate. Ledger shares can include unpaid work.</p>
+<p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p>
+${groups || "<p>Waiting for the first new request.</p>"}</section>`;
+}
+
 function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
   const outcomes = state.outcomes;
@@ -579,6 +709,232 @@ function utcMinute(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return "";
   return new Date(n).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+const ADMIN_NAV = [
+  ["overview", "Overview", "/guild/admin"],
+  ["members", "Members", "/guild/admin/members"],
+  ["claims", "Claims", "/guild/admin/claims"],
+  ["leads", "Leads", "/guild/admin/leads"],
+  ["ledger", "Ledger", "/guild/admin/ledger"],
+  ["attribution", "Ads", "/guild/admin/attribution"],
+  ["outcomes", "Outcomes", "/guild/admin/outcomes"],
+  ["settings", "Settings", "/guild/admin/settings"],
+];
+
+const ADMIN_COPY = {
+  overview: ["Guild review", "New signups, open claims, and the latest leads."],
+  members: ["Members", "Newest signups first. New means the last 24 hours."],
+  claims: ["Claims", "Open work, the review queue, and claim filters."],
+  leads: ["Leads", "Imported lead jobs, newest first."],
+  ledger: ["Ledger", "Owed and paid rows, plus sponsor commissions. Nothing here moves money."],
+  attribution: ["Ads", "First signup source since tracking began."],
+  outcomes: ["Outcomes", "External results and closed board jobs."],
+  settings: ["Settings", "The member and guild cut for the next acceptance."],
+};
+
+function adminNav(page) {
+  const items = ADMIN_NAV.map(([id, label, href]) =>
+    `<li><a href="${href}"${page === id ? ' aria-current="page"' : ""}>${esc(label)}</a></li>`
+  ).join("");
+  return `<nav class="admin-nav" aria-label="Guild admin"><div class="w"><ul>${items}</ul></div></nav>`;
+}
+
+function signupMs(row) {
+  const n = Date.parse(row?.createdAt || "");
+  return Number.isFinite(n) ? n : 0;
+}
+
+function countSince(members, now, windowMs) {
+  return (members || []).filter((member) => {
+    const at = signupMs(member);
+    return at > 0 && at <= now && now - at <= windowMs;
+  }).length;
+}
+
+function renderOverviewCards(state, now) {
+  const members = state.members || [];
+  const realMembers = members.filter(isRealSignup);
+  const counts = state.overview?.counts || {};
+  const open = counts.progress ?? (state.claims || []).filter((claim) => claim.status === "open" && !isRoutineSatReceipt(claim)).length;
+  const review = state.overview?.action?.review ?? 0;
+  const day = 24 * 60 * 60 * 1000;
+  const fresh = countSince(realMembers, now, day);
+  const week = countSince(realMembers, now, 7 * day);
+  const leads = (state.overview?.recentLeads || []).map((row) =>
+    `<div class="row"><span><a href="/guild/admin/leads">${esc(row.title)}</a></span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`
+  ).join("") || `<p class="meta">No imported leads yet.</p>`;
+  return `<section class="card" id="overview">
+<h2 class="d">Right now</h2>
+<div class="stats">
+<a class="stat" href="/guild/admin/members"><b>${esc(realMembers.length)}</b>Real signups<span class="meta">${esc(members.length)} total</span></a>
+<a class="stat${fresh ? " on" : ""}" href="/guild/admin/members"><b>${esc(fresh)}</b>New in 24 hours</a>
+<a class="stat" href="/guild/admin/members"><b>${esc(week)}</b>New in 7 days</a>
+<a class="stat" href="/guild/admin/claims"><b>${esc(open)}</b>Open claims</a>
+</div>
+<p>${esc(review)} waiting for the Guild owner. <a href="/guild/admin/claims">Open the review queue</a></p>
+<p><a class="btn" href="/guild/admin/members">Open new signups</a></p>
+<h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
+${leads}
+<p><a href="/guild/admin/leads">All leads</a></p>
+${state.overview?.proximity ? renderProximityOverview(state.overview.proximity) : ""}
+</section>`;
+}
+
+function verifiedLabel(member) {
+  if (member.status === "removed") return "Removed";
+  if (member.status === "invited") return "Invited";
+  if (member.verified === true || member.status === "active") return "Verified";
+  return "Not verified";
+}
+
+function memberActions(member) {
+  if (member.status === "pending") {
+    return `<form method="post" action="/guild/admin/resend-signin"><input type="hidden" name="member_id" value="${esc(member.id)}"><button class="btn" type="submit">Resend sign-in</button></form>`;
+  }
+  if (member.status === "removed") {
+    return `<form method="post" action="/guild/admin/reinstate"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn" type="submit">Reinstate</button></form>`;
+  }
+  return `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`;
+}
+
+function renderSignupCards(rows, now, showAll) {
+  const sorted = (rows || []).slice().sort((a, b) => signupMs(b) - signupMs(a) || String(a.email || a.id).localeCompare(String(b.email || b.id)));
+  const shown = showAll ? sorted : sorted.filter(isRealSignup);
+  if (!shown.length) return `<p class="meta">${sorted.length ? "No real signups in this view." : "No members yet."}</p>`;
+  const day = 24 * 60 * 60 * 1000;
+  return `<div class="signup">${shown.map((member) => {
+    const at = signupMs(member);
+    const fresh = at > 0 && at <= now && now - at <= day;
+    const who = [member.handle, member.email].filter(Boolean);
+    const connected = member.agentConnected === true ? "yes" : "no";
+    const flags = [
+      fresh ? `<span class="flag">New</span>` : "",
+      showAll && isTestSignup(member) ? `<span class="flag">Test</span>` : "",
+      showAll && member.status === "removed" ? `<span class="flag">Removed</span>` : "",
+    ].filter(Boolean).join("");
+    return `<article class="card">
+<div class="row"><span><strong>${esc(who.join(" · ") || "No handle or email")}</strong></span>${flags ? `<span>${flags}</span>` : ""}</div>
+<p class="meta">Signed up ${esc(at ? utcMinute(at) : "unknown")}</p>
+<p class="meta">${esc(verifiedLabel(member))}</p>
+<p class="meta">Source ${esc(member.source || member.utmSource || "none")} · Campaign ${esc(member.campaign || member.utmCampaign || "none")} · Ad ${esc(member.ad || "none")}</p>
+<p class="meta">Agent connected: ${esc(connected)}${member.agent ? " · " + esc(member.agent) : ""}</p>
+${memberActions(member)}
+</article>`;
+  }).join("")}</div>`;
+}
+
+function capValue(capacity, key) {
+  if (!capacity?.set) return "";
+  const value = capacity[key];
+  return value == null ? "" : value;
+}
+
+function blankCapacity() {
+  return {
+    maxConcurrent: 0,
+    hoursPerWeek: 0,
+    openSlots: 0,
+    activeClaims: 0,
+    set: false,
+    lastSeen: null,
+    online: false,
+    agentState: "unknown",
+  };
+}
+
+function lastSeenText(capacity) {
+  if (!capacity?.lastSeen) return "Never · Offline";
+  return utcMinute(capacity.lastSeen) + " · " + (capacity.online ? "Online" : "Offline");
+}
+
+function renderGuildCapacity(roster, state, showAll) {
+  const sorted = (roster || []).slice().sort((a, b) => signupMs(b) - signupMs(a) || String(a.email || a.id).localeCompare(String(b.email || b.id)));
+  const shown = showAll ? sorted : sorted.filter(isRealSignup);
+  const byId = new Map((state.members || []).map((member) => [member.id, member.capacity || blankCapacity()]));
+  const rows = shown.map((member) => ({ member, capacity: byId.get(member.id) || blankCapacity() }));
+  const totals = sumCapacity(rows.map((row) => row.capacity));
+  const body = rows.map(({ member, capacity }) => {
+    const who = member.handle || member.email || "Member";
+    const hours = capacity.set ? String(capacity.hoursPerWeek) : "Not set";
+    return `<tr><td>${esc(who)}</td><td>${esc(capacity.openSlots)}</td><td>${esc(capacity.activeClaims)}</td><td>${esc(hours)}</td><td>${esc(lastSeenText(capacity))}</td></tr>`;
+  }).join("");
+  return `<section class="card" id="guild-capacity"><h2 class="d">Guild capacity</h2>
+<p class="meta">Open slots are max concurrent jobs minus active claims. A member is offline when the last Guild Doctor heartbeat is 45 minutes old or older. This summary follows the signup filter.</p>
+<div class="stats">
+<span class="stat"><b>${esc(totals.openSlots)}</b>Open slots</span>
+<span class="stat"><b>${esc(totals.onlineMembers)}</b>Online members</span>
+<span class="stat"><b>${esc(totals.hoursPerWeek)}</b>Hours offered / week</span>
+</div>
+<div class="capacity-wrap"><table class="capacity-table">
+<caption class="meta">Spare capacity for members in this view.</caption>
+<thead><tr><th scope="col">Member</th><th scope="col">Open slots</th><th scope="col">Active claims</th><th scope="col">Hours/week</th><th scope="col">Last seen</th></tr></thead>
+<tbody>${body || `<tr><td colspan="5">No members in this view.</td></tr>`}</tbody>
+</table></div>
+</section>`;
+}
+
+function membersToggle(showAll, notice) {
+  const params = new URLSearchParams();
+  if (!showAll) params.set("show", "all");
+  if (notice) params.set("notice", notice);
+  const query = params.toString();
+  const href = "/guild/admin/members" + (query ? "?" + query : "");
+  const label = showAll ? "Show real signups only" : "Show test and removed";
+  return `<nav class="chips" aria-label="Signup filter"><a href="${href}">${label}</a></nav>`;
+}
+
+function renderPeople(overview, showAll, testIds) {
+  const all = overview?.people || [];
+  const shown = all.filter((row) => showAll || !testIds.has(row.id));
+  const people = shown.map((row) => {
+    const bits = [row.status];
+    if (row.paused) bits.push("Paused");
+    else if (row.working) bits.push("Working");
+    if (row.lastLabel) bits.push("Last seen " + row.lastLabel);
+    else bits.push("Not seen yet");
+    bits.push("Research " + row.researchToday + " of " + row.researchCap);
+    if (row.researchFreesAt) bits.push("frees " + utcMinute(row.researchFreesAt));
+    if (row.eligibility) {
+      const excluded = formatReasons(row.eligibility.reasons);
+      bits.push("Eligible " + row.eligibility.eligible + (excluded ? " (" + excluded + ")" : ""));
+      if (row.eligibility.hold === "daily_limit") bits.push("Daily limit");
+    }
+    if (row.waiting) bits.push(row.waiting);
+    const flags = [
+      showAll && testIds.has(row.id) ? `<span class="flag">Test</span>` : "",
+      showAll && row.status === "removed" ? `<span class="flag">Removed</span>` : "",
+    ].filter(Boolean).join("");
+    return `<div class="row"><span>${esc(row.handle || "Member")}${flags ? " " + flags : ""}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
+  }).join("");
+  const empty = all.length && !shown.length
+    ? `<p class="meta">No real working members in this view.</p>`
+    : `<p class="meta">No active members yet.</p>`;
+  return `<section class="card" id="working-members"><h2 class="d">Working members</h2>${people || empty}</section>`;
+}
+
+function renderMoney(overview) {
+  const money = overview?.money || {};
+  return `<section class="card" id="money"><h2 class="d">Totals</h2>
+<p>Owed: ${moneyLine(money.owed, "Nothing owed.")}</p>
+<p>Paid: ${moneyLine(money.paid, "Nothing marked paid.")}</p>
+<p class="meta">These totals are the ledger. This page does not move money.</p></section>`;
+}
+
+function renderLeadsPage(state, jobs) {
+  const counts = state.overview?.counts || {};
+  const catalog = (jobs || []).filter((job) => String(job?.id || "").startsWith("lead-"))
+    .slice()
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  const rows = catalog.length
+    ? catalog.map((job) => `<div class="row"><span>${esc(job.title || job.id)}</span><span class="meta">${esc(job.id)}${job.createdAt ? " · " + esc(utcMinute(job.createdAt)) : ""}</span></div>`).join("")
+    : (state.overview?.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("");
+  const live = (state.overview?.liveTargets || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("");
+  return `<section class="card" id="leads"><h2 class="d">Leads</h2>
+<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${rows || `<p class="meta">No imported leads yet.</p>`}
+${live ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${live}` : ""}
+</section>`;
 }
 
 function renderOverview(overview, view) {
@@ -613,33 +969,15 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
     const score = row.score == null ? "No score yet" : "Score " + row.score + (row.source ? " " + row.source : "");
     return `<div class="row"><span><a href="/guild/admin/claim?id=${esc(row.id)}">${esc(row.title)}</a> <span class="meta">${esc(row.handle)} · ${esc(score)} · ${esc(row.outcome)}${row.atLabel ? " · " + esc(row.atLabel) : ""}</span></span></div>`;
   }).join("") || `<p class="meta">No finished submissions yet.</p>`;
-  const people = (overview.people || []).map((row) => {
-    const bits = [row.status];
-    if (row.paused) bits.push("Paused");
-    else if (row.working) bits.push("Working");
-    if (row.lastLabel) bits.push("Last seen " + row.lastLabel);
-    else bits.push("Not seen yet");
-    bits.push("Research " + row.researchToday + " of " + row.researchCap);
-    if (row.researchFreesAt) bits.push("frees " + utcMinute(row.researchFreesAt));
-    if (row.eligibility) {
-      const excluded = formatReasons(row.eligibility.reasons);
-      bits.push("Eligible " + row.eligibility.eligible + (excluded ? " (" + excluded + ")" : ""));
-      if (row.eligibility.hold === "daily_limit") bits.push("Daily limit");
-    }
-    if (row.waiting) bits.push(row.waiting);
-    return `<div class="row"><span>${esc(row.handle || "Member")}</span><span class="meta">${esc(bits.join(" · "))}</span></div>`;
-  }).join("") || `<p class="meta">No active members yet.</p>`;
-  const leads = (overview.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("") || `<p class="meta">No imported leads yet.</p>`;
   const action = overview.action || {};
-  const money = overview.money || {};
-  return `<section class="card" id="overview">
+  const claimHref = (key) => key ? "/guild/admin/claims?view=" + key : "/guild/admin/claims";
+  return `<section class="card" id="claims-desk">
 <h2 class="d">Right now</h2>
 <p>Open claims, who holds them, and whether another worker would get busy.</p>
 <div class="stats">
-${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
+${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${claimHref(key)}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
-<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
-${deliveryLine(overview.delivery)}
+<p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
 ${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
@@ -652,16 +990,8 @@ ${renderReviewQueue(overview.reviewQueue)}
 <p><a class="btn" href="#queue">Open the review queue</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
 ${recent}
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Members</h3>
-${people}
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Board</h3>
-${leads}
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Ledger</h3>
-<p>Owed: ${moneyLine(money.owed, "Nothing owed.")}</p>
-<p>Paid: ${moneyLine(money.paid, "Nothing marked paid.")}</p>
-<p class="meta">These totals are the ledger. This page does not move money.</p>
 <nav class="chips" aria-label="Filter claims">
-${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${key ? "/guild/admin?view=" + key + "#claims" : "/guild/admin#overview"}">${esc(label)}</a>`).join("")}
+${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${claimHref(key)}">${esc(label)}</a>`).join("")}
 </nav>
 </section>`;
 }
@@ -678,7 +1008,7 @@ function renderReviewStatus(claim) {
   return `<p class="meta">${esc(review.reason + retry + cutoff)}</p>`;
 }
 
-export function renderAdmin({ state, notice, view = "" }) {
+export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
@@ -785,7 +1115,11 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure |
 <p class="meta">${claimLink} · Gross ${esc(row.gross)} ${esc(row.currency)}</p>
 ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></article>`;
   }).join("") || `<p class="meta">No payout rows yet.</p>`;
-  const members = (state.members || []).map((member) => `<div class="row"><span>${esc(member.handle)} <span class="meta">${esc(member.email)}</span></span><span class="meta">${esc(member.status)} · ${esc(member.agent || "")}</span>${member.status === "pending" ? `<form method="post" action="/guild/admin/resend-signin"><input type="hidden" name="member_id" value="${esc(member.id)}"><button class="btn" type="submit">Resend sign-in</button></form>` : ""}${member.status === "removed" ? `<form method="post" action="/guild/admin/reinstate"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn" type="submit">Reinstate</button></form>` : `<form method="post" action="/guild/admin/remove"><input type="hidden" name="member_id" value="${esc(member.id)}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm</label><button class="btn ghost" type="submit">Remove</button></form>`}</div>`).join("") || `<p class="meta">No members yet.</p>`;
+  const roster = Array.isArray(signups) ? signups : (state.members || []);
+  const showAll = String(show || "").toLowerCase() === "all";
+  const testIds = new Set();
+  for (const row of roster) if (isTestSignup(row)) testIds.add(row.id);
+  for (const row of state.members || []) if (isTestSignup(row)) testIds.add(row.id);
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
     : notice === "rejected" ? "Rejected. The job can be claimed again."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
@@ -800,37 +1134,28 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
     : notice === "payment-reference" ? "Payment reference saved."
     : notice === "split" ? "The cut is saved for the next acceptance."
     : noticeText(notice);
-  return shell({
-    title: "Clanksmith guild review",
-    heading: "Guild review",
-    lede: "See what is in progress, then accept work and record the split. This page does not move money.",
-    current: "admin",
-    main: `
-${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-${renderOverview(state.overview, view)}
-${ownerDeliverySection(state)}
-${(() => {
-  const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
-  if (!allowed.has(view)) return "";
-  const rows = (state.claims || []).filter((claim) => !isRoutineSatReceipt(claim) && claimView(claim) === view);
-  if (view === "submitted") rows.sort(compareByExpectedValue);
-  const shown = rows.slice(0, 40);
-  const body = shown.map((claim) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(claim.id)}">${esc(claim.title || claim.jobId || "Claim")}</a> <span class="meta">${esc(claim.handle || "")} · ${esc(claim.status)}${claim.workerId ? " · worker " + esc(claim.workerId) : ""}</span></span></div>`).join("") || `<p class="meta">Nothing in this filter.</p>`;
-  const more = rows.length > shown.length ? `<p class="meta">Showing 40 of ${esc(rows.length)}.</p>` : "";
-  return `<section class="card" id="claims"><h2 class="d">Filtered claims</h2>${body}${more}<p class="meta">Actions stay in the review queue below.</p></section>`;
-})()}
-<section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
+  const filtered = (() => {
+    const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
+    if (!allowed.has(view)) return "";
+    const rows = (state.claims || []).filter((claim) => !isRoutineSatReceipt(claim) && claimView(claim) === view);
+    if (view === "submitted") rows.sort(compareByExpectedValue);
+    const shown = rows.slice(0, 40);
+    const body = shown.map((claim) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(claim.id)}">${esc(claim.title || claim.jobId || "Claim")}</a> <span class="meta">${esc(claim.handle || "")} · ${esc(claim.status)}${claim.workerId ? " · worker " + esc(claim.workerId) : ""}</span></span></div>`).join("") || `<p class="meta">Nothing in this filter.</p>`;
+    const more = rows.length > shown.length ? `<p class="meta">Showing 40 of ${esc(rows.length)}.</p>` : "";
+    return `<section class="card" id="claims"><h2 class="d">Filtered claims</h2>${body}${more}<p class="meta">Actions stay in the review queue below.</p></section>`;
+  })();
+  const commissions = `<section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
 <p>Record a sponsor agreement for the exact deliverable below. The worker sees the brief and fee. The agreement link stays in this desk.</p>
 <form method="post" action="/guild/admin/commission">
 <label>Agreed deliverable<select name="brief">${commissionBriefs.map(b => `<option value="${esc(b.id)}">${esc(b.title)}. ${esc(b.workBrief)}</option>`).join("")}</select></label>
 <label>Agreement link<input type="url" name="agreement" required></label>
 <label>Agreed fee<input name="amount" inputmode="decimal" required></label><label>Currency<input name="currency" placeholder="CAD" required></label>
 <label>Last day to start (UTC)<input type="date" name="deadline" required></label>
-<label>Eligible member<select name="member_id"><option value="">Any opted-in member</option>${state.members.filter(m => m.status === "active").map(m => `<option value="${esc(m.id)}">${esc(m.handle)}</option>`).join("")}</select></label>
+<label>Eligible member<select name="member_id"><option value="">Any opted-in member</option>${(state.members || []).filter(m => m.status === "active").map(m => `<option value="${esc(m.id)}">${esc(m.handle)}</option>`).join("")}</select></label>
 <button class="btn" type="submit">Queue agreed work</button></form>
 ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreement)}">${esc(c.briefId)}</a><span>${esc(c.amount)} ${esc(c.currency)} · ${esc(c.status)}</span></div>`).join("")}
-</section>
-<section class="card" id="split">
+</section>`;
+  const settings = `<section class="card" id="split">
 <h2 class="d">Cut</h2>
 <p class="split"><span>Member <b>${esc(memberPercent)}%</b></span><span>Guild <b>${esc(guildPercent)}%</b></span></p>
 <form method="post" action="/guild/admin/settings">
@@ -838,9 +1163,9 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 <button class="btn" type="submit">Save cut</button>
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
-</section>
-<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>
-<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
+</section>`;
+  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
 <label>Board job id<input name="job_id" maxlength="80" required placeholder="gh-expensify-106264" spellcheck="false"></label>
@@ -851,9 +1176,28 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">The grade check sends one fixed note to the model. It does not submit board work and it does not show the key.</p>
 ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <span class="meta">${esc(job.reason || "closed")}</span></span><form method="post" action="/guild/admin/reopen"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn" type="submit">Reopen</button></form></div>`).join("") || `<p class="meta">No closed jobs in this desk.</p>`}
-</section>
-<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>
-<section class="card" id="members"><h2 class="d">Members</h2>${members}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>`,
+</section>`;
+  const sections = {
+    overview: renderOverviewCards(state, now),
+    members: `${renderGuildCapacity(roster, state, showAll)}<section class="card" id="members"><h2 class="d">Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
+    claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
+    leads: renderLeadsPage(state, jobs),
+    ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
+    attribution: attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`,
+    outcomes: `${deliveryLine(state.overview?.delivery)}${ownerDeliverySection(state)}${closed}`,
+    settings,
+  };
+  const current = Object.hasOwn(sections, page) ? page : "overview";
+  const [heading, lede] = ADMIN_COPY[current];
+  return shell({
+    title: heading + " · Clanksmith guild",
+    heading,
+    lede,
+    current: "admin",
+    admin: current,
+    main: `
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${sections[current]}`,
   });
 }
 
@@ -947,7 +1291,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const prev = index > 0 ? queue[index - 1] : null;
   const next = index >= 0 && index < queue.length - 1 ? queue[index + 1] : (index < 0 ? queue[0] : null);
   const here = "/guild/admin/claim?id=" + encodeURIComponent(claim.id);
-  const after = next ? "/guild/admin/claim?id=" + encodeURIComponent(next.id) : "/guild/admin#queue";
+  const after = next ? "/guild/admin/claim?id=" + encodeURIComponent(next.id) : "/guild/admin/claims";
   const member = (state.members || []).find((row) => row.id === claim.memberId) || {};
   const mine = (state.claims || []).filter((row) => row.memberId === claim.memberId && !isRoutineSatReceipt(row));
   const accepted = mine.filter((row) => row.status === "accepted").length;
@@ -994,7 +1338,8 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
     heading: claim.title || "Claim",
     lede: (claim.handle || "Member") + " · " + (claim.status || "unknown") + ". Nothing on this page moves money.",
     current: "admin",
-    main: `${claimNotice(notice) ? `<p class="notice" role="status">${esc(claimNotice(notice))}</p>` : ""}<p class="navrow"><a href="/guild/admin#overview">Back to overview</a>${prev ? `<a href="/guild/admin/claim?id=${esc(prev.id)}">Previous</a>` : ""}${next ? `<a href="/guild/admin/claim?id=${esc(next.id)}">Next</a>` : ""}<span class="meta">${index >= 0 ? esc(index + 1) + " of " + esc(queue.length) + " in the review queue" : "Not in the review queue"}</span></p>
+    admin: "claims",
+    main: `${claimNotice(notice) ? `<p class="notice" role="status">${esc(claimNotice(notice))}</p>` : ""}<p class="navrow"><a href="/guild/admin">Back to overview</a>${prev ? `<a href="/guild/admin/claim?id=${esc(prev.id)}">Previous</a>` : ""}${next ? `<a href="/guild/admin/claim?id=${esc(next.id)}">Next</a>` : ""}<span class="meta">${index >= 0 ? esc(index + 1) + " of " + esc(queue.length) + " in the review queue" : "Not in the review queue"}</span></p>
 <section class="card" id="job"><h2 class="d">Job</h2>
 <p>${esc(claim.title || claim.jobId || "Claim")}</p>
 <p class="meta">${esc(payLine || reward || "No reward recorded")}</p>
@@ -1104,7 +1449,7 @@ ${claim.proof ? `<form method="post" action="/guild/admin/proof-kernel">
 </form>
 ${member.id && member.status !== "removed" ? `<form method="post" action="/guild/admin/remove">
 <input type="hidden" name="member_id" value="${esc(member.id)}">
-<input type="hidden" name="next" value="/guild/admin#members">
+<input type="hidden" name="next" value="/guild/admin/members">
 <label><input type="checkbox" name="confirm" value="yes" required> Confirm removal</label>
 <button class="btn ghost" type="submit">Remove member</button>
 </form>` : ""}
