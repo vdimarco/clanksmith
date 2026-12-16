@@ -746,6 +746,7 @@ function attributionSection(state) {
     return `<article class="row"><div><h3>${esc(g.source)}</h3>
 <p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
 ${Object.keys(s).length ? `<p class="meta"><strong>Phone to computer</strong><br>
+${s.desktop_invite ? `${s.desktop_invite} requested desktop setup at signup · ${s.desktop_first || 0} first viewed setup on desktop · ${s.connected_desktop_first || 0} then connected an agent<br>` : ""}
 ${s.mobile_view || 0} viewed on mobile · ${s.link_copied || 0} copied a link · ${s.handoff_requested || 0} requested email · ${s.handoff_sent || 0} emails accepted<br>
 ${s.handoff_confirmed || 0} confirmed a link · ${s.reopened_mobile || 0} reopened on mobile · ${s.desktop_resumed || 0} resumed by email on desktop · ${s.connected_after_resume || 0} connected after resuming<br>
 ${s.mobile_to_desktop || 0} moved from mobile to desktop by any route · ${s.connected_after_mobile || 0} connected after mobile</p>

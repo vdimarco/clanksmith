@@ -40,7 +40,11 @@ function stepTrack(current) {
 
 function onboardingSignIn({ path, pair, siteKey, utm }) {
   return `<section class="panel" aria-labelledby="login-title">
-  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. The one-use link expires in 30 minutes.</p></header>
+  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p id="login-help">Enter your email. The one-use link expires in 30 minutes.</p></header>
+  <div class="panel-body" id="desktop-invite-sent" hidden>
+    <p role="status" id="desktop-invite-status" tabindex="-1"></p>
+    <button type="button" class="text-button" id="desktop-invite-edit">Change email or resend</button>
+  </div>
   <form class="panel-body" action="${path}/join" method="post" id="preview-login">
     <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
     <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
@@ -306,7 +310,7 @@ export function renderOnboarding({ signedIn, setup = "", accountId = "", path = 
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/guild-onboarding.css?v=13">
-  <script type="module" src="/guild-onboarding.js?v=13"></script>
+  <script type="module" src="/guild-onboarding.js?v=14"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>

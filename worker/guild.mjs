@@ -681,12 +681,15 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const testAddress = isTestSignup({ email: parsed.value.email, utm }) || /@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
   const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   const matching = allowed && input.ads_scope === "matching_v2";
+  // This changes the first email's instructions only. It is still a normal signup.
+  const desktopInvite = Boolean((onboarding.onboardingPaid || onboarding.onboardingOrganic) &&
+    input.desktop_invite === "yes" && !input.pair && input.doctor !== "connect");
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      measurement: { allowed, matching, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
+      measurement: { allowed, matching, blocked, testAddress, desktopInvite: desktopInvite && !blocked, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -721,11 +724,13 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const link = new URL("/guild/enter", request.url);
   link.search = "";
   link.searchParams.set("token", raw);
+  if (desktopInvite) link.searchParams.set("desktop", "1");
   const dev = env.GUILD_DEV_LINKS === "true";
   let sent = false;
   try {
     const mail = await sendMagicLink({
       email: parsed.value.email,
+      desktopInvite,
       link: link.toString(),
       memberId: joined.member.id,
       tokenHash,
