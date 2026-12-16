@@ -150,3 +150,41 @@ test("a batch drains after a restart and retries only failed inputs, with a boun
   assert.equal(status.running + status.queued,0);
   assert.equal((await saved.enqueueNexus({now:now+18000})).queued,2);
 });
+
+test("a manually claimed board draft retains the brief the worker received even after a listing edit", async () => {
+  const { book, run, calls } = fixture();
+  book.state.claims.length = 0;
+  const memberId = "one";
+  const job = { id: "board-example", title: "Invoice layout", draftCompatible: true,
+    workBrief: "Compare two invoice layouts on a narrow screen.", url: "/jobs/board-example" };
+  const { claim } = await book.claim({ memberId, job, now });
+  const get = (workBrief, when) => book.nextWork({ memberId, now: when, draftOnly: true, jobs: [{ ...job, workBrief }] });
+  const first = await get(job.workBrief, now + 1);
+  assert.equal(first.claimId, claim.id);
+  assert.equal(first.job.workBrief, job.workBrief);
+  await get("A later listing", now + 2);
+  const draft = "In InvoicePanel.tsx the total is clipped at 320px but visible at 820px. Expected result: the total remains visible at both widths.";
+  const submitted = await book.finishWork({ memberId, claimId: claim.id, result: draft, now: now + 3 });
+  assert.equal(submitted.ok, true, submitted.error);
+  assert.equal(book.state.claims[0].reviewBrief, undefined);
+  const owner = await book.workerOverview({ now: now + 4 });
+  assert.equal(owner.claims[0].reviewBrief, first.job.workBrief);
+  assert.equal((await book.enqueueNexus({now})).queued, 1);
+  await run();
+  assert.deepEqual(calls, [{ brief: first.job.workBrief, draft }]);
+});
+
+test("titles and later rework notes cannot fill a missing original assignment", async () => {
+  for (const rework of [false, true]) {
+    const { book } = fixture();
+    book.state.claims.length = 0;
+    const job = { id: "board-title", title: "Invoice layout", draftCompatible: true,
+      workBrief: rework ? "New instructions" : "Invoice layout", url: "/jobs/board-title" };
+    const memberId = "one";
+    await book.claim({ memberId, job, now });
+    if (rework) book.state.claims[0].note = "Rework details for the worker only.";
+    const handed = await book.nextWork({ memberId, now: now + 1, draftOnly: true, jobs: [job] });
+    assert.equal(handed.state, "assigned");
+    assert.equal(book.state.claims[0].boardBrief, undefined);
+  }
+});

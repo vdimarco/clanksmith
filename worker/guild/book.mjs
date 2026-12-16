@@ -10,7 +10,7 @@ import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
-import { enqueueNexus, finishNexus, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
+import { enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -1009,8 +1009,12 @@ function publicClaim(claim, member, now = Date.now()) {
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   // Keep leases, fingerprints and metering private to the desk.
   delete view.nexusReview;
+  delete view.boardBrief;
   const advisory = nexusView(claim);
-  if (advisory) view.nexus = advisory;
+  if (advisory) {
+    view.nexus = advisory;
+    if (claim.boardBrief && advisory.state !== "private") view.reviewBrief = nexusBrief(claim);
+  }
   delete view.supervisedRework;
   delete view.fairGame;
   delete view.issueUrl;
@@ -4454,17 +4458,26 @@ export class GuildBook {
         const heldBrief = heldReturned
           ? briefWithRework(heldBase, held.note)
           : (String(heldBase || "") + (held.note ? " Rework note: " + held.note : "")).slice(0, 4000);
+        const handedJob = present({
+          id: held.jobId, title: held.title, payLine: held.payLine, amount: held.amount, currency: held.currency,
+          url: absoluteListingUrl(held, listed),
+          repo: listed?.repo, sourceUrl: listed?.sourceUrl, programUrl: listed?.programUrl,
+          branch: listed?.branch, commit: listed?.commit, task: listed?.task, scope: listed?.scope,
+          workBrief: heldBrief,
+        });
+        // Board claims lack an automatic allocation. Preserve the original handoff
+        // separately so a later poll or rework cannot change its review context.
+        if (!nexusBrief(held) && !held.note && !held.versions?.length && !held.submittedAt &&
+            listed && (!draftOnly || String(listed.workBrief || "").trim()) &&
+            typeof handedJob.workBrief === "string" && handedJob.workBrief.trim() &&
+            handedJob.workBrief.trim() !== String(held.title || "").trim()) {
+          held.boardBrief = handedJob.workBrief;
+        }
         return answer({
           ok: true, state: "assigned", claimId: held.id, expiresAt: held.expiresAt,
           otherHeldClaims: others.length,
           note: heldClaimsNote(others),
-          job: present({
-            id: held.jobId, title: held.title, payLine: held.payLine, amount: held.amount, currency: held.currency,
-            url: absoluteListingUrl(held, listed),
-            repo: listed?.repo, sourceUrl: listed?.sourceUrl, programUrl: listed?.programUrl,
-            branch: listed?.branch, commit: listed?.commit, task: listed?.task, scope: listed?.scope,
-            workBrief: heldBrief,
-          }),
+          job: handedJob,
           ...(heldReturned ? reworkFields(held.note) : (held.note ? { reworkNote: held.note } : {})),
         });
       }
