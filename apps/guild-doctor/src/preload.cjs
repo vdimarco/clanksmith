@@ -3,9 +3,12 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("guildDoctor", {
   beginSetup: agent => ipcRenderer.invoke("guild-doctor:begin-setup", agent),
   cancelSetup: () => ipcRenderer.invoke("guild-doctor:cancel-setup"),
+  dashboard: section => ipcRenderer.invoke("guild-doctor:dashboard", section),
   workSettings: () => ipcRenderer.invoke("guild-doctor:work-settings"),
   startWorker: () => ipcRenderer.invoke("guild-doctor:start-worker"),
   onSetup: listener => { ipcRenderer.on("guild-doctor:setup-state", (_event, state) => listener(state)); },
+  prizeAtlas: () => ipcRenderer.invoke("guild-doctor:prize-atlas"),
+  openPrize: (id, target) => ipcRenderer.invoke("guild-doctor:open-prize", id, target),
   check: () => ipcRenderer.invoke("guild-doctor:check"),
   fix: () => ipcRenderer.invoke("guild-doctor:fix"),
   signIn: () => ipcRenderer.invoke("guild-doctor:sign-in"),

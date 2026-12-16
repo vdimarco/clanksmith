@@ -291,6 +291,7 @@ export function isProofJobId(id) {
 
 export function isCappedResearchId(id) {
   const raw = String(id || "").replace(/^draft-/, "");
+  if (raw.startsWith("prize-plan-")) return true;
   // prox- ids share this cap. research-cap.mjs is left as it is so the open
   // review-hold change can land without editing this predicate's callers.
   return /^math-3sat-\d+-\d+-\d+(?:-r[1-9]\d*)?$/.test(raw) || Boolean(proofId(raw)) || isProximityJobId(raw);

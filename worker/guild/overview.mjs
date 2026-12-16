@@ -131,7 +131,7 @@ function deliveryOverview(claims, now) {
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
   for (const claim of claims) {
-    if (claim?.status !== "accepted") continue;
+    if (claim?.status !== "accepted" || claim.prizeProject) continue;
     if (Array.isArray(claim.deliveryServes)) {
       for (const stamp of claim.deliveryServes) {
         const at = Number(stamp);
@@ -347,7 +347,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     liveTargets,
     action: {
       review: ownerCount,
-      regrade: submitted.filter((claim) => claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,
+      regrade: submitted.filter((claim) => !claim.prizeProject && claim.grade?.source !== "model" && claim.grade?.source !== "verified").length,
       held: inProgress.length,
     },
     reviewQueue,

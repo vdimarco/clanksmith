@@ -131,7 +131,7 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .capacity-table th,.capacity-table td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--ink);vertical-align:top;white-space:nowrap}
 .capacity-table th{font-size:.75rem;letter-spacing:.04em;text-transform:uppercase}
 @media (max-width:760px){
-.top nav a:not(.nav-guild){display:none}
+.top nav a:not(.nav-guild):not([href="/guild/dashboard"]){display:none}
 .doctor-nav{width:auto}
 .doctor-downloads .os-link{width:auto}
 .admin-nav ul{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -152,7 +152,10 @@ function linkText(url) {
   return esc(url).replaceAll("/", "/<wbr>");
 }
 
-function shell({ title, heading, lede, main, current, admin = "" }) {
+function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
+  const home = current === "home";
+  const initials = String(account || "G").split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2)
+    .map(part => part[0]).join("").toUpperCase() || "G";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -162,27 +165,32 @@ function shell({ title, heading, lede, main, current, admin = "" }) {
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#EEEEEC">
 <style>${CSS}</style>
+${home ? '<link rel="stylesheet" href="/guild-dashboard.css"><script type="module" src="/guild-dashboard.js"></script>' : ""}
 ${current === "desk" || current === "home" ? '<script type="module" src="/guild.js"></script>' : ""}
 ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""}
 </head>
 <body>
-<div class="pg">
+<div class="pg${home ? " dashboard" : ""}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
 <div class="w">
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
-${current === "desk" || current === "home" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
+${home ? `<nav aria-label="Primary">
+<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a>
+</nav>
+<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>${glyph("download")} Guild Doctor</a>
+<a class="initials" href="/guild#profile" aria-label="Profile for ${esc(account)}" title="${esc(account)}">${esc(initials)}</a>` : `${current === "desk" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
 <a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
 ${current === "admin" ? `<a href="/guild/admin"${admin === "overview" ? ` aria-current="page"` : ""}>Review</a>` : ""}
-${current === "home" ? `<a href="/guild/dashboard" aria-current="page">Dashboard</a>` : `<a href="/guild/dashboard">Dashboard</a>`}
-</nav>
+<a href="/guild/dashboard">Dashboard</a>
+</nav>`}
 </div>
 </header>
 ${current === "admin" ? adminNav(admin) : ""}
 <main id="main"><div class="w">
-<h1 class="d">${heading}</h1>
+${home ? "" : `<h1 class="d">${heading}</h1>`}
 ${lede ? `<p class="lede">${lede}</p>` : ""}
 ${main}
 </div></main>
@@ -248,7 +256,7 @@ ${qr ? `<div class="qr" role="img" aria-label="QR code for the Guild connector l
 </section>`;
 }
 
-function walletBlock(wallet) {
+function walletBlock(wallet, dashboard = false) {
   if (!wallet?.enabled || !wallet.appId || !wallet.email) return "";
   const current = wallet.payout
     ? `<p>Current payout wallet: <code>${esc(wallet.payout)}</code></p>`
@@ -260,6 +268,7 @@ ${current}
 <div id="magic-wallet" data-app-id="${esc(wallet.appId)}" data-email="${esc(wallet.email)}"${wallet.clientId ? ` data-client-id="${esc(wallet.clientId)}"` : ""}></div>
 <script type="module" src="/guild-wallet.js"></script>
 <form method="post" action="/guild/wallet">
+${dashboard ? '<input type="hidden" name="next" value="/guild/dashboard">' : ""}
 <label>External EVM address<input name="address" maxlength="42" placeholder="0x..." spellcheck="false" autocomplete="off"></label>
 <button class="btn" type="submit">Save external wallet</button>
 </form>
@@ -272,6 +281,7 @@ function due(ms) {
 
 function memberReview(claim) {
   if (claim.status !== "submitted") return "";
+  if (claim.prizeProject) return '<p class="meta">Your private plan is waiting for the Guild owner to review it.</p>';
   const review = claim.reviewStatus;
   const owner = review?.owner === "independent" ? "With the independent reviewer"
     : review?.owner === "grader" ? "Waiting for automatic grading" : "With the Guild owner";
@@ -290,33 +300,11 @@ function dueSoonSection(rows) {
   return `<section class="card" id="due-soon"><h2 class="d">Due soon</h2><p>These open claims expire within 6 hours. Submit each one to the Guild before it expires.</p><ul>${items}</ul></section>`;
 }
 
-function claimCards(rows, empty, anchor = true) {
-  if (!rows.length) return `<p class="meta">${empty}</p>`;
-  return `<div class="claims">${rows.map((claim) => `<article class="card"${anchor ? ` id="${esc(claimAnchor(claim))}"` : ""}>
-<h3>${esc(claim.title || claim.jobId)}</h3>
-<p class="meta">${esc(claim.status)}${claim.status === "open" && claim.expiresAt ? " · due " + esc(due(claim.expiresAt)) : ""}</p>
-${memberReview(claim)}
-${claim.status === "rejected" && claim.note ? `<p>Reason: ${esc(claim.note)}</p>` : ""}
-${claim.note && claim.status !== "rejected" ? `<p>${esc(claim.note)}</p>` : ""}
-</article>`).join("")}</div>`;
-}
-
 function payoutLabel(row, claim) {
   if (row?.status === "paid") return "Payment recorded";
   if (row?.status === "owed" && row.memberAmount !== "0") return "Owed";
   if (!row && claim && !claim.commissioned && !claim.amount && !claim.currency) return "Accepted · unpaid";
   return "No member payout";
-}
-
-function acceptedCards(rows, ledger) {
-  if (!rows.length) return `<p class="meta">No accepted work yet.</p>`;
-  return `<div class="claims">${rows.map((claim) => {
-    const row = (ledger || []).find((item) => item.claimId === claim.id);
-    const label = payoutLabel(row, claim);
-    const amount = row && label !== "No member payout" ? [row.memberAmount, row.currency].filter(Boolean).join(" ") + " · " : "";
-    const reference = row?.reference ? " · Reference " + row.reference : "";
-    return `<article class="card" id="${esc(claimAnchor(claim))}"><h3>${esc(claim.title || claim.jobId)}</h3><p class="meta">${esc(amount + label + reference)}</p></article>`;
-  }).join("")}</div>`;
 }
 
 function memberLedger(dash) {
@@ -384,11 +372,15 @@ function jobArticle(job, { form = true } = {}) {
   return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span>${evFigure(job)}</div>${action}</article>`;
 }
 
+function claimLink(claim) {
+  return claim.url || "/guild/dashboard#" + claimAnchor(claim);
+}
+
 function claimFocus(claim) {
   const dueLine = claim.expiresAt ? " Due " + due(claim.expiresAt) + "." : "";
   const note = claim.note ? `<p>${esc(claim.note)}</p>` : "";
   const state = claim.status === "submitted" ? "In review" : "Open claim";
-  return `<p><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
+  return `<p><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
 }
 
 function currentWork(dash) {
@@ -454,7 +446,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const practice = dash.practice
     ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
     : "";
-  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${claim.status === "accepted" ? esc(payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim)) : esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
+  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${claim.status === "accepted" ? esc(payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim)) : esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
   const ledger = memberLedger(dash);
   const note = noticeText(notice);
   return shell({
@@ -466,6 +458,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
 ${dueSoonSection(dash.dueSoon)}
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
 ${doctorDesk(dash.spareCapacity)}
 <section class="card" id="now">
 <h2 class="d">Current work</h2>
@@ -575,82 +568,195 @@ ${ledger}
   });
 }
 
-export function renderMemberDashboard({ dash, notice, wallet = null }) {
-  const member = dash.member;
-  const visible = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
-  const open = visible.filter((claim) => claim.status === "open");
-  const rework = open.filter((claim) => claim.note);
-  const rejected = visible.filter((claim) => claim.status === "rejected");
-  const reviewing = visible.filter((claim) => claim.status === "submitted");
-  const accepted = visible.filter((claim) => claim.status === "accepted");
+const glyphs = {
+  pause: "M8 5v14M16 5v14",
+  play: "M6 4v16l13-8z",
+  settings: "m9.5 3 .5-1h4l1 3 3 1 2.5-.5 2 3-2 3v2l2 2.5-2 3-3-.5-2.5 1-1 3h-4l-1-3-2.5-1-3 .5-2-3 2-2.5v-2l-2-3 2-3L6 6l3-1zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0",
+  trophy: "M6 3h12v5c0 10-12 10-12 0zM6 5H2q0 7 6 7M18 5h4q0 7-6 7M12 16v5M7 21h10",
+  paper: "M5 2h9l5 5v15H5zM14 2v6h5M9 13h6M9 17h4",
+  eye: "M1 12q11-17 22 0-11 17-22 0ZM15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0",
+  done: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7",
+  closed: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12h8",
+  mail: "M2 5h20v14H2zM2 6l10 8L22 6",
+  coins: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0",
+  arrow: "M9 5l7 7-7 7",
+  more: "M3 12h18m-6-6 6 6-6 6",
+  download: "M12 2v13M6 9l6 6 6-6M4 20h16",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2",
+};
+function glyph(name) {
+  return `<svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="${glyphs[name]}"/></svg>`;
+}
+
+// A small diagram of the project's actual rule, from a single live cell.
+function ruleDiagram() {
+  let cells = new Set([0]);
+  const path = [];
+  for (let y = 0; y < 15; y++) {
+    const next = new Set();
+    for (let x = -15; x <= 15; x++) {
+      if (cells.has(x)) path.push("M" + (x + 15) + " " + y + "h1v1h-1z");
+      if (cells.has(x - 1) !== (cells.has(x) || cells.has(x + 1))) next.add(x);
+    }
+    cells = next;
+  }
+  return `<svg aria-hidden="true" class="illustration" viewBox="-1 -4 33 23" shape-rendering="crispEdges"><path d="${path.join("")}"/></svg>`;
+}
+const ruleArt = ruleDiagram();
+const prizes = [
+  { id: "rule30-periodicity", title: "Rule 30", art: ruleArt,
+    text: "Plan a test for repeating patterns in a sequence of black and white cells." },
+  { id: "first-letters", title: "Vesuvius Challenge",
+    art: '<img class="illustration" width="720" height="480" alt="" src="/guild-scroll.webp">',
+    text: "Design a blind test for spotting possible letters in simulated scroll images." },
+];
+function projectPanel(dash, saved) {
+  const selected = dash.prizeProjects || [];
+  return `<aside id="prizes" aria-labelledby="prize-heading">
+<h2 id="prize-heading">${glyph("trophy")}Prize research</h2>
+<p class="intro">Volunteer for one private, unpaid plan per project. Tasks use your existing work allowance and may use agent credits.</p>
+${saved ? '<p class="saved" role="status">Prize preferences saved.</p>' : ""}
+${prizes.map(p => {
+    const joined = selected.includes(p.id);
+    const claim = dash.claims?.find(c => c.prizeProject === p.id);
+    const status = claim ? `<a class="task-status" href="#${esc(claimAnchor(claim))}">View assignment ${glyph("more")}</a>`
+      : joined ? `<strong class="enrolled">${dash.workLimit ? "Opted in" : "Opted in · work paused"}</strong>` : "";
+    return `<section class="project">
+${p.art}
+<div><h3>${p.title}</h3><p>${p.text}</p>${status}
+${joined || !claim ? `<form action="/guild/prize-project" method="post">
+<input type="hidden" name="project" value="${p.id}">
+<input type="hidden" name="enabled" value="${joined ? "off" : "on"}">
+<button class="action${joined ? " leave" : ""}" type="submit" aria-label="${joined ? "Opt out of" : "Opt in to"} ${p.title}">${joined ? "Opt out" : "Opt in"}</button>
+</form>` : ""}
+</div></section>`;
+  }).join("")}
+<details class="learn"><summary>How research works ${glyph("more")}</summary>
+<p>Opting in lets your agent take one planning task when it next has room. Paid work takes priority. Research shares your daily research cap of ${RESEARCH_DAILY_CAP} starts.</p>
+<p>Opting out prevents new starts. It leaves any work already assigned in place. Your agent sends the plan to Guild for private review. It never enters a competition or shares your local Prize Atlas notes.</p>
+</details></aside>`;
+}
+
+function historyGroup(c) {
+  if (c.status === "open") return "active";
+  return ["pending_verification", "submitted"].includes(c.status) ? "review" : "closed";
+}
+function historyRow(c, payments) {
+  const group = historyGroup(c);
+  const rework = c.status === "open" && c.note;
+  const status = rework ? "Rework" : c.status === "open" ? "Active" : c.status === "submitted" ? "In review"
+    : c.status === "pending_verification" ? "Verifying" : String(c.status || "Closed").replaceAll("_", " ");
+  const icon = group === "active" ? "paper" : group === "review" ? "eye" : c.status === "accepted" ? "done" : "closed";
+  const row = payments.get(c.id);
+  const label = payoutLabel(row, c);
+  const payout = c.status === "accepted" ? [row && label !== "No member payout" && [row.memberAmount, row.currency].filter(Boolean).join(" "), label,
+    row?.reference && "Reference " + row.reference].filter(Boolean).join(" · ") : "";
+  const whenText = group === "active" && c.expiresAt ? "Due " + due(c.expiresAt) : when(c.submittedAt || c.claimedAt);
+  const detail = [c.prizeProject ? "Prize research" : "", whenText].filter(Boolean).join(" · ");
+  return `<details class="work-item" id="${esc(claimAnchor(c))}" data-group="${group}" data-kind="${esc(c.status)}"${rework ? " open" : ""}>
+<summary>${glyph(icon)}<span class="work-copy"><strong>${esc(c.title || c.jobId)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span>
+<span class="state" data-tone="${rework ? "rework" : group}">${esc(status)}</span>${glyph("arrow")}</summary>
+<div class="entry-info">
+${payout ? `<p>${esc(payout)}</p>` : ""}
+${c.note ? `<p>${esc(c.note)}</p>` : ""}
+${memberReview(c)}
+${c.workResult ? `<details><summary>Read private draft</summary><pre>${esc(c.workResult)}</pre></details>` : ""}
+${revisionHistory(c)}${draftReview(c)}
+${group === "active" ? '<a href="/guild#now">Open current work</a>' : ""}
+${!payout && !c.note && !c.workResult && group === "closed" && c.status !== "failed" ? "<p>This assignment is closed.</p>" : ""}
+</div></details>`;
+}
+
+function workHistory(dash, claims) {
+  const payments = new Map((dash.ledger || []).map(r => [r.claimId, r]));
+  const groups = [["all", "All"], ["active", "Active"], ["review", "In review"], ["closed", "Closed"]];
+  const tabs = groups.map(([key, label]) => {
+    const count = key === "all" ? claims.length : claims.filter(c => historyGroup(c) === key).length;
+    return `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${label} <span>${count}</span></button>`;
+  }).join("");
+  return `<section id="work-history" aria-labelledby="work-title">
+<h2 id="work-title">Work history</h2>
+<div class="filters" role="group" aria-label="Filter work history" hidden>${tabs}</div>
+<div id="work-rows">${claims.map(c => historyRow(c, payments)).join("")}</div>
+<p id="work-empty" role="status"${claims.length ? " hidden" : ""}>Your assignments will appear here when your agent picks up work.</p>
+<button id="show-more" class="action" type="button" hidden>Show more</button>
+</section>`;
+}
+
+function timeSince(at) {
+  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (!minutes) return "just now";
+  if (minutes < 60) return minutes + " min ago";
+  if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
+  return when(at);
+}
+function dashboardPace(dash) {
   const running = Boolean(dash.workLimit);
   const resume = dash.workLimitBeforePause;
-  const limitValue = dash.workLimit === "continuous" ? "continuous" : (dash.workLimit || 0);
-  const released = (dash.released || []).map((row) => `<p>${esc(row.message || row.title)}</p>`).join("");
-  const note = notice === "saved" ? "Saved." : noticeText(notice);
-  const pace = dash.workLimit === "continuous"
-    ? "Continuous work is on."
-    : running
-      ? "Work volume is " + dash.workLimit + " starts a day."
-      : "New work is paused.";
-  return shell({
-    title: "Your Guild dashboard",
-    heading: "Your dashboard",
-    lede: "Claims, write-ups, and recorded earnings. Nothing on this page moves money.",
-    current: "home",
-    main: `
-${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-${dueSoonSection(dash.dueSoon)}
-${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework requested</h2><p>Submit a new write-up before the claim expires.</p>${claimCards(rework, "", false)}</section>` : ""}
-<section class="card" id="pace">
-<h2 class="d">Continuous work</h2>
-<p>${esc(pace)}</p>
-${running || resume ? `<form class="stack" method="post" action="/guild/work-limit">
+  const poll = Math.max(Number(dash.lastWorkPoll) || 0, Number(dash.lastMcpRequest) || 0);
+  const recent = poll && Date.now() - poll < 15 * 60000;
+  const checked = poll ? (dash.lastWorkPoll >= poll ? "Worker" : "Agent") + " checked in " + timeSince(poll)
+    : dash.workerPaired ? "Waiting for the first worker check-in" : "Connect an agent to get started";
+  const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + " starts per day";
+  return `<section id="pace">
+<div><h1>Dashboard</h1>
+<p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}</span><span>${esc(pace)}</span></p></div>
+<div class="pace-actions">
+${running || resume ? `<form method="post" action="/guild/work-limit">
 <input type="hidden" name="limit" value="${esc(running ? 0 : resume)}">
 <input type="hidden" name="next" value="/guild/dashboard">
-<button class="btn ${running ? "" : "hot"}" type="submit">${running ? "Pause work" : "Resume saved allowance"}</button>
-</form>` : `<a class="btn hot" href="/guild#capacity">Choose work volume</a>`}
-</section>
-<section class="card" id="reminders">
-<h2 class="d">Reminders</h2>
-<form class="stack" method="post" action="/guild/work-limit">
-<input type="hidden" name="limit" value="${esc(limitValue)}">
-<input type="hidden" name="next" value="/guild/dashboard">
+<button class="action accent" type="submit">${glyph(running ? "pause" : "play")}${running ? "Pause work" : "Resume saved allowance"}</button>
+</form>` : ""}
+<a class="action" href="/guild#capacity">${glyph("settings")}${running || resume ? "Work settings" : "Choose work volume"}</a>
+<a class="mobile-prizes" href="#prizes">Prize research ${glyph("arrow")}</a></div></section>`;
+}
+
+export function renderMemberDashboard({ dash, notice, wallet = null }) {
+  const visible = (dash.claims || []).filter(c => !isRoutineSatReceipt(c)).reverse()
+    .sort((a, b) => Number(b.status === "open") - Number(a.status === "open")
+      || (b.submittedAt || b.claimedAt || 0) - (a.submittedAt || a.claimedAt || 0));
+  const rework = visible.filter(c => c.status === "open" && c.note);
+  const reviewing = visible.filter(c => historyGroup(c) === "review");
+  const accepted = visible.filter(c => c.status === "accepted");
+  const note = notice === "saved" ? "Saved." : noticeText(notice);
+  const amount = rows => rows?.length ? money(rows) : "0";
+  const released = (dash.released || []).map(r => `<p>${esc(r.message || r.title)}</p>`).join("");
+  return shell({
+    title: "Your Guild dashboard", current: "home", account: dash.member.handle,
+    main: `${dashboardPace(dash)}
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+<div class="totals">
+<div><span>Starts today</span><strong>${esc(dash.workStarts || 0)}</strong></div>
+<a href="#in-review"><span>In review</span><strong>${reviewing.length}</strong></a>
+<a href="#earnings"><span>Owed</span><strong>${amount(dash.earnings?.owed)}</strong></a>
+<a href="#earnings"><span>Paid</span><strong>${amount(dash.earnings?.paid)}</strong></a>
+</div>
+<div class="dash-grid">
+<div class="workspace">
+${dueSoonSection(dash.dueSoon)}
+${rework.length ? `<section id="rework"><h2>Rework requested</h2>${rework.map(c => `<a href="#${esc(claimAnchor(c))}">${esc(c.title || c.jobId)}</a>`).join("")}</section>` : ""}
+${workHistory(dash, visible)}
+<div class="preferences">
+<details id="earnings"><summary>${glyph("coins")}Earnings &amp; payouts${glyph("arrow")}</summary>
+<div class="preference-body">
+<p>Owed: ${money(dash.earnings?.owed)}</p><p>Paid: ${money(dash.earnings?.paid)}</p>
+<div id="accepted">${accepted.length ? "" : "<p>No accepted work yet.</p>"}${memberLedger(dash)}</div>
+<p class="meta">Payment records for ${esc(dash.member.handle)}. This page cannot send money.</p>
+${walletBlock(wallet, true)}</div>
+</details>
+<details id="reminders"${notice === "reminders" ? " open" : ""}><summary>${glyph("mail")}Email reminders${glyph("arrow")}</summary>
+<form class="preference-body" method="post" action="/guild/reminders">
+${notice === "reminders" ? '<p class="saved" role="status">Reminder preference saved.</p>' : ""}
 <input type="hidden" name="nudges" value="off">
 <label><input type="checkbox" name="nudges" value="on"${dash.nudgeOptIn ? " checked" : ""}> Email a work reminder at most once every 12 hours</label>
-<p class="meta">Off unless you check this. Not sent while an agent is checking in. Test memberships are never emailed.</p>
-<button class="btn" type="submit">Save reminders</button>
-</form>
-</section>
-${walletBlock(wallet)}
-${released ? `<section class="card" id="released"><h2 class="d">Released claims</h2>${released}</section>` : ""}
-<section class="card" id="open-claims">
-<h2 class="d">Current claims</h2>
-<p class="meta" id="claim-windows">next_guild_work holds an assignment for 30 minutes, or 4 hours for a proof target. claim_job holds a job for 48 hours.</p>
-${claimCards(open, "No open claims.")}
-</section>
-<section class="card" id="in-review">
-<h2 class="d">Submitted</h2>
-<p class="meta">These write-ups are in review.</p>
-${claimCards(reviewing, "Nothing is in review.")}
-</section>
-<section class="card" id="accepted">
-<h2 class="d">Accepted</h2>
-<p class="meta">Accepted work and its payout status.</p>
-${acceptedCards(accepted, dash.ledger)}
-</section>
-<section class="card" id="rejected">
-<h2 class="d">Rejected write-ups</h2>
-${claimCards(rejected, "No rejected write-ups.")}
-</section>
-<section class="card" id="earnings">
-<h2 class="d">Earnings</h2>
-<p>Owed: ${money(dash.earnings?.owed)}</p>
-<p>Paid: ${money(dash.earnings?.paid)}</p>
-${memberLedger(dash)}
-<p class="meta">Owed and paid are records for ${esc(member.handle)}. No money moves from this page.</p>
-</section>
-<p><a class="btn ghost" href="/guild#setup">One-tap setup on the desk</a></p>`,
+<p class="meta">Reminders stop while your agent checks in. Test memberships are never emailed.</p>
+<button class="action" type="submit">Save reminders</button></form></details>
+<details id="claim-windows"><summary>${glyph("clock")}Claim windows${glyph("arrow")}</summary>
+<div class="preference-body"><p>Current claims from a worker last 30 minutes, or 4 hours for a proof target. Manually claimed jobs last 48 hours.</p>
+${released ? `<section id="released"><h3>Released claims</h3>${released}</section>` : ""}</div></details>
+</div></div>
+${projectPanel(dash, notice === "prize-saved")}
+</div>`,
   });
 }
 
@@ -1160,6 +1266,20 @@ function ownerReview(claim) {
   return (claim.reviewStatus?.owner || (claim.inAutomaticReview ? "independent" : "owner")) === "owner";
 }
 
+function prizeReviewActions(claim, next = "/guild/admin/claims") {
+  if (claim.status !== "submitted") return `<p class="meta">Plan status · ${esc(claim.status)}</p>`;
+  return `<p class="meta">Review this private, unpaid plan once. Your decision ends the assignment.</p>
+<form method="post" action="/guild/admin/review">
+<input type="hidden" name="submission_revision" value="${esc(claim.submissionRevision || 0)}">
+<input type="hidden" name="claim_id" value="${esc(claim.id)}">
+<input type="hidden" name="version" value="${esc(claim.versions?.length || 0)}">
+<input type="hidden" name="next" value="${esc(next)}">
+<label>Note for the member<input name="note" maxlength="280" placeholder="Optional"></label>
+<button class="btn hot" type="submit" name="decision" value="accept">Accept plan</button>
+<button class="btn ghost" type="submit" name="decision" value="reject">Reject plan</button>
+</form>`;
+}
+
 function renderReviewStatus(claim) {
   const review = claim.reviewStatus;
   if (!review) return "";
@@ -1206,7 +1326,13 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     if (!lines.length) return "";
     return `<p class="meta">${lines.map((line) => esc(line)).join("<br>")}</p>`;
   };
-  const queue = pending.map((claim) => `<article class="card">
+  const queue = pending.map((claim) => claim.prizeProject ? `<article class="card">
+<h3>${esc(claim.title || claim.jobId)}</h3>
+<p class="meta">${esc(claim.handle)} · Volunteer prize research</p>
+<p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this plan</a></p>
+<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>
+${prizeReviewActions(claim)}
+</article>` : `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this claim</a></p>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
@@ -1324,7 +1450,7 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>`;
-  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.length ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.some(claim => !claim.prizeProject) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
   const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
@@ -1538,8 +1664,8 @@ ${versions.length ? `<h3>Earlier drafts</h3>${versions.map((row, i) => `<h3>Vers
 ${evidence.length ? `<h3>Links in the record</h3><ul>${evidence.map((url) => `<li><a href="${esc(url)}">${esc(url)}</a></li>`).join("")}</ul>` : ""}
 </section>
 ${renderProofReview(claim)}
-<section class="card" id="grade"><h2 class="d">Grade</h2>
-${grade && Number.isFinite(Number(grade.score)) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "verified" ? "No model produced this score." : "The grader model was not stored for this score. New grades keep the model name."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
+<section class="card" id="grade"><h2 class="d">${claim.prizeProject ? "Owner review" : "Grade"}</h2>
+${claim.prizeProject ? "" : grade && Number.isFinite(Number(grade.score)) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "verified" ? "No model produced this score." : "The grader model was not stored for this score. New grades keep the model name."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
 ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
   const nextGrade = history[i + 1] || grade || {};
   return `<p class="meta">${esc(row.score)} ${esc(row.source || "")} to ${esc(nextGrade.score ?? "")} ${esc(nextGrade.source || "")}${row.at ? ". " + esc(formatDue(row.at)) : ""}${row.rationale ? ". " + esc(row.rationale) : ""}</p>`;
@@ -1561,7 +1687,7 @@ ${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and 
 <p class="meta">${esc(accepted)} accepted. ${esc(rejected)} rejected. ${average == null ? "No average score yet." : "Average score " + average + "."}</p>
 </section>
 <section class="card" id="pay"><h2 class="d">Ledger</h2>
-${ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, status ${esc(ledgerRow.status)}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
+${claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, status ${esc(ledgerRow.status)}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>
@@ -1572,7 +1698,7 @@ ${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/g
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Undo automatic decision</button>
 </form>` : ""}
-${claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
+${claim.prizeProject ? prizeReviewActions(claim, after) : claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${version}">
@@ -1626,11 +1752,11 @@ ${claim.proof ? `<form method="post" action="/guild/admin/proof-kernel">
 <button class="btn ghost" type="submit">Public submission (off)</button>
 </form>
 <p class="meta">This button does not send the proof anywhere. Public submission stays off until a later change adds a publisher Vaughn approves.</p>` : ""}` : `<p class="meta">Accept, reject, and regrade apply to a submitted claim. This one is ${esc(claim.status || "not submitted")}.</p>`}
-<form method="post" action="/guild/admin/reopen">
+${claim.prizeProject ? "" : `<form method="post" action="/guild/admin/reopen">
 <input type="hidden" name="job_id" value="${esc(claim.sourceJobId || String(claim.jobId || "").replace(/^draft-/, ""))}">
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Reopen board job</button>
-</form>
+</form>`}
 ${member.id && member.status !== "removed" ? `<form method="post" action="/guild/admin/remove">
 <input type="hidden" name="member_id" value="${esc(member.id)}">
 <input type="hidden" name="next" value="/guild/admin/members">
