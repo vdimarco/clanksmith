@@ -158,6 +158,7 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   }), env);
   const html = await page.text();
   assert.match(html, /Install Guild Doctor/);
+  assert.match(html, /For automatic setup, open Guild Doctor and choose Set up Codex or Set up Claude Code/);
   assert.match(html, /id="doctor-download"/);
   assert.match(html, /npx -y clanksmith-guild-doctor@latest/);
   assert.match(html, /id="copy-agent-instructions"/);

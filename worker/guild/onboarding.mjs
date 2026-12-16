@@ -62,7 +62,7 @@ function onboardingDesk(downloads, email, automatic) {
   <header class="panel-heading">
     <h2 id="doctor-title" tabindex="-1">${automatic ? "Connect with Guild Doctor" : "Install Guild Doctor"}</h2>
     <p id="automatic-account"${automatic ? "" : " hidden"}>Signed in as <strong>${escape(email)}</strong></p>
-    <p id="doctor-lead"${automatic ? " hidden" : ""}>Open the app on this computer, then connect it to your Guild account. You can also set up your agent without Doctor.</p>
+    <p id="doctor-lead"${automatic ? " hidden" : ""}>For automatic setup, open Guild Doctor and choose Set up Codex or Set up Claude Code. To connect without running a private draft, use the controls below.</p>
     <p id="doctor-connected" role="status" hidden>Save your capacity below or in the app to continue.</p>
   </header>
   <div class="panel-body" id="automatic-setup"${automatic ? "" : " hidden"}>
@@ -214,7 +214,7 @@ function doctorOffer(downloads) {
   const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="doctor-offer" id="doctor-offer" aria-labelledby="doctor-offer-title">
   <h2 id="doctor-offer-title">Next: Guild Doctor</h2>
-  <p>Install Guild Doctor, connect your agent, and set your spare hours.</p>
+  <p>Install Guild Doctor, then choose Set up Codex or Set up Claude Code in the app. Approve one private draft without copying any commands.</p>
   <div data-desktop-only>
   <div class="doctor-downloads" id="doctor-downloads">
     ${doctorDownloadLinks(downloads)}
