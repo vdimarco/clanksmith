@@ -2,7 +2,20 @@
 
 import { guildReceiptPath } from "./payout.mjs";
 
-export function magicLetter({ email, link }) {
+export function magicLetter({ email, link, desktopHandoff = false }) {
+  if (desktopHandoff) return {
+    to: email,
+    subject: "Continue Clanksmith Guild setup on your computer",
+    text: [
+      "Open this email on the computer where you run your agent.",
+      "Follow the link and confirm sign-in to pick up your Guild setup.",
+      "",
+      link,
+      "",
+      "This private link works once and expires in 30 minutes. Please don’t forward it.",
+      "If you didn’t request it, you can ignore this email.",
+    ].join("\n"),
+  };
   return {
     to: email,
     subject: "Your Clanksmith guild sign-in link",
@@ -88,10 +101,10 @@ export function mailFrom(env) {
   return String(env?.GUILD_MAIL_FROM || env?.JOB_FORWARD_FROM || "").trim();
 }
 
-export async function sendMagicLink({ email, link, memberId, tokenHash, env, fetchImpl }) {
+export async function sendMagicLink({ email, link, memberId, tokenHash, env, fetchImpl, desktopHandoff = false }) {
   const from = mailFrom(env);
   if (!env?.RESEND_API_KEY || !from) return { sent: false, reason: "missing-mail-key" };
-  const letter = magicLetter({ email, link });
+  const letter = magicLetter({ email, link, desktopHandoff });
   const send = fetchImpl || globalThis.fetch;
   const res = await send("https://api.resend.com/emails", {
     method: "POST",
@@ -100,6 +113,7 @@ export async function sendMagicLink({ email, link, memberId, tokenHash, env, fet
       "content-type": "application/json",
       "idempotency-key": "guild-magic/" + memberId + "/" + String(tokenHash || "").slice(0, 16),
     },
+    signal: AbortSignal.timeout(8000),
     body: JSON.stringify({
       from,
       to: [letter.to],

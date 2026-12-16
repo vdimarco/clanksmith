@@ -994,6 +994,33 @@ function doctorAccountId(memberId) {
   return sha256("guild-doctor:" + memberId);
 }
 
+async function sendDesktopHandoff(request, env, member, input) {
+  const path = setupPath(member, env);
+  const memberId = member.id;
+  const now = Date.now();
+  const raw = randomToken();
+  const tokenHash = await sha256(raw);
+  const saved = await deskCall(env, "saveLink", {
+    memberId, tokenHash, now, expiresAt: now + MAGIC_TTL_MS, desktopHandoff: true,
+    onboardingPreview: true, onboardingOrganic: path === ORGANIC_ONBOARDING_PATH,
+    onboardingPaid: path === PAID_ONBOARDING_PATH, connectDoctor: input.doctor === "connect",
+    doctorSetupId: input.doctor === "connect" ? setupId(input.setup) : "",
+  });
+  if (!saved.ok) return json({ error: saved.error }, 429);
+  // Recipient, route and destination are server-owned. Never include the one-time link in a response.
+  const link = new URL("/guild/enter", env.GUILD_DEV_LINKS === "true" ? request.url : "https://clanksmith.com");
+  link.searchParams.set("desktop", "1");
+  link.searchParams.set("token", raw);
+  let sent = false;
+  try {
+    const result = await sendMagicLink({ email: member.email, memberId, tokenHash, link: link.href,
+      desktopHandoff: true, env, fetchImpl: env.GUILD_FETCH });
+    sent = result.sent === true;
+  } catch { /* No mail provider details in user-facing errors or logs. */ }
+  await deskCall(env, "finishHandoff", { memberId, tokenHash, sent, now: Date.now() });
+  return sent ? json({ ok: true }) : json({ error: "We couldn’t send the email. Copy the desktop link or try again in a minute." }, 503);
+}
+
 async function onboardingRequest(request, env, ctx, path) {
   if (!onboardingEnabled(env)) return json({ error: "Not found." }, 404);
   const organic = path === ORGANIC_ONBOARDING_PATH || path === ORGANIC_ONBOARDING_PATH + "/join";
@@ -1033,7 +1060,7 @@ async function onboardingRequest(request, env, ctx, path) {
       ...(member.onboardingPaid ? { agentAddedEventId: member.connections.agentAddedEventId } : {}) });
   }
   const action = path.slice(ONBOARDING_PATH.length + 1);
-  if (!["pair", "practice", "settings", "token", "doctor", "automatic"].includes(action)) return json({ error: "Not found." }, 404);
+  if (!["pair", "practice", "settings", "token", "doctor", "automatic", "handoff", "progress"].includes(action)) return json({ error: "Not found." }, 404);
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
@@ -1042,6 +1069,13 @@ async function onboardingRequest(request, env, ctx, path) {
   const accountId = await doctorAccountId(memberId);
   if (ready.input.accountId !== undefined && ready.input.accountId !== accountId)
     return json({ error: "Your Guild account changed. Refresh the page before continuing." }, 409);
+  if (action === "handoff" || action === "progress") {
+    if (ready.input.accountId !== accountId) return json({ error: "Refresh this page to continue." }, 409);
+    if (action === "handoff") return sendDesktopHandoff(request, env, ready.member, ready.input);
+    const tracked = await deskCall(env, "trackSetup", { memberId, step: ready.input.step,
+      desktopHandoff: ready.member.desktopHandoff === true, now: Date.now() });
+    return tracked.ok ? json({ ok: true }) : json({ error: "Unknown setup step." }, 400);
+  }
   let result;
   if (action === "doctor") {
     const token = randomToken("gld_");
@@ -2242,7 +2276,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/signups") return exportSignups(request, env);
   if (path === "/guild/enter") {
     if (request.method === "HEAD") return new Response(null, { headers: { "cache-control": "no-store" } });
-    if (request.method === "GET") return html(renderSigninConfirmation());
+    if (request.method === "GET") return html(renderSigninConfirmation(new URL(request.url).searchParams.get("desktop") === "1"));
     if (request.method !== "POST") return json({ error: "method" }, 405);
     if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
     return enterGuild(request, env, ctx);

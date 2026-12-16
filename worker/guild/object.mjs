@@ -10,6 +10,8 @@ const METHODS = new Set([
   "importWaitlist",
   "upsertJoin",
   "saveLink",
+  "finishHandoff",
+  "trackSetup",
   "consumeLink",
   "leaseConversions",
   "finishConversion",

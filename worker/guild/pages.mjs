@@ -690,15 +690,29 @@ function attributionSection(state) {
   if (!state.attribution) return "";
   const totals = rows => rows.map(row => esc(row.amount) + " " + esc(row.currency)).join(", ") || "None recorded";
   const groups = state.attribution.map(g => {
+    const s = g.setup || {};
+    const failures = Object.entries({
+      mail_failed: "email send failed", copy_failed: "copy failed", invalid_pair: "invalid approval link",
+      pair_failed: "approval failed", doctor_offline: "Doctor offline", doctor_failed: "Doctor error",
+      check_failed: "status check failed", token_unavailable: "token unavailable",
+    }).filter(([key]) => s[key]).map(([key, label]) => esc(s[key]) + " " + label).join(" · ");
     const reporting = Object.entries(g.reporting).map(([status, n]) => esc(n) + " " + esc(status)).join(" · ");
     return `<article class="row"><div><h3>${esc(g.source)}</h3>
 <p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
+${Object.keys(s).length ? `<p class="meta"><strong>Phone to computer</strong><br>
+${s.mobile_view || 0} viewed on mobile · ${s.link_copied || 0} copied a link · ${s.handoff_requested || 0} requested email · ${s.handoff_sent || 0} emails accepted<br>
+${s.handoff_confirmed || 0} confirmed a link · ${s.reopened_mobile || 0} reopened on mobile · ${s.desktop_resumed || 0} resumed by email on desktop · ${s.connected_after_resume || 0} connected after resuming<br>
+${s.mobile_to_desktop || 0} moved from mobile to desktop by any route · ${s.connected_after_mobile || 0} connected after mobile</p>
+<p class="meta"><strong>Setup activity</strong><br>${s.desktop_view || 0} viewed on desktop · ${s.doctor_attempt || 0} tried Doctor · ${s.doctor_connected || 0} connected Doctor<br>
+Agent choices · Codex ${s.selected_codex || 0} · Claude Code ${s.selected_claude || 0} · Grok Bot ${s.selected_grok || 0} · Other MCP ${s.selected_mcp || 0}<br>
+${s.instructions_copied || 0} copied instructions · ${s.token_requested || 0} requested a token · ${s.check_started || 0} started check-in · ${s.pair_attempt || 0} tried pairing · ${s.first_draft || 0} finished a practice draft</p>
+${failures ? `<p class="meta"><strong>Setup issues</strong><br>${failures}</p>` : ""}` : ""}
 <p class="meta">${g.claims} claims · ${g.accepted} accepted · ${g.externalPayments} external payments</p>
 <p class="meta">External receipts · ${totals(g.receipts)}<br>Guild ledger share · ${totals(g.guildSplit)}<br>Member payouts · ${totals(g.membersPaid)}</p>
 ${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></article>`;
   }).join("");
   return `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2>
-<p class="meta">First signup source for new members since tracking began. API acceptance and ad credit are separate. Ledger shares can include unpaid work.</p>
+<p class="meta">First signup source for new members since tracking began. Setup tracking began December 16, 2026. Each step counts distinct members. A member may try more than one agent. API acceptance and ad credit are separate. Ledger shares can include unpaid work.</p>
 <p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p>
 ${groups || "<p>Waiting for the first new request.</p>"}</section>`;
 }
@@ -1553,12 +1567,13 @@ export function renderMessage({ title, message, link, linkLabel }) {
   });
 }
 
-export function renderSigninConfirmation() {
+export function renderSigninConfirmation(desktop = false) {
   return shell({
     title: "Sign in to the Guild",
     heading: "Sign in to the Guild",
     current: "guild",
-    main: '<form class="card" method="post"><p>Confirm to use this one-time link.</p><button class="btn hot" type="submit">Confirm sign-in</button><p><a href="/guild">Request a new link</a></p></form>',
+    main: desktop ? '<form class="card" method="post"><h2>Continue setup on your computer</h2><p>On your phone? Leave this page and open the same email on your computer. Only confirm there. This link works once.</p><button class="btn hot" type="submit">Confirm and continue setup</button><p><a href="/guild">Request a new link</a></p></form>' :
+      '<form class="card" method="post"><p>Confirm to use this one-time link.</p><button class="btn hot" type="submit">Confirm sign-in</button><p><a href="/guild">Request a new link</a></p></form>',
   });
 }
 

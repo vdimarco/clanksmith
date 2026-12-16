@@ -1,4 +1,4 @@
-import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, suppressReporting } from "./attribution.mjs";
+import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
 import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -2808,7 +2808,7 @@ function guildTaskLine(task) {
 const ANALYTICS_PROPS = ["job_id", "claim_id"];
 
 function queueAnalytics(member, event, properties = {}, once = false) {
-  if (!member || !event) return;
+  if (!member || !event || isTestSignup(member)) return;
   member.analytics ??= { sent: {}, queue: [] };
   if (once && member.analytics.sent[event]) return;
   if (once) member.analytics.sent[event] = true;
@@ -3387,14 +3387,21 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, utm = {}, taskId = "", pairing = "", connectDoctor = false, doctorSetupId = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, desktopHandoff = false, utm = {}, taskId = "", pairing = "", connectDoctor = false, doctorSetupId = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status === "removed") return { ok: false, error: "Join the guild first." };
       this.state.links = this.state.links.filter(link => link.expiresAt > now || now - link.createdAt < HOUR_MS);
       const recent = this.state.links.filter((link) => link.memberId === memberId && now - link.createdAt < HOUR_MS);
       if (recent.length >= LINK_LIMIT) return { ok: false, error: "Too many sign-in emails. Wait an hour." };
+      if (desktopHandoff) {
+        if (member.status !== "active") return { ok: false, error: "Verify your email first." };
+        if (recent.some(link => link.desktopHandoff && now - link.createdAt < 60000))
+          return { ok: false, error: "Check your inbox or wait a minute before resending." };
+        recordSetup(member, "handoff_requested", now);
+      }
       this.state.links.push({
+        ...(desktopHandoff ? { desktopHandoff: true } : {}),
         tokenHash,
         memberId,
         expiresAt,
@@ -3409,6 +3416,26 @@ export class GuildBook {
         ...(onboardingPaid ? { onboardingPaid: true } : {}),
         createdAt: now,
       });
+      return { ok: true };
+    });
+  }
+
+  finishHandoff({ memberId, tokenHash, sent, now }) {
+    return this.run(() => {
+      const link = this.state.links.find(row => row.memberId === memberId && row.tokenHash === tokenHash && row.desktopHandoff);
+      if (!link) return;
+      recordSetup(this.member(memberId), sent ? "handoff_sent" : "mail_failed", now);
+      if (!sent && !link.usedAt) link.expiresAt = now;
+    });
+  }
+
+  trackSetup({ memberId, step, desktopHandoff, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !setupActions.has(step)) return { ok: false };
+      recordSetup(member, step, now);
+      if (desktopHandoff && step === "desktop_view") recordSetup(member, "desktop_resumed", now);
+      if (desktopHandoff && step === "mobile_view") recordSetup(member, "reopened_mobile", now);
       return { ok: true };
     });
   }
@@ -3446,7 +3473,9 @@ export class GuildBook {
         member.agentTokenHash = agentTokenHash;
         member.revealToken = agentToken;
       }
+      if (link.desktopHandoff) recordSetup(member, "handoff_confirmed", now);
       const onboarding = {
+        ...(link.desktopHandoff ? { desktopHandoff: true } : {}),
         ...(link.onboardingPreview ? { onboardingPreview: true } : {}),
         ...(link.onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(link.onboardingPaid ? { onboardingPaid: true } : {}),
@@ -3537,6 +3566,7 @@ export class GuildBook {
       return {
         ...publicMember(member),
         connections: connectionState(member),
+        ...(session.desktopHandoff ? { desktopHandoff: true } : {}),
         ...(session.onboardingPreview ? { onboardingPreview: true } : {}),
         ...(session.onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(session.onboardingPaid ? { onboardingPaid: true } : {}),
@@ -4336,6 +4366,7 @@ export class GuildBook {
         const practiceGate = submissionQuality(result, { practice: true });
         if (!practiceGate.ok) return rejectSubmission(practiceGate);
         practice.status = "submitted";
+        recordSetup(member, "first_draft", now);
         practice.result = result;
         return { ok: true, receipt, directive: CONTINUE };
       }

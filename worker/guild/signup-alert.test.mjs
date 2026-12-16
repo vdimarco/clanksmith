@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { guildAds, firstTouch, milestone, leaseEvents, finishEvent } from "./attribution.mjs";
 import { endpoint } from "./conversions.mjs";
+import { renderAdmin } from "./pages.mjs";
 import { GuildBook } from "./book.mjs";
 import { handleRequest } from "../site.mjs";
 
@@ -407,4 +408,119 @@ test("retry keeps event ID and timestamp, rejects stale receipts, expires and ex
   assert.equal(finishEvent(member, { ...one, status:200, now:140000 }), false);
   assert.deepEqual(leaseEvents([member], 8*86400000, true), []);
   assert.equal(member.funnel.events.verified.state, "expired");
+});
+
+async function handoffHarness({ paid = true, mailFails = false } = {}) {
+  const { book, calls, env } = harness({ env: paidEnv });
+  const bg = background();
+  const path = "/guild/onboarding/" + (paid ? "paid" : "start");
+  const email = "handoff@clanksmith.com";
+  const submit = (action, fields, cookie = "", from = origin) => handleRequest(new Request(origin + action, {
+    method: "POST", headers: { cookie, origin: from, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(fields),
+  }), env, bg);
+  const join = await submit(path + "/join", { email, ...(paid ? {
+    utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d", utm_content: adIds[0],
+    ads_consent: "yes", oppref: "test-click-ref",
+  } : {}) });
+  const session = response => response.headers.get("set-cookie").match(/guild_session=[^;]+/)[0];
+  const phone = session(await enter(env, (await join.json()).devLink, bg.ctx));
+  await bg.drain();
+  const get = (path, cookie = "") => handleRequest(new Request(origin + path, { headers: { cookie } }), env, bg);
+  const setup = await (await get(path, phone)).text();
+  assert.match(setup, /id="email-desktop-link"/);
+  assert.equal(setup.includes("data-signup-attribution"), paid);
+  const accountId = (await (await get("/guild/onboarding/status", phone)).json()).accountId;
+  const action = (name, args = {}, cookie = phone, from) => submit("/guild/onboarding/" + name, { accountId, ...args }, cookie, from);
+  if (mailFails) env.GUILD_FETCH = async () => new Response(null, { status: 503 });
+  const desktopLink = () => body(calls.find(c => c.url.includes("api.resend.com") &&
+    body(c).subject.startsWith("Continue Clanksmith"))).text.split("\n").find(line => line.startsWith("https://"));
+  return { book, calls, env, bg, path, phone, get, session, action, email, desktopLink };
+}
+
+for (const paid of [true, false]) {
+  test((paid ? "paid" : "organic") + " phone to desktop handoff keeps the verified member and original acquisition", async () => {
+    const { book, calls, env, bg, path, phone, get, session, action, email, desktopLink } = await handoffHarness({ paid });
+    const member = book.state.members[0];
+    const verified = member.funnel.verified;
+    assert.equal((await action("handoff", {}, "")).status, 401);
+    assert.equal((await action("handoff", {}, phone, "https://example.com")).status, 403);
+    assert.equal((await action("handoff", { accountId: "changed" })).status, 409);
+    for (const step of ["agent_added","desktop_resumed","handoff_sent","__proto__","first_draft"]) {
+      assert.equal((await action("progress", { step })).status, 400);
+    }
+    await action("progress", { step: "mobile_view" });
+    const results = await Promise.all([1,2].map(() => action("handoff", { email: "wrong@example.org", utm_content: adIds[1] })));
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 429]);
+    assert.deepEqual(await results.find(r => r.ok).json(), { ok: true });
+    const mail = calls.filter(c => c.url.includes("api.resend.com") && body(c).subject.startsWith("Continue Clanksmith"));
+    assert.equal(mail.length, 1);
+    assert.deepEqual(body(mail[0]).to, [email]);
+    const link = desktopLink();
+    assert.equal(new URL(link).origin, origin);
+    assert.doesNotMatch(link, /utm_|@|oppref|gwc_|gld_|test-click-ref/);
+    assert.equal(new URL(link).pathname, "/guild/enter");
+    const entry = link.slice(origin.length);
+    for (let i=0; i<2; i++) assert.match(await (await get(entry)).text(), /Confirm and continue setup/);
+    assert.equal(member.funnel.setup.desktop_resumed, undefined);
+    const login = await enter(env, link, bg.ctx);
+    assert.equal(login.headers.get("location"), origin + path);
+    const desktop = session(login);
+    assert.notEqual(phone, desktop);
+    assert.equal((await enter(env, link, bg.ctx)).status, 400);
+    assert.equal((await get("/guild/onboarding/status", phone)).status, 200);
+    assert.doesNotMatch(await (await get(path, desktop)).text(), /bzrcdn|oaiq\.js|test-click-ref|data-signup-attribution/);
+    for (const step of ["desktop_view","desktop_view","selected_claude","instructions_copied","check_started","invalid_pair","pair_attempt"]) {
+      assert.equal((await action("progress", { step }, desktop)).status, 200);
+    }
+    assert.equal(member.funnel.agent_added, undefined);
+    assert.equal((await action("pair", { connection: "gwc_" + "a".repeat(64) }, desktop)).status, 200);
+    await bg.drain();
+    assert.equal(book.state.members.length, 1);
+    assert.equal(member.funnel.verified, verified);
+    assert.equal(member.funnel.ad, paid ? adIds[0] : "");
+    assert.equal(calls.filter(c => c.url === endpoint).length, paid ? 2 : 0);
+    assert.equal(letters(calls).filter(c => body(c).subject.includes("(verified)")).length, 1);
+    const [group] = (await book.adminState({ now: Date.now(), jobs: [] })).attribution;
+    for (const key of ["mobile_view","handoff_requested","handoff_sent","handoff_confirmed","desktop_view","desktop_resumed","mobile_to_desktop","selected_claude","connected_after_resume","connected_after_mobile"]) {
+      assert.equal(group.setup[key], 1, key);
+    }
+    assert.deepEqual([group.requested,group.verified,group.agents], [1,1,1]);
+    assert.doesNotMatch(JSON.stringify(group.setup), /@|test-click-ref|token=/);
+    const state = await book.adminState({ now: Date.now(), jobs: [] });
+    const report = renderAdmin({ state, page: "attribution" });
+    assert.match(report, /1 resumed by email on desktop · 1 connected after resuming/);
+    assert.match(report, /1 invalid approval link/);
+    assert.doesNotMatch(report, /handoff@clanksmith|test-click-ref/);
+  });
+}
+
+test("a phone handoff resumes the same Doctor request on desktop without starting a worker", async () => {
+  const { book, env, bg, action, path, desktopLink } = await handoffHarness();
+  const setup = crypto.randomUUID();
+  const result = await action("handoff", { doctor: "connect", setup });
+  assert.equal(result.status, 200);
+  const link = desktopLink();
+  assert.equal(new URL(link).searchParams.has("setup"), false);
+  const login = await enter(env, link, bg.ctx);
+  assert.equal(login.headers.get("location"), origin + path + "?doctor=connect&setup=" + setup);
+  assert.ok(!book.state.members[0].workerKey);
+  assert.ok(!book.state.members[0].onboardingPractice);
+});
+
+test("a failed handoff delivery offers the copy fallback and an expired link cannot resume setup", async () => {
+  const failure = await handoffHarness({ mailFails: true });
+  const res = await failure.action("handoff");
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /Copy the desktop link/);
+  const t = failure.book.state.members[0].funnel.setup;
+  assert.equal(t.mail_failed > 0, true);
+  assert.equal(t.handoff_sent, undefined);
+  const expired = await handoffHarness();
+  await expired.action("handoff");
+  const row = expired.book.state.links.find(l => l.desktopHandoff);
+  assert.equal(row.expiresAt - row.createdAt, 30*60000);
+  row.expiresAt = Date.now() - 1;
+  assert.equal((await enter(expired.env, expired.desktopLink(), expired.bg.ctx)).status,400);
+  assert.equal(expired.book.state.members[0].funnel.setup.handoff_confirmed, undefined);
 });

@@ -85,6 +85,23 @@ export function finishEvent(member, { stage, id, attempt, status, now }) {
   return true;
 }
 
+// Each step records the first occurrence for a member. Never retain client text, URLs or device strings.
+export const setupActions = new Set([
+  "mobile_view", "desktop_view", "link_copied", "instructions_copied",
+  "selected_codex", "selected_claude", "selected_grok", "selected_mcp",
+  "doctor_attempt", "doctor_connected", "doctor_offline", "doctor_failed",
+  "check_started", "check_failed", "invalid_pair", "pair_attempt", "pair_failed",
+  "token_requested", "token_unavailable", "copy_failed",
+]);
+
+export function recordSetup(member, step, now) {
+  const t = member?.funnel;
+  if (!t?.verified || member.previewOnly) return;
+  t.setup ??= {};
+  t.setup[step] ??= now;
+  if (step === "desktop_view" && t.setup.mobile_view) t.setup.mobile_to_desktop ??= now;
+}
+
 // Owner-only rollup. External receipts and member ledger payouts are different cash flows.
 export function attributionReport({ members, claims, ledger }, sum) {
   const groups = new Map(), byMember = new Map();
@@ -95,13 +112,18 @@ export function attributionReport({ members, claims, ledger }, sum) {
     if (!groups.has(key)) groups.set(key, {
       source: guildAds.get(key) || (key === "unknown" ? "Paid · unknown ad" : key === "other" ? "Other / organic" : key),
       ad: t.ad, paid: t.paid, requested: 0, verified: 0, agents: 0, claims: 0, accepted: 0, externalPayments: 0,
-      receipts: [], guildSplit: [], membersPaid: [], reporting: {},
+      receipts: [], guildSplit: [], membersPaid: [], reporting: {}, setup: {},
     });
     const group = groups.get(key);
     byMember.set(member.id, group);
     group.requested++;
     if (t.verified != null) group.verified++;
     if (t.agent_added != null) group.agents++;
+    const count = key => { group.setup[key] = (group.setup[key] || 0) + 1; };
+    const steps = t.setup || {};
+    for (const key of Object.keys(steps)) count(key);
+    if (steps.desktop_resumed && t.agent_added >= steps.desktop_resumed) count("connected_after_resume");
+    if (steps.mobile_view && t.agent_added >= steps.mobile_view) count("connected_after_mobile");
     for (const item of Object.values(t.events)) {
       const k = item.state;
       group.reporting[k] = (group.reporting[k] || 0) + 1;
