@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { draft } from "../../scripts/guild-draft.mjs";
 import { standaloneTick, validatedDraft, WorkerError } from "../../scripts/guild-transport.mjs";
 
-const check = "The Guild worker is ready.";
+import { probe, check } from "./probe.mjs";
 const statusUrl = "https://clanksmith.com/guild/work/doctor-status";
 
 // GET never reserves a job. Existing workers that predate Doctor practice get
@@ -22,7 +22,7 @@ export async function checkPairing(token, request = fetch) {
 }
 
 export async function prepare({ token, workerId, key, stateDir, mode, revisions, signal,
-  request = fetch, generate = draft, log = console.log }) {
+  request = fetch, verify = probe, generate = draft, log = console.log }) {
   if (!["verify", "active"].includes(mode)) throw new WorkerError("Invalid worker mode");
   if (!/^[a-f0-9-]{36}$/.test(workerId)) throw new WorkerError("Missing or invalid worker ID");
   await checkPairing(token, request);
@@ -43,9 +43,7 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
   if (verified !== signature) {
     if (mode !== "verify") throw new WorkerError("Run in verify mode before activation");
     // One isolated non-job generation per credential change. No customer data.
-    let response;
-    try { response = await generateDraft("Return exactly this single line, without quotes: " + check, signal); }
-    catch { throw new WorkerError("Codex check failed. Check project access, billing and key permissions"); }
+    const response = await verify(key, signal);
     if (response.trim() !== check) throw new WorkerError("Codex check returned an unexpected response");
     await writeFile(marker, signature, { mode: 0o600 });
   }

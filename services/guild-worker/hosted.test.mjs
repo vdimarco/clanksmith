@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { diagnosis } from "./probe.mjs";
 import { prepare } from "./hosted.mjs";
 
 async function fixture(t) {
@@ -39,15 +40,17 @@ async function fixture(t) {
       assert.equal(body.attempt_id, attemptId);
       return Response.json({ ok: true, receipt: { claimId, attemptId } });
     },
+    verify: async supplied => {
+      assert.equal(supplied, key);
+      calls.push("probe");
+      return "The Guild worker is ready.";
+    },
     generate: async (agent, brief, { env }) => {
       assert.equal(agent, "codex");
       assert.deepEqual(env, { CODEX_API_KEY: key });
-      if (brief.includes("Sensitive brief")) {
-        calls.push("draft");
-        return "A successful mock private draft.";
-      }
-      calls.push("probe");
-      return "The Guild worker is ready.";
+      assert.match(brief, /Sensitive brief/);
+      calls.push("draft");
+      return "A successful mock private draft.";
     },
   };
   return { config, calls, logs };
@@ -72,7 +75,7 @@ test("missing key, invalid pairing, unverified activation and quota replies neve
   await assert.rejects(prepare({ ...config, mode: "active" }), /verify mode/);
   await assert.rejects(prepare({ ...config, key: "" }), /CODEX_API_KEY/);
   await assert.rejects(prepare({ ...config, request: async () => new Response(null, { status: 401 }) }), /401/);
-  await assert.rejects(prepare({ ...config, generate: async () => "Not logged in. Please try again." }), /unexpected response/);
+  await assert.rejects(prepare({ ...config, verify: async () => "Not logged in. Please try again." }), /unexpected response/);
   assert.ok(calls.every(s => s === "doctor-status"));
 });
 
@@ -85,4 +88,12 @@ test("provider failures suspend polling after the bounded retry", async t => {
   assert.ok(await tick() >= 60000);
   await assert.rejects(tick(), /cooldown/);
   assert.equal(calls.filter(c => c === "next").length, 2);
+});
+
+test("diagnostics expose only fixed categories and distinguish quota from rate limits", () => {
+  assert.equal(diagnosis({ stderr: "HTTP 429 insufficient_quota PRIVATE" }), "project quota or credit limit");
+  assert.equal(diagnosis({ stderr: "HTTP 429 rate_limit_exceeded PRIVATE" }), "provider rate limit");
+  assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
+  assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
+  assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
 });
