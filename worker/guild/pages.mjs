@@ -1,8 +1,8 @@
-import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount } from "./book.mjs";
+import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount, ELIGIBILITY_TEXT, httpsUrl } from "./book.mjs";
 import { renderMarkdown, httpsLinks } from "./markdown.mjs";
 import { submissionQuality } from "./quality.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
-import { isProofJobId, verificationLabel } from "./proof.mjs";
+import { isProofJobId, verificationLabel, sha256Hex } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
@@ -154,6 +154,7 @@ function linkText(url) {
 
 function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
   const home = current === "home";
+  const dashboard = home || (current === "admin" && admin === "workers");
   const initials = String(account || "G").split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2)
     .map(part => part[0]).join("").toUpperCase() || "G";
   return `<!doctype html>
@@ -165,12 +166,12 @@ function shell({ title, heading, lede, main, current, admin = "", account = "" }
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#EEEEEC">
 <style>${CSS}</style>
-${home ? '<link rel="stylesheet" href="/guild-dashboard.css"><script type="module" src="/guild-dashboard.js"></script>' : ""}
+${dashboard ? '<link rel="stylesheet" href="/guild-dashboard.css"><script type="module" src="/guild-dashboard.js"></script>' : ""}
 ${current === "desk" || current === "home" ? '<script type="module" src="/guild.js"></script>' : ""}
 ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""}
 </head>
 <body>
-<div class="pg${home ? " dashboard" : ""}">
+<div class="pg${dashboard ? " dashboard" : ""}${admin === "workers" ? " worker-dashboard" : ""}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
 <div class="w">
@@ -190,7 +191,7 @@ ${current === "admin" ? `<a href="/guild/admin"${admin === "overview" ? ` aria-c
 </header>
 ${current === "admin" ? adminNav(admin) : ""}
 <main id="main"><div class="w">
-${home ? "" : `<h1 class="d">${heading}</h1>`}
+${dashboard ? "" : `<h1 class="d">${heading}</h1>`}
 ${lede ? `<p class="lede">${lede}</p>` : ""}
 ${main}
 </div></main>
@@ -334,8 +335,8 @@ function revisionHistory(claim) {
   const history = versions.length ? `<details><summary>Revision history · current v${versions.length + 1}</summary>${versions.map((v,i) =>
     `<h4>Version ${i + 1}</h4><pre>${esc(v.result)}</pre><p>Feedback from ${esc(v.source)}</p><pre>${esc(v.feedback)}</pre>`).join("")}</details>` : "";
   const request = claim.status === "submitted" && claim.revisionRequest;
-  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : claim.revisionExpired ? "Revision expired. The owner can request another attempt." : "Revision queued for Codex") : "";
-  if (claim.status === "failed") return claim.note === "interrupted" ? "<p>The worker was interrupted before it saved a draft.</p>" : "<p>The worker could not produce a draft after two attempts.</p>";
+  const status = request ? (request.failure ? (request.failure === "interrupted" ? "Revision interrupted. The owner can request another attempt." : "Revision failed twice. The owner can request another attempt.") : claim.revisionExpired ? "Revision expired. The owner can request another attempt." : "Revision queued for the worker.") : "";
+  if (claim.status === "failed") return history + (claim.note === "interrupted" ? "<p>The worker was interrupted before it saved a draft.</p>" : "<p>The worker could not produce a draft after two attempts.</p>");
   return history + (status ? `<p>${esc(status)}</p>` : "");
 }
 
@@ -573,6 +574,7 @@ const glyphs = {
   play: "M6 4v16l13-8z",
   settings: "m9.5 3 .5-1h4l1 3 3 1 2.5-.5 2 3-2 3v2l2 2.5-2 3-3-.5-2.5 1-1 3h-4l-1-3-2.5-1-3 .5-2-3 2-2.5v-2l-2-3 2-3L6 6l3-1zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0",
   trophy: "M6 3h12v5c0 10-12 10-12 0zM6 5H2q0 7 6 7M18 5h4q0 7-6 7M12 16v5M7 21h10",
+  search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   paper: "M5 2h9l5 5v15H5zM14 2v6h5M9 13h6M9 17h4",
   eye: "M1 12q11-17 22 0-11 17-22 0ZM15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0",
   done: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7",
@@ -614,7 +616,7 @@ function projectPanel(dash, saved) {
   const selected = dash.prizeProjects || [];
   return `<aside id="prizes" aria-labelledby="prize-heading">
 <h2 id="prize-heading">${glyph("trophy")}Prize research</h2>
-<p class="prize-account">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a></p>
+<p class="prize-account">Projects for <strong>${esc(dash.member.handle)}</strong></p>
 <p class="intro">Volunteer for one private, unpaid plan per project. Tasks use your existing work allowance and may use agent credits.</p>
 ${saved ? '<p class="saved" role="status">Prize preferences saved.</p>' : ""}
 ${prizes.map(p => {
@@ -642,7 +644,55 @@ function historyGroup(c) {
   if (c.status === "open") return "active";
   return ["pending_verification", "submitted"].includes(c.status) ? "review" : "closed";
 }
-function historyRow(c, payments) {
+function hasDraft(c) {
+  return c.researchKind !== "proximity" && Boolean(c.workResult || c.versions?.length);
+}
+
+function reviewStage(c) {
+  if (c.status === "pending_verification") return "Awaiting verification";
+  if (c.status !== "submitted") return "";
+  if (c.revisionRequest && !c.revisionRequest.failure && !c.revisionExpired)
+    return c.revisionRequest.startedAt ? "Revision in progress" : "Revision queued";
+  return c.reviewStatus?.owner === "independent" ? "Independent review"
+    : c.reviewStatus?.owner === "grader" ? "Automatic grading" : "Guild owner review";
+}
+
+function reviewNext(c, owner) {
+  if (owner && c.status === "pending_verification") return '<p class="meta">Wait for the verification result before reviewing this receipt.</p>';
+  if (c.status === "pending_verification") return '<p class="meta">The Guild will verify the receipt. No action is needed from you.</p>';
+  if (c.status !== "submitted") return "";
+  if (c.prizeProject) return owner
+    ? '<p class="review-next">Review this unpaid plan in the claim. Only the Guild owner can decide.</p>'
+    : '<p class="meta">Your private plan is with the Guild owner. No action is needed from you.</p>';
+  const review = c.reviewStatus;
+  const reason = review?.reason || "Awaiting an owner decision.";
+  const action = owner && (!review?.owner || review.owner === "owner") ? "Open the claim to make a decision."
+    : review?.owner === "owner" && reason === "Awaiting an owner decision."
+      ? "No action is needed from you." : review?.nextAction || "No action is needed from you.";
+  const retry = review?.retryAt ? " Next attempt " + due(review.retryAt) + "." : "";
+  const escalation = review?.escalateAt ? " Owner review available after " + due(review.escalateAt) + "." : "";
+  return `<p class="review-next">${esc(reason)} ${esc(action)}${esc(retry + escalation)}</p>`;
+}
+
+function ownerReviewEvidence(c) {
+  if (c.status !== "submitted" || c.prizeProject) return "";
+  const lines = [];
+  if (Number.isFinite(c.grade?.score)) {
+    const source = c.grade.source === "verified" ? "Machine check" : c.grade.source === "model" ? "Model grade" : "Heuristic grade";
+    lines.push(source + " " + c.grade.score + "/100. " + (c.grade.rationale || ""));
+  }
+  if (c.proof?.kernel === "pending") lines.push("Check this exact solution in Lean and record the kernel result before deciding.");
+  else if (c.proof) lines.push(verificationLabel(c.proof) + ".");
+  else if (c.sourceJobId?.startsWith("math-3sat-")) lines.push("Reproduce the batch and compare its counts and hash before accepting.");
+  if (c.reworkEnded) lines.push("The previous rework ended. Check the original job is still open before requesting another attempt.");
+  return lines.map(line => `<p class="meta">${esc(line)}</p>`).join("");
+}
+
+function ownerClaimLink(c) {
+  return `<a class="owner-claim" href="/guild/admin/claim?id=${esc(encodeURIComponent(c.id))}">Open claim ${glyph("more")}</a>`;
+}
+
+function historyRow(c, payments, owner) {
   const group = historyGroup(c);
   const rework = c.status === "open" && c.note;
   const status = rework ? "Rework" : c.status === "open" ? "Active" : c.status === "submitted" ? "In review"
@@ -650,45 +700,74 @@ function historyRow(c, payments) {
   const icon = group === "active" ? "paper" : group === "review" ? "eye" : c.status === "accepted" ? "done" : "closed";
   const row = payments.get(c.id);
   const label = payoutLabel(row, c);
-  const payout = c.status === "accepted" ? [row && label !== "No member payout" && [row.memberAmount, row.currency].filter(Boolean).join(" "), label,
+  const payout = !owner && c.status === "accepted" ? [row && label !== "No member payout" && [row.memberAmount, row.currency].filter(Boolean).join(" "), label,
     row?.reference && "Reference " + row.reference].filter(Boolean).join(" · ") : "";
   const whenText = group === "active" && c.expiresAt ? "Due " + due(c.expiresAt) : when(c.submittedAt || c.claimedAt);
-  const detail = [c.prizeProject ? "Prize research" : "", whenText].filter(Boolean).join(" · ");
-  return `<details class="work-item" id="${esc(claimAnchor(c))}" data-group="${group}" data-kind="${esc(c.status)}"${rework ? " open" : ""}>
-<summary>${glyph(icon)}<span class="work-copy"><strong>${esc(c.title || c.jobId)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</span>
+  const draft = hasDraft(c);
+  const deliverable = httpsUrl(c.deliverableUrl);
+  const author = { codex: "Codex", claude: "Claude Code", "openai-responses": "OpenAI Responses" }[c.workAuthor];
+  const type = c.practice ? "Private practice · unpaid" : c.prizeProject ? "Prize research"
+    : draft ? "Private draft" : deliverable ? "Deliverable" : "";
+  const detail = [owner && c.handle, type, c.railwayWorker === true && "Railway", draft && author].filter(Boolean).join(" · ");
+  const metadata = [esc(detail), whenText && `<span class="work-date">${esc(whenText)}</span>`].filter(Boolean).join(" · ");
+  const stage = reviewStage(c);
+  const anchor = c.practice && !c.id ? "practice-result" : claimAnchor(c);
+  return `<details class="work-item" id="${esc(anchor)}" data-group="${group}" data-kind="${esc(c.status)}"${owner ? ` data-worker="${c.filterKey}"` : ""}${draft ? " data-draft" : ""}${rework ? " open" : ""}>
+<summary${c.practice && c.id ? ' id="practice-result"' : ""}>${glyph(icon)}<span class="work-copy"><strong>${esc(c.title || c.jobId)}</strong>${metadata ? `<small>${metadata}</small>` : ""}
+${stage ? `<small class="review-stage">${esc(stage)}</small>` : ""}</span>
 <span class="state" data-tone="${rework ? "rework" : group}">${esc(status)}</span>${glyph("arrow")}</summary>
 <div class="entry-info">
 ${payout ? `<p>${esc(payout)}</p>` : ""}
-${c.note ? `<p>${esc(c.note)}</p>` : ""}
-${memberReview(c)}
-${c.workResult ? `<details><summary>Read private draft</summary><pre>${esc(c.workResult)}</pre></details>` : ""}
+${c.note && c.status !== "failed" ? `<p>${esc(c.note)}</p>` : ""}
+${reviewNext(c, owner)}
+${owner ? ownerReviewEvidence(c) + ownerClaimLink(c) : ""}
+${deliverable ? `<p><a href="${esc(deliverable)}" rel="noreferrer">View submitted work</a></p>` : ""}
+${c.workResult ? `<pre class="${draft ? "draft-text" : "receipt-text"}">${esc(c.workResult)}</pre>` : ""}
 ${revisionHistory(c)}${draftReview(c)}
-${group === "active" ? '<a href="/guild#now">Open current work</a>' : ""}
-${!payout && !c.note && !c.workResult && group === "closed" && c.status !== "failed" ? "<p>This assignment is closed.</p>" : ""}
+${!owner && group === "active" ? '<a href="/guild#now">Open current work</a>' : ""}
+${!payout && !c.note && !c.workResult && !deliverable && group === "closed" && c.status !== "failed" ? "<p>This assignment is closed.</p>" : ""}
 </div></details>`;
 }
 
-function workHistory(dash, claims) {
+function benchmarkHistory(receipts, owner) {
+  if (!receipts.length) return "";
+  return `<details id="sat-receipts">
+<summary>3-SAT benchmark receipts <span>${receipts.length}</span>${glyph("arrow")}</summary>
+${receipts.map(c => `<details class="benchmark" id="${esc(claimAnchor(c))}"${owner ? ` data-worker="${c.filterKey}"` : ""}>
+<summary>${esc(c.title || c.jobId)}<small>${owner ? esc(c.handle) + " · " : ""}${esc(when(c.submittedAt || c.claimedAt))}</small></summary>
+${owner ? ownerReviewEvidence(c) + ownerClaimLink(c) : ""}<pre>${esc(c.workResult)}</pre></details>`).join("")}
+</details>`;
+}
+
+function workHistory(dash, claims, receipts, workers) {
+  const owner = Boolean(workers);
   const payments = new Map((dash.ledger || []).map(r => [r.claimId, r]));
-  const groups = [["all", "All"], ["active", "Active"], ["review", "In review"], ["closed", "Closed"]];
+  const groups = [["all", "All"], ["drafts", "Drafts"], ["active", "Active"], ["review", "In review"], ["closed", "Closed"]];
   const tabs = groups.map(([key, label]) => {
-    const count = key === "all" ? claims.length : claims.filter(c => historyGroup(c) === key).length;
+    const count = key === "all" ? claims.length : claims.filter(c => key === "drafts" ? hasDraft(c) : historyGroup(c) === key).length;
     return `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${label} <span>${count}</span></button>`;
   }).join("");
-  const empty = dash.workerPaired && !dash.lastWorkPoll && !dash.lastMcpRequest && !claims.length
+  const empty = owner ? "No assignments have been recorded." : dash.workerPaired && !dash.lastPairedWorkPoll && !dash.lastWorkPoll && !dash.lastMcpRequest && !claims.length && !receipts.length
     ? "No worker has checked in for " + dash.member.handle + " yet. If your worker is running, make sure you signed in with the account you paired it with."
-    : "Your assignments will appear here when your agent picks up work.";
+    : receipts.length ? "Only benchmark receipts are available so far." : "Your assignments will appear here when your agent picks up work.";
+  const practice = { queued: "Practice draft queued", open: "Practice draft in progress", failed: "Practice draft stopped" }[dash.practiceStatus];
   return `<section id="work-history" aria-labelledby="work-title">
-<h2 id="work-title">Work history</h2>
-<div class="filters" role="group" aria-label="Filter work history" hidden>${tabs}</div>
-<div id="work-rows">${claims.map(c => historyRow(c, payments)).join("")}</div>
+<div class="work-heading"><h2 id="work-title">Work history</h2>
+${dash.practice?.result ? '<a href="#practice-result">View practice draft</a>' : practice ? `<a href="/guild#claims">${esc(practice)}</a>` : ""}</div>
+<div class="history-tools" hidden>
+<div class="search-tools">
+<label class="work-search">${glyph("search")}<input type="search" id="work-search" aria-label="Search work history" placeholder="${owner ? "Search members, titles and drafts" : "Search titles, drafts and reviews"}" autocomplete="off" spellcheck="false"></label>
+${owner ? `<select id="worker-filter" aria-label="Filter by worker"><option value="">All workers</option>${workers.map(w => `<option value="${w.filterKey}">${esc(w.label)}</option>`).join("")}</select>` : ""}</div>
+<div class="filters" role="group" aria-label="Filter work history">${tabs}</div></div>
+<div id="work-rows">${claims.map(c => historyRow(c, payments, owner)).join("")}</div>
 <p id="work-empty" role="status"${claims.length ? " hidden" : ""}>${esc(empty)}</p>
 <button id="show-more" class="action" type="button" hidden>Show more</button>
+${benchmarkHistory(receipts, owner)}
 </section>`;
 }
 
-function timeSince(at) {
-  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+function timeSince(at, now = Date.now()) {
+  const minutes = Math.max(0, Math.floor((now - at) / 60000));
   if (!minutes) return "just now";
   if (minutes < 60) return minutes + " min ago";
   if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
@@ -697,14 +776,30 @@ function timeSince(at) {
 function dashboardPace(dash) {
   const running = Boolean(dash.workLimit);
   const resume = dash.workLimitBeforePause;
-  const poll = Math.max(Number(dash.lastWorkPoll) || 0, Number(dash.lastMcpRequest) || 0);
+  // An MCP check-in does not demonstrate that the paired worker has polled.
+  const poll = dash.workerPaired ? Number(dash.lastPairedWorkPoll) || 0
+    : Math.max(Number(dash.lastWorkPoll) || 0, Number(dash.lastMcpRequest) || 0);
   const recent = poll && Date.now() - poll < 15 * 60000;
-  const checked = poll ? (dash.lastWorkPoll >= poll ? "Worker" : "Agent") + " checked in " + timeSince(poll)
-    : dash.workerPaired ? "Waiting for the first worker check-in" : "Connect an agent to get started";
-  const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + " starts per day";
-  return `<section id="pace">
+  const suffix = /^[a-f0-9]{8}$/i.test(dash.workerPairingId) ? " · " + dash.workerPairingId : "";
+  const worker = dash.railwayWorker === true ? "Railway worker" : "Paired worker";
+  const checked = dash.workerPaired ? worker + suffix + (poll ? " · Last poll " : " · No check-in yet")
+    : poll ? "Agent checked in " : "Connect an agent to get started";
+  const wait = {
+    assigned: "The last poll returned an assignment.",
+    busy: "Another worker holds the open assignment.",
+    daily_limit: "Daily limit reached. New starts reset at midnight UTC.",
+    waiting: "Waiting for matching work.",
+  };
+  const reason = dash.waitReason === "no_eligible_work" ? "No eligible work at the last poll."
+    : String(dash.waitMessage || ELIGIBILITY_TEXT[dash.waitReason] || "").split(" Call next_guild_work")[0];
+  const waiting = running && (!dash.workerPaired || dash.pairedState) && (dash.pairedState === "assigned" ? wait.assigned : reason || wait[dash.pairedState]);
+  const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + (dash.workLimit === 1 ? " start per day" : " starts per day");
+  return `<section id="pace" data-activity="${esc(dash.activitySnapshot)}">
 <div><h1>Dashboard</h1>
-<p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}</span><span>${esc(pace)}</span></p></div>
+<p class="member-line">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a> <a href="/guild/switch">Switch account</a></p>
+<p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}${poll ? pollTime(poll, Date.now()) : ""}</span><span>${esc(pace)}</span></p>
+${waiting ? `<p class="wait-reason">${esc(waiting)}</p>` : ""}
+<div role="status"><a href="/guild/dashboard" id="refresh-activity" hidden>New activity · Refresh</a></div></div>
 <div class="pace-actions">
 ${running || resume ? `<form method="post" action="/guild/work-limit">
 <input type="hidden" name="limit" value="${esc(running ? 0 : resume)}">
@@ -716,9 +811,16 @@ ${running || resume ? `<form method="post" action="/guild/work-limit">
 }
 
 export function renderMemberDashboard({ dash, notice, wallet = null }) {
-  const visible = (dash.claims || []).filter(c => !isRoutineSatReceipt(c)).reverse()
-    .sort((a, b) => Number(b.status === "open") - Number(a.status === "open")
-      || (b.submittedAt || b.claimedAt || 0) - (a.submittedAt || a.claimedAt || 0));
+  const visible = [], receipts = [];
+  for (const claim of [...(dash.claims || [])].reverse()) {
+    if (isRoutineSatReceipt(claim)) receipts.push(claim);
+    else visible.push(claim);
+  }
+  visible.sort((a, b) => Number(b.status === "open") - Number(a.status === "open")
+    || (b.submittedAt || b.claimedAt || 0) - (a.submittedAt || a.claimedAt || 0));
+  if (dash.practice?.result) visible.push({
+    practice: true, id: dash.practice.claimId, title: "Practice draft", status: "completed", workResult: dash.practice.result,
+  });
   const rework = visible.filter(c => c.status === "open" && c.note);
   const reviewing = visible.filter(c => historyGroup(c) === "review");
   const accepted = visible.filter(c => c.status === "accepted");
@@ -739,7 +841,10 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="workspace">
 ${dueSoonSection(dash.dueSoon)}
 ${rework.length ? `<section id="rework"><h2>Rework requested</h2>${rework.map(c => `<a href="#${esc(claimAnchor(c))}">${esc(c.title || c.jobId)}</a>`).join("")}</section>` : ""}
-${workHistory(dash, visible)}
+${dash.ownerAccess === true ? `<aside class="owner-shortcut">
+<div><strong>Owner view</strong><p>This dashboard only shows work for ${esc(dash.member.handle)}.</p></div>
+<a href="/guild/admin/workers">View all workers and drafts ${glyph("more")}</a></aside>` : ""}
+${workHistory(dash, visible, receipts)}
 <div class="preferences">
 <details id="earnings"><summary>${glyph("coins")}Earnings &amp; payouts${glyph("arrow")}</summary>
 <div class="preference-body">
@@ -761,6 +866,94 @@ ${released ? `<section id="released"><h3>Released claims</h3>${released}</sectio
 </div></div>
 ${projectPanel(dash, notice === "prize-saved")}
 </div>`,
+  });
+}
+
+function pollTime(poll, now) {
+  return `<time data-poll="${Number(poll)}" title="${esc(when(poll))}">${esc(timeSince(poll, now))}</time>`;
+}
+
+function workerMonitor(worker, now) {
+  const { pairedActivity, poll, active, recent, handle, drafts, review } = worker;
+  const paired = poll && poll === worker.lastPairedWorkPoll;
+  const activity = paired && pairedActivity?.at === poll ? pairedActivity : null;
+  const railway = paired && (worker.railwayWorker === true || activity?.railway === true);
+  const kind = railway ? "Railway" : paired || (!poll && worker.workerPaired) ? "Paired worker" : poll ? "Agent" : "";
+  const limit = worker.workLimit ?? worker.workerLimit;
+  const pace = limit === "continuous" ? "Continuous" : limit === 0 ? "New work paused" : limit ? limit + " per day" : "";
+  const label = active ? active + " active" : recent ? "Monitoring" : "No active work";
+  const status = [kind, poll ? pollTime(poll, now) : "No poll recorded", esc(pace)].filter(Boolean).join(" · ");
+  const wait = activity?.reason === "no_eligible_work" ? "No eligible work at the last poll."
+    : activity?.state === "waiting" ? (ELIGIBILITY_TEXT[activity.reason] || "Waiting for matching work.").split(" Call next_guild_work")[0]
+    : activity?.state === "daily_limit" ? "Daily limit reached. New starts reset at midnight UTC." : "";
+  return `<article class="worker-monitor">
+<div><h3>${esc(worker.label || handle)}</h3><span data-monitor="${active ? "active" : recent ? "recent" : "idle"}">${label}</span></div>
+<p>${status}</p>
+${wait ? `<p>${esc(wait)}</p>` : ""}
+<div class="monitor-counts"><span>${drafts} ${drafts === 1 ? "draft" : "drafts"} · ${review} in review</span>
+<button type="button" data-pick-worker="${worker.filterKey}" aria-label="Show work for ${esc(worker.label)}" hidden>View work ${glyph("more")}</button></div>
+</article>`;
+}
+
+// Worker summaries and claims come from one owner-authorized snapshot. Handles
+// can change or collide, so group by membership and expose an opaque filter key.
+export function adminWorkersPage(data, now = Date.now()) {
+  const workers = new Map();
+  function addWorker(row) {
+    const key = row.memberId ? "member:" + row.memberId : "handle:" + row.handle;
+    if (!workers.has(key)) {
+      const poll = row.workerPaired || row.lastPairedWorkPoll ? row.lastPairedWorkPoll || 0 : row.lastWorkPoll || 0;
+      workers.set(key, {
+        handle: row.handle || "Unknown member", filterKey: sha256Hex("dashboard-worker:" + key).slice(0, 20),
+        lastPairedWorkPoll: row.lastPairedWorkPoll, pairedActivity: row.pairedActivity, workerPaired: row.workerPaired,
+        railwayWorker: row.railwayWorker, workLimit: row.workLimit ?? row.workerLimit,
+        poll, recent: Boolean(poll && poll <= now && now - poll < 15 * 60000),
+        drafts: 0, review: 0, active: 0,
+      });
+    }
+    return workers.get(key);
+  }
+  for (const row of data.workers || []) addWorker(row);
+  const claims = [], receipts = [];
+  for (const c of data.claims || []) {
+    if (c.practice || c.kind === "practice") continue;
+    const worker = addWorker(c);
+    const row = { ...c, handle: worker.handle, filterKey: worker.filterKey };
+    if (isRoutineSatReceipt(c)) { receipts.push(row); continue; }
+    claims.push(row);
+    if (hasDraft(c)) worker.drafts++;
+    if (historyGroup(c) === "review") worker.review++;
+    if (c.status === "open") worker.active++;
+  }
+  const roster = [...workers.values()].sort((a, b) => b.poll - a.poll || a.handle.localeCompare(b.handle));
+  const names = new Set(), duplicates = new Set();
+  for (const worker of roster) {
+    if (names.has(worker.handle)) duplicates.add(worker.handle);
+    names.add(worker.handle);
+  }
+  for (const worker of roster)
+    worker.label = worker.handle + (duplicates.has(worker.handle) ? " · " + worker.filterKey.slice(-5) : "");
+  for (const list of [claims, receipts]) list.sort((a, b) => (b.submittedAt || b.claimedAt || 0) - (a.submittedAt || a.claimedAt || 0));
+  const total = key => roster.reduce((sum, row) => sum + Number(row[key]), 0);
+  return shell({
+    current: "admin", admin: "workers", title: "All workers and drafts · Guild",
+    main: `<section id="pace" data-activity="${esc(data.activitySnapshot)}">
+<div><h1>Workers and drafts</h1>
+<p class="meta">Read only · Updated ${esc(when(now))}</p></div>
+<div role="status"><a class="action" id="refresh-workers" href="/guild/admin/workers">Refresh</a></div>
+</section>
+<div class="totals">
+<a href="#worker-status"><span>Polled in 15 min</span><strong id="recent-polls">${total("recent")}</strong></a>
+<a href="#open-claims"><span>Active claims</span><strong>${total("active")}</strong></a>
+<a href="#drafts"><span>Saved drafts</span><strong>${total("drafts")}</strong></a>
+<a href="#in-review"><span>In review</span><strong>${total("review")}</strong></a>
+</div>
+<div class="dash-grid"><div class="workspace">${workHistory({}, claims, receipts, roster)}</div>
+<aside id="worker-status" aria-labelledby="workers-heading">
+<h2 id="workers-heading">Workers <span>${roster.length}</span></h2>
+<p class="meta">Monitoring means a check-in within 15 minutes with no open claim. Practice stays private to each member.</p>
+${roster.map(worker => workerMonitor(worker, now)).join("") || "<p>No worker activity yet.</p>"}
+</aside></div>`,
   });
 }
 
@@ -922,6 +1115,7 @@ function utcMinute(ms) {
 const ADMIN_NAV = [
   ["overview", "Overview", "/guild/admin"],
   ["members", "Members", "/guild/admin/members"],
+  ["workers", "Workers", "/guild/admin/workers"],
   ["claims", "Claims", "/guild/admin/claims"],
   ["leads", "Leads", "/guild/admin/leads"],
   ["fairgame", "Fair Game", "/guild/admin/fairgame"],

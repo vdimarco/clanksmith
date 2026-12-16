@@ -13,7 +13,7 @@ import { heuristicGrade } from "./grade.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
-import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
+import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { isPrizeProject, prizePlans, subscribedProjects } from "./prize-projects.mjs";
@@ -964,6 +964,32 @@ function writeOutsidePayout(claim, input) {
   setOutside(claim, "outcomeNote", note.value);
   setOutside(claim, "outcomeUrl", link.value);
   return { ok: true };
+}
+
+// A tiny read-only change signal for a dashboard left open. It contains no
+// draft, contact information or credential, and only this member affects it.
+function claimActivity(c, member, now) {
+  return [
+    c.id, c.status, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
+    c.revisionRequest?.startedAt, c.revisionRequest?.failure, c.reviewRetryAt, c.versions?.length,
+    c.grade?.score, c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
+    submissionReviewStatus(c, member, now)?.owner, c.status === "open" && c.expiresAt <= now,
+  ];
+}
+
+function pairedPoll(member) {
+  return member.workerKey && member.lastPairedWorkPoll && member.pairedActivity?.at === member.lastPairedWorkPoll
+    ? member.pairedActivity : null;
+}
+
+function activitySnapshot(state, member, now) {
+  const activity = state.claims.filter(c => c.memberId === member.id).map(c => claimActivity(c, member, now));
+  const payments = state.ledger.filter(row => row.memberId === member.id).map(row => [row.id, row.status, row.paidAt]);
+  return sha256Hex(JSON.stringify([
+    member.id, member.handle, member.workLimit, member.prizeProjects, member.nudgeOptIn, member.workerKey?.slice(-8),
+    member.workerKey ? member.lastPairedWorkPoll : member.lastWorkPoll, member.onboardingPractice?.status,
+    member.onboardingPractice?.claimId, Math.floor(now / 86400000), activity, payments,
+  ]));
 }
 
 function publicClaim(claim, member, now = Date.now()) {
@@ -3265,6 +3291,64 @@ export class GuildBook {
     });
   }
 
+  dashboardActivity({ memberId, now }) {
+    return this.readOnly(() => {
+      const member = this.member(memberId);
+      return member?.status === "active" ? { snapshot: activitySnapshot(this.state, member, now) } : null;
+    });
+  }
+
+  // Owner reads can combine existing claim records. They never open a member
+  // dashboard, consume its one-shot notices, or read its onboarding draft.
+  workerOverview({ now, activityOnly = false, route = "" }) {
+    return this.readOnly(() => {
+      const members = new Map(this.state.members.map(m => [m.id, m]));
+      const ids = new Set(this.state.claims.map(c => c.memberId));
+      const workers = [];
+      for (const m of members.values()) {
+        if (!ids.has(m.id) && !(m.status === "active" && (m.lastWorkPoll || m.lastPairedWorkPoll || m.workerKey))) continue;
+        const at = m.workerKey ? m.lastPairedWorkPoll || 0 : 0;
+        let pairedActivity = pairedPoll(m);
+        // Older polls predate pairedActivity. Use only the matching paired
+        // event, never another agent's wait or the author's model name.
+        if (at && !pairedActivity) {
+          const row = this.state.serving?.recent?.findLast(e => e.kind === "next" && e.memberId === m.id && e.at === at);
+          if (row) pairedActivity = {
+            at, state: row.outcome === "served" ? "assigned" : ["paused", "busy"].includes(row.outcome) ? row.outcome : "waiting",
+            reason: row.reason || "",
+            railway: Boolean(route && validGuildWorkerId(row.workerId) && sha256Hex("fairgame:v1:" + m.id + ":" + row.workerId) === route),
+          };
+        }
+        workers.push({
+          memberId: m.id, handle: m.handle || "Member", workerPaired: Boolean(m.workerKey),
+          lastPairedWorkPoll: at, lastWorkPoll: m.lastWorkPoll || 0, workLimit: m.workLimit || 0,
+          pairedActivity, railwayWorker: pairedActivity?.railway === true,
+        });
+      }
+      const events = this.state.claims.map(c => claimActivity(c, members.get(c.memberId), now));
+      const activitySnapshot = sha256Hex(JSON.stringify([workers, events]));
+      if (activityOnly) return { snapshot: activitySnapshot };
+      const claims = this.state.claims.map(c => {
+        const m = members.get(c.memberId);
+        const view = publicClaim(c, m, now);
+        // Keep this view independent of contact, agent, attempt and payment fields.
+        const row = { handle: m?.handle || "Member" };
+        if (view.status === "submitted") {
+          if (view.grade) row.grade = { score: view.grade.score, source: view.grade.source, rationale: view.grade.rationale };
+          if (view.proof) row.proof = { kernel: view.proof.kernel, static: view.proof.static };
+          row.reworkEnded = Boolean(view.reworkClosed || view.reworkDeclined);
+        }
+        for (const key of ["id", "memberId", "title", "jobId", "sourceJobId", "status", "claimedAt", "submittedAt",
+          "expiresAt", "note", "workResult", "workAuthor", "versions", "reviewText", "reviewModel", "reviewStatus",
+          "revisionRequest", "revisionExpired", "deliverableUrl", "prizeProject", "researchKind", "railwayWorker"]) {
+          if (view[key] !== undefined) row[key] = view[key];
+        }
+        return row;
+      });
+      return { workers, claims, activitySnapshot };
+    });
+  }
+
   doctorStatus({ memberId, jobs, now }) {
     return this.readOnly(() => {
       const member = this.member(memberId);
@@ -3478,10 +3562,10 @@ export class GuildBook {
     });
   }
 
-  saveLink({ memberId, tokenHash, expiresAt, desktopHandoff = false, utm = {}, taskId = "", pairing = "", connectDoctor = false, doctorSetupId = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
+  saveLink({ memberId, tokenHash, expiresAt, switchAccount = false, desktopHandoff = false, utm = {}, taskId = "", pairing = "", connectDoctor = false, doctorSetupId = "", onboardingPreview = false, onboardingOrganic = false, onboardingPaid = false, now }) {
     return this.run(() => {
       const member = this.member(memberId);
-      if (!member || member.status === "removed") return { ok: false, error: "Join the guild first." };
+      if (!member || member.status === "removed" || (switchAccount && member.status !== "active")) return { ok: false, error: "Join the guild first." };
       this.state.links = this.state.links.filter(link => link.expiresAt > now || now - link.createdAt < HOUR_MS);
       const recent = this.state.links.filter((link) => link.memberId === memberId && now - link.createdAt < HOUR_MS);
       if (recent.length >= LINK_LIMIT) return { ok: false, error: "Too many sign-in emails. Wait an hour." };
@@ -3492,6 +3576,7 @@ export class GuildBook {
         recordSetup(member, "handoff_requested", now);
       }
       this.state.links.push({
+        ...(switchAccount ? { switchAccount: true } : {}),
         ...(desktopHandoff ? { desktopHandoff: true } : {}),
         tokenHash,
         memberId,
@@ -3538,9 +3623,16 @@ export class GuildBook {
         return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       }
       const member = this.member(link.memberId);
-      if (!member || member.status === "removed") return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
-      const wasActive = member.status === "active";
+      if (!member || member.status === "removed" || (link.switchAccount && member.status !== "active")) return { ok: false, error: "That sign-in link is not valid. Ask for a new one." };
       link.usedAt = now;
+      this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
+      const session = { tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires };
+      if (link.switchAccount) {
+        // A switch issues only a browser session. Leave all onboarding and worker state alone.
+        this.state.sessions.push(session);
+        return { ok: true, switchAccount: true };
+      }
+      const wasActive = member.status === "active";
       const nowIso = new Date(now).toISOString();
       const excludeAds = link.onboardingPreview && !link.onboardingPaid;
       member.previewOnly = Boolean(excludeAds && !link.onboardingOrganic);
@@ -3571,8 +3663,7 @@ export class GuildBook {
         ...(link.onboardingOrganic ? { onboardingOrganic: true } : {}),
         ...(link.onboardingPaid ? { onboardingPaid: true } : {}),
       };
-      this.state.sessions = this.state.sessions.filter(row => row.expiresAt > now);
-      this.state.sessions.push({ tokenHash: sessionHash, memberId: member.id, expiresAt: sessionExpires, ...onboarding });
+      this.state.sessions.push({ ...session, ...onboarding });
       return { ok: true, member: publicMember(member),
         ...(!wasActive && member.funnel?.matching && member.funnel.events.verified
           ? { verificationEventId: member.funnel.events.verified.id } : {}),
@@ -3929,6 +4020,7 @@ export class GuildBook {
           return { ok: false, error: "This worker is paired to a different Guild membership. Open its approval link while signed in to the membership that paired it." };
         if (member.workerKey !== connection.slice(4)) {
           delete member.lastPairedWorkPoll;
+          delete member.pairedActivity;
           delete member.doctorSetup;
         }
         recordAgentAdded(member, now, blocked);
@@ -4045,6 +4137,7 @@ export class GuildBook {
       if (!member.workerKey) {
         recordAgentAdded(member, now, blocked);
         delete member.lastPairedWorkPoll;
+        delete member.pairedActivity;
         member.workerKey = workerKey;
       }
       member.workLimit = 0;
@@ -4116,7 +4209,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, fairGameJobs = [], now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, fairGameJobs = [], railwayWorker = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -4142,6 +4235,21 @@ export class GuildBook {
         const delivered = out?.claimWindow && !String(out.directive).includes(out.claimWindow)
           ? { ...out, directive: out.claimWindow + " " + out.directive }
           : out;
+        if (pairedWorker && delivered?.ok && member.lastPairedWorkPoll === now) {
+          // The route match comes from the server. A provider name or a client
+          // flag alone cannot identify Railway. Keep MCP waits independent.
+          member.pairedActivity = {
+            at: now, state: delivered.state, reason: delivered.reason || "",
+            railway: railwayWorker === true,
+          };
+          if (delivered.state === "assigned" && delivered.claimId) {
+            const held = this.state.claims.find(row => row.memberId === member.id && row.id === delivered.claimId);
+            if (held && held.workerId === workerId) {
+              if (railwayWorker) held.railwayWorker = true;
+              else delete held.railwayWorker;
+            }
+          }
+        }
         recordServe(this.state, {
           kind: "next", memberId, workerId, now, result: delivered,
           reasons: delivered?.reason === "no_eligible_work" ? serveReasons : null,
@@ -5092,6 +5200,8 @@ export class GuildBook {
       if (!member) return null;
       const reveal = revealAgent ? member.revealToken || "" : "";
       if (revealAgent) member.revealToken = "";
+      const paired = pairedPoll(member);
+      const waitReason = paired ? paired.reason || "" : member.lastWait?.reason || "";
       const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
       delete member.pendingSampleOptIn;
@@ -5105,6 +5215,10 @@ export class GuildBook {
         sampleOptIn,
         ...connectionState(member),
         alreadyPaired: Boolean(member.workerKey && pairing === "gwc_" + member.workerKey),
+        activitySnapshot: activitySnapshot(this.state, member, now),
+        lastPairedWorkPoll: member.workerKey ? member.lastPairedWorkPoll || 0 : 0,
+        pairedState: paired?.state || "",
+        railwayWorker: paired?.railway === true,
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
         sampleShift: sampleStatus(member, now),
@@ -5121,11 +5235,11 @@ export class GuildBook {
         workLimitBeforePause: member.workLimitBeforePause || 0,
         practiceStatus: practiceStatus(member.onboardingPractice, now),
         practice: practiceStatus(member.onboardingPractice, now) === "submitted"
-          ? { result: member.onboardingPractice.result }
+          ? { result: member.onboardingPractice.result, claimId: member.onboardingPractice.claimId }
           : null,
         released: member.releaseLog || [],
-        waitReason: member.lastWait?.reason || "",
-        waitMessage: member.lastWait?.message || "",
+        waitReason,
+        waitMessage: paired ? WAITING_COPY[waitReason] || ELIGIBILITY_TEXT[waitReason] || "" : member.lastWait?.message || "",
         spareCapacity: capacityForMember(member, this.state.claims, now),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map((claim) => publicClaim(claim, member, now)),
@@ -5270,6 +5384,8 @@ export class GuildBook {
       delete member.doctorHeartbeat;
       member.revealToken = "";
       delete member.workerKey;
+      delete member.pairedActivity;
+      delete member.lastPairedWorkPoll;
       member.updatedAt = new Date(now || Date.now()).toISOString();
       this.state.sessions = this.state.sessions.filter((row) => row.memberId !== memberId);
       this.state.links = this.state.links.filter((row) => row.memberId !== memberId);

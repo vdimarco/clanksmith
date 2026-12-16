@@ -27,7 +27,13 @@
 .dashboard :is(button,summary){cursor:pointer}
 .dashboard :is(details,section,aside,div[id]){scroll-margin-top:16px}
 #pace,.pace-actions,.checkin,.dashboard .action,.dashboard #prizes h2,.dashboard .mobile-prizes{display:flex;align-items:center;gap:12px}
-#pace{justify-content:space-between;flex-wrap:wrap}
+#pace{justify-content:space-between;flex-wrap:wrap;align-items:flex-start}
+#pace>div:first-child{min-width:min(100%,370px);flex:1}
+.member-line{font-size:16px;margin-top:9px}
+.member-line a:first-child{font-weight:600}
+.member-line a+a{margin-left:9px;padding-left:12px;border-left:1px solid var(--rule);font-size:14px;color:var(--steel)}
+.pace-actions{margin-top:4px;flex-wrap:wrap}
+.wait-reason{font-size:14px;color:var(--steel);margin:5px 0 0 19px;max-width:70ch}
 .checkin{color:#434843;font-size:16px;gap:9px;flex-wrap:wrap;margin-top:10px!important}
 .checkin:before,.state:before{content:"";display:inline-block;height:10px;width:10px;border-radius:50%;background:#898e89;flex:none}
 .checkin[data-recent=true]:before{background:#30754a}
@@ -46,10 +52,16 @@
 .totals :nth-child(n+3) strong:not(:only-child){font-size:clamp(25px,3vw,39px)}
 .dash-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(388px,1fr);align-items:start;gap:clamp(20px,3.4vw,48px)}
 .workspace{min-width:0}
-.dashboard .filters{display:flex;gap:clamp(8px,2.3vw,30px);border-bottom:1px solid #a8ada7;margin-top:8px}
+.work-heading{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.work-heading a{font-size:14px;font-weight:600;color:var(--accent)}
+.work-search{display:flex;align-items:center;gap:9px;margin-top:16px;padding-inline:12px;font-size:15px;border:1px solid #b2b6ae;border-radius:8px;background:white;color:var(--steel)}
+.work-search:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.dashboard .work-search input{border:0;outline:none;background:none;min-width:0;width:100%;font:inherit;color:var(--ink);font-weight:400;min-height:42px;padding:4px 0}
+.dashboard .filters{display:flex;justify-content:space-between;gap:4px 9px;flex-wrap:wrap;border-bottom:1px solid #a8ada7;margin-top:8px}
 .dashboard .filters button{background:none;border:0;position:relative;min-height:43px;padding:0 3px}
 .filters button[aria-pressed=true]{color:var(--ink)}
 .filters button span{letter-spacing:-.02em}
+.filters button{white-space:nowrap}
 .dashboard summary{list-style:none}
 .dashboard summary::-webkit-details-marker{display:none}
 .work-item,.preferences>details{border-bottom:1px solid var(--rule)}
@@ -59,6 +71,8 @@
 .work-copy{display:grid;gap:4px;min-width:0}
 .work-copy strong{font-size:16px;letter-spacing:-.022em;line-height:1.25;font-weight:600}
 .work-copy small{color:var(--steel);font-size:13px;font-weight:400}
+.work-date{white-space:nowrap}
+.work-copy .review-stage{color:#895019;font-weight:500}
 .state{display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px;white-space:nowrap;letter-spacing:.04em;color:var(--ink)}
 .state:before{border:2px solid #878983;background:transparent;width:11px;height:11px}
 .state[data-tone=active]:before{border-color:#387249}
@@ -71,7 +85,16 @@
 .entry-info .meta,.preference-body .meta{font-size:14px}
 .entry-info :is(p,a,details){margin-top:8px}
 .entry-info summary,.learn summary{color:var(--accent);display:flex;gap:8px;align-items:center}
-.entry-info pre{background:white;color:var(--ink);line-height:1.6;border-left:2px solid var(--accent);max-height:420px;overflow:auto}
+.entry-info pre,.benchmark pre{background:white;color:var(--ink);line-height:1.6;border-left:2px solid var(--accent);max-height:420px;overflow:auto}
+.entry-info pre.draft-text{font:400 15px/1.55 "IBM Plex Sans",system-ui,sans-serif;padding:12px 16px}
+#sat-receipts{margin-top:18px;border-block:1px solid var(--rule)}
+#sat-receipts>summary,.benchmark summary{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;padding:9px 5px}
+#sat-receipts>summary span,.benchmark small{color:var(--steel);font-weight:400}
+#sat-receipts>summary .ico{margin-left:auto}
+.benchmark{border-top:1px solid var(--rule)}
+.benchmark summary{font-size:14px;justify-content:space-between;flex-wrap:wrap;padding-left:14px}
+.benchmark[open],.benchmark:target{background:#fff3de}
+.benchmark pre{margin:0}
 #work-empty{font-size:15px;color:var(--steel);padding-block:30px;border-bottom:1px solid var(--rule)}
 #show-more{margin:16px auto 0;min-height:38px}
 .preferences{border-top:1px solid var(--rule);margin-top:26px}
@@ -94,8 +117,6 @@
 .dashboard #due-soon ul{padding-left:17px}
 #prizes{background:white;padding:clamp(18px,2.2vw,28px);border:1px solid #e5e6e3;box-shadow:0 2px 9px #17180a05;border-radius:12px}
 #prizes h2 .ico{width:30px;height:30px;stroke-width:1.7}
-#prizes .prize-account{margin-top:6px;font-size:14px;color:var(--steel);overflow-wrap:anywhere}
-#prizes .prize-account a{font-weight:600;color:var(--ink);text-underline-offset:3px}
 #prizes .intro{margin-block:10px 16px;font-size:15px;color:#434842}
 .project{display:grid;grid-template-columns:minmax(100px,.92fr) minmax(0,1fr);align-items:center;gap:clamp(14px,1.55vw,22px);padding-block:18px;border-bottom:1px solid var(--rule)}
 .project .illustration{width:100%;height:auto;aspect-ratio:1.45;background:#dff0e2;border-radius:7px;object-fit:cover}
@@ -111,6 +132,7 @@
   .project{grid-template-columns:32% 1fr}
   .dashboard .top .w{gap:20px}
   .dashboard .top nav{gap:16px}
+  .dashboard .filters button{font-size:12px;letter-spacing:.025em}
   .work-item>summary{gap:9px;padding-inline:1px}
 }
 @media(max-width:805px){
@@ -133,20 +155,67 @@
   .dashboard .logo{font-size:22px}
   .dashboard .action{min-height:41px;font-size:13px;padding-inline:12px}
   .dashboard .doctor-nav .ico{display:none}
-  .checkin{font-size:14px;gap:6px}
-  .checkin span+span{padding-left:7px}
+  .checkin{font-size:14px;display:grid;grid-template-columns:auto 1fr;gap:2px 8px}
+  .checkin span+span{grid-column:2;padding-left:0;border:0}
+  .work-search{font-size:16px}
   .totals{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:20px}
   .totals>*{padding-inline:14px;gap:3px}
   .totals>*:nth-child(odd){padding-left:1px;border:0}
-  .dashboard .filters{gap:0;justify-content:space-between}
-  .dashboard .filters button{font-size:11px;letter-spacing:.025em}
+  .dashboard .filters{gap:0 6px;justify-content:space-between}
+  .dashboard .filters button{font-size:11px;letter-spacing:.01em;padding-inline:0}
   .work-item>summary{display:grid;grid-template-columns:1fr auto auto;align-items:start}
   .work-copy{grid-column:1/3}
   .work-item>summary>.ico:first-child{display:none}
   .work-item>summary>.ico:last-child{grid-column:3;grid-row:1;align-self:center}
   .state{grid-column:1/3;grid-row:2;margin:0}
-  .entry-info,.dashboard .preference-body{padding-left:3px}
+  .dashboard .entry-info,.dashboard .preference-body{padding-left:3px}
   .dashboard .project{grid-template-columns:30% 1fr;align-items:start}
   .project .action{min-height:38px}
   .project h3{font-size:19px}
+}
+#refresh-activity{display:inline-block;margin:8px 0 0 19px;color:var(--accent);font-size:14px;font-weight:600}
+.review-next{color:#5e441c;background:#fff4de;padding:10px 13px;border-radius:6px}
+.prize-account{display:none}
+#prizes:target .prize-account{display:block;font-size:14px;margin-top:6px}
+
+/* Owner-only navigation and read-only worker summaries */
+.owner-shortcut{display:flex;align-items:center;justify-content:space-between;gap:9px 16px;flex-wrap:wrap;background:#fff1da;border-left:3px solid var(--accent);padding:13px 16px;margin-bottom:22px;font-size:15px}
+.owner-shortcut p{font-size:14px;margin-top:3px}
+.owner-shortcut a,.owner-claim,.worker-monitor button{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-size:14px;font-weight:600}
+.worker-dashboard .top nav a{background:none}
+.worker-dashboard .admin-nav{position:static;background:#fff;border-bottom:1px solid var(--rule);padding:0}
+.worker-dashboard .admin-nav ul{gap:23px;overflow-x:auto;flex-wrap:nowrap}
+.worker-dashboard .admin-nav a{background:none;border:none;padding:0;font-size:14px;color:var(--steel)}
+.worker-dashboard .admin-nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -3px #e15415}
+.worker-dashboard .admin-nav a:hover{color:var(--accent)}
+.worker-dashboard .dash-grid{grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr)}
+.worker-dashboard .search-tools{display:flex;align-items:center;gap:10px;margin-top:15px}
+.worker-dashboard .work-search{flex:1;min-width:0;margin:0}
+#worker-filter{width:min(35%,220px);font-size:15px;background:white;border:1px solid #b2b6ae;border-radius:8px;padding-inline:10px}
+#worker-status{background:white;padding:20px 22px;border:1px solid #e5e6e3;border-radius:12px;min-width:0}
+#worker-status h2 span{font-size:17px;color:var(--steel);margin-left:3px}
+#worker-status .meta{margin:8px 0 16px;font-size:14px}
+.worker-monitor{border-top:1px solid var(--rule);padding:14px 0}
+.worker-monitor:last-child{padding-bottom:0}
+.worker-monitor div{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.worker-monitor h3{font-size:17px;letter-spacing:-.025em}
+.worker-monitor p,.monitor-counts{font-size:13px;color:var(--steel);margin-top:5px}
+.worker-monitor button{font:600 13px "IBM Plex Sans",system-ui,sans-serif;background:none;min-height:32px;border:0;padding:0}
+.worker-monitor button:hover{text-decoration:underline}
+.worker-monitor .ico{width:16px}
+[data-monitor]{color:var(--steel);font-weight:600;font-size:12px}
+[data-monitor=recent]{color:#246747}
+[data-monitor=active]{color:#973909;background:#ffeed8;border-radius:5px;padding:3px 7px}
+#refresh-workers[aria-busy=true]{opacity:.65;cursor:wait}
+@media(max-width:805px){
+  .worker-dashboard .dash-grid{grid-template-columns:minmax(0,1fr)}
+  .worker-dashboard .top .w{padding-top:9px}
+  .worker-dashboard .top nav{width:auto;margin-left:auto}
+}
+@media(max-width:580px){
+  .worker-dashboard .search-tools{flex-direction:column;align-items:stretch}
+  .worker-dashboard .work-search{flex:auto}
+  #worker-filter{width:100%;font-size:16px}
+  .worker-dashboard .top nav a{font-size:12px}
+  .worker-dashboard .admin-nav ul{gap:16px}
 }

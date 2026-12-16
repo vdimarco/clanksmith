@@ -83,6 +83,8 @@ test("scheduled collector through Guild to paired draft worker and owner receipt
   assert.equal(next.state, "assigned");
   assert.match(next.job.workBrief, /private text proposal/);
   assert.equal(next.fairGame, true);
+  assert.equal(book.member(memberId).pairedActivity.railway, true);
+  assert.equal(book.state.claims[0].railwayWorker, true);
   assert.equal(book.member(memberId).workLimit, 1);
   assert.equal(book.state.claims.length, 1);
   const status = await (await call("admin/fairgame", "admin")).json();
@@ -121,4 +123,20 @@ test("manual model check never inserts its fixture or clears a real batch", asyn
   assert.equal(await verifyReviewer(source, (url, init) => call("fairgame/scan", source, JSON.parse(init.body))), true);
   assert.deepEqual([...kv.entries()], before);
   assert.equal(book.state.claims.length, 0);
+});
+
+test("the authenticated worker route identifies the paired poll even with no offers and ignores client labels", async () => {
+  const { env, call, book, memberId } = await world();
+  await book.setWorkLimit({ memberId, limit: 0, now });
+  const poll = async worker_id => {
+    const res = await call("work/next", worker, { worker_id, railwayWorker: true, railway: true });
+    assert.equal(res.status, 200);
+    return book.member(memberId).pairedActivity;
+  };
+  assert.equal((await poll(crypto.randomUUID())).railway, false);
+  assert.equal((await poll(id)).railway, true);
+  delete env.FAIRGAME_SOURCE_HASH;
+  assert.equal((await poll(id)).railway, true);
+  delete env.FAIRGAME_ROUTE;
+  assert.equal((await poll(id)).railway, false);
 });

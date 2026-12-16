@@ -64,6 +64,8 @@ const METHODS = new Set([
   "setSplit",
   "dueSoon",
   "dashboard",
+  "dashboardActivity",
+  "workerOverview",
   "agentView",
   "adminState",
   "signupRoster",

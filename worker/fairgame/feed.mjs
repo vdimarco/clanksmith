@@ -68,9 +68,14 @@ export async function acceptSnapshot(env, input, now) {
   return { ok: true, ...stats };
 }
 
+// The destination is independent of catalog and KV availability.
+export async function matchesWorkerRoute(env, memberId, workerId) {
+  return Boolean(memberId && validGuildWorkerId(workerId) && digestPattern.test(env.FAIRGAME_ROUTE || "") &&
+    await digest("fairgame:v1:" + memberId + ":" + workerId) === env.FAIRGAME_ROUTE);
+}
+
 export async function privateFeed(env, memberId, workerId, now) {
-  if (!configured(env) || !memberId || !validGuildWorkerId(workerId)) return null;
-  if (await digest("fairgame:v1:" + memberId + ":" + workerId) !== env.FAIRGAME_ROUTE) return null;
+  if (!configured(env) || !await matchesWorkerRoute(env, memberId, workerId)) return null;
   const batch = await stored(env, feedKey);
   return { at: batch?.at || 0, offers: active(batch, now) };
 }
