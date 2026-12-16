@@ -804,6 +804,7 @@ function renderOverviewCards(state, now) {
 </div>
 <p>${esc(review)} waiting for the Guild owner. ${esc(state.overview?.reworkLoop?.resubmitted ?? 0)} resubmitted after a return. Grade change after those returns: ${esc(state.overview?.reworkLoop?.gradeChange ?? 0)}. <a href="/guild/admin/claims">Open the review queue</a></p>
 ${failureReasonSummary(state.overview?.failureReasons)}
+${paidDraftPauseSummary(state.overview?.paidDraftPauses)}
 <p><a class="btn" href="/guild/admin/members">Open new signups</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
 ${leads}
@@ -975,6 +976,20 @@ function failureReasonSummary(counts) {
   return `<p class="meta">Draft failures in the last 7 days: ${esc(text)}.</p>`;
 }
 
+function paidDraftPauseSummary(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return "";
+  const text = list.map((row) => {
+    const reasons = (row.reasons || []).map((item) => {
+      const tools = Array.isArray(item.tools) && item.tools.length ? " (" + item.tools.join(", ") + ")" : "";
+      return item.reason + " " + item.count + tools;
+    }).join(", ");
+    const until = formatDue(row.until);
+    return row.workerId + (until ? " until " + until : "") + (reasons ? ": " + reasons : "");
+  }).join("; ");
+  return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>`;
+}
+
 function renderOverview(overview, view) {
   if (!overview) return "";
   const counts = overview.counts || {};
@@ -1017,6 +1032,7 @@ ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on
 </div>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
 ${failureReasonSummary(overview.failureReasons)}
+${paidDraftPauseSummary(overview.paidDraftPauses)}
 ${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
