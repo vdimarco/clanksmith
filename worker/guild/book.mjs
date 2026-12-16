@@ -1108,6 +1108,7 @@ export const ELIGIBILITY_TEXT = {
   research_daily_cap: WAITING_COPY.research_daily_cap,
   no_compatible_work: WAITING_COPY.no_compatible_work,
   death_cooldown: "A recent failed claim is in cooldown, so that job is skipped.",
+  tool_hold: "This job ended in tool_unavailable twice in a day, so it is held for 24 hours.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
   no_working_member: "Work is paused or the daily start limit is reached.",
@@ -2271,6 +2272,81 @@ function toolUnavailableCounts(claims, jobs, now) {
   return out;
 }
 
+// Two tool_unavailable endings in 24 hours hold that job for 24 hours after the
+// later one. A quality:tool_unavailable failure and a no-progress release whose
+// recorded miss is tool_unavailable both count. The records already exist.
+// Nothing new is stored, and failure, release, and lost-rate counts stay as they are.
+const TOOL_HOLD_MS = 24 * 60 * 60 * 1000;
+const TOOL_HOLD_LIMIT = 2;
+const TOOL_HOLD_LIST_CAP = 20;
+
+function bareJobId(value) {
+  return String(value || "").replace(/^draft-/, "");
+}
+
+function addToolStamp(byJob, jobId, stamp, now) {
+  const id = bareJobId(jobId);
+  const at = Number(stamp);
+  if (!id || !Number.isFinite(at) || !Number.isFinite(now)) return;
+  if (at < now - 2 * TOOL_HOLD_MS || at > now) return;
+  const list = byJob.get(id) || [];
+  list.push(at);
+  byJob.set(id, list);
+}
+
+function toolUnavailableStamps(state, now) {
+  const byJob = new Map();
+  const at = Number(now);
+  if (!Number.isFinite(at)) return byJob;
+  for (const claim of state?.claims || []) {
+    if (draftFailureReason(claim) !== "quality:tool_unavailable") continue;
+    addToolStamp(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), at);
+  }
+  for (const row of state?.drops?.releases || []) {
+    if (row?.qualityMiss !== "tool_unavailable") continue;
+    if (row.cause !== "draft_idle" && row.cause !== "day_idle") continue;
+    addToolStamp(byJob, row.jobId, row.at, at);
+  }
+  return byJob;
+}
+
+function activeToolHold(stamps, now) {
+  const times = (stamps || []).filter((stamp) => Number.isFinite(stamp) && stamp <= now).sort((a, b) => a - b);
+  let holdUntil = 0;
+  let count = 0;
+  for (let i = 0; i < times.length; i += 1) {
+    let n = 0;
+    for (let j = i; j >= 0; j -= 1) {
+      if (times[i] - times[j] > TOOL_HOLD_MS) break;
+      n += 1;
+    }
+    if (n < TOOL_HOLD_LIMIT) continue;
+    const until = times[i] + TOOL_HOLD_MS;
+    if (until > holdUntil) {
+      holdUntil = until;
+      count = n;
+    }
+  }
+  if (!(holdUntil > now)) return null;
+  return { count, holdUntil };
+}
+
+function toolHoldsByJob(state, now) {
+  const holds = new Map();
+  for (const [jobId, stamps] of toolUnavailableStamps(state, now)) {
+    const hold = activeToolHold(stamps, now);
+    if (hold) holds.set(jobId, hold);
+  }
+  return holds;
+}
+
+function toolHoldRows(holds) {
+  const rows = [];
+  for (const [jobId, hold] of holds) rows.push({ jobId, count: hold.count, holdUntil: hold.holdUntil });
+  rows.sort((a, b) => b.count - a.count || a.holdUntil - b.holdUntil || a.jobId.localeCompare(b.jobId));
+  return rows.slice(0, TOOL_HOLD_LIST_CAP);
+}
+
 function recentDraftFailures(claims, workerId, now) {
   const id = String(workerId || "");
   const at = Number(now);
@@ -2839,7 +2915,7 @@ function withResearchGeneration(jobs, claims) {
 
 const ELIGIBILITY_REASONS = [
   "no_work_brief", "unresolved", "live", "closed", "expired", "research_opt_out", "declined",
-  "research_cap", "no_compatible_work", "death_cooldown", "already_claimed", "draft_cooldown", "no_working_member",
+  "research_cap", "no_compatible_work", "death_cooldown", "tool_hold", "already_claimed", "draft_cooldown", "no_working_member",
 ];
 
 // The same gates nextWork uses, in the same order. An empty string means the job can be assigned.
@@ -2855,6 +2931,7 @@ export function eligibilityReason(job, {
   compatible = null,
   startReason = null,
   cooled = false,
+  toolHeld = null,
 } = {}) {
   if (!job?.workBrief) return "no_work_brief";
   if (job.testMode === "unresolved") return "unresolved";
@@ -2867,6 +2944,7 @@ export function eligibilityReason(job, {
   if (declined?.has(job.id)) return "declined";
   if (job.research && researchCapped) return "research_cap";
   if (draftOnly && !compatible?.(job)) return "no_compatible_work";
+  if (typeof toolHeld === "function" && (toolHeld(job.id) || toolHeld(bare))) return "tool_hold";
   const blocked = startReason?.(job.id) || "";
   if (blocked) return blocked;
   if (cooled && isCooldownJob(job)) return "draft_cooldown";
@@ -3998,7 +4076,9 @@ export class GuildBook {
       const repeatFail = (row) => repeatLeadFailure(this.state.claims, workerId, row, now);
       const skipPaidDraft = (row) => pausedPaidDraft(row);
       const lacksTool = (row) => workerLacksBriefTool(member, row, this.state.claims, workerId, now);
-      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row);
+      const toolHolds = toolHoldsByJob(this.state, now);
+      const toolHeld = (id) => toolHolds.has(bareJobId(id));
+      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
       job = available.find((row) => {
@@ -4013,6 +4093,7 @@ export class GuildBook {
           return false;
         }
         if (lacksTool(row)) return false;
+        if (toolHeld(row.id)) return false;
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
@@ -4037,6 +4118,7 @@ export class GuildBook {
             compatible: compatibleJob,
             startReason: (id) => this.startBlock(id, now, todaysClaims, memberId),
             cooled,
+            toolHeld,
             neutralStart: (id) => this.startBlock(id, now, [], ""),
           });
           if (reason === "no_eligible_work") serveReasons = refusal.reasons;
@@ -4055,6 +4137,10 @@ export class GuildBook {
             if (!candidate) break;
             if (pausedPaidDraft(candidate)) {
               notePauseSkip("rework", candidate.id);
+              passedRework.add(candidate.id);
+              continue;
+            }
+            if (toolHeld(candidate.sourceJobId || candidate.jobId)) {
               passedRework.add(candidate.id);
               continue;
             }
@@ -5509,6 +5595,8 @@ export class GuildBook {
     const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims));
     const liveIds = liveTargetIds(this.state, [...pool, ...list]);
     const isClosed = (id) => this.isClosedJob(id);
+    const toolHolds = toolHoldsByJob(this.state, now);
+    const toolHeld = (id) => toolHolds.has(bareJobId(id));
     const active = this.state.members.filter((member) => member.status === "active");
     const day = Math.floor(Number(now) / 86400000);
     const contexts = new Map();
@@ -5533,6 +5621,7 @@ export class GuildBook {
           compatible: (job) => job?.draftCompatible === true || Boolean(job?.research && job.experiment),
           startReason: (id) => this.startBlock(id, now, todays, member.id),
           cooled: workerOnDraftCooldown(member, workerId, now),
+          toolHeld,
         },
       });
     }
@@ -5540,6 +5629,7 @@ export class GuildBook {
     const neutral = {
       liveIds, isClosed, allowResearch: true, now, researchCapped: false, draftOnly: false, cooled: false,
       startReason: (id) => this.startBlock(id, now, [], ""),
+      toolHeld,
     };
     const boardBag = {};
     let eligible = 0;
@@ -5669,6 +5759,8 @@ export class GuildBook {
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
       // Computed for this read from claim failures. Nothing is written.
       overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
+      // Computed for this read from failures and no-progress releases. Nothing is written.
+      overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
