@@ -138,3 +138,9 @@ footer { margin-top: 8px; padding-top: 16px; font-size: 13px; color: var(--muted
 .panel-heading h2, #continue-desktop { scroll-margin-top: 84px; }
 #doctor-offer #copy-desktop-link { width: 100%; margin-top: 12px; }
 #agent-instructions { margin-bottom: 12px; }
+
+#desktop-handoff:not([hidden]) { display: grid; gap: 10px; text-align: center; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+#desktop-handoff .button { min-height: 52px; }
+#desktop-handoff[data-sent="yes"] .button:disabled { opacity: 1; background: var(--tint); color: var(--ink); }
+#desktop-handoff[data-sent="yes"] #handoff-status { color: var(--ink); }
+#desktop-feedback { overflow-wrap: anywhere; }

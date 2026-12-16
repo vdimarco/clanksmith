@@ -13,6 +13,41 @@ const DOCTOR_URL = "http://127.0.0.1:47321";
 const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
+// Send only bounded setup milestones to the member's own Guild record.
+const reported = new Set();
+function track(step) {
+  if (!onboarding.dataset.accountId || reported.has(step)) return;
+  reported.add(step);
+  request("progress", "POST", { step }).catch(() => reported.delete(step));
+}
+
+function bindHandoff() {
+  const root = byId("desktop-handoff");
+  const button = byId("email-desktop-link");
+  const label = button.querySelector("span");
+  const status = byId("handoff-status");
+  root.hidden = false;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    label.textContent = "Sending…";
+    try {
+      const doctor = new URL(location.href).searchParams.get("doctor") === "connect" ? "connect" : "";
+      await request("handoff", "POST", { doctor });
+      root.dataset.sent = "yes";
+      label.textContent = "Link sent";
+      status.textContent = "Open the email on your computer and confirm sign-in within 30 minutes. You can close this tab.";
+    } catch (error) {
+      delete root.dataset.sent;
+      label.textContent = "Try again in a minute";
+      status.textContent = error.message;
+    }
+    setTimeout(() => {
+      label.textContent = "Send another link";
+      button.disabled = false;
+    }, 60000);
+  });
+}
+
 function doctorOs() {
   const ua = navigator.userAgent || "";
   if (/Windows/i.test(ua)) return "windows";
@@ -52,6 +87,7 @@ async function request(path, method = "GET", body) {
     cache: "no-store",
     headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    keepalive: path === "progress",
     signal: AbortSignal.timeout(12000),
   });
   const data = await response.json().catch(() => null);
@@ -132,6 +168,7 @@ function paintStep(next) {
 }
 
 function bindDesk() {
+  track(mobile ? "mobile_view" : "desktop_view");
   let selected = "codex";
   try {
     const saved = sessionStorage.getItem("guild-preview-agent");
@@ -263,7 +300,10 @@ function bindDesk() {
 
   async function refresh(options = {}) {
     const version = ++refreshVersion;
-    const next = await request("status");
+    const next = await request("status").catch(error => {
+      track("check_failed");
+      throw error;
+    });
     if (version !== refreshVersion) return;
     state = next;
     if (state.agentAddedEventId && onboarding.dataset.agentAddedEventId !== state.agentAddedEventId) {
@@ -312,12 +352,20 @@ function bindDesk() {
   }
 
   byId("choose").addEventListener("change", event => {
-    if (event.target.name === "agent") selectAgent(event.target.value);
+    if (event.target.name === "agent") {
+      selectAgent(event.target.value);
+      track("selected_" + selected);
+    }
   });
-  byId("copy-instructions").addEventListener("click", () => copy(byId("command").textContent, byId("copy-feedback")));
+  byId("copy-instructions").addEventListener("click", async () => {
+    track("selected_" + selected);
+    track(await copy(byId("command").textContent, byId("copy-feedback")) ? "instructions_copied" : "copy_failed");
+  });
   byId("reveal-token").addEventListener("click", event => run(event.target, byId("token-feedback"), async () => {
+    track("token_requested");
     const data = await request("token", "POST", {});
     if (!data.token) {
+      track("token_unavailable");
       byId("token-feedback").textContent = "This agent token was already shown. Use the one you saved or rotate it in the Guild desk. Rotation disconnects other agents using it.";
       byId("manage-token").hidden = false;
       return;
@@ -332,6 +380,8 @@ function bindDesk() {
     }
   }));
   function waitForAgent(replace = false) {
+    track("selected_" + selected);
+    track("check_started");
     reviewingReplacement = replace;
     show("waiting");
     showPair();
@@ -357,12 +407,19 @@ function bindDesk() {
   byId("pair-link").addEventListener("submit", event => {
     event.preventDefault();
     pair = parsePair(event.currentTarget.elements.connection.value.trim());
+    if (!pair) track("invalid_pair");
     byId("wait-feedback").textContent = pair ? "" : "Use the full approval link from your local worker.";
     showPair();
     if (pair) byId("approve").focus();
   });
   byId("approve").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
-    await request("pair", "POST", { connection: pair, replace: Boolean(state.workerPaired || state.workLimit) });
+    track("pair_attempt");
+    try {
+      await request("pair", "POST", { connection: pair, replace: Boolean(state.workerPaired || state.workLimit) });
+    } catch (error) {
+      track("pair_failed");
+      throw error;
+    }
     clearPair();
     reviewingReplacement = false;
     await refresh();
@@ -422,7 +479,8 @@ function bindDesk() {
 
   if (mobile) {
     byId("doctor-title").textContent = "Continue on a computer";
-    byId("doctor-lead").textContent = "Copy the link and sign in with the same Guild email on the computer that runs your agent. You can also save your availability here.";
+    byId("doctor-lead").textContent = "Your email is verified. Finish setup on the computer where you run your agent.";
+    bindHandoff();
   } else {
     const link = byId("doctor-download");
     const os = doctorOs();
@@ -511,6 +569,7 @@ function bindDesk() {
 
   connect.addEventListener("click", async () => {
     if (connecting) return;
+    track("doctor_attempt");
     connecting = new AbortController();
     const { signal } = connecting;
     connect.disabled = true;
@@ -556,6 +615,7 @@ function bindDesk() {
       confirmSwitch = result.state === "confirm";
       if (result.state === "offline") {
         feedback.textContent = "";
+        track("doctor_offline");
         byId("doctor-offline-help").textContent = result.help;
         byId("doctor-offline").hidden = false;
         byId("doctor-install-help").open = true;
@@ -563,15 +623,18 @@ function bindDesk() {
       }
       if (result.state === "verifying") {
         if (!await verifyLegacy(accountId, before, signal)) {
+          track("doctor_failed");
           feedback.textContent = "This version of Doctor has not confirmed your account yet. Check the app or try the latest terminal command.";
           byId("doctor-install-help").open = true;
           return;
         }
       } else if (result.state !== "connected") {
+        if (!confirmSwitch) track("doctor_failed");
         feedback.textContent = result.message;
         return;
       }
       if (signal.aborted) return;
+      track("doctor_connected");
       doctorSignedIn = true;
       byId("doctor-install-help").open = false;
       byId("doctor-permission").hidden = true;
@@ -591,6 +654,7 @@ function bindDesk() {
       }
       checkCapacity();
     } catch (error) {
+      if (!signal.aborted) track("doctor_failed");
       if (!signal.aborted) feedback.textContent = error.name === "TimeoutError" ?
         "Guild Doctor took too long. Check the app and try again." : error.message;
     } finally {
@@ -608,13 +672,16 @@ if (mobile) {
   const link = byId("copy-desktop-link");
   link.className = "button";
   if (byId("doctor-offer")) byId("doctor-offer").append(link, byId("desktop-feedback"));
-  else byId("skip-doctor").before(link, byId("desktop-feedback"));
+  else {
+    link.className = "text-button";
+    byId("desktop-handoff").append(link, byId("desktop-feedback"));
+  }
   byId("continue-desktop").querySelector("summary").textContent = "Instructions for your desktop agent";
 }
 byId("copy-desktop-link").addEventListener("click", () => {
   const url = new URL(onboardingPath, location.origin);
   if (new URL(location.href).searchParams.get("doctor") === "connect") url.searchParams.set("doctor", "connect");
-  copy(url.toString(), byId("desktop-feedback"));
+  copy(url.toString(), byId("desktop-feedback")).then(ok => track(ok ? "link_copied" : "copy_failed"));
 });
 
 const agentCopy = byId("copy-agent-instructions");
@@ -623,6 +690,7 @@ if (agentCopy) {
   agentCopy.addEventListener("click", () => {
     const text = byId("agent-instructions").textContent;
     copyText(text).then((ok) => {
+      track(ok ? "instructions_copied" : "copy_failed");
       const feedback = byId("agent-copy-feedback");
       if (!ok) {
         feedback.textContent = "Select the instructions and copy them.";
