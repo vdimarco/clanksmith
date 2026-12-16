@@ -49,7 +49,10 @@ async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
   const workerId = validGuildWorkerId(args.worker_id) ? args.worker_id : undefined;
   const delivery = { memberId: member.id, claimId: args.claim_id, result: args.result, now,
     workerId, attemptId: args.attempt_id, requireIdentity: true };
-  if (name === "next_guild_work") return desk.nextWork({ memberId: member.id, jobs, now, workerId, requireWorkerId: true, catalogAvailable: jobs !== null, fromConnector: true });
+  if (name === "next_guild_work") return desk.nextWork({
+    memberId: member.id, jobs, now, workerId, requireWorkerId: true, catalogAvailable: jobs !== null, fromConnector: true,
+    ...(Array.isArray(args.tools) ? { tools: args.tools } : {}),
+  });
   if (name === "finish_guild_work") return desk.finishWork(delivery);
   if (name === "decline_guild_work") return desk.declineWork({ ...delivery, reason: args.reason });
   if (name === "check_guild_work") return desk.checkWork(delivery);

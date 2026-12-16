@@ -37,6 +37,7 @@ export const GUILD_INSTRUCTIONS = [
   "You can call check_guild_work on a draft before finish_guild_work. It returns pass or fail, the reasons, and what to add. It does not submit the claim or change who holds it.",
   "Then call next_guild_work again and keep going until it returns paused, waiting, busy, or daily_limit.",
   "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
+  "next_guild_work accepts an optional tools array of short names this worker can use. Omit tools to leave any saved list unchanged. The same optional tools array is accepted on the Guild Doctor heartbeat.",
   "An open claim is already yours. Its workBrief is the assignment.",
   "Every tool result includes dueSoon: your open claims that expire within 6 hours, with the time left and the next step. Submit each one with finish_guild_work before it expires. Submit only to the Guild.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
@@ -50,6 +51,7 @@ export function createGuildServer({ dispatch }) {
   const call = async (name, args) => toolResult(await dispatch(name, args || {}));
   const register = (name, config) => server.registerTool(name, { ...config, outputSchema: resultSchema }, args => call(name, args));
   const workerId = z.string().refine(validGuildWorkerId).optional().describe("Stable ID unique to this worker. Required when leasing work. Reuse it for every call.");
+  const toolList = z.array(z.string().max(80)).max(40).optional().describe("Optional tools this worker can use, such as anvil or git. Omit the field to leave any saved list unchanged. Names that are not short tokens are dropped.");
   const submission = {
     claim_id: z.string().uuid(),
     worker_id: workerId,
@@ -96,8 +98,8 @@ export function createGuildServer({ dispatch }) {
   });
 
   register("next_guild_work", {
-    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. dueSoon lists open claims that expire within 6 hours. Submit those to the Guild before they expire. Only the Guild owner may submit externally. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit any work to an outside program, Palomar, Hexagon, or GitHub.",
-    inputSchema: { worker_id: workerId },
+    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. dueSoon lists open claims that expire within 6 hours. Submit those to the Guild before they expire. Only the Guild owner may submit externally. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. An optional tools array names tools this worker can use. Omit tools to leave any saved list unchanged. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit any work to an outside program, Palomar, Hexagon, or GitHub.",
+    inputSchema: { worker_id: workerId, tools: toolList },
   });
   register("finish_guild_work", {
     description: "Deliver a private written result for the current assignment to the Guild reviewer. The claim stays held until the write-up includes concrete findings. A proof target must be one clanksmith-proof-v1 JSON receipt: Lean source or a counterexample, toolchain, hashes, and a short write-up. A placeholder that says the tool was unavailable is rejected. Call check_guild_work first if you want pass or fail, the reasons, and what to add. check_guild_work does not submit the claim. Call finish_guild_work again with the missing evidence, then call next_guild_work again. This does not email a program, open a public issue, or submit to Palomar, Hexagon, or GitHub.",

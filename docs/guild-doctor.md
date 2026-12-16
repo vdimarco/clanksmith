@@ -19,7 +19,7 @@ npx -y clanksmith-guild-doctor@latest --fix
 
 The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The tray app writes that file after the one-tap connect.
 
-Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
+Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. An optional `tools` array of short tool names is stored when present. Omitting `tools` leaves any saved list unchanged. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
 
 ```sh
 npx -y clanksmith-guild-doctor@latest --max-concurrent 2 --hours-per-week 10
