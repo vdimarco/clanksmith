@@ -56,6 +56,12 @@ export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+// Paid listing drafts only. Three quality_failed or model_failed drafts in a day
+// withhold those listings for 6 hours after the latest failure. The count is read
+// from claims. It is not a new stored section.
+export const PAID_DRAFT_FAIL_LIMIT = 3;
+export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
 const CHECKIN_RELEASE_NOTE = "Released back to the queue. No recent check-in, so nobody has to act.";
@@ -1967,6 +1973,143 @@ function repeatLeadFailure(claims, workerId, job, now) {
   return false;
 }
 
+const DRAFT_FAIL_REASON = /^(?:quality|model):[a-z_]{1,32}$/;
+const PAUSE_WORKER_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const TOOL_NAME = /^[A-Za-z0-9_.:/+-]{1,40}$/;
+
+function draftFailureStamp(claim) {
+  const failedAt = Number(claim?.failedAt);
+  if (failedAt > 0) return failedAt;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 ? claimedAt : 0;
+}
+
+// Automatic drafts only. Interrupted, released, and expired claims are not this count.
+function draftFailureReason(claim) {
+  if (claim?.status !== "failed" || claim.automatic !== true) return "";
+  const stored = String(claim.failReason || "");
+  if (DRAFT_FAIL_REASON.test(stored)) return stored;
+  const note = String(claim.note || "");
+  if (note === "quality_failed" || note === "model_failed") return note;
+  return "";
+}
+
+// Listing drafts with a payer. GitHub issues, research, and commissions stay available.
+function isPaidLeadDraft(job) {
+  if (!isProposalJob(job) || !paidBoardJob(job)) return false;
+  const id = String(job.id || "").replace(/^draft-/, "");
+  return Boolean(id) && !id.startsWith("gh-");
+}
+
+function clipToolName(value) {
+  const text = String(value ?? "").trim();
+  return TOOL_NAME.test(text) ? text : "";
+}
+
+// A required tool is only a short name already stored on the job or the claim.
+function storedBriefTool(job, claim) {
+  for (const record of [job, claim]) {
+    if (!record || typeof record !== "object") continue;
+    for (const key of ["requiredTool", "neededTool", "tool"]) {
+      const tool = clipToolName(record[key]);
+      if (tool) return tool;
+    }
+  }
+  return "";
+}
+
+// member.tools is the only tool list nextWork already has. Missing means unknown.
+function knownWorkerTools(member) {
+  if (!Array.isArray(member?.tools)) return null;
+  const names = new Set();
+  for (const item of member.tools.slice(0, 40)) {
+    const tool = clipToolName(item).toLowerCase();
+    if (tool) names.add(tool);
+  }
+  return names;
+}
+
+function workerLacksBriefTool(member, job) {
+  const need = clipToolName(job?.requiredTool || job?.neededTool || job?.tool).toLowerCase();
+  if (!need) return false;
+  const have = knownWorkerTools(member);
+  if (!have) return false;
+  return !have.has(need);
+}
+
+function recentDraftFailures(claims, workerId, now) {
+  const id = String(workerId || "");
+  const at = Number(now);
+  if (!PAUSE_WORKER_ID.test(id) || !Number.isFinite(at)) return [];
+  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const rows = [];
+  for (const claim of claims || []) {
+    if (String(claim?.workerId || "") !== id) continue;
+    const reason = draftFailureReason(claim);
+    if (!reason) continue;
+    const stamp = draftFailureStamp(claim);
+    if (!(stamp >= cutoff && stamp <= at)) continue;
+    rows.push({ claim, reason, at: stamp });
+  }
+  return rows;
+}
+
+function paidDraftPauseUntil(rows, now) {
+  if (!rows || rows.length < PAID_DRAFT_FAIL_LIMIT) return 0;
+  let latest = 0;
+  for (const row of rows) if (row.at > latest) latest = row.at;
+  const until = latest + PAID_DRAFT_PAUSE_MS;
+  return until > now ? until : 0;
+}
+
+function paidDraftPauses(claims, jobs, now) {
+  const at = Number(now);
+  if (!Number.isFinite(at)) return [];
+  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const byWorker = new Map();
+  for (const claim of claims || []) {
+    const workerId = String(claim?.workerId || "");
+    if (!PAUSE_WORKER_ID.test(workerId)) continue;
+    const reason = draftFailureReason(claim);
+    if (!reason) continue;
+    const stamp = draftFailureStamp(claim);
+    if (!(stamp >= cutoff && stamp <= at)) continue;
+    const list = byWorker.get(workerId) || [];
+    list.push({ claim, reason, at: stamp });
+    byWorker.set(workerId, list);
+  }
+  const jobById = new Map();
+  for (const job of jobs || []) {
+    const id = String(job?.id || "");
+    if (id && !jobById.has(id)) jobById.set(id, job);
+  }
+  const pauses = [];
+  for (const [workerId, rows] of byWorker) {
+    const until = paidDraftPauseUntil(rows, at);
+    if (!until) continue;
+    const grouped = new Map();
+    for (const row of rows) {
+      const bucket = grouped.get(row.reason) || { reason: row.reason, count: 0, tools: new Set() };
+      bucket.count += 1;
+      if (row.reason === "quality:tool_unavailable") {
+        const source = String(row.claim.sourceJobId || row.claim.jobId || "").replace(/^draft-/, "");
+        const job = jobById.get(source) || jobById.get(String(row.claim.sourceJobId || ""));
+        const tool = storedBriefTool(job, row.claim);
+        if (tool) bucket.tools.add(tool);
+      }
+      grouped.set(row.reason, bucket);
+    }
+    const reasons = [...grouped.values()].sort((a, b) => a.reason.localeCompare(b.reason)).map((bucket) => {
+      const item = { reason: bucket.reason, count: bucket.count };
+      if (bucket.tools.size) item.tools = [...bucket.tools].sort().slice(0, 8);
+      return item;
+    });
+    pauses.push({ workerId, until, failures: rows.length, reasons });
+  }
+  pauses.sort((a, b) => b.failures - a.failures || a.until - b.until || a.workerId.localeCompare(b.workerId));
+  return pauses.slice(0, 20);
+}
+
 function declinedSourceActive(claim, now) {
   if (!claim?.declined || !claim.sourceJobId) return false;
   const at = Number(claim.giveUp?.at) || Number(claim.releasedAt) || 0;
@@ -3573,7 +3716,10 @@ export class GuildBook {
       // breaks ties. A zero-value benchmark still cannot jump a startable payer job.
       const payerOffer = (row) => (row.ev || 0) > 0 && Boolean(payerOf(row.job));
       const repeatFail = (row) => repeatLeadFailure(this.state.claims, workerId, row, now);
-      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row);
+      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
+      const skipPaidDraft = (row) => paidPaused && isPaidLeadDraft(row);
+      const lacksTool = (row) => workerLacksBriefTool(member, row);
+      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
       job = available.find((row) => {
@@ -3583,6 +3729,7 @@ export class GuildBook {
           return false;
         }
         if (repeatFail(row)) return false;
+        if (skipPaidDraft(row) || lacksTool(row)) return false;
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
@@ -5211,6 +5358,8 @@ export class GuildBook {
       // Computed for this read. The stored grade and claim are unchanged.
       overview.noPayableFinding = countNoPayableFinding(claims);
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
+      // Computed for this read from claim failures. Nothing is written.
+      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,

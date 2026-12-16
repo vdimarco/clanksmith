@@ -5062,3 +5062,163 @@ test("a decline that says the work is no longer open closes that lead or GitHub 
   assert.equal(reloaded.overview.nextJobOrder.some((row) => [assigned.id, fixed.id, ready.id, github.id, fresh.id, held.id].includes(row.id)), false);
   assert.deepEqual(reloaded.overview.nextJobOrder.map((row) => row.id), [device.id]);
 });
+
+test("three failed drafts pause paid listings for that worker and keep other work moving", async () => {
+  const now = Date.parse("2026-12-16T13:46:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const paid = (id, title, amount, extra = {}) => ({
+    id,
+    title,
+    workBrief: "Draft a private proposal for " + title + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+    ...extra,
+  });
+  const anvil = paid("x-anvil", "Fork the vault", "5000", { requiredTool: "anvil" });
+  const plain = paid("x-plain", "Read the scope", "1000");
+  const tools = book();
+  const limited = await activeMember(tools, { email: "tools@example.com", handle: "tools", skills: "" });
+  await tools.setWorkLimit({ memberId: limited.id, limit: "continuous", now });
+  tools.state.members.find((row) => row.id === limited.id).tools = ["git"];
+  const skippedTool = await tools.nextWork({
+    memberId: limited.id, workerId: "has-git", now, draftOnly: true, jobs: [anvil, plain],
+  });
+  assert.equal(skippedTool.state, "assigned");
+  assert.equal(skippedTool.job.id, plain.id);
+  const openTools = book();
+  const unknown = await activeMember(openTools, { email: "unknown@example.com", handle: "unknown", skills: "" });
+  await openTools.setWorkLimit({ memberId: unknown.id, limit: "continuous", now });
+  const stillOffered = await openTools.nextWork({
+    memberId: unknown.id, workerId: "no-tool-list", now, draftOnly: true, jobs: [anvil, plain],
+  });
+  assert.equal(stillOffered.job.id, anvil.id);
+  const matched = book();
+  const ready = await activeMember(matched, { email: "ready@example.com", handle: "ready", skills: "" });
+  await matched.setWorkLimit({ memberId: ready.id, limit: "continuous", now });
+  matched.state.members.find((row) => row.id === ready.id).tools = ["Anvil"];
+  const withAnvil = await matched.nextWork({
+    memberId: ready.id, workerId: "has-anvil", now, draftOnly: true, jobs: [anvil, plain],
+  });
+  assert.equal(withAnvil.job.id, anvil.id);
+
+  const high = paid("x-variational", "Variational", "3500");
+  const mid = paid("x-folks", "Folks Finance", "2500");
+  const fork = paid("x-onre", "OnRe", "2000", { requiredTool: "anvil" });
+  const nextPaid = paid("x-lido", "Lido Lend", "1000");
+  const github = {
+    id: "gh-expensify-900",
+    title: "Expensify issue",
+    workBrief: "Check the public issue on a local checkout.",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+    repo: "https://github.com/Expensify/App",
+    validUntil: now + day,
+    testMode: "local",
+    draftCompatible: true,
+  };
+  const research = {
+    id: "math-3sat-6-18-9",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 9 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+    validUntil: now + day,
+    testMode: "local",
+    draftCompatible: true,
+  };
+  const jobs = [high, mid, fork, nextPaid, github, research];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "pause@example.com", handle: "pause", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const workerId = "8836d75b-fail";
+  const pull = (at, id = workerId) => desk.nextWork({
+    memberId: member.id, workerId: id, now: at, draftOnly: true, jobs,
+  });
+  const fail = async (taken, reason, detail, at) => {
+    const failed = await desk.updateWorkerDraft({
+      action: "failed", memberId: member.id, workerId, claimId: taken.claimId,
+      reason, detail, now: at,
+    });
+    assert.equal(failed.ok, true);
+  };
+
+  const first = await pull(now);
+  assert.equal(first.job.id, high.id);
+  await fail(first, "quality_failed", "no_evidence", now + 1);
+  const second = await pull(now + 2);
+  assert.equal(second.job.id, mid.id);
+  await fail(second, "model_failed", "timeout", now + 3);
+  const third = await pull(now + 4);
+  assert.equal(third.job.id, fork.id);
+  await fail(third, "quality_failed", "tool_unavailable", now + 5);
+
+  const pausedAt = now + 6;
+  const other = await activeMember(desk, { email: "next@example.com", handle: "next", skills: "" });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", research: true, now: pausedAt });
+  const view = await desk.adminState({ now: pausedAt, jobs });
+  assert.equal(view.ledger.length, 0);
+  assert.equal(view.settings.memberBps, 8000);
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.equal(view.overview.failureReasons["quality:tool_unavailable"], 1);
+  assert.equal(view.overview.failureReasons["quality:no_evidence"], 1);
+  assert.equal(view.overview.failureReasons["model:timeout"], 1);
+  assert.deepEqual(view.overview.paidDraftPauses, [{
+    workerId,
+    until: now + 5 + 6 * hour,
+    failures: 3,
+    reasons: [
+      { reason: "model:timeout", count: 1 },
+      { reason: "quality:no_evidence", count: 1 },
+      { reason: "quality:tool_unavailable", count: 1, tools: ["anvil"] },
+    ],
+  }]);
+  assert.equal(view.overview.nextJobOrder.some((row) => row.id === high.id), true);
+  const page = renderAdmin({ state: view, notice: "", view: "", page: "claims", now: pausedAt });
+  assert.match(page, new RegExp("Paid drafts paused: " + workerId));
+  assert.match(page, /quality:tool_unavailable 1 \(anvil\)/);
+
+  const otherKind = await pull(pausedAt);
+  assert.equal(otherKind.state, "assigned");
+  assert.equal(otherKind.job.id, github.id);
+  await fail(otherKind, "interrupted", "", pausedAt + 1);
+  const stillOther = await pull(pausedAt + 2);
+  assert.notEqual(stillOther.job?.id, nextPaid.id);
+  if (stillOther.state === "assigned") await fail(stillOther, "interrupted", "", pausedAt + 3);
+  const handed = await desk.nextWork({
+    memberId: other.id, workerId: "a15c7f99-next", now: pausedAt + 4, draftOnly: true, jobs,
+  });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.job.id, high.id);
+
+  const later = now + 5 + 6 * hour;
+  const expired = await pull(later);
+  assert.equal(expired.state, "assigned");
+  assert.equal(expired.job.id, nextPaid.id);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: pausedAt, jobs });
+  assert.equal(kept.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(kept.overview.paidDraftPauses[0].until, now + 5 + 6 * hour);
+  assert.equal(kept.overview.paidDraftPauses[0].reasons.find((row) => row.reason === "quality:tool_unavailable").tools[0], "anvil");
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});
