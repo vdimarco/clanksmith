@@ -93,6 +93,34 @@ test("the CLI prints the checks and --json", async () => {
   }
 });
 
+test("no token tells you to run connect and does not call the network", async () => {
+  const home = mkdtempSync(join(tmpdir(), "guild-doctor-cli-"));
+  const text = await run(["--home", home, "--origin", "https://clanksmith.com"], {
+    GUILD_DOCTOR_HOME: home,
+    GUILD_DOCTOR_TOKEN: "",
+  });
+  assert.equal(text.code, 1);
+  assert.match(text.stdout + text.stderr, /npx -y clanksmith-guild-doctor@latest connect/);
+  assert.match(text.stdout, /Guild Doctor does not have a Guild token yet/);
+  assert.doesNotMatch(text.stdout + text.stderr, /gld_/);
+});
+
+test("connect prints the page when the browser does not open and exits on timeout", async () => {
+  const home = mkdtempSync(join(tmpdir(), "guild-doctor-cli-"));
+  const text = await run(["connect", "--home", home, "--origin", "https://clanksmith.com"], {
+    GUILD_DOCTOR_HOME: home,
+    GUILD_DOCTOR_TOKEN: "",
+    GUILD_DOCTOR_CONNECT_MS: "200",
+    GUILD_DOCTOR_CONNECT_PORT: "0",
+    GUILD_DOCTOR_CONNECT_OPEN: "0",
+    GUILD_DOCTOR_CONNECT_GRACE_MS: "0",
+  });
+  assert.equal(text.code, 1);
+  assert.match(text.stderr, /https:\/\/clanksmith\.com\/guild\/doctor\/connect/);
+  assert.match(text.stderr, /npx -y clanksmith-guild-doctor@latest connect/);
+  assert.doesNotMatch(text.stdout + text.stderr, /gld_/);
+});
+
 test("a bad token exits 1 and does not print the token", async () => {
   const server = await listen();
   const home = mkdtempSync(join(tmpdir(), "guild-doctor-cli-"));

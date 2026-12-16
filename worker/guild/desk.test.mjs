@@ -91,7 +91,7 @@ test("an offline or stale desk leads with the Guild Doctor download and folds th
     assert.match(html, /data-os="windows"[^>]*href="\/guild\/doctor\/download\/windows"/);
     assert.match(html, /data-os="linux"[^>]*href="\/guild\/doctor\/download\/linux"/);
     assert.match(html, /Download for macOS/);
-    assert.match(html, /npx clanksmith-guild-doctor/);
+    assert.match(html, /npx -y clanksmith-guild-doctor@latest/);
     assert.match(html, /Installers are unsigned/);
     assert.match(html, /SmartScreen/);
     assert.match(html, /Gatekeeper/);

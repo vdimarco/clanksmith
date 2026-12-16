@@ -9,9 +9,10 @@ It does not claim work. It does not call `next_guild_work`. A bad Guild token st
 Requires Node.js 22.18 or newer.
 
 ```sh
-npx clanksmith-guild-doctor
-npx clanksmith-guild-doctor --json
-npx clanksmith-guild-doctor --fix
+npx -y clanksmith-guild-doctor@latest
+npx -y clanksmith-guild-doctor@latest connect
+npx -y clanksmith-guild-doctor@latest --json
+npx -y clanksmith-guild-doctor@latest --fix
 ```
 
 `--fix` writes the Guild MCP entry into local agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies the current file to a `.bak` backup first. It does not change Guild data.
@@ -21,12 +22,14 @@ The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-docto
 Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
 
 ```sh
-npx clanksmith-guild-doctor --max-concurrent 2 --hours-per-week 10
+npx -y clanksmith-guild-doctor@latest --max-concurrent 2 --hours-per-week 10
 ```
 
 That saves spare capacity, then runs the checks. Both numbers are required together. Max concurrent jobs is 0 to 24. Weekly hours are 0 to 168.
 
-From a checkout, before the package is on npm:
+`connect` listens on `127.0.0.1:47321` for about 5 minutes and opens `<origin>/guild/doctor/connect`. The page posts the Guild token. The command saves it to `~/.config/clanksmith/guild-doctor.json` and then runs the checks. Nothing is pasted. With no saved token, a terminal run starts `connect` on its own.
+
+From a checkout:
 
 ```sh
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
@@ -44,7 +47,7 @@ A member sets max concurrent jobs and hours offered each week once on the Guild 
 
 Open slots are max concurrent jobs minus active claims, and they do not go below 0. A heartbeat older than 45 minutes shows as offline. The owner page at `/guild/admin/members` lists open slots, active claims, hours/week, and last seen, and totals open slots and online members for the signup filter on that page. The default filter is still real signups. Admin JSON (`/guild/admin?format=json`) adds a `capacity` object on each member and `overview.capacity` for the real-signup total. Existing JSON fields stay.
 
-First run opens the Guild sign-in page. On the onboarding page, Connect Guild Doctor hands the existing Guild token to the app on `127.0.0.1:47321` or through the `clanksmith-guild-doctor://` link. There is no new account system and nothing to paste.
+First run opens the Guild sign-in page. On the onboarding page, Connect Guild Doctor hands the existing Guild token to whatever is listening on `127.0.0.1:47321` (the `connect` command or the desktop app) or through the `clanksmith-guild-doctor://` link. There is no new account system and nothing to paste.
 
 ## One-step publish
 
@@ -73,10 +76,10 @@ https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Gui
 
 The macOS and Windows secrets use the same tag with `Guild-Doctor-mac-x64.dmg` and `Guild-Doctor-win-x64.exe`. The onboarding page adds a Linux `.tar.gz` link when the Linux secret ends in `Guild-Doctor-linux-x86_64.AppImage`. Extract that archive and run `sh launch.sh`.
 
-The CLI is still unpublished. npm publish, and the three Worker download secrets, stay manual:
+The npm package is `clanksmith-guild-doctor`. Publish a new version by hand. The three Worker download secrets stay manual:
 
 ```sh
-cd packages/guild-doctor && npm pkg delete private && npm publish --access public
+cd packages/guild-doctor && npm publish --access public
 npx wrangler secret put GUILD_DOCTOR_URL_MAC --config worker/wrangler.jsonc
 npx wrangler secret put GUILD_DOCTOR_URL_WINDOWS --config worker/wrangler.jsonc
 npx wrangler secret put GUILD_DOCTOR_URL_LINUX --config worker/wrangler.jsonc

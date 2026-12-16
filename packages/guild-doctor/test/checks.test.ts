@@ -69,6 +69,15 @@ function fetchRoutes(routes: Record<string, { status: number; body: unknown }>, 
   };
 }
 
+test("a missing token points at the connect command", async () => {
+  const report = await runChecks({ origin: ORIGIN, home: homeWith({}) });
+  const signIn = report.checks.find((row) => row.id === "sign-in");
+  assert.equal(signIn?.status, "fail");
+  assert.match(signIn?.fix || "", /npx -y clanksmith-guild-doctor@latest connect/);
+  assert.match(signIn?.fix || "", /https:\/\/clanksmith\.com\/guild\/doctor\/connect/);
+  assert.equal((signIn?.fix || "").includes("\u2014") || (signIn?.fix || "").includes("\u2013"), false);
+});
+
 test("a signed-in member with a recent agent and a correct Cursor config is ok", async () => {
   const home = homeWith({
     ".cursor/mcp.json": JSON.stringify({

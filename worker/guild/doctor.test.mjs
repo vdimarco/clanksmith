@@ -158,7 +158,21 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   const html = await page.text();
   assert.match(html, /Install Guild Doctor/);
   assert.match(html, /id="doctor-download"/);
-  assert.match(html, /npx clanksmith-guild-doctor/);
+  assert.match(html, /npx -y clanksmith-guild-doctor@latest/);
+  assert.match(html, /id="copy-agent-instructions"/);
+  assert.match(html, /Copy agent instructions/);
+  assert.match(html, /ada@example.com/);
+  assert.match(html, /finish_guild_work/);
+  assert.match(html, /check_guild_connection/);
+  assert.match(html, /https:\/\/clanksmith\.com\/guild\/mcp/);
+  assert.match(html, /https:\/\/clanksmith\.com\/guild\/doctor\/download\/linux/);
+  assert.match(html, /chmod \+x ~\/Downloads\/Guild-Doctor-linux-x86_64\.AppImage &amp;&amp; ~\/Downloads\/Guild-Doctor-linux-x86_64\.AppImage/);
+  assert.match(html, /id="doctor-permission"/);
+  assert.match(html, /local network/);
+  assert.match(html, /id="doctor-offline" hidden/);
+  assert.match(html, /Guild Doctor isn't running/);
+  assert.doesNotMatch(html, /gld_/);
+  assert.doesNotMatch(html, /Copy setup link/);
   assert.match(html, /id="skip-doctor"/);
   assert.match(html, /id="spare-capacity"/);
   assert.match(html, /Max concurrent jobs/);
@@ -175,11 +189,36 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   const holdingText = await holding.text();
   assert.match(holdingText, /Download coming soon/);
   assert.doesNotMatch(holdingText, /not published yet|owner has not/i);
-  assert.match(holdingText, /npx clanksmith-guild-doctor/);
+  assert.match(holdingText, /npx -y clanksmith-guild-doctor@latest connect/);
+  assert.match(holdingText, /chmod \+x ~\/Downloads\/Guild-Doctor-linux-x86_64\.AppImage &amp;&amp; ~\/Downloads\/Guild-Doctor-linux-x86_64\.AppImage/);
+  assert.match(holdingText, /Copy AppImage command/);
+  const chooser = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download"), env);
+  const chooserText = await chooser.text();
+  assert.match(chooserText, /On Linux, run/);
+  assert.match(chooserText, /npx -y clanksmith-guild-doctor@latest connect/);
+  assert.match(chooserText, /Copy AppImage command/);
   env.GUILD_DOCTOR_URL_MAC = "https://downloads.example/Guild.dmg";
   const redirect = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/mac"), env);
   assert.equal(redirect.status, 303);
   assert.equal(redirect.headers.get("location"), "https://downloads.example/Guild.dmg");
+});
+
+test("a failed Guild Doctor handoff can ask for the same token again", async () => {
+  const { env } = world();
+  const cookie = "guild_session=" + await signIn(env, "https://clanksmith.com/guild/onboarding/start/join");
+  const ask = (body) => handleGuild(new Request("https://clanksmith.com/guild/onboarding/token", {
+    method: "POST",
+    headers: { cookie, origin: "https://clanksmith.com", "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(body),
+  }), env);
+  const first = await (await ask({ keep: true })).json();
+  assert.match(first.token, /^gld_/);
+  const second = await (await ask({ keep: true })).json();
+  assert.equal(second.token, first.token);
+  const spent = await (await ask({})).json();
+  assert.equal(spent.token, first.token);
+  const gone = await (await ask({})).json();
+  assert.equal(gone.token, "");
 });
 
 test("the linux archive link is the tar.gz published next to the static AppImage", () => {

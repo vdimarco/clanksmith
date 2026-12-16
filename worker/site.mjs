@@ -135,6 +135,12 @@ async function routeSite(request, env, options = {}) {
           .replace("frame-ancestors 'none'", "frame-src https://challenges.cloudflare.com; frame-ancestors 'none'"));
       }
       if (privyReady(env)) guild.headers.set("content-security-policy", withPrivyCsp(guild.headers.get("content-security-policy") || SECURITY["content-security-policy"]));
+      if (url.pathname === "/guild/onboarding" || url.pathname.startsWith("/guild/onboarding/")) {
+        const policy = guild.headers.get("content-security-policy") || "";
+        if (!policy.includes("http://127.0.0.1:47321")) {
+          guild.headers.set("content-security-policy", policy.replace(/(connect-src [^;]+)/, "$1 http://127.0.0.1:47321"));
+        }
+      }
       return guild;
     }
   }

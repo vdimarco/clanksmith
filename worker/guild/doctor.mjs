@@ -45,8 +45,19 @@ function escape(value = "") {
 const LABELS = { mac: "macOS", windows: "Windows", linux: "Linux" };
 const FULL = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
 
-export const DOCTOR_CLI = "npx clanksmith-guild-doctor";
+export const DOCTOR_CLI = "npx -y clanksmith-guild-doctor@latest";
+export const DOCTOR_CONNECT = DOCTOR_CLI + " connect";
+export const LINUX_APPIMAGE_COMMAND = "chmod +x ~/Downloads/Guild-Doctor-linux-x86_64.AppImage && ~/Downloads/Guild-Doctor-linux-x86_64.AppImage";
 export const DOCTOR_UNSIGNED = "Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.";
+
+export function linuxDownloadNote({ hidden = false } = {}) {
+  return `<div class="linux-note" id="linux-appimage"${hidden ? " hidden" : ""}>
+  <p class="feedback">On Linux, run <code>${escape(DOCTOR_CONNECT)}</code> first. AppImage fallback:</p>
+  <code class="command linux-command">${escape(LINUX_APPIMAGE_COMMAND)}</code>
+  <button class="text-button" type="button" data-copy-linux>Copy AppImage command</button>
+  <p class="feedback" role="status" data-linux-copy></p>
+</div>`;
+}
 
 export function doctorDownloadLinks(downloads = {}, { primaryClass = "button", secondaryClass = "text-button" } = {}) {
   return ["mac", "windows", "linux"].map((os, index) => {
@@ -67,7 +78,8 @@ function shell(title, main) {
   <meta name="color-scheme" content="light">
   <title>${escape(title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=9">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=10">
+  <script type="module" src="/guild-copy.js?v=10"></script>
 </head>
 <body>
   <header class="bar">
@@ -91,6 +103,7 @@ export function renderDoctorChooser(urls) {
   <header class="panel-heading"><h2>Download Guild Doctor</h2><p>Pick the computer that will run your agent.</p></header>
   <div class="panel-body">
     <div class="doctor-downloads">${links}${archiveLink}</div>
+    ${linuxDownloadNote()}
     <p class="feedback">Or run <code>${DOCTOR_CLI}</code>.</p>
     <p class="feedback">The Linux AppImage runs without libfuse2. The .tar.gz is the same app in an archive.</p>
   </div>
@@ -100,12 +113,12 @@ export function renderDoctorChooser(urls) {
 export function renderDoctorHolding(os) {
   const label = LABELS[os] || "your computer";
   const linuxNote = os === "linux"
-    ? `<p class="feedback">When this link is live, it is an AppImage that runs without libfuse2. A .tar.gz archive is on the same release.</p>`
+    ? linuxDownloadNote() + `<p class="feedback">When this link is live, it is an AppImage that runs without libfuse2. A .tar.gz archive is on the same release.</p>`
     : "";
   return shell("Guild Doctor for " + label, `<section class="panel">
   <header class="panel-heading"><h2>Download coming soon</h2><p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent.</p></header>
   <div class="panel-body">
-    <code class="command">${DOCTOR_CLI}</code>
+    <code class="command">${os === "linux" ? DOCTOR_CONNECT : DOCTOR_CLI}</code>
     ${linuxNote}
     <p><a class="text-button" href="/guild/onboarding">Back to Guild setup</a></p>
   </div>

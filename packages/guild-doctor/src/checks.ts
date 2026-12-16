@@ -100,7 +100,7 @@ export async function probeMcp(origin: string, token: string, fetchImpl: FetchLi
 }
 
 function signedOut(origin: string): Check[] {
-  const fix = "Open " + origin + " and use the Guild sign-in link from your email. Then click Connect Guild Doctor. Guild Doctor stores the token on this computer. Nothing is pasted.";
+  const fix = "Run npx -y clanksmith-guild-doctor@latest connect. It opens " + origin + "/guild/doctor/connect and waits for Connect Guild Doctor. Nothing is pasted.";
   return [
     check("sign-in", "Sign-in", "fail", "Guild Doctor does not have a Guild token yet.", fix),
     check("mcp", "Guild MCP", "fail", "Guild Doctor has not checked " + origin + "/guild/mcp because there is no token.", "Sign in first. The same Guild token is what the MCP connector uses."),
