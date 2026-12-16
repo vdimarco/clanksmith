@@ -1,3 +1,5 @@
+import { isReportingTest } from "./signup-audience.mjs";
+
 // The first request owns the source. Subsequent sign-in links cannot reassign a member.
 const cappedShiftAd = "ad_47d34e7e2a2081a1b259887fe8f9ec3f";
 export const guildAds = new Map([
@@ -129,7 +131,7 @@ export function attributionReport({ members, claims, ledger }, sum) {
   const groups = new Map(), byMember = new Map();
   for (const member of members) {
     const t = member.funnel;
-    if (!t || t.test) continue;
+    if (!t || isReportingTest(member)) continue;
     const ad = firstAd(t);
     const key = ad || (t.paid ? "unknown" : "other");
     if (!groups.has(key)) groups.set(key, {

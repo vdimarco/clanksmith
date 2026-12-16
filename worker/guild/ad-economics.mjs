@@ -1,6 +1,6 @@
 // Owner-only attribution by first paid request. No identity or claim details leave this reducer.
 import { firstAd, guildAds } from "./attribution.mjs";
-import { isTestSignup } from "./signup-audience.mjs";
+import { isReportingTest } from "./signup-audience.mjs";
 import { USD_RATE, closedForCollection } from "./ev.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 
@@ -47,13 +47,12 @@ export function adEconomics({ members, ledger, settings }, claims, dates, now) {
   const cohorts = new Map(), excluded = new Set();
   for (const member of members) {
     const f = member.funnel;
-    if (f?.test || member.previewOnly || isTestSignup(member)) {
+    if (isReportingTest(member)) {
       excluded.add(member.id);
       continue;
     }
     const ad = firstAd(f);
-    if (!ad ||
-        !Number.isFinite(f.requested) || f.requested > now) continue;
+    if (!ad || !Number.isFinite(f.requested) || f.requested > now) continue;
     const day = dayOf(f.requested);
     if (day < dates.start || day > dates.end) continue;
     const group = ads.get(ad);

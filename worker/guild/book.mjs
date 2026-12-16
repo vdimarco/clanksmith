@@ -22,7 +22,7 @@ import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
-import { isTestSignup } from "./signup-audience.mjs";
+import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 
@@ -3555,13 +3555,14 @@ export class GuildBook {
           const ad = firstAd(touch);
           const anonymous = touch?.paid && (touch.paidForm || stage === "agent_added");
           let counts;
-          if (anonymous && !touch.test) {
+          const test = anonymous && isReportingTest(member);
+          if (anonymous && !test) {
             totals ??= attributionReport({ members: this.state.members, claims: [], ledger: [] }, addAmounts);
             const group = totals.find(g => g.paid && g.ad === ad);
             if (group) counts = { requested: group.requested, verified: group.verified, agents: group.agents };
           }
           due.push({
-            ...(anonymous ? { anonymous: true, test: touch.test, counts } : {}),
+            ...(anonymous ? { anonymous: true, test, counts } : {}),
             memberId: member.id,
             email: member.email,
             handle: member.handle || "",
@@ -5895,10 +5896,7 @@ export class GuildBook {
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
       const catalog = Array.isArray(jobs) ? jobs : [];
-      // Reuse the signup exclusions, plus the dedicated Guild QA account. Avoid
-      // excluding ordinary customers with words like "test" in their handles.
-      const testIds = new Set(this.state.members.filter(member => member.previewOnly || member.funnel?.test ||
-        isTestSignup(member) || member.handle?.toLowerCase() === "clanksmith_qa").map(member => member.id));
+      const testIds = new Set(this.state.members.filter(isReportingTest).map(member => member.id));
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {

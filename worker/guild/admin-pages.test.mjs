@@ -503,21 +503,25 @@ test("collection scenarios keep costs and liabilities and exclude internal draft
 
 test("shared forecasts stay with one ad and test records cannot displace real work", () => {
   const at = Date.parse("2026-12-15T16:00Z");
-  const [first, second] = guildAds.keys();
+  const [first, second, third, fourth] = guildAds.keys();
   const member = (id, ad, test = false) => ({ id, funnel: { paid: true, ad, requested: at, test } });
-  const members = [member("one", first), member("two", second), member("qa", second, true)];
+  const members = [member("one", first), member("two", second), member("qa", second, true), member("three", third), member("four", fourth)];
   const claim = (memberId, ev) => ({ id: memberId, memberId, sourceJobId: "shared", claimedAt: at + 1, status: "accepted", ev });
-  const claims = [claim("one", 73), { ...claim("two", 36.5), outcomeUrl: "https://example.org/record" }, claim("qa", 730)];
+  const claims = [claim("one", 73), { ...claim("two", 36.5), outcomeUrl: "https://example.org/record" }, claim("qa", 730), claim("three", 18.25), claim("four", 14.6)];
   const dates = cohortDates(new URLSearchParams(), at + DAY);
   const read = () => adEconomics({ members, ledger: [], settings: {memberBps: 8000}}, claims, dates, at + DAY)
     .rows.map(row => [row.forecast, row.linkedForecast]);
-  assert.deepEqual(read(), [[20, 0], [0, 0]]);
+  assert.deepEqual(read(), [[20, 0], [0, 0], [0, 0], [0, 0]]);
   claims[2].outcome = "paid";
-  assert.deepEqual(read(), [[20, 0], [0, 0]]);
+  assert.deepEqual(read(), [[20, 0], [0, 0], [0, 0], [0, 0]]);
   claims[0].outcome = "rejected";
-  assert.deepEqual(read(), [[0, 0], [10, 10]]);
+  assert.deepEqual(read(), [[0, 0], [10, 10], [0, 0], [0, 0]]);
+  claims[1].outcome = "rejected";
+  assert.deepEqual(read(), [[0, 0], [0, 0], [5, 0], [0, 0]]);
+  claims[3].outcome = "rejected";
+  assert.deepEqual(read(), [[0, 0], [0, 0], [0, 0], [4, 0]]);
   claims.push({ ...claim("organic", 0), outcome: "paid" });
-  assert.deepEqual(read(), [[0, 0], [0, 0]]);
+  assert.deepEqual(read(), [[0, 0], [0, 0], [0, 0], [0, 0]]);
 });
 
 test("economics panel is restricted to the authenticated ads page and rejects invalid date ranges", async () => {
@@ -554,7 +558,10 @@ test("reports recover only paid first requests with matching original Guild tags
     older("locked", capped, {ad: auto}), older("unknown", "unknown"),
     older("organic", "capped_shift", {paid: false}),
     older("other", "capped_shift", {}, {campaign: "other"}),
-    older("test", spare, {test:true}), older("unrelated", capped, {ad:"other"})
+    older("test", spare, {test:true}), older("unrelated", capped, {ad:"other"}),
+    { ...older("staff", spare), handle: "Clanksmith_QA" },
+    { ...older("preview", auto), previewOnly: true },
+    { ...older("staff2", review), email: "testing@clanksmith.com" }
   );
   book.state.claims.push({ id:"sale", memberId:"alias", claimedAt:at+44, status:"accepted", outcome:"paid",
     paidAmount: 73, paidCurrency:"USD" });
@@ -565,9 +572,29 @@ test("reports recover only paid first requests with matching original Guild tags
   assert.deepEqual(result.economics.rows.map(r => r.requested), [1,0,1,2]);
   assert.deepEqual(result.economics.rows.map(r => Math.round(r.receipts - r.paid)), [0,0,0,20]);
   const count = name => result.attribution.find(g => g.source === name)?.requested;
+  assert.equal(count("Autopilot"), 1);
+  assert.equal(count("Spare Capacity"), undefined);
   assert.equal(count("From task to review"), 1);
   assert.equal(count("Put spare agent time to work"), 2);
   assert.equal(count("Paid · unknown ad"), 3);
   assert.equal(count("Other / organic"), 1);
   assert.deepEqual(book.state.members.map(m => m.funnel), original);
+});
+
+test("cumulative paid signup alerts use the same QA exclusions as the owner report", async () => {
+  const desk = new GuildBook();
+  const [, ad] = guildAds.keys();
+  for (const handle of ["outside", "clanksmith_qa"]) {
+    desk.state.members.push({
+      id:handle, handle, status:"active", email:handle+"@example.org",
+      funnel:{paid:true, paidForm:true, ad, requested:100, verified:110, events:{}},
+      signupAlerts:{verified:{at:110}},
+    });
+  }
+  const [real, qa] = await desk.claimDueSignupAlerts({now:120});
+  assert.equal(real.test, false);
+  assert.deepEqual(real.counts, {requested:1, verified:1, agents:0});
+  assert.equal(qa.test, true);
+  assert.equal(qa.counts, undefined);
+  assert.deepEqual(await desk.claimDueSignupAlerts({now:121}), []);
 });
