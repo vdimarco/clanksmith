@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
-import { renderAdmin } from "./pages.mjs";
+import { renderAdmin, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
 import { importLeads } from "./leads.mjs";
@@ -1865,6 +1865,67 @@ test("next work serves an EV-positive job before a zero-value math job", async (
     jobs: [math("math-3sat-6-18-1"), capWithMedian, hiddenPosted],
   });
   assert.equal(typical.job.id, capWithMedian.id);
+});
+
+test("the member board and list_guild_jobs offer a higher-EV job before a lower-EV one", async () => {
+  const now = Date.parse("2026-12-16T06:22:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const posted = (id, title, amount, extra = {}) => ({
+    id,
+    title,
+    url: "/jobs/" + id,
+    workBrief: "Read the public issue on a local checkout.",
+    validUntil: now + day,
+    payLine: "$" + amount + " posted reward",
+    amount: String(amount),
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/" + amount,
+    ...extra,
+  });
+  const low = posted("gh-low", "Small posted reward", 20, { task: "Review the solidity contract." });
+  const same = posted("gh-same", "Tied posted reward", 400);
+  const high = posted("gh-high", "Large posted reward", 400);
+  const reviews = posted("x-reviews-only", "Review notes", 8000, {
+    repo: "",
+    sourceUrl: "",
+    task: "Write the reviews.",
+  });
+  const live = posted("lead-live-only", "Live only target", 9000, {
+    testMode: "live",
+    url: "https://new.expensify.com",
+  });
+  const jobs = [low, same, high, reviews, live];
+  const target = book();
+  const member = await activeMember(target, { email: "board@example.com", handle: "board", skills: "code solidity" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+
+  const listed = await performGuildTool({
+    desk: target, member, jobs, name: "list_guild_jobs", now,
+  });
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.jobs.map((row) => row.id), [same.id, high.id, low.id]);
+  assert.deepEqual(listed.jobs.map((row) => row.ev), [200, 200, 10]);
+  assert.equal(listed.jobs.some((row) => row.id === reviews.id || row.id === live.id), false);
+
+  const dash = await target.dashboard({ memberId: member.id, jobs, now });
+  const html = renderDashboard({ origin: "https://clanksmith.com", dash });
+  const current = html.slice(html.indexOf('id="now"'), html.indexOf('id="capacity"'));
+  assert.match(current, /Tied posted reward/);
+  assert.match(current, /<span class="ev">EV 200 USD<\/span>/);
+  assert.doesNotMatch(current, /Small posted reward/);
+  const board = html.slice(html.indexOf('id="jobs"'));
+  assert.ok(board.indexOf("Tied posted reward") < board.indexOf("Large posted reward"));
+  assert.ok(board.indexOf("Large posted reward") < board.indexOf("Small posted reward"));
+  assert.match(board, /<span class="ev">EV 200 USD<\/span>/);
+  assert.match(board, /<span class="ev">EV 10 USD<\/span>/);
+  assert.doesNotMatch(html, /Review notes|Live only target/);
+
+  const offered = await target.nextWork({
+    memberId: member.id, workerId: "mcp", now, jobs: [low, same, high, live],
+  });
+  assert.equal(offered.state, "assigned");
+  assert.equal(offered.job.id, same.id);
 });
 
 test("a stated reward floor ranks a lead above unpaid practice and leaves claim amounts unchanged", async () => {
