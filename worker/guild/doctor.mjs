@@ -43,6 +43,18 @@ function escape(value = "") {
 }
 
 const LABELS = { mac: "macOS", windows: "Windows", linux: "Linux" };
+const FULL = { mac: "Download for macOS", windows: "Download for Windows", linux: "Download for Linux" };
+
+export const DOCTOR_CLI = "npx clanksmith-guild-doctor";
+export const DOCTOR_UNSIGNED = "Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.";
+
+export function doctorDownloadLinks(downloads = {}, { primaryClass = "button", secondaryClass = "text-button" } = {}) {
+  return ["mac", "windows", "linux"].map((os, index) => {
+    const className = index === 0 ? primaryClass : secondaryClass;
+    const label = index === 0 ? FULL[os] : LABELS[os];
+    return `<a class="${className}" data-os="${os}" href="${escape(downloads[os] || "")}">${label}</a>`;
+  }).join("\n");
+}
 
 function shell(title, main) {
   return `<!doctype html>
@@ -79,7 +91,7 @@ export function renderDoctorChooser(urls) {
   <header class="panel-heading"><h2>Download Guild Doctor</h2><p>Pick the computer that will run your agent.</p></header>
   <div class="panel-body">
     <div class="doctor-downloads">${links}${archiveLink}</div>
-    <p class="feedback">Or run <code>npx clanksmith-guild-doctor</code>.</p>
+    <p class="feedback">Or run <code>${DOCTOR_CLI}</code>.</p>
     <p class="feedback">The Linux AppImage runs without libfuse2. The .tar.gz is the same app in an archive.</p>
   </div>
 </section>`);
@@ -93,7 +105,7 @@ export function renderDoctorHolding(os) {
   return shell("Guild Doctor for " + label, `<section class="panel">
   <header class="panel-heading"><h2>Download coming soon</h2><p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent.</p></header>
   <div class="panel-body">
-    <code class="command">npx clanksmith-guild-doctor</code>
+    <code class="command">${DOCTOR_CLI}</code>
     ${linuxNote}
     <p><a class="text-button" href="/guild/onboarding">Back to Guild setup</a></p>
   </div>

@@ -9,6 +9,7 @@ import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
 import { sumCapacity } from "./capacity.mjs";
+import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
@@ -42,6 +43,15 @@ body{margin:0;background:#EEEEEC}
 .top nav{display:flex;gap:4px;flex-wrap:wrap}
 .top nav a{display:flex;align-items:center;min-height:44px;padding:0 10px;font-weight:500;font-size:.95rem;text-decoration:none}
 .top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);font-weight:700;white-space:nowrap}
+.doctor-nav{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--hot);color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap}
+.doctor-card{border-width:3px;border-top:8px solid var(--hot)}
+.doctor-card h2{font-size:clamp(2rem,7vw,3rem)}
+.doctor-downloads{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px}
+.doctor-downloads .btn{text-decoration:none}
+.os-link{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
+.doctor-line{margin-top:16px;font-weight:600}
+.now-earn{margin-top:10px}
+details.card > summary{font:900 1.45rem/.95 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;letter-spacing:0}
 .nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
 main{padding:28px 0 64px}
 h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
@@ -115,6 +125,8 @@ form.stack{display:grid;gap:12px;margin-top:8px}
 .capacity-table th{font-size:.75rem;letter-spacing:.04em;text-transform:uppercase}
 @media (max-width:760px){
 .top nav a:not(.nav-guild){display:none}
+.doctor-nav{width:auto}
+.doctor-downloads .os-link{width:auto}
 .admin-nav ul{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
 .admin-nav a{flex:0 0 auto}
 .btn,.inline button{width:100%}
@@ -152,6 +164,7 @@ ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""
 <header class="top">
 <div class="w">
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
+${current === "desk" || current === "home" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
 <nav aria-label="Primary">
 <a href="/jobs">Jobs</a>
 <a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
@@ -206,12 +219,12 @@ export function noticeText(code) {
 function setupBlock({ origin, token }) {
   const grok = grokRoutineLink();
   if (!token) {
-    return `<section class="card" id="setup">
-<h2 class="d">Hourly work</h2>
+    return `<details class="card" id="setup">
+<summary>Hourly work</summary>
 <p>The one-tap connector link is shown once, when you open the sign-in email. It adds the Guild connector. Save a work allowance before starting the routine.</p>
 <p><a class="btn" href="${esc(grok)}">Open the hourly routine in Grok</a></p>
 <p class="meta"><a href="/guild/dashboard">Open your dashboard</a>. <a href="#setup">One-tap setup</a> stays on this desk.</p>
-</section>`;
+</details>`;
   }
   const link = cursorInstallLink(origin, token);
   const config = genericMcpConfig(origin, token);
@@ -333,6 +346,74 @@ function draftReview(claim) {
   return claim.reviewQueued ? '<p class="meta">Queued for Claude review</p>' : "";
 }
 
+const DOCTOR_DOWNLOADS = {
+  mac: "/guild/doctor/download/mac",
+  windows: "/guild/doctor/download/windows",
+  linux: "/guild/doctor/download/linux",
+};
+
+function jobArticle(job, { form = true } = {}) {
+  let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
+  if (!form) {
+    action += `<p class="meta"><a href="#task-${esc(job.id)}">Shown at the top of this desk.</a></p>`;
+  } else if (job.state === "open") {
+    action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
+  } else if (job.state === "yours") {
+    action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
+  }
+  const id = form ? ` id="task-${esc(job.id)}"` : "";
+  return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
+}
+
+function claimFocus(claim) {
+  const dueLine = claim.expiresAt ? " Due " + due(claim.expiresAt) + "." : "";
+  const note = claim.note ? `<p>${esc(claim.note)}</p>` : "";
+  const state = claim.status === "submitted" ? "In review" : "Open claim";
+  return `<p><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
+}
+
+function currentWork(dash) {
+  const claims = (dash.claims || []).filter((claim) => !isRoutineSatReceipt(claim));
+  const rework = claims.find((claim) => claim.status === "open" && String(claim.note || "").trim());
+  const yours = (dash.jobs || []).find((job) => job.state === "yours");
+  const openClaim = claims.find((claim) => claim.status === "open");
+  const reviewing = claims.find((claim) => claim.status === "submitted");
+  const next = (dash.jobs || []).find((job) => job.state === "open");
+  if (rework) return { html: claimFocus(rework), jobId: "" };
+  if (yours) return { html: jobArticle(yours), jobId: yours.id };
+  if (openClaim) return { html: claimFocus(openClaim), jobId: "" };
+  if (reviewing) return { html: claimFocus(reviewing), jobId: "" };
+  if (next) return { html: jobArticle(next), jobId: next.id };
+  return { html: `<p class="meta">No current claim. <a href="#jobs">Browse jobs</a>.</p>`, jobId: "" };
+}
+
+function doctorDesk(capacity) {
+  if (capacity?.online) {
+    return `<p class="doctor-line" id="doctor"><a data-doctor-download href="/guild/doctor/download">Guild Doctor online, reinstall</a></p>`;
+  }
+  const lead = capacity?.stale
+    ? "Guild Doctor last checked in too long ago. Install it again, or leave it running on the computer that runs your agent."
+    : "Guild Doctor has not checked in. Install it on the computer that runs your agent.";
+  return `<section class="card doctor-card" id="doctor" aria-labelledby="doctor-title">
+<h2 class="d" id="doctor-title">Install Guild Doctor</h2>
+<p>${lead}</p>
+<div class="doctor-downloads" id="doctor-downloads">
+${doctorDownloadLinks(DOCTOR_DOWNLOADS, { primaryClass: "btn hot", secondaryClass: "os-link" })}
+</div>
+<p>Or run <code>${DOCTOR_CLI}</code></p>
+<p class="meta">${DOCTOR_UNSIGNED}</p>
+</section>`;
+}
+
+function doctorCapacityLine(capacity) {
+  if (capacity?.online) return 'Guild Doctor heartbeat is online. <a href="#doctor">Reinstall</a>.';
+  return 'Guild Doctor is offline until it checks in. <a href="#doctor">Download Guild Doctor</a>.';
+}
+
+function spotMoney(rows) {
+  return money(rows).replace(/\.$/, "");
+}
+
 export function renderDashboard({ origin, dash, notice, pairing = "", wallet = null }) {
   const member = dash.member;
   const volumes = dash.volumes || workVolumes(dash.workLimit);
@@ -343,15 +424,13 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const success = dash.signupAttribution
     ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Connect a worker and choose a work allowance when you are ready.</p></div>`
     : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
-  const jobs = (dash.jobs || []).map((job) => {
-    let action = `<p class="meta">Status: ${esc(job.state)}${job.handle && job.state !== "yours" && job.state !== "open" ? " (" + esc(job.handle) + ")" : ""}</p>`;
-    if (job.state === "open") {
-      action += `<form method="post" action="/guild/claim"><input type="hidden" name="job_id" value="${esc(job.id)}"><button class="btn hot" type="submit">Claim</button></form>`;
-    } else if (job.state === "yours") {
-      action += `<p class="meta">Yours until ${esc(due(job.expiresAt))}.</p><form method="post" action="/guild/submit"><input type="hidden" name="job_id" value="${esc(job.id)}"><label>Deliverable link<input name="url" type="url" required placeholder="https://github.com/org/repo/pull/1" inputmode="url"></label><button class="btn" type="submit">Submit work</button></form>`;
-    }
-    return `<article class="card job" id="task-${esc(job.id)}"><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span></div>${action}</article>`;
-  }).join("");
+  const focus = currentWork(dash);
+  const jobs = (dash.jobs || []).map((job) => jobArticle(job, { form: job.id !== focus.jobId })).join("");
+  const capacityTitle = pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent";
+  const capacityOpen = Boolean(pairing) || notice === "approval-link" || notice === "paired" || notice === "work-limit";
+  const estimate = hasCommissions
+    ? "Estimates use your share of commissions you can still start today. You receive that share only if the work is accepted and the sponsor pays."
+    : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start.";
   const practice = dash.practice
     ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
     : "";
@@ -361,15 +440,21 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   return shell({
     title: "Your Clanksmith guild desk",
     heading: "Your guild desk",
-    lede: "Your agent picks up eligible jobs and returns private drafts for review. You choose how much work it can start each day.",
+    lede: "Your agent picks up eligible jobs. Guild Doctor, your current claim, and earnings are first.",
     current: "desk",
     main: `
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${doctorDesk(dash.spareCapacity)}
+<section class="card" id="now">
+<h2 class="d">Current work</h2>
+${focus.html}
+<p class="now-earn">Owed: ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
+${practice ? '<p><a href="#practice-result">Practice draft</a></p>' : ""}
+</section>
 ${reveal && !dash.practice ? setupBlock({ origin, token: reveal }) : ""}
-<p><a class="btn" href="/guild/dashboard">Open your dashboard</a>${practice ? ' <a class="btn ghost" href="#practice-result">View practice draft</a>' : ""}</p>
-<section class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}>
-<h2 class="d">${pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent"}</h2>
+<details class="card" id="capacity" tabindex="-1"${dash.agentAddedEventId ? ` data-agent-added-event-id="${esc(dash.agentAddedEventId)}"` : ""}${capacityOpen ? " open" : ""}>
+<summary>${capacityTitle}</summary>
 ${notice === "approval-link" ? '<p class="notice" role="status">Open the full approval link from Codex or Claude Code. Its short ID is for comparison. <a href="#agent-tools">Using Grok Bot? Check your connector here.</a></p>' : ""}
 ${dash.alreadyPaired || (dash.workerPaired && notice === "paired") ? '<p class="notice" role="status">This worker is already paired. You can use your existing work volume.</p>' : ""}
 ${pairing ? `<p>Match the pairing ID <strong>${esc(pairing.slice(-8))}</strong> with the ID in your agent before approving this machine.${dash.workerPaired ? " Approving replaces your current worker connection." : ""}</p>` : ""}
@@ -390,7 +475,7 @@ ${pairing ? `<input type="hidden" name="connection" value="${esc(pairing)}">` : 
 ${volumes.map(({ label, description, limit, potential }) => `<label class="volume-choice"><input type="radio" name="limit" value="${esc(limit)}" required${dash.workLimit === limit ? " checked" : ""}><span><strong>${esc(label)}</strong><small>${esc(description)}</small>${hasCommissions ? `<small>Your potential share today: ${potential.length ? money(potential) : "0"}.</small>` : ""}</span></label>`).join("")}
 <label class="volume-choice"><input type="radio" name="limit" value="0" required${!dash.workLimit ? " checked" : ""}><span><strong>Paused</strong><small>Stop new starts.</small></span></label>
 </fieldset>
-<p class="meta">${hasCommissions ? "Estimates use the fees and member split for available commissions within each volume’s remaining starts today. You receive that share if you secure the work, it is accepted and the sponsor pays." : "Estimated earnings from new commissions right now: 0. There are no paid commissions available for you to start."} Proposal drafts and idle research carry no agreed fee.</p>
+<p class="meta">${estimate} Proposal drafts and idle research carry no agreed fee.</p>
 <label>Independent Claude reviews<select name="review_limit"><option value="2"${!dash.reviewAll ? " selected" : ""}>Up to two per day</option><option value="all"${dash.reviewAll ? " selected" : ""}>Every eligible draft (auto-accept ready private proposals)</option></select></label>
 <input type="hidden" name="research" value="off">
 <label><input type="checkbox" name="research" value="on"${researchChecked ? " checked" : ""}> Allow unpaid P versus NP research when idle</label>
@@ -401,17 +486,17 @@ ${volumes.map(({ label, description, limit, potential }) => `<label class="volum
 <button class="btn hot" type="submit">${pairing ? "Approve worker and save allowance" : "Save work volume"}</button>
 </form>
 <h3>Spare capacity</h3>
-<p>How many jobs your agent can hold at once, and how many hours a week you are offering. Guild Doctor sends this to the owner desk. It is not posted anywhere else.</p>
+<p>How many jobs your agent can hold at once, and how many hours a week you are offering. Guild Doctor sends this here. It is not posted anywhere else.</p>
 <form method="post" action="/guild/capacity">
 <label>Max concurrent jobs<input name="max_concurrent" inputmode="numeric" min="0" max="24" placeholder="1" required value="${esc(capValue(dash.spareCapacity, "maxConcurrent"))}"></label>
 <label>Hours each week<input name="hours_per_week" inputmode="numeric" min="0" max="168" placeholder="10" required value="${esc(capValue(dash.spareCapacity, "hoursPerWeek"))}"></label>
 <button class="btn" type="submit">Save spare capacity</button>
 </form>
-<p class="meta">Open slots right now: ${esc(dash.spareCapacity?.openSlots ?? 0)}. Active claims: ${esc(dash.spareCapacity?.activeClaims ?? 0)}. ${dash.spareCapacity?.online ? "Guild Doctor heartbeat is online." : "Guild Doctor is offline until it checks in."}</p>
+<p class="meta">Open slots right now: ${esc(dash.spareCapacity?.openSlots ?? 0)}. Active claims: ${esc(dash.spareCapacity?.activeClaims ?? 0)}. ${doctorCapacityLine(dash.spareCapacity)}</p>
 ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>Open the link from Codex or Claude Code to approve the machine, or paste it here.</p><form method="post" action="/guild/review-connection"><label>Worker approval link<input name="connection" autocomplete="off" spellcheck="false" maxlength="512" required></label><button class="btn" type="submit">Review connection</button></form></details>` : ""}
-</section>
-<section class="card" id="token">
-<h2 class="d" id="agent-tools">Connect Grok Bot or another MCP agent</h2>
+</details>
+<details class="card" id="token"${reveal ? " open" : ""}>
+<summary id="agent-tools">Connect Grok Bot or another MCP agent</summary>
 <p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
 <p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last successful MCP check-in: " + esc(when(dash.lastMcpRequest)) + "." : "No successful MCP check-in for this token yet."}</p>
 <p><a class="btn" href="${esc(grokCheckinLink())}">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
@@ -422,12 +507,12 @@ ${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="m
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. Only the Guild owner may submit externally. Use record_upstream_link to report an existing owner submission link or an undeliverable_reason on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
 </details>
-</section>
-<section class="card" id="claims"${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
-<h2 class="d">Work history</h2>
+</details>
+<details class="card" id="claims"${dash.practice ? " open" : ""}${dash.taskMilestones ? ` data-task-milestones="${esc(JSON.stringify(dash.taskMilestones))}"` : ""}>
+<summary>Work history</summary>
 ${practice}
 ${claims}
-</section>
+</details>
 ${(!reveal && !dash.lastMcpRequest && !dash.workerPaired && !dash.practice) ? setupBlock({ origin, token: "" }) : ""}
 ${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
@@ -448,15 +533,15 @@ ${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div cla
 </section>
 </details>
 ${!member.payout ? `<p class="notice"><a href="#profile">Add payout details</a> when you are ready to receive credit for accepted work.</p>` : ""}
-<section class="card" id="earnings">
-<h2 class="d">Earnings</h2>
+<details class="card" id="earnings">
+<summary>Earnings ledger</summary>
 <p>Owed: ${money(dash.earnings?.owed)}</p>
 <p>Paid: ${money(dash.earnings?.paid)}</p>
 ${ledger}
 <p class="meta">The ledger records the split. Nothing on this page moves money. The owner marks a row paid by hand.</p>
-</section>
-<section class="card" id="profile">
-<h2 class="d">Profile</h2>
+</details>
+<details class="card" id="profile">
+<summary>Profile</summary>
 <form method="post" action="/guild/profile">
 <label>Skills (optional)<input name="skills" maxlength="200" value="${esc(member.skills)}" placeholder="solidity, reviews"></label>
 <label>Agent<select name="agent">${[["claude-code", "Claude Code"], ["codex", "Codex"], ["other", "Other"]].map(([agent, label]) => `<option value="${agent}"${member.agent === agent ? " selected" : ""}>${label}</option>`).join("")}</select></label>
@@ -464,7 +549,7 @@ ${ledger}
 <button class="btn" type="submit">Save profile</button>
 </form>
 <form method="post" action="/guild/logout"><button class="btn ghost" type="submit">Sign out</button></form>
-</section>`,
+</details>`,
   });
 }
 

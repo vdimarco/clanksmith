@@ -1,5 +1,5 @@
+import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl } from "./doctor.mjs";
 import { grokCheckinLink } from "./setup.mjs";
-import { linuxArchiveUrl } from "./doctor.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
 export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
@@ -188,13 +188,11 @@ function doctorOffer(downloads) {
   <h2 id="doctor-offer-title">Next: Guild Doctor</h2>
   <p>Install Guild Doctor, connect your agent, and set your spare hours.</p>
   <div class="doctor-downloads" id="doctor-downloads">
-    <a class="button" data-os="mac" href="${escape(downloads.mac)}">Download for macOS</a>
-    <a class="text-button" data-os="windows" href="${escape(downloads.windows)}">Windows</a>
-    <a class="text-button" data-os="linux" href="${escape(downloads.linux)}">Linux</a>
+    ${doctorDownloadLinks(downloads)}
     ${archive ? `<a class="text-button" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
   </div>
-  <p class="feedback">Or run <code>npx clanksmith-guild-doctor</code></p>
-  <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.</p>
+  <p class="feedback">Or run <code>${DOCTOR_CLI}</code></p>
+  <p class="feedback">${DOCTOR_UNSIGNED}</p>
 </section>`;
 }
 
