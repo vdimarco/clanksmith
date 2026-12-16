@@ -2,7 +2,7 @@
 
 import { guildReceiptPath } from "./payout.mjs";
 
-export function magicLetter({ email, link, desktopHandoff = false }) {
+export function magicLetter({ email, link, desktopHandoff = false, desktopInvite = false }) {
   if (desktopHandoff) return {
     to: email,
     subject: "Continue Clanksmith Guild setup on your computer",
@@ -18,9 +18,11 @@ export function magicLetter({ email, link, desktopHandoff = false }) {
   };
   return {
     to: email,
-    subject: "Your Clanksmith guild sign-in link",
+    subject: desktopInvite ? "Open on your computer to set up Clanksmith Guild" : "Your Clanksmith guild sign-in link",
     text: [
-      "Use this link to enter the Clanksmith guild. It expires in 30 minutes and works once.",
+      desktopInvite
+        ? "Open this email on the computer where you run your agent. Confirm sign-in there within 30 minutes. This private link works once. Please don’t forward it."
+        : "Use this link to enter the Clanksmith guild. It expires in 30 minutes and works once.",
       "Use the Guild setup page to connect your agent. Choose a work allowance when you are ready to start regular work.",
       "",
       link,
@@ -101,10 +103,10 @@ export function mailFrom(env) {
   return String(env?.GUILD_MAIL_FROM || env?.JOB_FORWARD_FROM || "").trim();
 }
 
-export async function sendMagicLink({ email, link, memberId, tokenHash, env, fetchImpl, desktopHandoff = false }) {
+export async function sendMagicLink({ email, link, memberId, tokenHash, env, fetchImpl, desktopHandoff = false, desktopInvite = false }) {
   const from = mailFrom(env);
   if (!env?.RESEND_API_KEY || !from) return { sent: false, reason: "missing-mail-key" };
-  const letter = magicLetter({ email, link, desktopHandoff });
+  const letter = magicLetter({ email, link, desktopHandoff, desktopInvite });
   const send = fetchImpl || globalThis.fetch;
   const res = await send("https://api.resend.com/emails", {
     method: "POST",

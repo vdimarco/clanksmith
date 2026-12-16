@@ -41,6 +41,7 @@ export function firstTouch(utm, onboarding, measurement, now) {
   const ref = measurement?.oppref;
   return {
     requested: now, utm: { ...utm }, ad, paid, allowed, test, paidForm: Boolean(onboarding.onboardingPaid),
+    ...(measurement?.desktopInvite ? { desktopInvite: true } : {}),
     ...(allowed && measurement.matching ? { matching: true } : {}),
     ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),
     events: {},
@@ -147,6 +148,13 @@ export function attributionReport({ members, claims, ledger }, sum) {
     const count = key => { group.setup[key] = (group.setup[key] || 0) + 1; };
     const steps = t.setup || {};
     for (const key of Object.keys(steps)) count(key);
+    if (t.desktopInvite) {
+      count("desktop_invite");
+      if (steps.desktop_view && (!steps.mobile_view || steps.desktop_view < steps.mobile_view)) {
+        count("desktop_first");
+        if (t.agent_added >= steps.desktop_view) count("connected_desktop_first");
+      }
+    }
     if (steps.desktop_resumed && t.agent_added >= steps.desktop_resumed) count("connected_after_resume");
     if (steps.mobile_view && t.agent_added >= steps.mobile_view) count("connected_after_mobile");
     for (const item of Object.values(t.events)) {

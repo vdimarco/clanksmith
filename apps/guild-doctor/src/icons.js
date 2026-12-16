@@ -1,5 +1,6 @@
 // Inline line icons keep the desktop UI usable offline.
 const paths = {
+  trophy: "M6 4h12v4c0 9-12 9-12 0zM6 6H2q0 6 6 6M18 6h4q0 6-6 6M12 15v4m-4 2h8m-6-2h4",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   pulse: "M2 12h5l3-9 4 18 3-9h5",
   settings: "M3 6h8m5 0h5M3 18h5m5 0h8M3 12h2m5 0h11M11 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0",

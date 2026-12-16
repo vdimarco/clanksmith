@@ -44,8 +44,13 @@ jobs:
           OPENAI_ADS_CAPI_KEY: ${{ secrets.OPENAI_ADS_CAPI_KEY }}
           POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
           POSTHOG_REGION: ${{ vars.POSTHOG_REGION }}
+          FAIRGAME_ROUTE: ${{ vars.FAIRGAME_ROUTE }}
+          FAIRGAME_SOURCE_HASH: ${{ vars.FAIRGAME_SOURCE_HASH }}
         run: |
           extra=()
+          if [[ "$FAIRGAME_ROUTE" =~ ^[a-f0-9]{64}$ && "$FAIRGAME_SOURCE_HASH" =~ ^[a-f0-9]{64}$ ]]; then
+            extra+=(--var "FAIRGAME_ROUTE:$FAIRGAME_ROUTE" --var "FAIRGAME_SOURCE_HASH:$FAIRGAME_SOURCE_HASH")
+          fi
           if [[ -n "$OPENAI_ADS_CAPI_KEY" ]]; then
             node scripts/validate-guild-conversions.mjs
             secret_file="$(mktemp "$RUNNER_TEMP/guild-ads.XXXXXXXX.json")"

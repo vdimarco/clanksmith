@@ -59,10 +59,19 @@ function doctorOs() {
   return "linux";
 }
 
+// The original email can take a phone visitor straight to setup on their computer.
+const desktopInvite = mobile && !reconnect && !onboarding.dataset.pair &&
+  [ROOT + "/paid", ROOT + "/start"].includes(onboardingPath);
+
 function paintOffer() {
   const root = byId("doctor-downloads");
   if (!root) return;
   if (mobile) {
+    if (desktopInvite) {
+      // Copying a bare page URL before signup would lose the original ad.
+      byId("doctor-offer").hidden = true;
+      return;
+    }
     byId("doctor-offer-title").textContent = "Continue on a computer";
     byId("doctor-offer").querySelector("p").textContent = "Copy the desktop link below and sign in with the same Guild email on the computer that runs your agent.";
     return;
@@ -109,16 +118,32 @@ function copy(text, feedback) {
 }
 
 function bindSignIn(form) {
+  const button = form.querySelector('button[type="submit"]');
+  const sent = byId("desktop-invite-sent");
+  function showInviteForm() {
+    sent.hidden = true;
+    form.hidden = false;
+    byId("login-title").textContent = "Finish on your computer";
+    byId("login-help").textContent = "Use an email you can open on your computer. The link lasts 30 minutes.";
+    button.textContent = "Email me a setup link";
+  }
+  if (desktopInvite) {
+    showInviteForm();
+    byId("desktop-invite-edit").addEventListener("click", () => {
+      showInviteForm();
+      form.elements.email.focus();
+    });
+  }
   const blocked = () => navigator.globalPrivacyControl || navigator.doNotTrack === "1";
   if (blocked() && byId("ads-choice")) byId("ads-choice").hidden = true;
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const button = form.querySelector("button");
     button.disabled = true;
     const status = byId("login-status");
     status.textContent = "Sending your sign-in link…";
     try {
       const fields = Object.fromEntries(new FormData(form));
+      if (desktopInvite) fields.desktop_invite = "yes";
       if (reconnect) fields.doctor = "connect";
       if (setupId) fields.setup = setupId;
       if (onboardingPath === ROOT + "/paid" && !Object.keys(fields).some(key => key.startsWith("utm_"))) {
@@ -132,8 +157,19 @@ function bindSignIn(form) {
         if (ref) fields.oppref = ref;
       }
       const data = await request(form.getAttribute("action"), "POST", fields);
-      status.textContent = "Check your email. The link works once and expires in 30 minutes.";
-      button.textContent = "Resend sign-in link";
+      if (desktopInvite) {
+        byId("login-title").textContent = "Open your email on your computer";
+        byId("login-help").textContent = "Confirm sign-in there to connect your agent. You can close this tab.";
+        const message = byId("desktop-invite-status");
+        message.textContent = "Check " + fields.email + " for a one-time link. It expires in 30 minutes.";
+        status.textContent = "";
+        form.hidden = !data.devLink;
+        sent.hidden = false;
+        message.focus();
+      } else {
+        status.textContent = "Check your email. The link works once and expires in 30 minutes.";
+      }
+      if (!desktopInvite) button.textContent = "Resend sign-in link";
       if (data.sent) document.dispatchEvent(new Event("guild-signin-link-sent"));
       if (data.devLink) {
         const link = byId("local-signin");

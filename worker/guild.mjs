@@ -1,3 +1,5 @@
+import { renderFairGameStatus } from "./guild/pages.mjs";
+import { acceptSnapshot, authorizedScout, privateFeed, recordPoll, feedStatus } from "./fairgame/feed.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
@@ -384,7 +386,7 @@ async function nextAuthenticatedWork(env, member, args) {
 
 async function finishAndGrade(env, args) {
   const result = await deskCall(env, "finishWork", args);
-  if (!result?.passedGate) return result;
+  if (!result?.passedGate || result.ownerReviewOnly) return result;
   try {
     const text = result.proofVerified ? String(result.writeup || "") : args?.result;
     if (result.proofVerified && !String(text).trim()) return result;
@@ -681,12 +683,15 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const testAddress = isTestSignup({ email: parsed.value.email, utm }) || /@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
   const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   const matching = allowed && input.ads_scope === "matching_v2";
+  // This changes the first email's instructions only. It is still a normal signup.
+  const desktopInvite = Boolean((onboarding.onboardingPaid || onboarding.onboardingOrganic) &&
+    input.desktop_invite === "yes" && !input.pair && input.doctor !== "connect");
   let joined;
   try {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      measurement: { allowed, matching, blocked, testAddress, oppref: allowed ? input.oppref : undefined },
+      measurement: { allowed, matching, blocked, testAddress, desktopInvite: desktopInvite && !blocked, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -721,11 +726,13 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const link = new URL("/guild/enter", request.url);
   link.search = "";
   link.searchParams.set("token", raw);
+  if (desktopInvite) link.searchParams.set("desktop", "1");
   const dev = env.GUILD_DEV_LINKS === "true";
   let sent = false;
   try {
     const mail = await sendMagicLink({
       email: parsed.value.email,
+      desktopInvite,
       link: link.toString(),
       memberId: joined.member.id,
       tokenHash,
@@ -975,6 +982,22 @@ async function reviewConnection(request, env) {
   return connectionHelp(request, "Copy the full Clanksmith approval link from your local worker. If you use Grok Bot, open the connector section of your Guild desk.", "/guild#agent-tools");
 }
 
+async function postPrizeProject(request, env) {
+  if (!request.headers.get("origin") && request.headers.get("sec-fetch-site") !== "same-origin")
+    return fail(request, "Use the form on your Guild dashboard.", 403);
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  try {
+    const result = await deskCall(env, "setPrizeProject", {
+      memberId: ready.member.id, project: ready.input?.project, enabled: ready.input?.enabled,
+    });
+    if (!result.ok) return fail(request, result.error, 400);
+    return redirect(new URL("/guild/dashboard?notice=prize-saved#prizes", request.url).toString());
+  } catch (error) {
+    return deskDown(request, error);
+  }
+}
+
 async function postWorkLimit(request, env, ctx) {
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
@@ -1001,6 +1024,18 @@ async function postWorkLimit(request, env, ctx) {
     ? "/guild/dashboard?notice=saved"
     : connection ? "/guild#capacity" : "/guild?notice=work-limit#capacity";
   return wantsJson(request) ? json(result) : redirect(new URL(next, request.url).toString());
+}
+
+async function postNudges(request, env) {
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const nudges = ready.input?.nudges;
+  if (!["off", "on"].includes(nudges)) return fail(request, "Choose a reminder setting.", 400);
+  try {
+    const result = await deskCall(env, "setNudges", { memberId: ready.member.id, enabled: nudges === "on" });
+    if (!result.ok) return fail(request, result.error, 400);
+    return redirect(new URL("/guild/dashboard?notice=reminders#reminders", request.url).toString());
+  } catch (error) { return deskDown(request, error); }
 }
 
 function setupPath(member, env) {
@@ -1159,7 +1194,7 @@ async function doctorWorkerRequest(request, env, action) {
   return json(result, result.ok ? 200 : 409);
 }
 
-async function capacityRequest(request, env, action) {
+async function capacityRequest(request, env, action, ctx) {
   const token = bearer(request);
   const pairedWorker = /^gwr_[0-9a-f]{64}$/.test(token);
   const member = pairedWorker
@@ -1216,9 +1251,15 @@ async function capacityRequest(request, env, action) {
     let jobs;
     try { jobs = await guildJobs(env); } catch { jobs = null; }
     try {
+      const now = Date.now();
+      const feed = pairedWorker && jobs && workerId
+        ? await privateFeed(env, member.id, workerId, now).catch(() => null) : null;
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
+        ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
+      if (feed && result.ok && ctx?.waitUntil)
+        ctx.waitUntil(recordPoll(env, feed, result, member.workLimit, now).catch(() => {}));
     } catch (error) {
       await rememberServe(env, { kind: "next", outcome: "error", reason: "exception", memberId: member.id, workerId, now: Date.now() });
       throw error;
@@ -1539,6 +1580,29 @@ async function readJsonBody(request, max) {
   }
   if (!text) return {};
   try { return JSON.parse(text); } catch { return {}; }
+}
+
+async function fairGameScan(request, env) {
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  if (!await authorizedScout(env, bearer(request))) return json({ error: "unauthorized" }, 401);
+  let input;
+  try { input = await readJsonBody(request, 96000); }
+  catch { return json({ error: "snapshot_too_large" }, 413); }
+  try {
+    const report = await acceptSnapshot(env, input, Date.now());
+    return json(report, report.ok ? 200 : report.error === "superseded" ? 409 : 400);
+  } catch { return json({ error: "scan_unavailable" }, 503); }
+}
+
+async function adminFairGame(request, env) {
+  if (request.method !== "GET") return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login) return html(renderLogin());
+  if (!auth.ok) return json({ error: "unauthorized" }, auth.status);
+  try {
+    const status = await feedStatus(env, Date.now());
+    return wantsJson(request) ? json(status) : html(renderFairGameStatus(status));
+  } catch { return json({ error: "status_unavailable" }, 503); }
 }
 
 async function adminImportLeads(request, env) {
@@ -1915,7 +1979,7 @@ async function postWallet(request, env) {
       const saved = await deskCall(env, "setPayoutWallet", { memberId: ready.member.id, address: verified.address, source: "privy" });
       if (!saved.ok) return fail(request, saved.error, 400);
       if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
-      return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+      return redirect(new URL(ready.input.next === "/guild/dashboard" ? "/guild/dashboard?notice=saved#wallet" : "/guild?notice=saved#wallet", request.url).toString());
     }
     const saved = await deskCall(env, "setPayoutWallet", {
       memberId: ready.member.id,
@@ -1924,7 +1988,7 @@ async function postWallet(request, env) {
     });
     if (!saved.ok) return fail(request, saved.error, 400);
     if (wantsJson(request)) return json({ ok: true, payout: saved.payout, payoutSource: saved.payoutSource });
-    return redirect(new URL("/guild?notice=saved#wallet", request.url).toString());
+    return redirect(new URL(ready.input.next === "/guild/dashboard" ? "/guild/dashboard?notice=saved#wallet" : "/guild?notice=saved#wallet", request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -2335,6 +2399,8 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-kernel") return request.method === "POST" ? adminProofKernel(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/fairgame/scan") return fairGameScan(request, env);
+  if (path === "/guild/admin/fairgame") return adminFairGame(request, env);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminMembership(request, env) : json({ error: "method" }, 405);
@@ -2342,11 +2408,13 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/wallet") return request.method === "POST" ? postWallet(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/claim") return request.method === "POST" ? postClaim(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/prize-project") return request.method === "POST" ? postPrizeProject(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
+  if (path === "/guild/reminders") return request.method === "POST" ? postNudges(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/capacity") return request.method === "POST" ? postCapacity(request, env, "/guild?notice=capacity#capacity") : json({ error: "method" }, 405);
   if (["/guild/work/doctor-practice", "/guild/work/doctor-status"].includes(path))
     return doctorWorkerRequest(request, env, path.slice("/guild/work/".length));
-  if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
+  if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop(), ctx) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/token") return request.method === "POST" ? postToken(request, env) : json({ error: "method" }, 405);

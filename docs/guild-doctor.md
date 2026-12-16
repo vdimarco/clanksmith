@@ -37,7 +37,7 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.5.0
+## Desktop app 0.5.1
 
 Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. The published npm CLI stays at 0.3.0.
 
@@ -47,6 +47,14 @@ Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a 
 - **Workload** shows active jobs, open slots, weekly hours and the daily limit. Select **Edit capacity** to change concurrent jobs and weekly hours. Use **Work settings** on the Guild desk to change your daily limit.
 - **Recent activity** keeps up to 40 events for this session, excluding drafts and credentials.
 - **Health** shows the results of each check and suggested fixes. Use **Fix local configs** when offered to back up and repair installed agent configs.
+
+### Choose a volunteer project
+
+Select **Member opt-in** on Overview or **Prizes → Choose projects** to open [Prize research](https://clanksmith.com/guild/dashboard#prizes). You can opt in to Rule 30 and the Vesuvius Challenge separately. Each choice lets your worker draft one unpaid plan for private Guild review. Paid work takes priority. Drafting can use agent credits and counts toward your existing limits. A paused worker stays paused.
+
+**Opt out** stops new assignments. A draft already underway can finish. Find its status and private text under **Work history**. Guild does not submit the plan to a competition.
+
+The optional [local Prize Atlas board](../apps/guild-doctor/PRIZE-ATLAS.md) stays on your computer. Opening a plan or marking it reviewed leaves your Guild participation unchanged.
 
 ### Keep Doctor running
 
@@ -86,9 +94,9 @@ For manual setup, the agent must have checked in within six hours to start pract
 
 ## One-step publish
 
-Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
+Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.0` that is `guild-doctor-v0.5.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.1` that is `guild-doctor-v0.5.1`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
 
 ```
 https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe

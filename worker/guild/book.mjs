@@ -16,6 +16,7 @@ import { buildGuildOverview, shownFailReason } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
+import { isPrizeProject, prizePlans, subscribedProjects } from "./prize-projects.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
@@ -782,7 +783,7 @@ function takeTaskMilestones(member) {
 
 function queueRevision(claim, feedback, source, baseVersion, now) {
   const version = claim?.versions?.length || 0;
-  if (!claim?.automatic || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
+  if (!claim?.automatic || claim.prizeProject || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
       claim.workAuthor === "sat-trial" || claim.sourceJobId?.startsWith("math-3sat-") || isProofJobId(claim.sourceJobId) || baseVersion !== version)
     return { ok: false, error: "This draft is no longer available for revision." };
   if (typeof feedback !== "string" || feedback.trim().length < 10 || feedback.length > 3000)
@@ -980,6 +981,8 @@ function publicClaim(claim, member, now = Date.now()) {
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   delete view.supervisedRework;
+  delete view.fairGame;
+  delete view.issueUrl;
   delete view.workHolds;
   delete view.giveUp;
   delete view.offerMark;
@@ -1546,6 +1549,8 @@ function pickLowGradeRework(claims, memberId, jobs, accept, now, onSkip) {
   const rows = [];
   for (const claim of claims || []) {
     if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
+    // One voluntary plan does not authorize another automatic attempt.
+    if (claim.prizeProject) continue;
     // The same draft already came back from an automatic return. It waits for the owner.
     if (claim.reworkClosed) continue;
     // The worker already said this draft cannot be fixed honestly.
@@ -1707,7 +1712,7 @@ function hasDraftProgress(claim) {
 }
 
 function isProposalDraft(claim) {
-  if (!claim?.automatic || claim.commissioned) return false;
+  if (!claim?.automatic || claim.commissioned || claim.prizeProject) return false;
   if (claim.researchKind === "proof") return false;
   const id = String(claim.sourceJobId || claim.jobId || "");
   if (!id || id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
@@ -1860,6 +1865,64 @@ function recentDeaths(claims, jobId, memberId, now) {
 function ensureTestMode(job) {
   if (!job || job.testMode === "local" || job.testMode === "live" || job.testMode === "unknown") return job;
   return { ...job, testMode: classifyTestMode(job) };
+}
+
+const WORKER_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function githubIssue(value) {
+  const match = String(value || "").trim().match(/^https:\/\/github\.com\/([a-z0-9-]+\/[\w.-]+\/issues\/[1-9]\d*)\/?(?:[?#]\S*)?$/i);
+  return match ? "https://github.com/" + match[1].toLowerCase() : "";
+}
+
+function issueFor(row) {
+  const expensify = bareJobId(row.sourceJobId || row.jobId || row.id).match(/^gh-expensify-(\d+)$/);
+  if (expensify) return "https://github.com/expensify/app/issues/" + expensify[1];
+  const issue = githubIssue(row.issueUrl) || githubIssue(row.programUrl) || githubIssue(row.sourceUrl) || githubIssue(row.url);
+  if (issue || !row.reviewBrief) return issue;
+  // Older automatic claims kept only the Guild-generated brief.
+  const link = String(row.reviewBrief).match(/\b(?:Program|Issue): (https:\/\/github\.com\/\S+)/i)?.[1];
+  return githubIssue(link?.replace(/\.$/, ""));
+}
+
+// A private issue is a single draft, even if the public catalog later lists
+// it under another id. The original claim remains available for rework.
+function alreadyDraftedByFairGame(claims) {
+  const used = new Set();
+  for (const claim of claims) {
+    if (!claim.fairGame) continue;
+    used.add(claim.sourceJobId);
+    if (claim.issueUrl) used.add(claim.issueUrl);
+  }
+  return job => used.size > 0 && (used.has(bareJobId(job.id)) || used.has(issueFor(job)));
+}
+
+function addFairGameJobs(list, offers, state) {
+  const added = new Set();
+  if (!Array.isArray(offers) || !offers.length) return added;
+  const known = new Set();
+  const remember = (row) => {
+    known.add(bareJobId(row.sourceJobId || row.jobId || row.id));
+    known.add(issueFor(row));
+  };
+  for (const job of list) remember(job);
+  for (const claim of state.claims) remember(claim);
+  for (const id of [...Object.keys(state.liveTargets || {}), ...Object.keys(state.closedJobs || {})]) remember({ id });
+  for (const job of offers) {
+    const issue = githubIssue(job?.programUrl);
+    if (!issue || issue !== githubIssue(job.sourceUrl) || !/^lead-[a-f0-9]{16}$/.test(job.id)
+        || job.kind !== "code_bounty" || job.commissioned || job.research || job.experiment
+        || job.testMode === "unresolved" || job.open === false || known.has(job.id) || known.has(issue)) continue;
+    list.push(ensureTestMode(job));
+    added.add(job.id);
+    known.add(job.id);
+    known.add(issue);
+  }
+  return added;
+}
+
+function claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker }) {
+  if (claim.fairGame && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
+  return deliveryIssue(claim, { workerId, attemptId, requireIdentity: requireIdentity || claim.fairGame });
 }
 
 function liveTargetIds(state, catalog) {
@@ -2760,10 +2823,10 @@ function takeIdleDraft(state, memberId, workerId, now, compatible) {
   }
 }
 
-function noteHolder(state, memberId, workerId, now) {
+function noteHolder(state, memberId, workerId, now, canServe) {
   if (!workerId) return;
   for (const claim of state.claims) {
-    if (claim.memberId === memberId && claim.status === "open" && claim.workerId === workerId && now < claim.expiresAt) {
+    if (claim.memberId === memberId && claim.status === "open" && claim.workerId === workerId && now < claim.expiresAt && canServe(claim)) {
       claim.workerSeenAt = now;
     }
   }
@@ -3755,7 +3818,9 @@ export class GuildBook {
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
       if (mine) return done(claimResult(mine, true));
-      if (this.blocker(job.id, now)) return done({ ok: false, error: "This job is already claimed." });
+      if (this.blocker(job.id, now) || alreadyDraftedByFairGame(this.state.claims)(job)) {
+        return done({ ok: false, error: "This job is already claimed." });
+      }
       const created = this.createClaim(member, job, now, windowMs);
       const stored = this.state.claims.find((row) => row.id === created.claim.id);
       return done(claimResult(stored, false));
@@ -3765,6 +3830,7 @@ export class GuildBook {
   createClaim(member, job, now, windowMs, allocation = null) {
     const memberId = member.id;
     const price = quotedBounty(job);
+    const issueUrl = issueFor(job);
     const claim = {
       id: crypto.randomUUID(),
       jobId: job.id,
@@ -3774,7 +3840,8 @@ export class GuildBook {
       claimedAt: now,
       expiresAt: now + windowMs,
       title: String(job.title || job.id).slice(0, 160),
-      url: String(job.url || "").slice(0, 300),
+      url: String(allocation?.fairGame ? issueUrl : job.url || "").slice(0, 300),
+      ...(issueUrl ? { issueUrl } : {}),
       payLine: String(job.payLine || "").slice(0, 120),
       amount: price.amount,
       currency: price.currency,
@@ -3821,8 +3888,23 @@ export class GuildBook {
   }
 
   findWorker({ tokenHash }) {
+    if (!tokenHash) return null;
     const member = this.state.members.find(row => row.status === "active" && row.workerKey === tokenHash);
-    return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement) } : null;
+    return member ? { id: member.id, measureCheckin: Boolean(member.checkinMeasurement), workLimit: member.workLimit || 0 } : null;
+  }
+
+  setPrizeProject({ memberId, project, enabled }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return { ok: false, error: "Join the Guild first." };
+      if (!isPrizeProject(project) || !["on", "off"].includes(enabled))
+        return { ok: false, error: "Choose a prize project and turn participation on or off." };
+      const selected = new Set(subscribedProjects(member));
+      if (enabled === "on") selected.add(project);
+      else selected.delete(project);
+      member.prizeProjects = [...selected];
+      return { ok: true };
+    });
   }
 
   setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, replace = false, previewSettings = false, now = Date.now() }) {
@@ -3877,6 +3959,19 @@ export class GuildBook {
         member.nudgeOptIn = false;
         member.nudgeOptOut = true;
       }
+      return { ok: true };
+    });
+  }
+
+  // A dashboard tab can stay open while the member pauses work elsewhere.
+  // Reminder changes must never restore the tab's old work allowance.
+  setNudges({ memberId, enabled }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || typeof enabled !== "boolean")
+        return { ok: false, error: "Choose a reminder setting." };
+      member.nudgeOptIn = enabled;
+      member.nudgeOptOut = !enabled;
       return { ok: true };
     });
   }
@@ -4021,7 +4116,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, fairGameJobs = [], now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -4036,6 +4131,7 @@ export class GuildBook {
           next = { ...next, claimWindow: claimWindowSentence(claim), attemptId: claim ? deliveryAttemptId(claim) : next.claimId,
             maxResultChars: proximity ? PROXIMITY_RESULT_MAX : (proof ? PROOF_RESULT_MAX : WRITEUP_RESULT_MAX) };
           if (claim?.workerId && claim.workerId !== "mcp") next.workerId = claim.workerId;
+          if (claim?.fairGame) next.fairGame = true;
           if (claim?.automatic === true) {
             const extra = "If you cannot finish this assignment, call decline_guild_work with the reason before you stop.";
             const base = String(next.directive || workDirective("assigned"));
@@ -4061,13 +4157,24 @@ export class GuildBook {
         return denied;
       }
       rememberWorkerTools(member, tools);
-      const list = (jobs || []).map(ensureTestMode);
+      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
+      const subscriptions = subscribedProjects(member);
+      const acceptsPlan = id => subscriptions.includes(id) && !paidPaused && !workerOnDraftCooldown(member, workerId, now);
+      const plans = prizePlans(memberId, subscriptions.filter(acceptsPlan), this.state.claims);
+      // Only the desk can create a member's project offer. It never enters
+      // guildJobs, the public board, or another member's catalog.
+      const list = [...plans, ...(jobs || []).filter(job => job && !job.prizeProject && !bareJobId(job.id).startsWith("prize-plan-")).map(ensureTestMode)];
+      const pairedDraft = pairedWorker === true && draftOnly === true && typeof workerId === "string" && WORKER_UUID.test(workerId);
+      const canServe = claim => (!claim.fairGame || (pairedDraft && claim.workerId === workerId))
+        && (!claim.prizeProject || acceptsPlan(claim.prizeProject));
+      const privateJobs = addFairGameJobs(list, pairedDraft && catalogAvailable ? fairGameJobs : [], this.state);
+      const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
       const commissions = this.commissionJobs(memberId, now);
-      const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims));
+      const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
       const compatibleJob = job => job?.draftCompatible === true || Boolean(job?.research && job.experiment);
-      const compatibleClaim = claim => !draftOnly || claim.draftCompatible === true ||
-        catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleJob(job));
+      const compatibleClaim = claim => canServe(claim) && (!draftOnly || claim.draftCompatible === true ||
+        catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleJob(job)));
       const present = job => draftOnly
         ? { id: job.id, title: job.title, workBrief: job.workBrief, research: Boolean(job.research), experiment: job.experiment }
         : presentJob(job);
@@ -4079,7 +4186,7 @@ export class GuildBook {
         return answer({ ok: true, state: "busy", reason: "other_worker", retryAt, message: "Another worker on this membership holds the open assignment." });
       };
       if (!missingWorkerId) {
-        noteHolder(this.state, memberId, workerId, now);
+        noteHolder(this.state, memberId, workerId, now, canServe);
         takeIdleDraft(this.state, memberId, workerId, now, compatibleClaim);
       }
       settleExpiringClaims(this.state, now);
@@ -4109,7 +4216,6 @@ export class GuildBook {
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
       const offerContext = { claims: this.state.claims, jobs: catalog };
-      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
       const basisById = new Map();
       if (paidPaused) {
         for (const row of jobExpectedValues(catalog, offerContext)) {
@@ -4132,18 +4238,18 @@ export class GuildBook {
         return true;
       };
       const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
-      const visible = (row) => servable(row) && !hiddenRework(row);
+      const visible = (row) => canServe(row) && servable(row) && !hiddenRework(row);
       const reworkOpen = claims.find((row) => visible(row) && reworkHandoff(row));
       let open = reworkOpen || claims.find(visible);
       if (!open) {
         for (const row of claims) {
-          if (row.workerId !== workerId || row.status !== "open" || !unservedAutomatic(row)) continue;
+          if (!canServe(row) || row.workerId !== workerId || row.status !== "open" || !unservedAutomatic(row)) continue;
           if (this.isClosedJob(row.sourceJobId || row.jobId)) releaseUnserved(this.state, row, now);
           else if (!open && !hiddenRework(row)) open = row;
         }
       }
       const eligible = job => eligibilityReason(job, {
-        liveIds, isClosed: (id) => this.isClosedJob(id), allowResearch: member.allowResearch, now,
+        liveIds, isClosed: (id) => this.isClosedJob(id), allowResearch: job.prizeProject ? acceptsPlan(job.prizeProject) : member.allowResearch, now,
       }) === "";
       let job;
       if (open) {
@@ -4165,7 +4271,7 @@ export class GuildBook {
         const sourceId = open.sourceJobId || open.jobId;
         const listed = catalog.find(row => row.id === sourceId);
         const base = listed || { id: sourceId, title: open.title, payLine: open.payLine, amount: open.amount,
-          currency: open.currency, research: Boolean(open.experiment), experiment: open.experiment };
+          currency: open.currency, research: Boolean(open.experiment || open.prizeProject), experiment: open.experiment };
         const brief = open.reviewBrief || listed?.workBrief || open.title || "Held claim";
         const returned = currentReworkAt(open) && String(open.note || "").trim();
         const workBrief = returned ? briefWithRework(brief, open.note) : (open.note ? (brief + " Rework note: " + open.note).slice(0, 4000) : brief);
@@ -4267,8 +4373,10 @@ export class GuildBook {
       const toolHeld = (id) => toolHolds.has(bareJobId(id));
       const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
+      const paidBeforePlan = plans.length && ranked.some(({ job }) => (job.commissioned || paidBoardJob(job)) && canTake(job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
       job = available.find((row) => {
+        if (row.prizeProject && paidBeforePlan) return false;
         if (!canStart(row) || heldBack(row)) return false;
         if (skippedRelease(row)) {
           noteRecentReleaseSkip(this.state);
@@ -4286,9 +4394,10 @@ export class GuildBook {
       });
       if (!job) {
         const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
-        const reason = skippedDraft ? "draft_cooldown" : draftOnly && !available.length && [...commissions, ...pool].some(eligible)
+        const reason = skippedDraft ? "draft_cooldown" : researchCapped && plans.length && !available.length
+          ? "research_daily_cap" : draftOnly && !available.length && [...commissions, ...pool].some(eligible)
           ? "no_compatible_work" : explainWait({
-          commissions, jobs: pool, allowResearch: member.allowResearch === true, researchCapped, now,
+          commissions, jobs: pool, allowResearch: member.allowResearch === true || plans.length > 0, researchCapped, now,
           canStart,
         });
         // Paying drafts stay withheld until cooldown ends. Unpaid practice does not take their place.
@@ -4385,6 +4494,8 @@ export class GuildBook {
       const proximity = job.researchKind === "proximity";
       const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
         automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
+        ...(privateJobs.has(job.id) ? { fairGame: true } : {}),
+        ...(job.prizeProject ? { prizeProject: job.prizeProject, research: true, autoRevise: false } : {}),
         ...(proof ? { researchKind: "proof" } : {}),
         ...(proximity ? { researchKind: "proximity", proximityKind: job.proximityKind, proximityTrack: job.track } : {}),
         ...(job.experiment ? { experiment: job.experiment } : {}),
@@ -4416,7 +4527,7 @@ export class GuildBook {
         return { ok: true, receipt, directive: CONTINUE };
       }
       const claim = this.state.claims.find(row => row.id === claimId && row.memberId === memberId);
-      const issue = claim && deliveryIssue(claim, { workerId, attemptId, requireIdentity });
+      const issue = claim && claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker });
       if (issue) return issue;
       const receipt = () => ({ claimId, attemptId: deliveryAttemptId(claim), revision: claim.submissionRevision || 0, status: claim.status });
       // An identical retry after intake is idempotent. A new attempt must pass the gate.
@@ -4482,6 +4593,9 @@ export class GuildBook {
       if (gate.proof) {
         claim.proof = gate.proof.record;
         claim.grade = gate.proof.grade;
+      } else if (claim.prizeProject) {
+        // A text plan has no files, commits or executed tests to score.
+        delete claim.grade;
       } else {
         delete claim.proof;
         claim.grade = heuristicGrade(result);
@@ -4509,20 +4623,21 @@ export class GuildBook {
       if (["codex", "claude", "sat-trial"].includes(author) || (pairedWorker && author === "openai-responses")) claim.workAuthor = author;
 
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
-      clearDraftStrikes(member, claim.workerId);
+      if (!claim.prizeProject) clearDraftStrikes(member, claim.workerId);
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
-      return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish };
+      return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(),
+        ...(claim.prizeProject ? { ownerReviewOnly: true } : {}), ...proofFinish };
     });
   }
 
-  declineWork({ memberId, claimId, workerId, attemptId, reason, now, requireIdentity = true }) {
+  declineWork({ memberId, claimId, workerId, attemptId, reason, now, requireIdentity = true, pairedWorker = false }) {
     return this.run(() => {
       const claim = this.state.claims.find((row) => row.id === claimId && row.memberId === memberId);
       if (!claim || claim.status !== "open" || claim.automatic !== true) {
         return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
       }
-      const issue = deliveryIssue(claim, { workerId, attemptId, requireIdentity });
+      const issue = claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker });
       if (issue) return issue;
       const text = String(reason ?? "").trim();
       if (text.length < 3 || text.length > 200) {
@@ -4561,7 +4676,7 @@ export class GuildBook {
       if (!practiceOpen && (!claim || claim.status !== "open" || now >= claim.expiresAt)) {
         return { ok: false, code: "lease_closed", error: "This assignment is no longer open." };
       }
-      const issue = deliveryIssue(practiceOpen ? { ...practice, id: practice.claimId } : claim, { workerId, attemptId, requireIdentity });
+      const issue = claimDeliveryIssue(practiceOpen ? { ...practice, id: practice.claimId } : claim, { workerId, attemptId, requireIdentity, pairedWorker });
       if (issue) return issue;
       if (claim) noteDraftProgress(claim, result, now, "check");
       touchActivity(member, claimId, now);
@@ -4588,11 +4703,12 @@ export class GuildBook {
       }
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (!claim) return { ok: false, error: "Unknown worker assignment." };
+      if (claim.fairGame && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
       if (action === "request-revision") return queueRevision(claim, feedback, "Worker operator", version, now);
       const request = claim.revisionRequest;
       if (action === "failed") {
         if (!version) {
-          const issue = deliveryIssue(claim, { workerId, attemptId, requireIdentity });
+          const issue = claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker });
           if (issue) return issue;
         }
         if (!["model_failed", "interrupted", "quality_failed"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
@@ -4634,7 +4750,7 @@ export class GuildBook {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member?.workLimit) return { ok: true, state: "paused" };
-      const mine = this.state.claims.filter(c => c.memberId === memberId && c.workerId === workerId && c.automatic);
+      const mine = this.state.claims.filter(c => c.memberId === memberId && c.workerId === workerId && c.automatic && !c.prizeProject);
       // Reconcile submissions saved before automatic filing was enabled.
       for (const claim of mine) fileReviewedWork(claim, member, now);
       const pending = mine.filter(c => c.status === "submitted" && c.workResult && !c.revisionRequest && !c.reviewText &&
@@ -4782,6 +4898,7 @@ export class GuildBook {
     }
     const typedGross = String(gross ?? "").trim();
     const typedCurrency = String(currency ?? "").trim();
+    if (claim.prizeProject && (typedGross || typedCurrency)) return { ok: false, error: "Volunteer prize plans are unpaid." };
     const statedGross = String(claim.amount || "").trim();
     const statedCurrency = String(claim.currency || "").trim();
     if (!claim.commissioned && !typedGross && !typedCurrency && !statedGross && !statedCurrency) {
@@ -4936,8 +5053,9 @@ export class GuildBook {
 
   annotate(jobs, memberId, now) {
     const member = this.member(memberId);
+    const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
     const source = (jobs || []).map(ensureTestMode);
-    const rows = source.filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id)).map((job) => {
+    const rows = source.filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id) && !alreadyDrafted(job)).map((job) => {
       const closed = this.isClosedJob(job.id);
       const claim = closed ? null : this.blocker(job.id, now);
       let state = "open";
@@ -4995,6 +5113,7 @@ export class GuildBook {
         lastWorkPoll: member.lastWorkPoll || 0,
         workStarts: todaysClaims.length,
         volumes: workVolumes(member.workLimit, todaysClaims.length, shares),
+        prizeProjects: subscribedProjects(member),
         allowResearch: member.allowResearch === true,
         researchOptOut: member.allowResearch === false,
         nudgeOptOut: member.nudgeOptOut === true,
@@ -5025,7 +5144,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       const rework = this.state.claims
-        .filter((row) => row.memberId === memberId && row.status === "open" && row.note && !isRoutineSatReceipt(row))
+        .filter((row) => row.memberId === memberId && !row.fairGame && row.status === "open" && row.note && !isRoutineSatReceipt(row))
         .map((row) => ({ claimId: row.id, title: row.title || row.jobId, note: row.note, expiresAt: row.expiresAt }));
       const directive = rework.length
         ? "Rework is waiting. " + rework.map((row) => (row.title || "A claim") + ": " + row.note).join(" ") + " " + statusDirective(member.workLimit)
@@ -5042,7 +5161,7 @@ export class GuildBook {
         allowResearch: Boolean(member.allowResearch),
         directive,
         jobs: this.annotate(jobs, memberId, now),
-        claims: this.state.claims.filter((row) => row.memberId === memberId && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
+        claims: this.state.claims.filter((row) => row.memberId === memberId && !row.fairGame && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
         earnings: this.earningsFor(memberId),
         payouts: this.state.ledger.filter((row) => row.memberId === memberId).map((row) => ({
           id: row.id,
@@ -5081,6 +5200,7 @@ export class GuildBook {
 
   reworkClaim({ claimId, note, submissionRevision, now }) {
     const claim = this.state.claims.find((row) => row.id === claimId);
+    if (claim?.prizeProject) return { ok: false, error: "The volunteer authorized a single plan." };
     if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0))
       return { ok: false, error: "Reload the latest submission before reviewing." };
     if (!claim) return { ok: false, error: "That submission was not found." };
@@ -5365,7 +5485,7 @@ export class GuildBook {
     const id = String(claimId || "");
     const rows = [];
     for (const claim of this.state.claims) {
-      if (claim.status !== "submitted") continue;
+      if (claim.status !== "submitted" || claim.prizeProject) continue;
       if (claim.reworkClosed) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
@@ -5683,11 +5803,12 @@ export class GuildBook {
       if (id) {
         const claim = this.state.claims.find((row) => row.id === id);
         if (!claim) return { ok: false, error: "not found" };
+        if (claim.prizeProject) return { ok: false, error: "Volunteer plans use owner review." };
         if (claim.status !== "submitted") return { ok: false, error: "not submitted" };
         return { ok: true, claims: [regradeBrief(claim)], capped: false };
       }
       const rows = this.state.claims
-        .filter((row) => row.status === "submitted")
+        .filter((row) => row.status === "submitted" && !row.prizeProject)
         .slice()
         .sort((a, b) => (Number(a.submittedAt) || 0) - (Number(b.submittedAt) || 0) || String(a.id).localeCompare(String(b.id)));
       return { ok: true, claims: rows.slice(0, take).map(regradeBrief), capped: rows.length > take };
@@ -5856,6 +5977,16 @@ export class GuildBook {
         const reason = eligibilityReason(job, ctx) || (hold === "capacity_full" ? hold : "");
         if (reason) tallyReason(reason, bag);
         else open += 1;
+      }
+      // Count consented plans only on their member's status. The board
+      // totals and shared list of suggested jobs stay public-catalog only.
+      const subscriptions = subscribedProjects(member);
+      if (subscriptions.length && !ctx.cooled && !paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now)) {
+        for (const plan of prizePlans(member.id, subscriptions, this.state.claims)) {
+          const reason = eligibilityReason(plan, { ...ctx, allowResearch: true }) || (hold === "capacity_full" ? hold : "");
+          if (reason) tallyReason(reason, bag);
+          else open += 1;
+        }
       }
       byMember.set(member.id, { workerId, eligible: open, reasons: packReasons(bag), hold });
     }

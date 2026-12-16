@@ -12,6 +12,7 @@ import * as worker from "./auto-worker.js";
 import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
 import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
+import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
 import { createSession } from "./session.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -310,6 +311,20 @@ function startTray() {
   }
 }
 
+// The board is separate from the Guild session. The renderer can select a
+// project, but only the main process can resolve an allowed local destination.
+const localPrizes = () => readPrizeAtlas(windowTest ? { request: async () => Response.json({
+  revision: 1, custom: [], entries: { "rule30-periodicity": { saved: true, goal: "Test goal",
+    next: "Check the next case.", summary: "Local fixture", milestones: [{ text: "One step", done: false }] } },
+}) } : undefined);
+ipcMain.handle("guild-doctor:prize-atlas", localPrizes);
+ipcMain.handle("guild-doctor:open-prize", async (_event, id, target) => {
+  const url = target === "plan" ? planUrl(id) : target === "report"
+    ? (await localPrizes()).projects.find(project => project.id === id)?.report : "";
+  if (!url) return false;
+  if (!windowTest) await openGuild(url);
+  return true;
+});
 ipcMain.handle("guild-doctor:begin-setup", (_event, agent) => setup.begin(agent));
 ipcMain.handle("guild-doctor:cancel-setup", stop);
 ipcMain.on("guild-doctor:hide", hideWindow);
@@ -321,6 +336,13 @@ ipcMain.handle("guild-doctor:preferences", (_event, key, enabled) => {
   return settings();
 });
 ipcMain.handle("guild-doctor:start-worker", () => setup.startWorker());
+ipcMain.handle("guild-doctor:dashboard", async (_event, section) => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin) || !["overview", "prizes"].includes(section)) throw new Error("Invalid dashboard destination.");
+  const url = origin + "/guild/dashboard" + (section === "prizes" ? "#prizes" : "");
+  if (!windowTest) await openGuild(url);
+  return true;
+});
 ipcMain.handle("guild-doctor:work-settings", async () => {
   const origin = doctor.originOf(session.credential().origin);
   if (!session.signedIn() || !worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
@@ -379,6 +401,21 @@ if (selfTest) {
         const pass = report.checks.length > 0 && !document.getElementById("welcome").hidden;
         const visible = id => !document.getElementById(id).hidden;
         if (!visible("setup") || !visible("codex") || !visible("claude")) return false;
+        document.querySelector("nav [data-view=prizes]").click();
+        await prizeView.refresh();
+        const task = document.querySelector("#prize-projects .primary");
+        if (!visible("prizes") || !task || visible("overview")) return false;
+        task.click();
+        const review = document.getElementById("prize-review");
+        if (!review.open || !review.textContent.includes("Check the next case.")) return false;
+        document.getElementById("prize-mark").click();
+        if (review.open || !document.querySelector("#prize-projects .reviewed")) return false;
+        document.querySelector("#prize-projects .primary").click();
+        document.getElementById("prize-mark").click();
+        if (document.querySelector("#prize-projects .reviewed")) return false;
+        if (await window.guildDoctor.openPrize("other", "plan")) return false;
+        if (!await window.guildDoctor.dashboard("prizes") || !await window.guildDoctor.dashboard("overview")) return false;
+        if (await window.guildDoctor.dashboard("other").then(() => true, () => false)) return false;
         document.querySelector("nav [data-view=health]").click();
         if (!visible("health") || visible("overview")) return false;
         document.querySelector("nav [data-view=settings]").click();

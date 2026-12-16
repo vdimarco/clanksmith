@@ -1,0 +1,33 @@
+name: Fair Game scout
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: fairgame-production
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Check public bounties for private Guild drafts
+    if: github.repository == 'vdimarco/clanksmith' && github.ref == 'refs/heads/main' && vars.FAIRGAME_ROUTE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Screen public issues and send bounded evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAIRGAME_SOURCE: ${{ secrets.FAIRGAME_SOURCE }}
+        run: node scripts/fairgame-send.mjs

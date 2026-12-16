@@ -162,7 +162,7 @@ paintDoctorDownloads();
 // A fragment targeting the details element itself does not expand its form.
 function openDeskSection() {
   const id = location.hash.slice(1);
-  if (!["capacity", "agent-tools", "token", "claims", "profile", "earnings", "jobs"].includes(id)) return;
+  if (!["capacity", "agent-tools", "token", "claims", "profile", "earnings", "jobs", "setup", "wallet", "reminders"].includes(id)) return;
   const section = document.getElementById(id)?.closest("details");
   if (section) section.open = true;
 }

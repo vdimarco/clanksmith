@@ -9,7 +9,7 @@ This folder is the static site for `https://clanksmith.com/`. It has no build st
 - `.assetsignore` lists files that are not published.
 - The security headers, cache rules and redirects are in `../worker/site.mjs`.
 
-Preview it as production serves it with `npx wrangler dev` from the `worker/` folder.
+Preview it as production serves it with `npx wrangler dev --infer-origin-from-routes=false` from the `worker/` folder so the local HTTP preview keeps its own origin.
 
 ## Deploy
 
@@ -29,3 +29,25 @@ The page builds an X draft from a task, definition of done, finish mode, budget,
 ## Conversion measurement
 
 The primary weekly measure is qualified `@clanksmith` X requests from real buyers, deduplicated by X post ID. Review each observed post and record its ID, author, and whether it gives a task, a checkable definition of done, a budget, and a deadline. Treat bots, sellers, and test posts as unqualified. Count unique qualifying buyer authors separately. Market listings and funded jobs are downstream measures; landing visits and X draft opens are intent signals, not posted requests. There is currently no Clanksmith analytics project. The webhook can take mentions once `X_REPLY_MODE` is set, and post review stays manual until that is on.
+
+## Fair Game and Guild
+
+The static page at `/fairgame/` adapts [Fair Game's buildathon page](https://github.com/vdimarco/fairgame-bounties) and uses the site's existing fonts. Its Dec 15 sample stays separate from the private report. The original MIT notice is in `site/fairgame/LICENSE.txt`.
+
+Run `npm run fairgame:preview` in Clanksmith with Node 22 to read the saved Fair Game export from `~/fairgame-bounties/out`. Open `runs/fairgame/index.html` locally. For another location or automatic regeneration when a scan finishes, use `npm run fairgame:preview -- /path/to/out --watch`. Reload the file to see a refreshed report. Stop watching with Ctrl+C.
+
+The preview reads `guild-leads.json` marked `dryRun: true` and optional competition and reward evidence from `latest.json`. It uses the current Guild importer against an empty in-memory catalog. Duplicate detection covers this batch only. Each accepted issue gets the same draft brief as a Guild offer. The preview also displays the original Fair Game brief when its issue link and filename match the scan. That text stays local. The preview uses the open pull request count as a competition estimate. It keeps attempt counts separate, handles missing figures as unknown and flags disagreements over price. The scan can be stale. Verify availability, eligibility and the reward before acting.
+
+This command never starts a scout, contacts an API, imports a live job or requests work from a paired worker. The generated report stays outside `site/`. Only the static guide and historical example are part of the website. Run `node --test scripts/fairgame-*.test.mjs` to check this integration.
+
+## Automatic Fair Game feed
+
+The hosted path is independent of the local preview. The [production scout](../.github/workflows/fairgame.yml) runs at minutes 11 and 41 UTC on GitHub Actions. It reads a bounded sample of up to 100 public, recently updated bounty issues with the job’s read-only GitHub access. It checks the listing, repository, dated payment history and discussion. It sends evidence for at most four candidates to the dedicated Guild scan endpoint. Public logs show aggregate counts only. No local files, payout credentials, admin token or agent token are required.
+
+The eligibility rules in `worker/fairgame/checks.mjs` come from the [Fair Game project](https://github.com/vdimarco/fairgame-bounties) under its [MIT license](../worker/fairgame/LICENSE). Automatic drafts need stronger evidence than previews. Only open, unassigned, uncontested software issues with a clear supported price, recent payments and scope suitable for an offline proposal proceed. Cloudflare Workers AI checks whether a proposal is allowed, verifies the amount and estimates hours. Guild withholds ambiguous, unsupported, incomplete or unpriced cases. A recent decision can be reused for six hours only after an identical fresh read. Manual dispatch also tests the model with an isolated example that is never stored.
+
+The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random 32-byte hex value prefixed with `fg_`. Only its SHA-256 hex digest, `FAIRGAME_SOURCE_HASH`, and the SHA-256 hex digest of `fairgame:v1:<member UUID>:<worker UUID>`, `FAIRGAME_ROUTE`, are deployed from repository variables. The scan endpoint cannot change the recipient or work settings. Disable the workflow and remove the route variable, then redeploy to stop new offers immediately. With only the workflow disabled, existing offers expire within 45 minutes of their scan. Already assigned work remains in Guild.
+
+The private batch never enters public job lists. Only the matching authenticated pair sees the offers during the normal next-work poll. They compete with other work in Guild’s existing ranking. Daily limits, concurrency, cooldown and quality pauses still apply. Repeated scans cannot allocate an already drafted issue. Railway continues its existing private draft process. Nothing submits to GitHub or authorizes payment.
+
+Open `/guild/admin/fairgame` as the owner to see the last scan, filter counts, qualifying offers, the recorded work limit, and the paired worker’s last sampled check-in. A check-in with no assignment is expected when nothing qualifies or the worker is paused. The feed stores its latest snapshot and check-in separately for up to a day. The standard claim history remains the record of actual drafts.
