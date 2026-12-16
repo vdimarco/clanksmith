@@ -111,3 +111,45 @@ test("a successful capacity edit invalidates a pending older snapshot", async ()
   assert.equal((await session.saveCapacity({ maxConcurrent: 25, hoursPerWeek: 10 })).ok, false);
   assert.equal(changes.length, 1);
 });
+
+test("only a running worker can retain its verified identity across a temporary connection failure", async () => {
+  const { session, doctor, changes } = fixture();
+  const online = doctor.runChecks;
+  const offline = async options => {
+    assert.equal(options.desktop, true);
+    return { ...report(undefined, "sign-in"), connectionInterrupted: true };
+  };
+  doctor.runChecks = offline;
+  await session.check();
+  assert.equal(session.workerAccountId(), undefined);
+  doctor.runChecks = online;
+  await session.check();
+  assert.equal(session.workerAccountId(), "first");
+  doctor.runChecks = offline;
+  await session.check();
+  await session.check();
+  assert.equal(session.workerAccountId(), "first");
+  assert.equal(session.status().accountId, undefined);
+  assert.equal(session.signedIn(), false);
+  assert.equal((await session.fix()).ok, false);
+  assert.equal((await session.saveCapacity({ hoursPerWeek: 1, maxConcurrent: 1 })).ok, false);
+  assert.equal(changes.length, 0);
+  doctor.saveCredential("fixture", { token: "second", origin: doctor.DEFAULT_ORIGIN });
+  assert.equal(session.workerAccountId(), undefined);
+  await session.check();
+  assert.equal(session.workerAccountId(), undefined);
+});
+
+test("rejected credentials or mismatched partial reports discard the remembered worker identity", async () => {
+  for (const failure of [report("first", "sign-in"), report("first", "mcp"),
+    { ...report("second", "mcp"), connectionInterrupted: true }]) {
+    const { session, doctor } = fixture();
+    await session.check();
+    doctor.runChecks = async () => failure;
+    await session.check();
+    assert.equal(session.workerAccountId(), undefined);
+    doctor.runChecks = async () => ({ ...report(undefined, "sign-in"), connectionInterrupted: true });
+    await session.check();
+    assert.equal(session.workerAccountId(), undefined);
+  }
+});

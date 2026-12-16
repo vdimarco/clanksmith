@@ -23,11 +23,22 @@ export function createSession({ home, doctor, publish, message }) {
     return { checkedAt: current?.checkedAt || 0, accountId: signedIn() ? current.report.accountId : undefined };
   }
 
+  // A brief outage must not tear down a running worker. The cached ID is
+  // only for matching its verified pairing. Sign-in, setup and writes still
+  // require a live check, and the worker revalidates before each assignment.
+  function workerAccountId() {
+    return same(current?.saved, credential()) ? current?.workerAccountId : undefined;
+  }
+
   function commit(saved, report) {
     const old = current;
-    current = { saved, report, checkedAt: Date.now() };
+    const previousId = old?.workerAccountId;
+    const interrupted = report.connectionInterrupted && same(old?.saved, saved) &&
+      (!report.accountId || report.accountId === previousId);
+    const accountId = verified(report) ? report.accountId : interrupted ? previousId : undefined;
+    current = { saved, report, checkedAt: Date.now(), workerAccountId: accountId };
     pending = null;
-    const changed = old && !same(old.saved, saved);
+    const changed = old && (!same(old.saved, saved) || (previousId && previousId !== accountId));
     publish(report, changed ? undefined : old?.report, Boolean(changed));
     return report;
   }
@@ -37,7 +48,7 @@ export function createSession({ home, doctor, publish, message }) {
     if (pending && same(saved, pending.saved)) return pending.promise;
     const request = { saved };
     pending = request;
-    request.promise = doctor.runChecks({ home, ...saved }).then(report => {
+    request.promise = doctor.runChecks({ home, ...saved, desktop: true }).then(report => {
       if (pending !== request) return pending?.promise || current?.report;
       if (!same(saved, credential())) return check();
       return commit(saved, report);
@@ -52,7 +63,7 @@ export function createSession({ home, doctor, publish, message }) {
     message("Verifying your Guild account…");
     let report;
     try {
-      report = await doctor.runChecks({ home, ...saved });
+      report = await doctor.runChecks({ home, ...saved, desktop: true });
     } catch {
       if (id === attempt) message("Could not check your account. Check the connection and try again.");
       return false;
@@ -129,5 +140,5 @@ export function createSession({ home, doctor, publish, message }) {
     return { ok: true };
   }
 
-  return { check, credential, signedIn, status, verify, onSaved, connect, fix, saveCapacity };
+  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, fix, saveCapacity };
 }

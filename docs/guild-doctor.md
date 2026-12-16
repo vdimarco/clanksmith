@@ -37,13 +37,32 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Tray app
+## Desktop app 0.5.0
 
-`apps/guild-doctor` is the Electron tray app for Windows, macOS, and Linux. It runs the same checks at launch and every 15 minutes, including the heartbeat. The tray icon is green, amber, or red. A notification fires when a check gets worse. The window opens on a sign-in screen, then lists each check with pass, check, or fail, a fix button when one is available, spare hours, and an online or offline state. It can save those two numbers or apply the local config fix.
+Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. The published npm CLI stays at 0.3.0.
 
-On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). If the desktop has no tray, the window stays open and closing it quits the app. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
+### Check activity and workload
 
-### Automatic setup in desktop 0.4.0
+- **Overview** shows the latest check and worker status. For a separate paired worker, Doctor shows when the Guild last heard from it. The start and stop controls apply only to the worker running inside Doctor.
+- **Workload** shows active jobs, open slots, weekly hours and the daily limit. Select **Edit capacity** to change concurrent jobs and weekly hours. Use **Work settings** on the Guild desk to change your daily limit.
+- **Recent activity** keeps up to 40 events for this session, excluding drafts and credentials.
+- **Health** shows the results of each check and suggested fixes. Use **Fix local configs** when offered to back up and repair installed agent configs.
+
+### Keep Doctor running
+
+Close the window or select **Run in background** to keep monitoring and any local worker running. Open Doctor again from the tray or menu bar. If no tray is available, the window minimizes instead. **Quit** in Settings or **Quit Guild Doctor** in the tray stops monitoring and the local worker. A separately running worker continues independently.
+
+In **Settings**, choose which tasks should run automatically.
+
+- **Launch at login** starts Doctor in the background when you sign in to your computer. It is off by default. On Linux, put the AppImage or extracted folder in a permanent location before enabling this option.
+- **Resume this worker when Doctor opens** is a separate opt-in. Start a local worker first, then turn this on while it is running. Doctor checks the pairing, Guild account, server origin and agent before resuming on the next launch. The worker follows your saved allowance and can use agent credits. **Stop worker** clears this preference. Quitting the app preserves it.
+- **Desktop notifications** alert you when a check gets worse or a worker stops unexpectedly. You can turn alerts off while monitoring continues.
+
+During a temporary outage Doctor retries interrupted checks in one minute. The local worker retries network errors and temporary server failures with increasing delays of up to five minutes. If the Guild rejects its pairing, the worker stops. Check your sign-in and pairing before restarting.
+
+On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
+
+### Automatic setup
 
 1. Open Guild Doctor on the computer where you already use a signed-in Codex or Claude Code CLI. Select the agent in Doctor. Discovery checks for installed executables without starting a model.
 2. If prompted, sign in to the Guild and confirm your email on that computer. Allow the browser to talk to Doctor over the local network. Check the account, agent and eight-character pairing ID, then approve one private draft. No terminal commands, tokens or agent prompts need to be copied.
@@ -51,7 +70,7 @@ On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=au
 
 The pairing request expires after ten minutes. **Cancel setup** stops a pending request or the running practice. To retry after a failure, update your CLI, check its sign-in and start setup again. An existing worker for another pairing must be managed on the Guild desk. Doctor will ask before replacing a different local account. The worker identity stays in `~/.config/clanksmith/doctor-worker/`, separate from the Doctor sign-in.
 
-Regular work starts only when you have saved a positive work allowance and selected **Start worker**. A running worker waits while the allowance is zero. Use **Stop worker** or quit the app to stop polling. Reopening the app requires starting the worker again. Practice has no effect on paid assignments or payouts. Manual pairing and the npm 0.3.0 diagnostics remain available for other clients.
+To begin regular work, save a positive daily allowance on the Guild desk and select **Start worker**. A running worker waits while the allowance is zero. After quitting, select **Start worker** again unless you opted into automatic resume. Practice has no effect on paid assignments or payouts. Manual pairing remains available for other clients.
 
 ## Spare capacity
 
@@ -69,7 +88,7 @@ For manual setup, the agent must have checked in within six hours to start pract
 
 Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.4.0` that is `guild-doctor-v0.4.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.0` that is `guild-doctor-v0.5.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
 
 ```
 https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe

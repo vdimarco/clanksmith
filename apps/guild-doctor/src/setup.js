@@ -6,17 +6,20 @@ const failure = "Could not start the practice run. Check your agent and try agai
 
 // Only this process holds the pending connection. The renderer sees an
 // abbreviated pairing ID and a progress message, never the worker credential.
-export function createSetup({ home, worker, regularWorkerStatus, launchRegularWorker, account, connectPage, openGuild, publish, refresh, now = Date.now }) {
+export function createSetup({ home, worker, regularWorkerStatus, launchRegularWorker, account, connectPage, openGuild, publish, refresh, shouldResume, now = Date.now }) {
   let agents = [];
   let active;
   let paired;
   let lookup;
   let previous;
+  let resumePending = Boolean(shouldResume);
+  let pairingStatus = "none";
+  let progress = {};
   let state = { phase: "detecting" };
 
   function snapshot() {
     return {
-      ...state, agents, busy: Boolean(active), regular: Boolean(active?.regular),
+      ...state, ...progress, agents, pairingStatus, busy: Boolean(active), regular: Boolean(active?.regular),
       agent: active?.agent, paired: paired?.agent, workLimit: paired?.workLimit,
     };
   }
@@ -40,6 +43,10 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
     if (request !== active) return;
     clearTimeout(request.timer);
     active = undefined;
+    if (request.regular) {
+      delete progress.activity;
+      delete progress.retryAt;
+    }
     update(phase, message);
   }
 
@@ -52,7 +59,9 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
 
   async function begin(agent) {
     if (active || !agents.includes(agent)) return;
+    resumePending = false;
     lookup = undefined;
+    pairingStatus = paired ? "ready" : "none";
     const request = active = { agent, origin: account().origin };
     update("preparing", "Preparing your private practice run…");
     let connection;
@@ -76,6 +85,7 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
   }
 
   function cancel(message = active?.regular ? "Worker stopped." : "Setup canceled.") {
+    resumePending = false;
     const request = active;
     if (!request) return;
     if (request.canceling) return request.run?.done || request.launch?.then(run => run.done, () => {});
@@ -108,34 +118,79 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
   async function checkAccount(reconnected = false) {
     const current = account();
     if (reconnected || !matches(previous, current)) {
+      if (reconnected || previous?.accountId) resumePending = false;
       previous = current;
       lookup = paired = undefined;
-      if (active?.accountId && (reconnected || !matches(active, current))) cancel("Worker stopped because your Guild sign-in changed.");
-      else if (!active && agents.length) update("idle");
+      pairingStatus = "none";
+      progress = {};
+      if (active?.accountId && (reconnected || !matches(active, current))) {
+        await cancel("Worker stopped because your Guild sign-in changed.");
+        if (previous !== current) return;
+      } else if (!active && agents.length) update("idle");
     }
     if (active || !current.accountId || !agents.length || !regularWorkerStatus) return;
-    lookup = current;
+    if (current.interrupted) {
+      lookup = undefined;
+      pairingStatus = "unavailable";
+      publish(snapshot());
+      return;
+    }
+    const request = lookup = {};
+    if (!paired) {
+      pairingStatus = "checking";
+      publish(snapshot());
+    }
     let saved;
     try {
       saved = await regularWorkerStatus({ home, ...current });
-    } catch { return; }
-    if (lookup !== current || active || !matches(current, account())) return;
+    } catch {
+      if (lookup === request) {
+        pairingStatus = "unavailable";
+        publish(snapshot());
+      }
+      return;
+    }
+    const latest = account();
+    if (lookup !== request || active || !matches(current, latest) || latest.interrupted) return;
     paired = agents.includes(saved?.agent) ? { ...current, agent: saved.agent, workLimit: saved.workLimit } : undefined;
+    pairingStatus = paired ? "ready" : "none";
+    // Only the first verified pairing at launch can resume. A later poll,
+    // practice completion or explicit Stop must never turn a worker back on.
+    if (resumePending) {
+      resumePending = false;
+      if (paired && shouldResume({ accountId: paired.accountId, origin: paired.origin, agent: paired.agent }) === true)
+        return startWorker();
+    }
     publish(snapshot());
   }
 
   async function startWorker() {
-    if (active || !paired || !matches(paired, account())) return;
+    const current = account();
+    if (active || !paired || !matches(paired, current) || current.interrupted) return;
+    resumePending = false;
     lookup = undefined;
     const request = active = { ...paired, regular: true };
+    progress = { startedAt: now(), submitted: 0, lastPollAt: 0, retryAt: 0 };
     update("starting", "Starting your worker…");
-    function onState({ phase, message }) {
+    function onState({ phase, message, activity, submitted, lastPollAt, retryAt, workLimit, pairingInvalid }) {
       if (active !== request || request.canceling) return;
-      if (phase === "running") update(phase, message);
-      else finish(request, phase, message);
+      if (phase === "running") {
+        if (workLimit !== undefined) paired.workLimit = workLimit;
+        progress = { startedAt: progress.startedAt, activity, submitted, lastPollAt, retryAt };
+        update(phase, message);
+      } else {
+        if (pairingInvalid) {
+          paired = undefined;
+          pairingStatus = "none";
+        }
+        finish(request, phase, message);
+      }
     }
     try {
-      request.launch = launchRegularWorker({ home, ...paired, onState });
+      request.launch = launchRegularWorker({
+        home, ...paired, onState,
+        isCurrent: () => active === request && !request.canceling && matches(request, account()),
+      });
       request.run = await request.launch;
       if (request.canceling) await stopWorker(request);
     } catch {
@@ -149,7 +204,7 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
     if (!pending || id !== pending.id) return { ok: false, error: expired };
     const request = active;
     const current = account();
-    if (!accountId || current.accountId !== accountId || origin !== request.origin || origin !== current.origin) {
+    if (!accountId || current.interrupted || current.accountId !== accountId || origin !== request.origin || origin !== current.origin) {
       return { ok: false, error: "Connect this Guild account in Guild Doctor before starting practice." };
     }
     // Consume approval before invoking the worker, even if launch fails.
@@ -157,6 +212,8 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
     request.pending = undefined;
     request.accountId = accountId;
     paired = undefined;
+    pairingStatus = "none";
+    progress = {};
     update("starting", "Starting one private practice run…");
     function onState({ phase, message }) {
       if (active === request && !request.canceling) update(phase, message);
@@ -170,6 +227,7 @@ export function createSetup({ home, worker, regularWorkerStatus, launchRegularWo
     request.run.done.catch(() => onState({ phase: "error", message: failure })).then(() => {
       if (!request.canceling && state.phase === "submitted" && matches(request, account())) {
         paired = { accountId, origin, agent: pending.agent };
+        pairingStatus = "ready";
       }
       if (request.canceling) finish(request, "idle", request.canceling);
       else if (["submitted", "error"].includes(state.phase)) finish(request, state.phase, state.message);
