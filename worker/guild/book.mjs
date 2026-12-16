@@ -19,7 +19,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup } from "./signup-audience.mjs";
 import { capacityForMember, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -62,6 +62,7 @@ export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
+export const PAID_DRAFT_SKIP_CAP = 50;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
 const CHECKIN_RELEASE_NOTE = "Released back to the queue. No recent check-in, so nobody has to act.";
@@ -87,7 +88,8 @@ export function emptyBook() {
     liveTargets: {},
     // Next-job and claim request outcomes. recent is the last 50. Timestamps stay after the ring rolls.
     // skipped_recent_release counts jobs withheld because this member just released or declined them.
-    serving: { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0 },
+    // paidDraftSkips is the last 50 times a paused worker was not handed a valuable draft.
+    serving: { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0, paidDraftSkips: [] },
     // Decline reasons and no-draft-progress snapshots. Each list is the last 200.
     // A decline keeps the short reason, job id, and time. A release keeps stamps and
     // short codes already on the claim. Briefs, drafts, and secrets stay out.
@@ -217,16 +219,39 @@ function skipTally(value) {
 
 function ensureServing(state) {
   if (!state.serving || typeof state.serving !== "object" || Array.isArray(state.serving)) {
-    state.serving = { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0 };
+    state.serving = { lastRequestAt: 0, lastServedAt: 0, recent: [], skipped_recent_release: 0, paidDraftSkips: [] };
   }
   if (!Array.isArray(state.serving.recent)) state.serving.recent = [];
   if (!Number.isFinite(Number(state.serving.skipped_recent_release))) state.serving.skipped_recent_release = 0;
+  if (!Array.isArray(state.serving.paidDraftSkips)) state.serving.paidDraftSkips = [];
   return state.serving;
 }
 
 function noteRecentReleaseSkip(state) {
   const serving = ensureServing(state);
   serving.skipped_recent_release = skipTally(serving.skipped_recent_release) + 1;
+}
+
+function normalizePaidDraftSkips(value) {
+  const rows = [];
+  const source = Array.isArray(value) ? value : [];
+  for (const row of source.slice(-PAID_DRAFT_SKIP_CAP)) {
+    const workerId = String(row?.workerId || "");
+    const at = Number(row?.at);
+    if (!PAUSE_WORKER_ID.test(workerId) || !Number.isFinite(at) || at <= 0) continue;
+    rows.push({ workerId, at });
+  }
+  return rows.slice(-PAID_DRAFT_SKIP_CAP);
+}
+
+function notePaidDraftSkip(state, workerId, now) {
+  const id = String(workerId || "");
+  const at = Number(now);
+  if (!PAUSE_WORKER_ID.test(id) || !Number.isFinite(at) || at <= 0) return;
+  const serving = ensureServing(state);
+  const rows = normalizePaidDraftSkips(serving.paidDraftSkips);
+  rows.push({ workerId: id, at });
+  serving.paidDraftSkips = rows.slice(-PAID_DRAFT_SKIP_CAP);
 }
 
 function recordServe(state, input) {
@@ -264,6 +289,7 @@ function normalizeServing(value) {
     lastServedAt: Number(source?.lastServedAt) || 0,
     recent,
     skipped_recent_release: skipTally(source?.skipped_recent_release),
+    paidDraftSkips: normalizePaidDraftSkips(source?.paidDraftSkips),
   };
 }
 
@@ -2077,11 +2103,38 @@ function draftFailureReason(claim) {
   return "";
 }
 
-// Listing drafts with a payer. GitHub issues, research, and commissions stay available.
+// Non-GitHub listing drafts with a payer or a positive amount. Research,
+// commissions, and GitHub ids stay out of this check. The pause gate adds the
+// EV amount basis on top, so a posted reward or a program cap still counts.
 function isPaidLeadDraft(job) {
   if (!isProposalJob(job) || !paidBoardJob(job)) return false;
   const id = String(job.id || "").replace(/^draft-/, "");
   return Boolean(id) && !id.startsWith("gh-");
+}
+
+const PAUSE_OFFER_BASIS = new Set(["priced", "program_max", "program_median", "reward_floor", "title_tag", "job_program"]);
+
+function valuableOfferBasis(row) {
+  return Boolean(row && PAUSE_OFFER_BASIS.has(row.evBasis));
+}
+
+// Paid when the old listing check says so, or when ev.mjs would price the draft
+// from a posted reward, program median or cap, reward floor, or title tag.
+function isValuablePausedDraft(record, context, basisById) {
+  const catalog = context?.jobs || [];
+  const target = catalogJob(record, catalog) || record;
+  if (!target || isResearchOffer(target) || isResearchOffer(record)) return false;
+  if (!isProposalJob(target) && !isProposalDraft(record)) return false;
+  if (isPaidLeadDraft(target)) return true;
+  const id = String(target.id || "");
+  let basis = basisById?.get(id) || basisById?.get(id.replace(/^draft-/, ""));
+  if (!basis) basis = jobExpectedValues([target], context)[0];
+  if (valuableOfferBasis(basis)) return true;
+  if (target !== record) {
+    const claimBasis = jobExpectedValues([record], context)[0];
+    if (valuableOfferBasis(claimBasis)) return true;
+  }
+  return false;
 }
 
 function clipToolName(value) {
@@ -2243,7 +2296,21 @@ function paidDraftPauseUntil(rows, now) {
   return until > now ? until : 0;
 }
 
-function paidDraftPauses(claims, jobs, now) {
+function paidDraftSkipCount(skips, workerId, now) {
+  const at = Number(now);
+  if (!Number.isFinite(at)) return 0;
+  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  let count = 0;
+  for (const row of skips || []) {
+    if (String(row?.workerId || "") !== workerId) continue;
+    const stamp = Number(row.at);
+    if (!(stamp >= cutoff && stamp <= at)) continue;
+    count += 1;
+  }
+  return Math.min(count, PAID_DRAFT_SKIP_CAP);
+}
+
+function paidDraftPauses(claims, jobs, now, serving) {
   const at = Number(now);
   if (!Number.isFinite(at)) return [];
   const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
@@ -2264,6 +2331,7 @@ function paidDraftPauses(claims, jobs, now) {
     const id = String(job?.id || "");
     if (id && !jobById.has(id)) jobById.set(id, job);
   }
+  const skips = normalizePaidDraftSkips(serving?.paidDraftSkips);
   const pauses = [];
   for (const [workerId, rows] of byWorker) {
     const until = paidDraftPauseUntil(rows, at);
@@ -2285,7 +2353,13 @@ function paidDraftPauses(claims, jobs, now) {
       if (bucket.tools.size) item.tools = [...bucket.tools].sort().slice(0, 8);
       return item;
     });
-    pauses.push({ workerId, until, failures: rows.length, reasons });
+    pauses.push({
+      workerId,
+      until,
+      failures: rows.length,
+      reasons,
+      skipped: paidDraftSkipCount(skips, workerId, at),
+    });
   }
   pauses.sort((a, b) => b.failures - a.failures || a.until - b.until || a.workerId.localeCompare(b.workerId));
   return pauses.slice(0, 20);
@@ -3773,14 +3847,37 @@ export class GuildBook {
       const liveIds = liveTargetIds(this.state, catalog);
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
+      const offerContext = { claims: this.state.claims, jobs: catalog };
+      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
+      const basisById = new Map();
+      if (paidPaused) {
+        for (const row of jobExpectedValues(catalog, offerContext)) {
+          if (row?.id != null && String(row.id) !== "") basisById.set(String(row.id), row);
+        }
+      }
+      const skipNoted = new Set();
+      const notePauseSkip = (kind, id) => {
+        const key = kind + "\n" + String(id || "");
+        if (skipNoted.has(key)) return;
+        skipNoted.add(key);
+        notePaidDraftSkip(this.state, workerId, now);
+      };
+      const pausedPaidDraft = (record) => paidPaused && isValuablePausedDraft(record, offerContext, basisById);
+      const reworkHandoff = (row) => Boolean(row && currentReworkAt(row) && String(row.note || "").trim());
+      const hiddenRework = (row) => {
+        if (!reworkHandoff(row) || !pausedPaidDraft(row)) return false;
+        notePauseSkip("rework", row.id);
+        return true;
+      };
       const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
-      const reworkOpen = claims.find((row) => servable(row) && currentReworkAt(row) && String(row.note || "").trim());
-      let open = reworkOpen || claims.find(servable);
+      const visible = (row) => servable(row) && !hiddenRework(row);
+      const reworkOpen = claims.find((row) => visible(row) && reworkHandoff(row));
+      let open = reworkOpen || claims.find(visible);
       if (!open) {
         for (const row of claims) {
           if (row.workerId !== workerId || row.status !== "open" || !unservedAutomatic(row)) continue;
           if (this.isClosedJob(row.sourceJobId || row.jobId)) releaseUnserved(this.state, row, now);
-          else if (!open) open = row;
+          else if (!open && !hiddenRework(row)) open = row;
         }
       }
       const eligible = job => eligibilityReason(job, {
@@ -3899,8 +3996,7 @@ export class GuildBook {
       // breaks ties. A zero-value benchmark still cannot jump a startable payer job.
       const payerOffer = (row) => (row.ev || 0) > 0 && Boolean(payerOf(row.job));
       const repeatFail = (row) => repeatLeadFailure(this.state.claims, workerId, row, now);
-      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
-      const skipPaidDraft = (row) => paidPaused && isPaidLeadDraft(row);
+      const skipPaidDraft = (row) => pausedPaidDraft(row);
       const lacksTool = (row) => workerLacksBriefTool(member, row, this.state.claims, workerId, now);
       const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
@@ -3912,7 +4008,11 @@ export class GuildBook {
           return false;
         }
         if (repeatFail(row)) return false;
-        if (skipPaidDraft(row) || lacksTool(row)) return false;
+        if (skipPaidDraft(row)) {
+          notePauseSkip("job", row.id);
+          return false;
+        }
+        if (lacksTool(row)) return false;
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
@@ -3943,11 +4043,24 @@ export class GuildBook {
           paidNoCompatible = refusal.paidNoCompatible;
         }
         if (reason === "no_eligible_work") {
-          const picked = pickLowGradeRework(this.state.claims, memberId, catalog, (claim) => (
-            compatibleClaim(claim)
-            && !claimMatchesLive(claim, liveIds)
-            && !this.isClosedJob(claim.sourceJobId || claim.jobId)
-          ), now, () => noteRecentReleaseSkip(this.state));
+          const passedRework = new Set();
+          let picked = null;
+          for (;;) {
+            const candidate = pickLowGradeRework(this.state.claims, memberId, catalog, (claim) => (
+              compatibleClaim(claim)
+              && !claimMatchesLive(claim, liveIds)
+              && !this.isClosedJob(claim.sourceJobId || claim.jobId)
+              && !passedRework.has(claim.id)
+            ), now, () => noteRecentReleaseSkip(this.state));
+            if (!candidate) break;
+            if (pausedPaidDraft(candidate)) {
+              notePauseSkip("rework", candidate.id);
+              passedRework.add(candidate.id);
+              continue;
+            }
+            picked = candidate;
+            break;
+          }
           if (picked) {
             const prior = submittedHold(picked);
             const returned = this.reworkClaim({ claimId: picked.id, note: lowGradeReworkNote(picked), now });
@@ -5555,7 +5668,7 @@ export class GuildBook {
       overview.noPayableFinding = countNoPayableFinding(claims);
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
       // Computed for this read from claim failures. Nothing is written.
-      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now);
+      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
