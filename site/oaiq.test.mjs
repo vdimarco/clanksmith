@@ -186,3 +186,20 @@ test("an allowance event uses the acquisition tags even when the desk is revisit
   assert.equal(events[1].properties.utm_campaign, undefined);
   assert.equal(JSON.stringify(events).includes("private"), false);
 });
+
+test("only the public paid Guild offer reports content viewed, without personal or click data in the event", () => {
+  for (const [path, form, navigator, expected] of [
+    ["/guild", true, {}, 1], ["/guild/onboarding/paid", true, {}, 1], ["/guild", false, {}, 0],
+    ["/guild/onboarding/start", true, {}, 0], ["/guild", true, { doNotTrack: "1" }, 0],
+    ["/guild", true, { globalPrivacyControl: true }, 0],
+  ]) {
+    const calls = [];
+    const document = new EventTarget();
+    document.querySelector = selector => form && selector === 'form[action="/guild/onboarding/paid/join"]' ? {} : null;
+    bind({ document, navigator, crypto, location: { pathname: path, href: "https://clanksmith.com" + path },
+      oaiq: (...args) => calls.push(args) });
+    assert.equal(calls.length, expected);
+    if (expected) assert.deepEqual(calls[0].slice(0,3), ["measure", "contents_viewed",
+      { type: "contents", contents: [{ id: "guild", name: "Clanksmith Guild", content_type: "page" }] }]);
+  }
+});

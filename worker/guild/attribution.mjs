@@ -21,6 +21,7 @@ export function firstTouch(utm, onboarding, measurement, now) {
   const ref = measurement?.oppref;
   return {
     requested: now, utm: { ...utm }, ad, paid, allowed, test, paidForm: Boolean(onboarding.onboardingPaid),
+    ...(allowed && measurement.matching ? { matching: true } : {}),
     ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),
     events: {},
   };
@@ -30,6 +31,7 @@ export function suppressReporting(member) {
   const touch = member.funnel;
   if (!touch) return;
   touch.allowed = false;
+  delete touch.matching;
   delete touch.oppref;
   for (const row of Object.values(touch.events)) if (open(row)) row.state = "suppressed";
 }
@@ -55,12 +57,14 @@ export function leaseEvents(members, now, enabled) {
     for (const [stage, row] of Object.entries(touch.events)) {
       if (!open(row)) continue;
       if (now - row.at >= 7 * DAY) { row.state = "expired"; continue; }
-      if (!enabled || !touch.allowed || member.status !== "active" || row.next > now || batch.length >= 10) continue;
+      const pendingLead = stage === "lead" && member.status === "pending" && touch.matching;
+      if (!enabled || !touch.allowed || (!pendingLead && member.status !== "active") || row.next > now || batch.length >= 10) continue;
       row.attempts++;
       row.state = "sending";
       row.next = now + 120000;
       batch.push({ memberId: member.id, stage, id: row.id, at: row.at, attempt: row.attempts,
-        email: member.email, oppref: touch.oppref });
+        ...(stage !== "lead" ? { email: member.email } : {}),
+        matching: touch.matching === true, oppref: touch.oppref });
     }
     if (touch.agent_added && Object.values(touch.events).every(item => !open(item))) delete touch.oppref;
   }

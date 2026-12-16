@@ -13,6 +13,7 @@ const METHODS = new Set([
   "finishHandoff",
   "trackSetup",
   "consumeLink",
+  "recordSignupLead",
   "leaseConversions",
   "finishConversion",
   "claimDueSignupAlerts",
