@@ -5,6 +5,7 @@ import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
+import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
@@ -457,6 +458,27 @@ test("Claude review reservations are worker scoped, durable, advisory, and cappe
   db.close();
 });
 
+test("Responses attribution requires pairing and keeps the existing private review gates", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const ctx = { memberId, workerId: "test-worker", now: 1000, revisions: true };
+  const job = { ...JOB, id: "gh-expensify-91935", validUntil: 50000, workBrief: "Check expense sorting." };
+  await target.setWorkLimit({ memberId, limit: 1, reviewLimit: "all" });
+  const { claimId } = await target.nextWork({ ...ctx, jobs: [job] });
+  const author = "openai-responses";
+  await target.finishWork({ ...ctx, claimId, author, result: "Check sort order in src/ExpenseList.tsx. Default sort is descending by date." });
+  assert.equal(target.state.claims[0].workAuthor, undefined);
+  assert.equal((await target.nextDraftReview(ctx)).pending, 0);
+  const claim = { ...target.state.claims[0], workAuthor: author };
+  const member = target.state.members[0];
+  assert.ok(usesAutomaticReview(claim, member));
+  for (const extra of [{ commissioned: true }, { amount: "1" }, { currency: "USD" }, { autoRevise: false },
+    { automatic: false }, { sourceJobId: "unrelated" }, { workAuthor: "claude" }])
+    assert.ok(!usesAutomaticReview({ ...claim, ...extra }, member));
+  assert.ok(!usesAutomaticReview(claim, { ...member, reviewAll: false }));
+  assert.ok(!usesAutomaticReview(claim, { ...member, workLimit: 0 }));
+});
+
 test("review feedback revises the same private draft with bounded starts and durable history", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(":memory:");
@@ -493,6 +515,7 @@ test("review feedback revises the same private draft with bounded starts and dur
   const restored = new GuildBook(loadBook(sql));
   const claim = restored.state.claims[0];
   assert.equal(claim.workResult, revision.result);
+  assert.equal(claim.workAuthor, "codex");
   assert.equal(claim.versions.length, 1);
   assert.equal(claim.versions[0].result, original);
   assert.equal(claim.versions[0].review, review.text);

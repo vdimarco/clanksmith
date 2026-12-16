@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { diagnosis, probe, model } from "./probe.mjs";
+import { respond } from "./responses.mjs";
 import { prepare } from "./hosted.mjs";
 
-async function fixture(t) {
+async function fixture(t, author = "codex") {
   const stateDir = await mkdtemp(join(tmpdir(), "guild-host-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const token = "gwr_" + "b".repeat(64);
@@ -35,7 +36,7 @@ async function fixture(t) {
         return Response.json({ ok: true, state: "assigned", claimId, attemptId, job: { id: "private", workBrief: "Sensitive brief" } });
       }
       assert.equal(action, "finish");
-      assert.equal(body.author, "codex");
+      assert.equal(body.author, author);
       assert.equal(body.result, "A successful mock private draft.");
       assert.equal(body.attempt_id, attemptId);
       return Response.json({ ok: true, receipt: { claimId, attemptId } });
@@ -92,13 +93,33 @@ test("provider failures suspend polling after the bounded retry", async t => {
 });
 
 test("diagnostics expose only fixed categories and distinguish quota from rate limits", () => {
-  assert.equal(diagnosis({ stderr: "HTTP 429 insufficient_quota PRIVATE" }), "project quota or credit limit");
+  assert.equal(diagnosis({ stderr: "HTTP 429 insufficient_quota PRIVATE" }), "quota exceeded, scope unknown");
   assert.equal(diagnosis({ stderr: "HTTP 429 rate_limit_exceeded PRIVATE" }), "provider rate limit");
   assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
   assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
   assert.equal(diagnosis({ stderr: "400 Your organization must be verified PRIVATE" }), "organization verification required");
-  assert.equal(diagnosis({ stderr: "ERROR: 400 organization billing credit PRIVATE" }), "organization billing or credit balance");
+  assert.equal(diagnosis({ stderr: "ERROR: 400 organization billing credit PRIVATE" }), "provider rejected request, cause unconfirmed");
   assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
+});
+
+test("provider-specific codes win over quota type and incidental billing text", () => {
+  for (const [code, reason] of [
+    ["credit_balance_exhausted", "API credit balance exhausted"],
+    ["organization_spend_limit_exceeded", "organization spend limit"],
+    ["project_spend_limit_exceeded", "project spend limit"],
+    ["api_key_spend_limit_exceeded", "API key spend limit"],
+    ["organization_usage_limit_exceeded", "organization usage limit"],
+    ["billing_hard_limit_reached", "billing hard limit"],
+    ["invalid_api_key", "key rejected"],
+    ["model_not_found", "model unavailable for project"],
+    ["rate_limit_exceeded", "provider rate limit"],
+  ]) {
+    const stderr = 'HTTP 429 {"error":{"type":"insufficient_quota","message":"See billing for credit details PRIVATE","code":"' + code + '"}}';
+    assert.equal(diagnosis({ stderr }), reason);
+  }
+  assert.equal(diagnosis({ stderr: "HTTP 400 service_tier not allowed. See billing for credit options" }), "check project service tier");
+  assert.equal(diagnosis({ stderr: "401 key rejected. See billing for credit options" }), "key rejected");
+  assert.equal(diagnosis({ stderr: "HTTP 400 check billing. credit information PRIVATE" }), "provider rejected request, cause unconfirmed");
 });
 
 test("the CLI probe closes stdin and passes only the dedicated provider key", { timeout: 5000 }, async t => {
@@ -116,4 +137,120 @@ echo "The Guild worker is ready."
 `, { mode: 0o700 });
   process.env.PATH = config.stateDir + ":" + before;
   assert.equal(await probe(config.key), "The Guild worker is ready.");
+});
+
+test("project check uses only the provider credential and blocks mismatches before a CLI call", async t => {
+  const { config, calls, logs } = await fixture(t);
+  const project = "proj_fixture";
+  let allowed = false;
+  const request = async (url, init) => {
+    if (!url.startsWith("https://api.openai.com/")) return config.request(url, init);
+    assert.equal(url, "https://api.openai.com/v1/models");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.method || "GET", "GET");
+    assert.deepEqual(init.headers, { Authorization: "Bearer fixture-key", "OpenAI-Project": project });
+    return allowed ? Response.json({ data: [{ id: model }] })
+      : Response.json({ error: { code: "PRIVATE", message: "PRIVATE" } }, { status: 401 });
+  };
+  await assert.rejects(prepare({ ...config, project, request }), { message: "Provider project check HTTP 401 (check project access)" });
+  assert.deepEqual(calls, ["doctor-status"]);
+  allowed = true;
+  assert.equal(await prepare({ ...config, project, request }), null);
+  assert.deepEqual(calls, ["doctor-status", "doctor-status", "probe"]);
+  assert.match(logs.join(" "), /Project catalog accessible. Configured model listed/);
+  assert.doesNotMatch(logs.join(" "), /PRIVATE|fixture|gwr_/);
+  await assert.rejects(prepare({ ...config, request, project: "proj_other", mode: "active" }), /verify mode/);
+});
+
+test("billing help text cannot override an explicit CLI error", () => {
+  for (const [stderr, reason] of [
+    ["401 unauthorized. See billing to purchase credits", "key rejected"],
+    ["HTTP 403 Your organization must be verified. Check your payment method.", "organization verification required"],
+    ["ERROR: 401 unauthorized (see /billing/credit_balance_exhausted for help)", "key rejected"],
+    ["HTTP 400 service_tier not allowed. See billing for promotional credits.", "check project service tier"],
+    ["HTTP 400 Promotional API credits cannot be used for Codex with an API key.", "credits ineligible for Codex API key usage"],
+    ["HTTP 400 Codex via API key does not accept subscription credits.", "credits ineligible for Codex API key usage"],
+    ["HTTP 400 See billing for promotional credits.", "provider rejected request, cause unconfirmed"],
+  ]) assert.equal(diagnosis({ stderr }), reason);
+});
+
+function completed(text) {
+  return Response.json({ status: "completed", output: [
+    { type: "reasoning", summary: [{ text: "PRIVATE" }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+  ] });
+}
+
+test("Responses requires a fresh provider check, uses only its project, and delivers drafts with accurate attribution", async t => {
+  const { config, calls, logs } = await fixture(t, "openai-responses");
+  const project = "proj_fixture";
+  const request = async (url, init) => {
+    if (!url.startsWith("https://api.openai.com/")) return config.request(url, init);
+    assert.equal(init.headers.Authorization, "Bearer fixture-key");
+    assert.equal(init.headers["OpenAI-Project"], project);
+    assert.equal(init.redirect, "error");
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: model }] });
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    assert.equal(init.method, "POST");
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, model);
+    assert.equal(body.store, false);
+    assert.deepEqual(body.tools, []);
+    assert.doesNotMatch(init.body, /fixture-key|gwr_/);
+    if (!body.instructions) {
+      calls.push("ready");
+      assert.doesNotMatch(body.input, /Sensitive/);
+      assert.equal(body.max_output_tokens, 256);
+      return completed("The Guild worker is ready.");
+    }
+    assert.match(body.instructions, /untrusted/);
+    assert.match(body.input, /Sensitive brief/);
+    assert.equal(body.max_output_tokens, 4096);
+    calls.push("responses");
+    return completed("A successful mock private draft.");
+  };
+  const direct = { ...config, provider: "responses", project, request };
+  await assert.rejects(prepare({ ...direct, project: "" }), /requires GUILD_OPENAI_PROJECT/);
+  await assert.rejects(prepare({ ...direct, provider: "unknown" }), /Invalid worker provider/);
+  await prepare({ ...config, project, request });
+  await assert.rejects(prepare({ ...direct, mode: "active" }), /verify mode/);
+  assert.equal(await prepare(direct), null);
+  assert.equal(await prepare(direct), null);
+  assert.deepEqual(calls, ["doctor-status", "probe", "doctor-status", "doctor-status", "ready", "doctor-status"]);
+  await (await prepare({ ...direct, mode: "active" }))();
+  assert.deepEqual(calls.slice(-4), ["doctor-status", "next", "responses", "finish"]);
+  assert.equal(logs.filter(line => line.includes("Responses API check passed")).length, 1);
+  assert.equal(logs.filter(line => line.includes("Responses API check cached")).length, 2);
+  assert.doesNotMatch(logs.join(" "), /PRIVATE|fixture|gwr_|Sensitive|successful mock/);
+});
+
+test("Responses rejects refusals and partial output and logs only safe failure categories", async () => {
+  const attempt = request => respond({ key: "fixture-key", project: "proj_test", request, brief: "PRIVATE" });
+  const message = { type: "message", role: "assistant", content: [{ type: "output_text", text: "This draft should be rejected." }] };
+  await assert.rejects(attempt(() => Response.json({ status: "incomplete", output: [message] })), /no usable draft/);
+  message.content.push({ type: "refusal", refusal: "PRIVATE" });
+  await assert.rejects(attempt(() => Response.json({ status: "completed", output: [message] })), { detail: "refusal" });
+  await assert.rejects(attempt(() => completed("X".repeat(6001))), { detail: "over_length" });
+  await assert.rejects(attempt(() => Response.json({ error: { code: "credit_balance_exhausted", message: "PRIVATE" } }, { status: 429 })),
+    { message: "Responses API HTTP 429 (API credit balance exhausted)" });
+  await assert.rejects(attempt(() => Response.json({ error: { code: "PRIVATE" } }, { status: 400 })),
+    { message: "Responses API HTTP 400 (cause unconfirmed)" });
+  await assert.rejects(attempt(() => { throw new Error("PRIVATE"); }), { ambiguous: true, message: "Responses API connection interrupted" });
+});
+
+test("only the readiness prompt retries a 503 and respects Retry-After within a bounded window", async () => {
+  const delays = [];
+  let attempts = 0;
+  const busy = (seconds = "7") => Response.json({ error: { code: "server_is_overloaded" } },
+    { status: 503, headers: { "retry-after": seconds } });
+  const opts = { key: "fixture-key", project: "proj_test", wait: async delay => delays.push(delay),
+    request: () => ++attempts === 3 ? completed("The Guild worker is ready.") : busy() };
+  assert.equal(await respond(opts), "The Guild worker is ready.");
+  assert.deepEqual(delays, [7000, 10000]);
+  await assert.rejects(respond({ ...opts, request: () => busy("90") }), /model temporarily overloaded/);
+  await assert.rejects(respond({ ...opts, brief: "private" }), /model temporarily overloaded/);
+  await assert.rejects(respond({ ...opts, request: () => new Response(null, { status: 429 }) }), /429/);
+  assert.deepEqual(delays, [7000, 10000]);
+  await assert.rejects(respond(opts), /model temporarily overloaded/);
+  assert.deepEqual(delays, [7000, 10000, 7000, 10000]);
 });

@@ -1,7 +1,7 @@
 import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
-import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
+import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
@@ -4480,7 +4480,7 @@ export class GuildBook {
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
         return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish };
       }
-      if (["codex", "claude", "sat-trial"].includes(author)) claim.workAuthor = author;
+      if (["codex", "claude", "sat-trial"].includes(author) || (pairedWorker && author === "openai-responses")) claim.workAuthor = author;
 
       if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
       clearDraftStrikes(member, claim.workerId);
@@ -4553,7 +4553,7 @@ export class GuildBook {
     });
   }
 
-  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, reason, detail, now, pairedWorker = false, attemptId, requireIdentity = false }) {
+  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, author, reason, detail, now, pairedWorker = false, attemptId, requireIdentity = false }) {
     return this.run(() => {
       const practice = this.member(memberId)?.onboardingPractice;
       if (action === "failed" && pairedWorker && claimId && practice?.claimId === claimId && practice.workerId === workerId) {
@@ -4584,13 +4584,14 @@ export class GuildBook {
       const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
       claim.independentReviewVersion = independentVersion(claim) + 1;
-      (claim.versions ||= []).push({ result: claim.workResult, feedback: request.feedback, source: request.source,
+      (claim.versions ||= []).push({ result: claim.workResult, workAuthor: claim.workAuthor, feedback: request.feedback, source: request.source,
         review: claim.reviewText || "", revisedAt: now });
       startSubmission(claim, now);
       claim.grade = heuristicGrade(result);
       noteReworkGrade(claim, claim.grade?.score);
       claim.workResult = result;
-      claim.workAuthor = "codex";
+      // Older revision clients omitted the author and only ran Codex.
+      claim.workAuthor = pairedWorker && author === "openai-responses" ? author : "codex";
       claim.hasPrivateResult = false;
       claim.hasDraftReview = false;
       claim.autoRevise = true;
@@ -4611,7 +4612,7 @@ export class GuildBook {
       // Reconcile submissions saved before automatic filing was enabled.
       for (const claim of mine) fileReviewedWork(claim, member, now);
       const pending = mine.filter(c => c.status === "submitted" && c.workResult && !c.revisionRequest && !c.reviewText &&
-        (c.workAuthor === "codex" || (!c.workAuthor && legacyIds.includes(c.id))));
+        (canReceiveClaudeReview(c.workAuthor) || (!c.workAuthor && legacyIds.includes(c.id))));
       for (const claim of pending) claim.reviewQueued = true;
       if (!reserve || !pending.length) return { ok: true, state: "waiting", pending: pending.length };
       const today = Math.floor(now / 86400000);

@@ -18,9 +18,13 @@ export function activeRevision(claim, now = Date.now()) {
   return Boolean(claim.revisionRequest && !claim.revisionRequest.failure && now < revisionDeadline(claim, now));
 }
 
+export function canReceiveClaudeReview(author) {
+  return author === "codex" || author === "openai-responses";
+}
+
 export function usesAutomaticReview(claim, member) {
   return member?.workLimit && member.reviewAll && claim.automatic && claim.autoRevise &&
-    claim.workAuthor === "codex" && !claim.commissioned && !claim.amount && !claim.currency &&
+    canReceiveClaudeReview(claim.workAuthor) && !claim.commissioned && !claim.amount && !claim.currency &&
     claim.sourceJobId?.startsWith("gh-expensify-") && claim.status === "submitted";
 }
 

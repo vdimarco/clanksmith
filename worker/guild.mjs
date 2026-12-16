@@ -1184,7 +1184,7 @@ async function capacityRequest(request, env, action) {
   }
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
-    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, ...delivery,
+    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, author: input.author, ...delivery,
       claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, detail: typeof input.detail === "string" ? input.detail : "", now: Date.now(), pairedWorker });
     if (action === "finish-revision" && updated.ok && !updated.replayed && !updated.obsolete) {
       await sweepAutoReview(env, { claimId: input.claim_id });
