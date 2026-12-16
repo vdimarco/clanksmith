@@ -162,12 +162,17 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   assert.match(html, /id="spare-capacity"/);
   assert.match(html, /Max concurrent jobs/);
   assert.match(html, /Hours offered each week/);
+  assert.match(html, /Offer spare hours\. Work is matched to your capacity, and paid jobs are split on accepted work\./);
+  assert.match(html, /Installers are unsigned/);
+  assert.match(html, /Rosetta/);
+  assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   assert.match(html, /id="choose"[^>]*hidden/);
   assert.match(html, /Choose your agent/);
   const holding = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/linux"), env);
   assert.equal(holding.status, 200);
   const holdingText = await holding.text();
-  assert.match(holdingText, /not published yet/);
+  assert.match(holdingText, /Download coming soon/);
+  assert.doesNotMatch(holdingText, /not published yet|owner has not/i);
   assert.match(holdingText, /npx clanksmith-guild-doctor/);
   env.GUILD_DOCTOR_URL_MAC = "https://downloads.example/Guild.dmg";
   const redirect = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/mac"), env);

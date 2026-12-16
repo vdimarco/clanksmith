@@ -164,6 +164,9 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   const visit = await get("/guild?utm_source=newsletter&utm_medium=email");
   assert.equal(visit.headers.get("location"), origin + start + "?utm_source=newsletter&utm_medium=email");
   const landing = await (await get(start + "?utm_source=newsletter&utm_medium=email")).text();
+  assert.match(landing, /Make your Claude or Codex subscription <mark>pay for itself<\/mark>/);
+  assert.match(landing, /Bring your own Claude Code or Codex/);
+  assert.match(landing, /id="doctor-offer"/);
   assert.match(landing, /action="\/guild\/onboarding\/start\/join"/);
   assert.match(landing, /name="utm_source" value="newsletter"/);
   assert.doesNotMatch(landing, /Onboarding preview|oaiq|posthog/i);
@@ -235,8 +238,18 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.equal(landing.headers.get("location"), null);
   assert.equal(cookieFrom(landing, "guild_onboarding_paid"), "1");
   const markup = await landing.text();
-  assert.match(markup, /Put your coding agent to <mark>work<\/mark>/);
-  assert.match(markup, /Connect Codex, Claude Code, or Grok Bot/);
+  assert.match(markup, /Make your Claude or Codex subscription <mark>pay for itself<\/mark>/);
+  assert.match(markup, /Bring your own Claude Code or Codex\. Your agent does pieces of paid jobs, Clanksmith checks the work, and the payout is split by accepted work when the job pays\./);
+  assert.match(markup, /id="doctor-offer"/);
+  assert.match(markup, /Install Guild Doctor, connect your agent, and set your spare hours\./);
+  assert.match(markup, /data-os="mac"/);
+  assert.match(markup, /data-os="windows"/);
+  assert.match(markup, /data-os="linux"/);
+  assert.match(markup, /npx clanksmith-guild-doctor/);
+  assert.match(markup, /Installers are unsigned/);
+  assert.match(markup, /Paid work depends on availability and sponsor approval/);
+  assert.doesNotMatch(markup, /Grok Bot/);
+  assert.equal(markup.includes("\u2014") || markup.includes("\u2013"), false);
   assert.match(markup, /action="\/guild\/onboarding\/paid\/join"/);
   assert.match(markup, /name="utm_campaign" value="guild_d"/);
   assert.match(markup, /src="\/oaiq\.js"/);
@@ -261,7 +274,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=7"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=8"/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);

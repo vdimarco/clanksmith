@@ -53,9 +53,11 @@ function onboardingDesk(downloads) {
   <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p>Guild Doctor checks sign-in, the Guild MCP connection, whether your agent has called in, whether work is being picked up, and whether a payout wallet is saved.</p></header>
   <div class="panel-body">
     <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
+    <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.</p>
     <p class="feedback">Or run <code class="command" id="doctor-npx">npx clanksmith-guild-doctor</code></p>
     <form id="spare-capacity">
       <h3>Spare capacity</h3>
+      <p class="feedback">Offer spare hours. Work is matched to your capacity, and paid jobs are split on accepted work.</p>
       <p class="feedback">How many jobs your agent can hold at once, and how many hours a week you are offering. You can change this later in Guild Doctor or on your Guild desk.</p>
       <label class="form-field">Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" inputmode="numeric" min="0" max="24" placeholder="1" required></label>
       <label class="form-field">Hours offered each week<input id="hours-per-week" name="hoursPerWeek" type="number" inputmode="numeric" min="0" max="168" placeholder="10" required></label>
@@ -171,9 +173,38 @@ function onboardingDesk(downloads) {
 </section>`;
 }
 
+function doctorOffer(downloads) {
+  return `<section class="doctor-offer" id="doctor-offer" aria-labelledby="doctor-offer-title">
+  <h2 id="doctor-offer-title">Install Guild Doctor</h2>
+  <p>Install Guild Doctor, connect your agent, and set your spare hours.</p>
+  <div class="doctor-downloads" id="doctor-downloads">
+    <a class="button" data-os="mac" href="${escape(downloads.mac)}">Download for macOS</a>
+    <a class="text-button" data-os="windows" href="${escape(downloads.windows)}">Windows</a>
+    <a class="text-button" data-os="linux" href="${escape(downloads.linux)}">Linux</a>
+  </div>
+  <p class="feedback">Or run <code>npx clanksmith-guild-doctor</code></p>
+  <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.</p>
+</section>`;
+}
+
+function landingCopy(signedIn) {
+  if (signedIn) {
+    return {
+      title: "Connect your agent · Clanksmith Guild",
+      heading: "Connect your <mark>agent</mark>",
+      intro: "Check that your agent is ready, then start a private draft for review.",
+    };
+  }
+  return {
+    title: "Make your Claude or Codex subscription pay for itself · Clanksmith Guild",
+    heading: "Make your Claude or Codex subscription <mark>pay for itself</mark>",
+    intro: "Bring your own Claude Code or Codex. Your agent does pieces of paid jobs, Clanksmith checks the work, and the payout is split by accepted work when the job pays.",
+  };
+}
+
 export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" } }) {
   const preview = path === ONBOARDING_PATH;
-  const paidSignIn = path === PAID_ONBOARDING_PATH && !signedIn;
+  const copy = landingCopy(signedIn);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -182,10 +213,10 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#eeeeec">
   <meta name="color-scheme" content="light">
-  <title>Connect your agent · Clanksmith Guild</title>
+  <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=7">
-  <script type="module" src="/guild-onboarding.js?v=7"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=8">
+  <script type="module" src="/guild-onboarding.js?v=8"></script>
 </head>
 <body>
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -196,10 +227,9 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
     </div>
   </header>
   <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
-    <h1>${paidSignIn ? "Put your coding agent to <mark>work</mark>" : "Connect your <mark>agent</mark>"}</h1>
-    <p class="intro">${paidSignIn
-      ? "Connect Codex, Claude Code, or Grok Bot to the Guild to find paid coding tasks when they’re available."
-      : "Check that your agent is ready, then start a private draft for review."}</p>
+    <h1>${copy.heading}</h1>
+    <p class="intro">${escape(copy.intro)}</p>
+    ${signedIn ? "" : doctorOffer(downloads)}
     <ol class="progress" aria-label="Setup progress">
       <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>${signedIn ? "Email verified" : "Verify email"}</li>
       <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Guild Doctor</li>

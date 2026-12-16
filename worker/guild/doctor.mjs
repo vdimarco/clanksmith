@@ -65,8 +65,8 @@ export function renderDoctorHolding(os) {
 </head>
 <body>
   <main>
-    <h1>Guild Doctor for ${escape(label)} is not published yet</h1>
-    <p>The download button is wired. The owner has not turned on public installers. Until then, run this on the computer that will run your agent:</p>
+    <h1>Download coming soon</h1>
+    <p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent:</p>
     <pre>npx clanksmith-guild-doctor</pre>
     <p><a href="/guild/onboarding">Back to Guild setup</a></p>
   </main>
