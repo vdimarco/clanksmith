@@ -6,7 +6,7 @@ import { sampleStatus, updateSample } from "./samples.mjs";
 import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
-import { presentJob } from "./repo-brief.mjs";
+import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
@@ -5116,7 +5116,19 @@ export class GuildBook {
     const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
       .slice(0, 5)
       .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null }));
-    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder };
+    const briefGaps = pool.flatMap((job) => {
+      const reason = !String(job?.workBrief || "").trim() ? "no_work_brief" : job?.testMode === "unresolved" ? "unresolved" : "";
+      if (!reason) return [];
+      const price = quotedBounty(job);
+      return [{
+        id: String(job.id || ""),
+        payer: price.payer || null,
+        amount: price.amount || null,
+        reason,
+        missing: missingBriefPiece(job),
+      }];
+    }).sort((a, b) => a.id.localeCompare(b.id) || a.reason.localeCompare(b.reason));
+    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder, briefGaps };
   }
 
   signupRoster() {
@@ -5179,6 +5191,7 @@ export class GuildBook {
       }
       overview.eligibility = eligibility.summary;
       overview.nextJobOrder = eligibility.nextJobOrder;
+      overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
       overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now);
       overview.serving = servingOverview(this.state.serving, now);

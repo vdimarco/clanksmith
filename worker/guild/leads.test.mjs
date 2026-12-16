@@ -480,6 +480,10 @@ test("refresh reads the program page once and the overview ranks the stored floo
     id: "m-sky", status: "active", email: "sky@example.com", handle: "sky",
     workLimit: "continuous", allowResearch: false,
   });
+  // These program-page listings now carry briefs and would fill the five-job order ahead of Sky.
+  for (const id of ["x2127809834158604789-1", "x2127809834158604789-4", "x2127809834158604789-5", "x2127809834158604789-6", "x2127809834158604789-8"]) {
+    book.state.closedJobs[id] = { reason: "deadline", at: 1 };
+  }
   book.state.claims.push({
     id: "sky-draft",
     memberId: "m-sky",

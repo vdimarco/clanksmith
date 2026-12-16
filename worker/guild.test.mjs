@@ -955,7 +955,7 @@ test("pipeline refresh retires issues, ages out stale offers, and excludes sourc
   assert.deepEqual(await readPipeline(kv, 141), []);
 });
 
-test("a public repo without a reviewed brief gets one, and a thin listing stays no_work_brief", async () => {
+test("a public repo without a reviewed brief gets one, and a listing with no stored page stays no_work_brief", async () => {
   const now = Date.now(); // The pipeline reader checks snapshot freshness against the current clock.
   const { env, book } = world();
   await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({
@@ -985,7 +985,8 @@ test("a public repo without a reviewed brief gets one, and a thin listing stays 
   assert.match(repoBoard.workBrief, /anvil --fork-url/);
   assert.equal(repoBoard.draftCompatible, true);
   assert.ok(repoBoard.validUntil > now);
-  assert.equal(thin.workBrief || "", "");
+  assert.match(thin.workBrief, /immunefi\.com\/bug-bounty\/lido-lend/);
+  assert.equal(thin.draftCompatible, true);
 
   const live = {
     id: "job-live", title: "Live site", workBrief: "Read the live website only.",
@@ -996,18 +997,120 @@ test("a public repo without a reviewed brief gets one, and a thin listing stays 
     programUrl: "https://x.com/i/status/111", sourceUrl: "https://x.com/i/status/111",
     validUntil: now + 86400000, testMode: "unresolved",
   };
+  const blank = { id: "job-thin", title: "No source", validUntil: now + 86400000 };
   book.state.members.push({ id: "m-brief", status: "active", email: "brief@example.com", handle: "brief", workLimit: "continuous", allowResearch: false });
   const assigned = await book.nextWork({
     memberId: "m-brief", workerId: "hourly", now, draftOnly: true,
-    jobs: [live, unresolved, thin, missing],
+    jobs: [live, unresolved, blank, missing],
   });
   assert.equal(assigned.state, "assigned");
   assert.equal(assigned.job.id, missing.id);
   const gates = { liveIds: new Set(["job-live"]), now, allowResearch: true, isClosed: () => false };
   assert.equal(eligibilityReason(live, gates), "live");
   assert.equal(eligibilityReason(unresolved, gates), "unresolved");
-  assert.equal(eligibilityReason(thin, gates), "no_work_brief");
+  assert.equal(eligibilityReason(blank, gates), "no_work_brief");
+  assert.equal(eligibilityReason(thin, gates), "");
   assert.equal(eligibilityReason(missing, gates), "");
+});
+
+test("paid listings with a stored program or repository get a private brief and stay in the existing order", async () => {
+  const now = Date.now();
+  const { env, book } = world();
+  await env.GUILD.put("guild:leads:v1", JSON.stringify({
+    jobs: [
+      {
+        id: "lead-dirtyrepo",
+        title: "[$250] Composer duplicates the selection",
+        payerName: "Expensify",
+        payLine: "$250 posted reward",
+        amount: "250",
+        currency: "USD",
+        workBrief: "",
+        repo: "https://github.com/Expensify/App/issues/106106",
+        programUrl: "https://github.com/Expensify/App/issues/106106",
+        sourceUrl: "https://github.com/Expensify/App/issues/106106",
+        validUntil: now + 86400000,
+      },
+      {
+        id: "lead-xhidden",
+        title: "Sky bug bounty",
+        payerName: "Sky",
+        payLine: "$1000",
+        amount: "1000",
+        currency: "USD",
+        workBrief: "Read https://x.com/i/status/111.",
+        programUrl: "https://x.com/i/status/111",
+        sourceUrl: "https://x.com/i/status/111",
+        reward: "Scope is published at https://immunefi.com/bug-bounty/sky/information.",
+        validUntil: now + 86400000,
+      },
+      {
+        id: "lead-xonly",
+        title: "Post only bounty",
+        payerName: "Someone",
+        payLine: "$500",
+        amount: "500",
+        currency: "USD",
+        workBrief: "Read https://x.com/i/status/222.",
+        programUrl: "https://x.com/i/status/222",
+        sourceUrl: "https://twitter.com/someone/status/222",
+        validUntil: now + 86400000,
+      },
+    ],
+  }));
+  const jobs = await guildJobs(env);
+  const lido = jobs.find((job) => job.id === "x2127809834158604789-1");
+  const huntr = jobs.find((job) => job.id === "x2127809834158604789-7");
+  const dirty = jobs.find((job) => job.id === "lead-dirtyrepo");
+  const hidden = jobs.find((job) => job.id === "lead-xhidden");
+  const xonly = jobs.find((job) => job.id === "lead-xonly");
+  assert.match(lido.workBrief, /immunefi\.com\/bug-bounty\/lido-lend/);
+  assert.match(lido.workBrief, /finish_guild_work/);
+  assert.match(lido.workBrief, /Do not email the program/);
+  assert.equal(lido.draftCompatible, true);
+  assert.equal(lido.testMode, "unknown");
+  assert.equal(lido.workBrief.includes("\u2014") || lido.workBrief.includes("\u2013"), false);
+  assert.equal(String(huntr.workBrief || "").trim(), "");
+  assert.match(dirty.workBrief, /github\.com\/Expensify\/App/);
+  assert.equal(dirty.draftCompatible, true);
+  assert.equal(dirty.testMode, "local");
+  assert.match(hidden.workBrief, /immunefi\.com\/bug-bounty\/sky/);
+  assert.equal(hidden.draftCompatible, true);
+  assert.notEqual(hidden.testMode, "unresolved");
+  assert.equal(xonly.testMode, "unresolved");
+
+  book.state.members.push({
+    id: "m-gap", status: "active", email: "gap@example.com", handle: "gap",
+    workLimit: "continuous", allowResearch: true,
+  });
+  const view = await book.adminState({ now, jobs });
+  const gaps = view.overview.briefGaps;
+  const huntrGap = gaps.find((row) => row.id === huntr.id);
+  const xGap = gaps.find((row) => row.id === xonly.id);
+  assert.equal(huntrGap.reason, "no_work_brief");
+  assert.equal(huntrGap.payer, "huntr Lockdown");
+  assert.equal(huntrGap.amount, "15000");
+  assert.match(huntrGap.missing, /live website/);
+  assert.equal(xGap.reason, "unresolved");
+  assert.equal(xGap.payer, "Someone");
+  assert.equal(xGap.amount, "500");
+  assert.match(xGap.missing, /X post/);
+  assert.equal(gaps.some((row) => row.id === lido.id || row.id === dirty.id || row.id === hidden.id), false);
+  const gates = { liveIds: new Set(), now, allowResearch: true, isClosed: () => false };
+  assert.equal(eligibilityReason(lido, gates), "");
+  assert.equal(eligibilityReason(dirty, gates), "");
+  assert.equal(eligibilityReason(hidden, gates), "");
+  assert.equal(eligibilityReason(huntr, gates), "no_work_brief");
+  assert.equal(eligibilityReason(xonly, gates), "unresolved");
+  const order = view.overview.nextJobOrder.map((row) => row.id);
+  assert.equal(order.includes(huntr.id), false);
+  assert.equal(order.includes(xonly.id), false);
+  const served = await book.nextWork({
+    memberId: "m-gap", workerId: "hourly", now, draftOnly: true,
+    jobs: [lido, huntr, xonly, hidden],
+  });
+  assert.equal(served.state, "assigned");
+  assert.equal(served.job.id, lido.id);
 });
 
 test("a pipeline 403 or network error keeps the last snapshot", async () => {
@@ -1111,6 +1214,10 @@ test("admin overview prices a crowded issue from its comment count and shows the
     refresh: { at: now, updated: 2, errors: { "403": 1 } },
   }));
   book.state.members.push({ id: "m-crowd", status: "active", email: "crowd@example.com", handle: "crowd", workLimit: "continuous", allowResearch: false });
+  // Program-page listings now have briefs and outrank a $250 issue. Close them so this check still sees the pipeline pair.
+  for (const id of ["x2127809834158604789-1", "x2127809834158604789-4", "x2127809834158604789-5", "x2127809834158604789-6", "x2127809834158604789-8"]) {
+    book.state.closedJobs[id] = { reason: "deadline", at: 1 };
+  }
   const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
     method: "POST",
     headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
@@ -1199,8 +1306,8 @@ test("a member enables allocation, their worker delivers privately, and the desk
   const enable = await post(env, {limit:"1"}, {url:"https://clanksmith.com/guild/work-limit",headers:{cookie:"guild_session="+cookie}});
   assert.equal(enable.status,200);
   const claim = await (await api("next",{worker_id:"fixture"})).json();
-  // Seeded Paraloom is a 3000 USDC posted reward, so it comes ahead of the $250 pipeline issue.
-  assert.equal(claim.job.id,"x2124329425684791409");
+  // Variational's stored $3,500 comes ahead of Paraloom's 3000 USDC and the $250 pipeline issue.
+  assert.equal(claim.job.id,"x2127809834158604789-5");
   const result = "Mock proposal: record the first visible item in src/App.tsx and compare after back navigation.";
   assert.equal((await api("finish",{claim_id:claim.claimId,worker_id:claim.workerId,attempt_id:claim.attemptId,result})).status,200);
   assert.equal((await (await api("next",{})).json()).state,"daily_limit");
@@ -1442,6 +1549,11 @@ test("approving a worker requires a separate research opt-in", async () => {
   book.state.closedJobs = {
     x2121989097954697556: { reason: "deadline", at: 1 },
     x2124329425684791409: { reason: "deadline", at: 1 },
+    "x2127809834158604789-1": { reason: "deadline", at: 1 },
+    "x2127809834158604789-4": { reason: "deadline", at: 1 },
+    "x2127809834158604789-5": { reason: "deadline", at: 1 },
+    "x2127809834158604789-6": { reason: "deadline", at: 1 },
+    "x2127809834158604789-8": { reason: "deadline", at: 1 },
   };
   const { cookie } = await signIn(env);
   const headers = { cookie: "guild_session=" + cookie };

@@ -3,6 +3,17 @@
 // Contract jobs also get a local Foundry fork kit. It never broadcasts.
 
 import { guildFacingTask, sanitizeShortCopy, sanitizeShortFields } from "./agent-copy.mjs";
+import { payerOf } from "./bounty.mjs";
+import { LEAD_OPEN_UNTIL, workBriefFor } from "./leads.mjs";
+import { classifyTestMode } from "./test-mode.mjs";
+
+const SOURCE_HOSTS = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+const PROGRAM_HOSTS = [
+  "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com", "hackerone.com",
+  "code4rena.com", "sherlock.xyz", "cantina.xyz", "algora.io",
+];
+const POST_HOSTS = ["x.com", "twitter.com"];
+const CONTEST_HOSTS = ["code4rena.com", "sherlock.xyz", "cantina.xyz"];
 
 function githubParts(value) {
   const match = String(value || "").trim().match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/|$)/i);
@@ -133,4 +144,181 @@ export function presentJob(job) {
   }
   next.forkKit = kit.brief;
   return next;
+}
+
+function hostOf(value) {
+  try { return new URL(String(value)).hostname.toLowerCase().replace(/^www\./, ""); }
+  catch { return ""; }
+}
+
+function hostIs(host, list) {
+  return Boolean(host) && list.some((item) => host === item || host.endsWith("." + item));
+}
+
+export function canonicalGithubRepo(value) {
+  const match = String(value || "").match(/https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i);
+  if (!match) return "";
+  const name = match[2].replace(/\.git$/i, "");
+  if (!name) return "";
+  return "https://github.com/" + match[1] + "/" + name;
+}
+
+function urlsIn(text) {
+  return String(text || "").match(/https?:\/\/[^\s)>"']+/gi) || [];
+}
+
+function isPostUrl(value) {
+  return hostIs(hostOf(value), POST_HOSTS);
+}
+
+function isOwnListing(value) {
+  if (hostOf(value) !== "clanksmith.com") return false;
+  try { return new URL(String(value)).pathname.startsWith("/jobs/"); }
+  catch { return false; }
+}
+
+function storedBlob(job) {
+  return [
+    job?.title, job?.task, job?.scope, job?.notes, job?.note, job?.submit, job?.reward,
+    job?.workBrief, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl, job?.repo,
+    job?.issueUrl, job?.url, job?.program,
+  ].filter(Boolean).join("\n");
+}
+
+function eachUrl(job) {
+  const found = [];
+  const listed = [job?.repo, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl, job?.issueUrl, job?.url, ...urlsIn(storedBlob(job))];
+  for (const value of listed) {
+    const raw = String(value || "").trim().replace(/[.,;]+$/, "");
+    if (/^https?:\/\//i.test(raw)) found.push(raw);
+  }
+  return found;
+}
+
+// A public repository or a known program host already stored on the job.
+// A live website and an X post are not enough to write an assignable brief.
+export function storedTargets(job) {
+  let repo = "";
+  let program = "";
+  let live = "";
+  for (const url of eachUrl(job)) {
+    if (isOwnListing(url) || isPostUrl(url)) continue;
+    const github = canonicalGithubRepo(url);
+    if (github) {
+      repo = repo || github;
+      continue;
+    }
+    const host = hostOf(url);
+    if (hostIs(host, SOURCE_HOSTS)) continue;
+    if (hostIs(host, PROGRAM_HOSTS)) {
+      program = program || url.split(/[?#]/)[0];
+      continue;
+    }
+    live = live || url;
+  }
+  return { repo, program, live };
+}
+
+function kindFor(job, program) {
+  const kind = String(job?.kind || "");
+  if (kind === "bug_bounty" || kind === "code_bounty" || kind === "contest") return kind;
+  if (hostIs(hostOf(program), CONTEST_HOSTS)) return "contest";
+  return "bug_bounty";
+}
+
+function payText(job) {
+  const line = String(job?.payLine || "").replace(/\s+/g, " ").trim();
+  if (line) return line.slice(0, 80);
+  return [job?.amount, job?.currency].filter(Boolean).join(" ").slice(0, 80);
+}
+
+function openUntil(job) {
+  const until = Number(job?.validUntil);
+  return until > 0 ? until : LEAD_OPEN_UNTIL;
+}
+
+function keptProgram(job, program) {
+  const current = String(job?.programUrl || "").trim();
+  if (current && !isPostUrl(current)) return current;
+  return program;
+}
+
+function assignable(job) {
+  const mode = classifyTestMode(job);
+  return mode !== "live" && mode !== "unresolved";
+}
+
+// Paid work whose only gap is a brief. The text is the same private draft
+// withRepoBrief and leadOffer already write. Nothing is fetched.
+export function withStoredBrief(job) {
+  if (!job || typeof job !== "object" || !payerOf(job)) return job;
+  const targets = storedTargets(job);
+  const hasBrief = Boolean(String(job.workBrief || "").trim());
+  if (!hasBrief && targets.repo) {
+    const presented = presentJob({ ...job, repo: targets.repo });
+    const generated = String(presented?.workBrief || "").trim();
+    if (!generated.includes("github.com/")) return job;
+    const title = String(job.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    const workBrief = (title && !generated.includes(title) ? title + ". " + generated : generated).slice(0, 4000);
+    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: true, validUntil: openUntil(job) };
+    return assignable(next) ? next : job;
+  }
+  if (!hasBrief && targets.program) {
+    const notes = sanitizeShortCopy([job.scope, job.task].filter(Boolean).join(" "));
+    const workBrief = workBriefFor({
+      title: job.title,
+      url: targets.program,
+      reward: payText(job),
+      currency: job.currency || "",
+      notes,
+      kind: kindFor(job, targets.program),
+    });
+    if (!String(workBrief || "").trim()) return job;
+    const next = {
+      ...job,
+      programUrl: keptProgram(job, targets.program),
+      workBrief,
+      draftCompatible: true,
+      validUntil: openUntil(job),
+    };
+    return assignable(next) ? next : job;
+  }
+  if (hasBrief && classifyTestMode(job) === "unresolved" && targets.repo) {
+    const presented = presentJob({ ...job, repo: targets.repo, workBrief: "" });
+    const summary = String(presented?.workBrief || "").trim();
+    if (!summary.includes("github.com/")) return job;
+    const workBrief = (summary + " " + String(job.workBrief).trim()).slice(0, 4000);
+    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: true, validUntil: openUntil(job) };
+    return assignable(next) ? next : job;
+  }
+  if (hasBrief && classifyTestMode(job) === "unresolved" && targets.program) {
+    const program = targets.program;
+    const extra = String(job.workBrief).includes(program) ? "" : " Program: " + program + ".";
+    const workBrief = (String(job.workBrief).trim() + extra).slice(0, 4000);
+    const next = {
+      ...job,
+      programUrl: keptProgram(job, program),
+      workBrief,
+      draftCompatible: true,
+      validUntil: openUntil(job),
+    };
+    return assignable(next) ? next : job;
+  }
+  return job;
+}
+
+export function missingBriefPiece(job) {
+  const targets = storedTargets(job);
+  const hasBrief = Boolean(String(job?.workBrief || "").trim());
+  const posts = eachUrl(job).some(isPostUrl);
+  if (!hasBrief) {
+    if (!payerOf(job) && (targets.repo || targets.program)) return "no payer is stored";
+    if (targets.live && !targets.repo && !targets.program) return "stored link is a live website; no public repository is stored";
+    if (!targets.repo && !targets.program && posts) return "only an X post is stored";
+    return "no program page or repository URL is stored";
+  }
+  if (!targets.repo && !targets.program && targets.live) return "stored link is a live website; no public repository is stored";
+  if (!targets.repo && !targets.program) return "only an X post is stored; no repository or program page";
+  if (!payerOf(job)) return "no payer is stored";
+  return "stored link is a live website; no public repository is stored";
 }

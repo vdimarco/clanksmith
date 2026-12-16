@@ -16,7 +16,7 @@ import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
-import { presentJob } from "./guild/repo-brief.mjs";
+import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
@@ -525,15 +525,17 @@ function bookApi(env, member) {
 function withRepoBrief(job) {
   if (!job || String(job.workBrief || "").trim()) return job;
   const presented = presentJob(job);
-  const repo = String(presented?.repo || "");
+  const repo = canonicalGithubRepo(presented?.repo)
+    || canonicalGithubRepo(presented?.programUrl)
+    || canonicalGithubRepo(presented?.sourceUrl)
+    || canonicalGithubRepo(presented?.issueUrl);
   const generated = String(presented?.workBrief || "").trim();
-  if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return job;
-  if (!generated.includes("github.com/")) return job;
+  if (!repo || !generated.includes("github.com/")) return job;
   const title = String(job.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
   const workBrief = (title && !generated.includes(title) ? title + ". " + generated : generated).slice(0, 4000);
   return {
     ...job,
-    repo: job.repo || repo,
+    repo: canonicalGithubRepo(job.repo) || repo,
     workBrief,
     draftCompatible: true,
     validUntil: Number(job.validUntil) > 0 ? Number(job.validUntil) : LEAD_OPEN_UNTIL,
@@ -553,7 +555,7 @@ export async function guildJobs(env) {
   }));
   const imported = leads.map(leadOffer);
   const proximity = await loadProximityJobs(env);
-  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withTestMode);
+  return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withStoredBrief).map(withTestMode);
 }
 
 function listingFacts(job) {
