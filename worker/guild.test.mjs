@@ -2587,7 +2587,14 @@ test("admin records outside payout outcomes without changing the ledger", async 
   }), env);
   assert.equal(admin.status, 200);
   const body = await admin.json();
-  assert.deepEqual(body.outcomes, { paid: 3, rejected: 1, pending: 1, paidUsdTotal: 125.5 });
+  assert.deepEqual(body.outcomes, {
+    paid: 3,
+    rejected: 1,
+    pending: 1,
+    paidUsdTotal: 125.5,
+    pendingAge: { known: 0, oldestMs: null, medianMs: null, newestMs: null },
+    payerRates: [{ payer: null, paid: 3, rejected: 1, rate: 0.75 }],
+  });
   const row = body.claims.find((claim) => claim.id === "c-paid");
   assert.equal(row.outcome, "paid");
   assert.equal(row.paidAmount, 100);

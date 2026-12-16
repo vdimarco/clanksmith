@@ -16,7 +16,7 @@ import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proxim
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
-import { quotedBounty } from "./bounty.mjs";
+import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
@@ -569,16 +569,62 @@ function outsidePayoutView(claim) {
   };
 }
 
-function outsidePayoutSummary(claims) {
+function medianMs(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2) return sorted[mid];
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+function observedPaidRate(paid, rejected) {
+  const decided = paid + rejected;
+  if (!decided) return null;
+  return Math.round((paid / decided) * 1e6) / 1e6;
+}
+
+// Measurement for the admin JSON. An accepted claim with no stored payer result
+// counts as pending, with its age since review (else submission, else claim).
+// payerRates is paid / (paid + rejected) for recorded results only. Nothing here
+// pays, rejects, or changes the ledger. ev.mjs factors stay provisional.
+function outsidePayoutSummary(claims, now = Date.now()) {
   const summary = { paid: 0, rejected: 0, pending: 0, paidUsdTotal: 0 };
+  const ages = [];
+  const payers = new Map();
+  const at = Number.isFinite(now) ? now : Date.now();
   for (const claim of claims || []) {
-    if (!OUTSIDE_OUTCOMES.has(claim?.outcome)) continue;
-    summary[claim.outcome] += 1;
-    if (claim.outcome === "paid" && claim.paidCurrency === "USD" && Number.isFinite(claim.paidAmount)) {
+    const recorded = OUTSIDE_OUTCOMES.has(claim?.outcome) ? claim.outcome : "";
+    const awaiting = claim?.status === "accepted" && !recorded;
+    if (!recorded && !awaiting) continue;
+    const bucket = recorded || "pending";
+    summary[bucket] += 1;
+    if (bucket === "paid" && claim.paidCurrency === "USD" && Number.isFinite(claim.paidAmount)) {
       summary.paidUsdTotal += claim.paidAmount;
+    }
+    if (bucket === "pending") {
+      const stamp = acceptedAt(claim);
+      if (stamp > 0) ages.push(Math.max(0, Math.round(at - stamp)));
+    } else {
+      const name = payerOf(claim);
+      const key = name.toLowerCase();
+      let row = payers.get(key);
+      if (!row) {
+        row = { payer: name || null, paid: 0, rejected: 0 };
+        payers.set(key, row);
+      }
+      row[bucket] += 1;
     }
   }
   summary.paidUsdTotal = Math.round(summary.paidUsdTotal * 1e8) / 1e8;
+  summary.pendingAge = ages.length
+    ? { known: ages.length, oldestMs: Math.max(...ages), medianMs: medianMs(ages), newestMs: Math.min(...ages) }
+    : { known: 0, oldestMs: null, medianMs: null, newestMs: null };
+  summary.payerRates = [...payers.values()]
+    .map((row) => ({ payer: row.payer, paid: row.paid, rejected: row.rejected, rate: observedPaidRate(row.paid, row.rejected) }))
+    .sort((a, b) => {
+      if (!a.payer && b.payer) return 1;
+      if (a.payer && !b.payer) return -1;
+      return String(a.payer).localeCompare(String(b.payer));
+    });
   return summary;
 }
 
@@ -4492,7 +4538,7 @@ export class GuildBook {
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,
         attribution: attributionReport(this.state, addAmounts),
-        outcomes: outsidePayoutSummary(this.state.claims),
+        outcomes: outsidePayoutSummary(this.state.claims, now),
         overview,
       };
     });
