@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
@@ -4812,4 +4812,253 @@ test("decline reasons and no-progress snapshots stay in the admin overview", asy
   assert.equal(capped.state.drops.releases.at(-1).jobId, "lead-cap");
   assert.equal(capped.state.drops.releases.at(-1).cause, "day_idle");
   assert.equal(capped.state.drops.releases.some((row) => row.at === now - 2000), false);
+});
+
+test("a decline that says the work is no longer open closes that lead or GitHub job", async () => {
+  assert.deepEqual([...DECLINED_NOT_OPEN_PHRASES], [
+    "already assigned",
+    "already fixed",
+    "already has a ready contribution",
+    "not open to new contributors",
+    "issue closed",
+    "nothing left to do",
+  ]);
+  for (const phrase of DECLINED_NOT_OPEN_PHRASES) {
+    assert.equal(declineSaysNotOpen("Note: " + phrase.toUpperCase() + "."), true, phrase);
+  }
+  assert.equal(declineSaysNotOpen("Expensify #89966 is already assigned (contributor ada) and blocked. Not open to new contributors."), true);
+  assert.equal(declineSaysNotOpen("Expensify #108709 already fixed: PR 109015 merged and deployed. Nothing left to do."), true);
+  assert.equal(declineSaysNotOpen("Issue already has a ready contribution."), true);
+  assert.equal(declineSaysNotOpen("The issue closed upstream."), true);
+  assert.equal(declineSaysNotOpen("not doable in 30 min"), false);
+  assert.equal(declineSaysNotOpen("needs iOS device"), false);
+  assert.equal(declineSaysNotOpen("Needs a public patch."), false);
+  assert.equal(declineSaysNotOpen("assigned contributor still working"), false);
+  assert.equal(declineSaysNotOpen("fixed a typo"), false);
+
+  const now = 1_700_000_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const posted = (id, amount, title) => ({
+    id,
+    title,
+    workBrief: "Draft from the public source on a local checkout.",
+    testMode: "local",
+    validUntil: now + 30 * day,
+    payLine: "$" + amount + " posted reward",
+    amount: String(amount),
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+  });
+  const assigned = posted("lead-b86d522d21f46961", 250, "Already assigned");
+  const fixed = posted("lead-4c5e28a0be6f15e7", 250, "Already fixed");
+  const ready = posted("lead-880b323d151ab3a7", 250, "Ready contribution");
+  const github = posted("gh-expensify-89966", 250, "Issue closed");
+  const effort = posted("lead-effort", 250, "Too long for this window");
+  const device = posted("lead-device", 100, "Needs a device");
+  const fresh = posted("lead-fresh", 500, "Fresh lead");
+  const labeled = posted("gh-expensify-103802", 250, "Bounty label removed");
+  const research = {
+    id: "math-3sat-6-18-45",
+    title: "3-SAT trial",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 45 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    testMode: "local",
+    payLine: "Unpaid",
+    amount: "",
+    currency: "",
+  };
+  const jobs = [assigned, fixed, ready, github, effort, device, fresh, research];
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const first = await activeMember(desk, { email: "closer@example.com", handle: "closer" });
+  const second = await activeMember(desk, { email: "next@example.com", handle: "next" });
+  await desk.setWorkLimit({ memberId: first.id, limit: "continuous", research: false, now });
+  await desk.setWorkLimit({ memberId: second.id, limit: "continuous", research: false, now });
+  const prior = (id, job, reason) => ({
+    id,
+    memberId: first.id,
+    workerId: "hourly",
+    automatic: true,
+    status: "released",
+    declined: true,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    title: job.title,
+    releasedAt: now - day,
+    claimedAt: now - day - 1000,
+    expiresAt: now - day + 30 * 60 * 1000,
+    note: "Released. The worker declined: " + reason,
+  });
+  desk.state.claims.push(
+    prior("claim-assigned", assigned, "Expensify #89966 is already assigned (contributor ada) and blocked. Not open to new contributors."),
+    prior("claim-assigned-again", assigned, "already assigned to the contributor"),
+    prior("claim-fixed", fixed, "Expensify #108709 already fixed: PR 109015 merged and deployed. Nothing left to do."),
+    prior("claim-ready", ready, "Issue already has a ready contribution."),
+    prior("claim-github", github, "The issue closed upstream."),
+    prior("claim-effort", effort, "not doable in 30 min"),
+    prior("claim-device", device, "needs iOS device"),
+    prior("claim-research", research, "already fixed in the notes"),
+    {
+      ...prior("claim-labeled", labeled, "already assigned before the label came off"),
+      id: "claim-labeled",
+    },
+    {
+      id: "claim-accepted",
+      memberId: first.id,
+      status: "accepted",
+      jobId: "lead-paid",
+      sourceJobId: "lead-paid",
+      note: "Released. The worker declined: already assigned",
+      amount: "10",
+      currency: "USD",
+    },
+  );
+  desk.state.closedJobs["gh-expensify-103802"] = { reason: "bounty_label", at: now - 2 * day };
+  const held = posted("lead-held", 250, "Held dead lead");
+  jobs.push(held);
+  desk.state.claims.push(
+    prior("claim-held-old", held, "already assigned, nothing left to do"),
+    {
+      id: "claim-held-open",
+      memberId: second.id,
+      workerId: "hourly",
+      automatic: true,
+      status: "open",
+      jobId: "draft-" + held.id,
+      sourceJobId: held.id,
+      title: held.title,
+      claimedAt: now - 60 * 1000,
+      expiresAt: now + 20 * 60 * 1000,
+      servedAt: now - 30 * 1000,
+      note: "",
+    },
+  );
+
+  const claimsBefore = structuredClone(desk.state.claims);
+  const membersBefore = structuredClone(desk.state.members);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const bpsBefore = desk.state.settings.memberBps;
+  const view = await desk.adminState({ now, jobs });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.members, membersBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.equal(desk.state.settings.memberBps, bpsBefore);
+  assert.equal(bpsBefore, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  const closed = (id) => desk.state.closedJobs[id];
+  assert.equal(closed(assigned.id).reason, "declined_not_open");
+  assert.equal(closed(assigned.id).claimId, "claim-assigned");
+  assert.equal(closed(fixed.id).reason, "declined_not_open");
+  assert.equal(closed(fixed.id).claimId, "claim-fixed");
+  assert.equal(closed(ready.id).reason, "declined_not_open");
+  assert.equal(closed(ready.id).claimId, "claim-ready");
+  assert.equal(closed(github.id).reason, "declined_not_open");
+  assert.equal(closed(github.id).claimId, "claim-github");
+  assert.equal(closed(effort.id), undefined);
+  assert.equal(closed(device.id), undefined);
+  assert.equal(closed(fresh.id), undefined);
+  assert.equal(closed(research.id), undefined);
+  assert.equal(closed(held.id), undefined);
+  assert.equal(closed(labeled.id).reason, "bounty_label");
+  assert.equal(closed(labeled.id).claimId, undefined);
+  assert.equal(closed("lead-paid"), undefined);
+  assert.equal(desk.state.claims.find((row) => row.id === "claim-accepted").status, "accepted");
+  assert.equal(desk.state.claims.find((row) => row.id === "claim-held-open").status, "open");
+  assert.equal(view.overview.declinedNotOpen, 4);
+  assert.equal(view.closedJobs.filter((row) => row.reason === "declined_not_open").length, 4);
+  assert.equal(view.closedJobs.find((row) => row.id === assigned.id).claimId, "claim-assigned");
+  assert.deepEqual(view.overview.nextJobOrder.map((row) => row.id), [fresh.id, effort.id, device.id]);
+  assert.equal(view.overview.nextJobOrder[0].ev, 250);
+  assert.equal(view.overview.nextJobOrder[1].ev, 125);
+  assert.equal(view.overview.eligibility.reasons.closed, 4);
+
+  const again = await desk.adminState({ now: now + 1, jobs });
+  assert.equal(again.overview.declinedNotOpen, 4);
+  assert.equal(closed(assigned.id).claimId, "claim-assigned");
+  assert.deepEqual(desk.state.claims, claimsBefore);
+
+  desk.state.claims.find((row) => row.id === "claim-held-open").status = "released";
+  desk.state.claims.find((row) => row.id === "claim-held-open").note = "Released after the window.";
+  const afterHold = await desk.adminState({ now: now + 2, jobs });
+  assert.equal(closed(held.id).reason, "declined_not_open");
+  assert.equal(closed(held.id).claimId, "claim-held-old");
+  assert.equal(afterHold.overview.declinedNotOpen, 5);
+  assert.equal(desk.state.claims.find((row) => row.id === "claim-accepted").status, "accepted");
+  assert.equal(desk.state.members.length, membersBefore.length);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+
+  const workerId = "hourly";
+  const taken = await desk.nextWork({ memberId: second.id, workerId, now: now + 3, jobs });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.job.id, fresh.id);
+  const declined = await desk.declineWork({
+    memberId: second.id,
+    claimId: taken.claimId,
+    workerId,
+    attemptId: taken.attemptId,
+    reason: "This lead is already assigned and not open to new contributors.",
+    now: now + 4,
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.released, true);
+  assert.equal(closed(fresh.id).reason, "declined_not_open");
+  assert.equal(closed(fresh.id).claimId, taken.claimId);
+  const freshClaim = desk.state.claims.find((row) => row.id === taken.claimId);
+  assert.equal(freshClaim.status, "released");
+  assert.equal(freshClaim.declined, true);
+  assert.equal(freshClaim.note, "Released. The worker declined: This lead is already assigned and not open to new contributors.");
+
+  const slow = await desk.nextWork({ memberId: second.id, workerId, now: now + 5, jobs });
+  assert.equal(slow.state, "assigned");
+  assert.equal(slow.job.id, effort.id);
+  const kept = await desk.declineWork({
+    memberId: second.id,
+    claimId: slow.claimId,
+    workerId,
+    attemptId: slow.attemptId,
+    reason: "not doable in 30 min",
+    now: now + 6,
+  });
+  assert.equal(kept.released, true);
+  assert.equal(closed(effort.id), undefined);
+  const ios = await desk.nextWork({ memberId: second.id, workerId, now: now + 7, jobs });
+  assert.equal(ios.job.id, device.id);
+  const deviceDecline = await desk.declineWork({
+    memberId: second.id,
+    claimId: ios.claimId,
+    workerId,
+    attemptId: ios.attemptId,
+    reason: "needs iOS device",
+    now: now + 8,
+  });
+  assert.equal(deviceDecline.released, true);
+  assert.equal(closed(device.id), undefined);
+
+  const other = await desk.nextWork({ memberId: first.id, workerId: "other-hour", now: now + 9, jobs });
+  assert.equal(other.state, "assigned");
+  assert.equal(other.job.id, effort.id);
+  assert.notEqual(other.job.id, fresh.id);
+  assert.equal(closed(assigned.id), desk.state.closedJobs[assigned.id]);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state, { persist: (state) => store.save(state) });
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(restored.state.closedJobs[assigned.id].reason, "declined_not_open");
+  assert.equal(restored.state.closedJobs[assigned.id].claimId, "claim-assigned");
+  assert.equal(restored.state.closedJobs[labeled.id].reason, "bounty_label");
+  assert.equal(restored.state.claims.find((row) => row.id === "claim-accepted").status, "accepted");
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
+  const reloaded = await restored.adminState({ now: now + 10, jobs });
+  assert.equal(reloaded.overview.declinedNotOpen, 6);
+  assert.equal(restored.state.closedJobs[effort.id], undefined);
+  assert.equal(restored.state.closedJobs[device.id], undefined);
+  assert.equal(reloaded.overview.nextJobOrder.some((row) => [assigned.id, fixed.id, ready.id, github.id, fresh.id, held.id].includes(row.id)), false);
+  assert.deepEqual(reloaded.overview.nextJobOrder.map((row) => row.id), [device.id]);
 });

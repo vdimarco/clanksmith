@@ -1809,10 +1809,77 @@ function submittedHold(claim) {
 
 const DECLINE_NOTE_PREFIX = "Released. The worker declined: ";
 
+// A decline that says the work itself is no longer open. Effort and tooling
+// reasons are not in this list. The match is the phrase as written, case-insensitive.
+export const DECLINED_NOT_OPEN_PHRASES = Object.freeze([
+  "already assigned",
+  "already fixed",
+  "already has a ready contribution",
+  "not open to new contributors",
+  "issue closed",
+  "nothing left to do",
+]);
+
+export function declineSaysNotOpen(text) {
+  const reason = String(text || "").toLowerCase();
+  return DECLINED_NOT_OPEN_PHRASES.some((phrase) => reason.includes(phrase));
+}
+
 function declinedReworkReason(claim) {
   const note = String(claim?.note || "");
   if (!note.startsWith(DECLINE_NOTE_PREFIX)) return "";
   return note.slice(DECLINE_NOTE_PREFIX.length).trim().slice(0, 200);
+}
+
+function boardJobId(claim) {
+  return String(claim?.sourceJobId || claim?.jobId || "").replace(/^draft-/, "");
+}
+
+// Leads and GitHub board jobs only. Research, commissions, and drafts stay as they are.
+function declinedNotOpenJobId(claim) {
+  const id = boardJobId(claim);
+  if (!id.startsWith("lead-") && !id.startsWith("gh-")) return "";
+  return id;
+}
+
+function boardJobHeldOpen(state, id, now) {
+  const at = Number(now) || 0;
+  for (const claim of state.claims || []) {
+    if (claim?.status !== "open" || !(Number(claim.expiresAt) > at)) continue;
+    if (boardJobId(claim) === id || claim.jobId === id) return true;
+  }
+  return false;
+}
+
+// Adds a closedJobs entry. Claims, members, and the ledger stay as they are.
+function closeDeclinedNotOpenJob(state, id, claimId, now, at) {
+  if (!id || !claimId) return false;
+  state.closedJobs ??= {};
+  if (state.closedJobs[id]) return false;
+  if (boardJobHeldOpen(state, id, now)) return false;
+  state.closedJobs[id] = {
+    reason: "declined_not_open",
+    claimId: String(claimId),
+    at: finiteStamp(at) || finiteStamp(now) || Date.now(),
+  };
+  return true;
+}
+
+function storedDeclineReason(claim) {
+  if (!claim || claim.status === "accepted" || claim.status === "submitted") return "";
+  if (claim.declined !== true && claim.status !== "released") return "";
+  const note = String(claim.note || "");
+  if (!note.startsWith(DECLINE_NOTE_PREFIX)) return "";
+  return note.slice(DECLINE_NOTE_PREFIX.length);
+}
+
+// One pass over declined claim notes. A job already closed for another reason stays closed.
+function closeDeclinedNotOpen(state, now) {
+  for (const claim of state.claims || []) {
+    const reason = storedDeclineReason(claim);
+    if (!reason || !declineSaysNotOpen(reason)) continue;
+    closeDeclinedNotOpenJob(state, declinedNotOpenJobId(claim), claim.id, now, claim.releasedAt);
+  }
 }
 
 function offerPart(value, max) {
@@ -3101,7 +3168,9 @@ export class GuildBook {
         recordServe(this.state, { kind: "claim", memberId, now, result, jobId: job?.id });
         return result;
       };
+      closeDeclinedNotOpen(this.state, now);
       this.expire(now);
+      closeDeclinedNotOpen(this.state, now);
       const member = this.member(memberId);
       if (!member || member.status !== "active") return done({ ok: false, error: "Join the guild before claiming a job." });
       if (!job?.id) return done({ ok: false, error: "That job was not found." });
@@ -3294,6 +3363,7 @@ export class GuildBook {
 
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false }) {
     return this.run(() => {
+      closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
       let paidNoCompatible = null;
       let idleRework = false;
@@ -3353,6 +3423,7 @@ export class GuildBook {
       }
       settleExpiringClaims(this.state, now);
       this.expire(now);
+      closeDeclinedNotOpen(this.state, now);
       applyStaleHoldFix(this.state, now);
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
       member.lastWorkPoll = now;
@@ -3740,7 +3811,9 @@ export class GuildBook {
       // decline_guild_work already requires this reason. The claim note keeps it too.
       // This log is what the admin overview reads after the note is overwritten.
       rememberDecline(this.state, claim, text, now);
+      const notOpen = declineSaysNotOpen(text);
       if (keepDeclinedReworkDraft(claim, text, now)) {
+        if (notOpen) closeDeclinedNotOpenJob(this.state, declinedNotOpenJobId(claim), claim.id, now, now);
         return {
           ok: true,
           released: false,
@@ -3750,6 +3823,7 @@ export class GuildBook {
       }
       releaseToQueue(this.state, claim, now, DECLINE_NOTE_PREFIX + text, { email: false });
       claim.declined = true;
+      if (notOpen) closeDeclinedNotOpenJob(this.state, declinedNotOpenJobId(claim), claim.id, now, now);
       return { ok: true, released: true, directive: CONTINUE };
     });
   }
@@ -5051,9 +5125,16 @@ export class GuildBook {
 
   adminState({ now, jobs }) {
     return this.run(() => {
+      closeDeclinedNotOpen(this.state, now);
       this.expire(now);
+      closeDeclinedNotOpen(this.state, now);
       const closedJobs = Object.entries(this.state.closedJobs || {})
-        .map(([id, row]) => ({ id, reason: row?.reason || "", at: row?.at || 0 }))
+        .map(([id, row]) => {
+          const item = { id, reason: row?.reason || "", at: row?.at || 0 };
+          const claimId = String(row?.claimId || "");
+          if (claimId) item.claimId = claimId;
+          return item;
+        })
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
       const catalog = Array.isArray(jobs) ? jobs : [];
@@ -5116,6 +5197,7 @@ export class GuildBook {
       overview.payerCounts = countClaimPayers(claims);
       // Computed for this read. The stored grade and claim are unchanged.
       overview.noPayableFinding = countNoPayableFinding(claims);
+      overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
