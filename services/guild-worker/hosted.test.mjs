@@ -45,8 +45,9 @@ async function fixture(t) {
       calls.push("probe");
       return "The Guild worker is ready.";
     },
-    generate: async (agent, brief, { env }) => {
+    generate: async (agent, brief, { env, prefix }) => {
       assert.equal(agent, "codex");
+      assert.deepEqual(prefix, ["--model", "gpt-6.2-sol"]);
       assert.deepEqual(env, { CODEX_API_KEY: key });
       assert.match(brief, /Sensitive brief/);
       calls.push("draft");
@@ -95,6 +96,7 @@ test("diagnostics expose only fixed categories and distinguish quota from rate l
   assert.equal(diagnosis({ stderr: "HTTP 429 rate_limit_exceeded PRIVATE" }), "provider rate limit");
   assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
   assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
+  assert.equal(diagnosis({ stderr: "400 Your organization must be verified PRIVATE" }), "organization verification required");
   assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
 });
 

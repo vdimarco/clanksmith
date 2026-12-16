@@ -3,8 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { draft } from "../../scripts/guild-draft.mjs";
 import { standaloneTick, validatedDraft, WorkerError } from "../../scripts/guild-transport.mjs";
-
-import { probe, check } from "./probe.mjs";
+import { probe, check, model, prefix } from "./probe.mjs";
 const statusUrl = "https://clanksmith.com/guild/work/doctor-status";
 
 // GET never reserves a job. Existing workers that predate Doctor practice get
@@ -33,9 +32,9 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
   log("Guild pairing verified. Persistent worker ID confirmed.");
   if (!key?.trim()) throw new WorkerError("Waiting for CODEX_API_KEY");
 
-  const generateDraft = (brief, abort) => generate("codex", brief, { signal: abort, env: { CODEX_API_KEY: key } });
+  const generateDraft = (brief, abort) => generate("codex", brief, { prefix, signal: abort, env: { CODEX_API_KEY: key } });
   const marker = join(stateDir, "verified");
-  const signature = createHmac("sha256", key).update(token + ":" + workerId).digest("hex");
+  const signature = createHmac("sha256", key).update(token + ":" + workerId + ":" + model).digest("hex");
   const verified = await readFile(marker, "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
     return "";
@@ -47,7 +46,7 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
     if (response.trim() !== check) throw new WorkerError("Codex check returned an unexpected response");
     await writeFile(marker, signature, { mode: 0o600 });
   }
-  log("Codex check passed.");
+  log("Codex check passed with " + model + ".");
   if (mode !== "active") return null;
 
   let failures = 0;
