@@ -352,6 +352,9 @@ export function leadOffer(job) {
     open: true,
     openToAll: true,
     createdAt: Number(job?.createdAt) || 0,
+    // Same rule as a pipeline offer: a guild-written brief is work a brief-only worker can finish.
+    // The /next compatibility check looks for this flag and otherwise reports no_compatible_work.
+    draftCompatible: Boolean(String(job?.workBrief || "").trim()),
   };
 }
 
