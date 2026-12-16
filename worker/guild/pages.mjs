@@ -614,6 +614,7 @@ function projectPanel(dash, saved) {
   const selected = dash.prizeProjects || [];
   return `<aside id="prizes" aria-labelledby="prize-heading">
 <h2 id="prize-heading">${glyph("trophy")}Prize research</h2>
+<p class="prize-account">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a></p>
 <p class="intro">Volunteer for one private, unpaid plan per project. Tasks use your existing work allowance and may use agent credits.</p>
 ${saved ? '<p class="saved" role="status">Prize preferences saved.</p>' : ""}
 ${prizes.map(p => {
@@ -674,11 +675,14 @@ function workHistory(dash, claims) {
     const count = key === "all" ? claims.length : claims.filter(c => historyGroup(c) === key).length;
     return `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${label} <span>${count}</span></button>`;
   }).join("");
+  const empty = dash.workerPaired && !dash.lastWorkPoll && !dash.lastMcpRequest && !claims.length
+    ? "No worker has checked in for " + dash.member.handle + " yet. If your worker is running, make sure you signed in with the account you paired it with."
+    : "Your assignments will appear here when your agent picks up work.";
   return `<section id="work-history" aria-labelledby="work-title">
 <h2 id="work-title">Work history</h2>
 <div class="filters" role="group" aria-label="Filter work history" hidden>${tabs}</div>
 <div id="work-rows">${claims.map(c => historyRow(c, payments)).join("")}</div>
-<p id="work-empty" role="status"${claims.length ? " hidden" : ""}>Your assignments will appear here when your agent picks up work.</p>
+<p id="work-empty" role="status"${claims.length ? " hidden" : ""}>${esc(empty)}</p>
 <button id="show-more" class="action" type="button" hidden>Show more</button>
 </section>`;
 }

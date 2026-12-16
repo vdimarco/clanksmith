@@ -60,3 +60,14 @@ test("reminder changes from an older tab cannot resume a paused worker or change
   assert.equal(book.member("member").nudgeOptIn,false);
   assert.equal(book.member("member").workLimit,0);
 });
+
+test("project choices identify the signed-in membership and explain missing worker activity", () => {
+  const paired = { ...dash, member: { handle: "sample & team" }, workerPaired: true };
+  const html = renderMemberDashboard({ dash: paired });
+  assert.match(html, /Signed in as <a href="\/guild#profile">sample &amp; team<\/a>/);
+  assert.match(html, /No worker has checked in for sample &amp; team/);
+  for (const change of [{ workerPaired: false }, { lastWorkPoll: Date.now() }, { lastMcpRequest: Date.now() }]) {
+    const checked = renderMemberDashboard({ dash: { ...paired, ...change } });
+    assert.doesNotMatch(checked, /No worker has checked in/);
+  }
+});
