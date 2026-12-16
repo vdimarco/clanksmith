@@ -277,6 +277,12 @@ function claimAnchor(claim) {
   return "claim-" + encodeURIComponent(claim.id);
 }
 
+function dueSoonSection(rows) {
+  if (!Array.isArray(rows) || !rows.length) return "";
+  const items = rows.map((row) => `<li><strong>${esc(row.title || "Claim")}</strong> · ${esc(row.timeLeft || "")} left. ${esc(row.nextStep || "")}</li>`).join("");
+  return `<section class="card" id="due-soon"><h2 class="d">Due soon</h2><p>These open claims expire within 6 hours. Submit each one to the Guild before it expires.</p><ul>${items}</ul></section>`;
+}
+
 function claimCards(rows, empty, anchor = true) {
   if (!rows.length) return `<p class="meta">${empty}</p>`;
   return `<div class="claims">${rows.map((claim) => `<article class="card"${anchor ? ` id="${esc(claimAnchor(claim))}"` : ""}>
@@ -443,6 +449,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     lede: "Your agent picks up eligible jobs. Guild Doctor, your current claim, and earnings are first.",
     current: "desk",
     main: `
+${dueSoonSection(dash.dueSoon)}
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${doctorDesk(dash.spareCapacity)}
@@ -578,6 +585,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
     current: "home",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${dueSoonSection(dash.dueSoon)}
 ${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework requested</h2><p>Submit a new write-up before the claim expires.</p>${claimCards(rework, "", false)}</section>` : ""}
 <section class="card" id="pace">
 <h2 class="d">Continuous work</h2>
@@ -686,6 +694,21 @@ ${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></
 ${groups || "<p>Waiting for the first new request.</p>"}</section>`;
 }
 
+function oldestPendingClause(outcomes) {
+  const ms = Number(outcomes?.pendingAge?.oldestMs);
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const minutes = Math.floor(ms / 60000);
+  let label = "under 1m";
+  if (minutes >= 1 && minutes < 60) label = minutes + "m";
+  else if (minutes >= 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (hours < 48) label = rest ? hours + "h " + rest + "m" : hours + "h";
+    else label = Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+  }
+  return ` Oldest pending ${esc(label)}.`;
+}
+
 function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
   const outcomes = state.outcomes;
@@ -695,7 +718,7 @@ function ownerDeliverySection(state) {
   ).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
 ${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
-${outcomes ? `<p class="meta">Recorded outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.</p>` : ""}
+${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)}</p>` : ""}
 </section>`;
 }
 

@@ -387,7 +387,7 @@ test("an authenticated MCP check-in can produce and finish one private preview d
   }), env);
   assert.equal(bad.status, 400);
   assert.equal((await book.onboardingState({ memberId: book.state.members[0].id })).mcpReady, false);
-  assert.deepEqual(await rpc("check_guild_connection"), { ok: true, connected: true, workLimit: 0 });
+  assert.deepEqual(await rpc("check_guild_connection"), { ok: true, connected: true, workLimit: 0, dueSoon: [] });
   assert.equal((await rpc("next_guild_work")).state, "paused");
   assert.equal(book.state.members[0].workLimit, undefined);
   assert.equal(book.state.members[0].allowResearch, undefined);
@@ -2587,7 +2587,14 @@ test("admin records outside payout outcomes without changing the ledger", async 
   }), env);
   assert.equal(admin.status, 200);
   const body = await admin.json();
-  assert.deepEqual(body.outcomes, { paid: 3, rejected: 1, pending: 1, paidUsdTotal: 125.5 });
+  assert.deepEqual(body.outcomes, {
+    paid: 3,
+    rejected: 1,
+    pending: 1,
+    paidUsdTotal: 125.5,
+    pendingAge: { known: 0, oldestMs: null, medianMs: null, newestMs: null },
+    payerRates: [{ payer: null, paid: 3, rejected: 1, rate: 0.75 }],
+  });
   const row = body.claims.find((claim) => claim.id === "c-paid");
   assert.equal(row.outcome, "paid");
   assert.equal(row.paidAmount, 100);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { claimExpectedValue, compareByExpectedValue, jobExpectedValues } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -462,4 +462,182 @@ test("external outcomes settle outstanding EV without changing internal acceptan
   assert.equal(paid.outcomes.paidUsdTotal, 90);
   assert.match(renderAdmin({ state: paid, page: "outcomes" }), /Recorded USD receipts total \$90/);
   assert.equal((await change("pending")).outcomes.paidUsdTotal, 0);
+});
+
+test("a stated reward floor prices a claim and a cap with no tier stays unpriced", async () => {
+  const table = "Rewards by Threat Level Low Flat: $1,000 Critical Max: $10,000,000 Min: $150,000";
+  const stripped = {
+    id: "lead-sky",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    payerName: "Sky",
+    payerScore: 1,
+    workBrief: "yes",
+    reward: table,
+  };
+  const fromTable = annotateExpectedValues([{
+    id: "from-table",
+    status: "submitted",
+    jobId: "draft-lead-sky",
+    sourceJobId: "lead-sky",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+  }], [stripped])[0];
+  assert.equal(fromTable.amount, null);
+  assert.equal(fromTable.evBasis, "reward_floor");
+  assert.equal(fromTable.maxReward, 10000000);
+  assert.match(fromTable.evAmountSource, /^job:reward floor /);
+  assert.match(fromTable.evAmountSource, /\$1,000/);
+  assert.equal(fromTable.ev, 100);
+
+  const fromBrief = annotateExpectedValues([{
+    id: "from-brief",
+    status: "submitted",
+    jobId: "draft-lead-notes",
+    sourceJobId: "lead-notes",
+    payLine: "Private draft for review",
+    amount: null,
+    reviewBrief: "Scout notes: Critical $50K to $150K, High up to $50K, Medium $5K to $20K, Low $1K.",
+    grade: { score: 100 },
+    payerScore: 1,
+  }], [{
+    id: "lead-notes",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+  }])[0];
+  assert.equal(fromBrief.evBasis, "reward_floor");
+  assert.match(fromBrief.evAmountSource, /^claim:reward floor /);
+  assert.match(fromBrief.evAmountSource, /\$1K/);
+  assert.equal(fromBrief.ev, 125);
+  assert.equal(fromBrief.maxReward, 150000);
+
+  const storedOnly = annotateExpectedValues([{
+    id: "stored-floor",
+    status: "submitted",
+    sourceJobId: "lead-stored",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [{
+    id: "lead-stored",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }])[0];
+  assert.equal(storedOnly.evBasis, "reward_floor");
+  assert.equal(storedOnly.evAmountSource, "job:reward floor Low $1,000");
+  assert.equal(storedOnly.ev, 100);
+
+  const capOnly = claimExpectedValue({
+    id: "cap-only",
+    status: "submitted",
+    sourceJobId: "lead-cap",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+  }, {
+    jobs: [{ id: "lead-cap", payLine: "up to $10,000,000", amount: "10000000", currency: "USD" }],
+  });
+  assert.equal(capOnly.evBasis, "program_max");
+  assert.equal(capOnly.ev, 0);
+
+  const bare = claimExpectedValue({
+    id: "bare",
+    status: "submitted",
+    payLine: "thanks for looking",
+    grade: { score: 94 },
+  });
+  assert.equal(bare.evBasis, "unpriced");
+  assert.equal(bare.ev, 0);
+
+  const crypto = claimExpectedValue({
+    id: "crypto-floor",
+    status: "submitted",
+    sourceJobId: "lead-eth",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+  }, {
+    jobs: [{
+      id: "lead-eth",
+      payLine: "rewards on the program page",
+      rewardFloor: { amount: "2", currency: "ETH", source: "low 2 ETH" },
+    }],
+  });
+  assert.equal(crypto.evBasis, "unpriced");
+  assert.equal(crypto.ev, 0);
+
+  const posted = claimExpectedValue({
+    id: "posted-wins",
+    status: "submitted",
+    sourceJobId: "lead-floor",
+    amount: "250",
+    currency: "USD",
+    payLine: "$250 posted reward",
+    grade: { score: 80 },
+    payerScore: 1,
+  }, {
+    jobs: [{
+      id: "lead-floor",
+      payLine: "up to $150,000",
+      amount: "150000",
+      currency: "USD",
+      reward: table,
+    }],
+  });
+  assert.equal(posted.evBasis, "priced");
+  assert.equal(posted.ev, 25);
+
+  const floorBeatsMedian = annotateExpectedValues([
+    {
+      id: "sibling",
+      status: "accepted",
+      payer: "Widget",
+      amount: "250",
+      currency: "USD",
+      payLine: "$250 posted reward",
+      grade: { score: 100 },
+    },
+    {
+      id: "capped",
+      status: "submitted",
+      payer: "Widget",
+      sourceJobId: "lead-widget",
+      payLine: "Private draft for review",
+      amount: null,
+      grade: { score: 100 },
+      payerScore: 1,
+    },
+  ], [{
+    id: "lead-widget",
+    payerName: "Widget",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }]);
+  const capped = floorBeatsMedian.find((row) => row.id === "capped");
+  assert.equal(capped.evBasis, "reward_floor");
+  assert.equal(capped.ev, 125);
+  assert.equal(capped.maxReward, 10000000);
+
+  const now = Date.parse("2026-12-16T05:25:00.000Z");
+  const book = new GuildBook();
+  book.state.claims.push(
+    { id: "from-table", status: "submitted", sourceJobId: "lead-sky", payLine: "Private draft for review", amount: null, grade: { score: 80 }, submittedAt: 1 },
+    { id: "bare", status: "submitted", payLine: "thanks for looking", grade: { score: 94 }, submittedAt: 2 },
+    { id: "posted-wins", status: "submitted", amount: "250", currency: "USD", payLine: "$250 posted reward", grade: { score: 80 }, payerScore: 1, submittedAt: 3 },
+  );
+  const view = await book.adminState({ now, jobs: [stripped] });
+  assert.equal(view.claims.find((row) => row.id === "from-table").evBasis, "reward_floor");
+  assert.equal(book.state.claims.find((row) => row.id === "from-table").amount, null);
+  assert.equal(book.state.claims.find((row) => row.id === "from-table").ev, undefined);
+  assert.deepEqual(view.overview.evBasis, { priced: 1, reward_floor: 1, unpriced: 1 });
 });

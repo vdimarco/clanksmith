@@ -38,6 +38,7 @@ export const GUILD_INSTRUCTIONS = [
   "Then call next_guild_work again and keep going until it returns paused, waiting, busy, or daily_limit.",
   "A standing hourly routine uses one stable worker_id and runs after the member saves a work allowance.",
   "An open claim is already yours. Its workBrief is the assignment.",
+  "Every tool result includes dueSoon: your open claims that expire within 6 hours, with the time left and the next step. Submit each one with finish_guild_work before it expires. Submit only to the Guild.",
   "Do not email a program, open a public issue, or submit work anywhere except the Guild.",
   "Only the Guild owner may submit accepted work externally. Never deliver work to a payer yourself. Use record_upstream_link only to report an existing owner submission link or flag an obstacle with undeliverable_reason and no url.",
   "Pausing stops new assignments. Finish or revise work the Guild returns as already held. Work settings belong to the member.",
@@ -57,7 +58,7 @@ export function createGuildServer({ dispatch }) {
   };
 
   register("check_guild_connection", {
-    description: "Verify the Guild connector is ready and report the saved work allowance. Records only the successful check-in.",
+    description: "Verify the Guild connector is ready and report the saved work allowance. The result includes dueSoon, open claims that expire within 6 hours. Records only the successful check-in.",
     annotations: { readOnlyHint: true },
     inputSchema: {},
   });
@@ -90,12 +91,12 @@ export function createGuildServer({ dispatch }) {
   });
 
   register("my_status", {
-    description: "Read your claims, submissions, available work allowance, and recorded ledger totals.",
+    description: "Read your claims, submissions, available work allowance, and recorded ledger totals. Includes dueSoon for open claims that expire within 6 hours.",
     inputSchema: {},
   });
 
   register("next_guild_work", {
-    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. Only the Guild owner may submit externally. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit any work to an outside program, Palomar, Hexagon, or GitHub.",
+    description: "Poll for a queued practice draft, an existing claim, or work allowed by the member’s saved settings. Returns a work brief. dueSoon lists open claims that expire within 6 hours. Submit those to the Guild before they expire. Only the Guild owner may submit externally. A new next_guild_work assignment lasts 30 minutes. A proof research assignment lasts 4 hours. A claim_job lasts 48 hours. Reuse worker_id and the returned attemptId for check and finish. Stop when paused, waiting, busy, or at daily_limit. A busy result includes retryAt. Do not submit any work to an outside program, Palomar, Hexagon, or GitHub.",
     inputSchema: { worker_id: workerId },
   });
   register("finish_guild_work", {

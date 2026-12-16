@@ -41,6 +41,7 @@ import {
   renderMessage,
 } from "./guild/pages.mjs";
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
+import { attachDueSoon } from "./guild/due-soon.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
 import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
 import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
@@ -1300,6 +1301,7 @@ async function adminPage(request, env, section = "overview") {
         payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
         programUrl: String(job?.programUrl || "").slice(0, 300),
         ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
+        ...(job?.rewardFloor && typeof job.rewardFloor === "object" && !Array.isArray(job.rewardFloor) ? { rewardFloor: job.rewardFloor } : {}),
         ...competitionFields(job),
       }));
     } catch {
@@ -1934,9 +1936,13 @@ async function guildMcp(request, env, ctx) {
       if (name === "check_guild_connection") {
         const checked = await memberFromAgent(request, env, true);
         if (checked) scheduleSignupAlerts(env, ctx);
-        return checked
-          ? { ok: true, connected: true, workLimit: checked.workLimit ?? 0 }
-          : { ok: false, error: "Connect with your Guild agent token." };
+        if (!checked) return { ok: false, error: "Connect with your Guild agent token." };
+        let dueSoon = [];
+        try {
+          const listed = await deskCall(env, "dueSoon", { memberId: checked.id, now: Date.now() });
+          if (Array.isArray(listed?.dueSoon)) dueSoon = listed.dueSoon;
+        } catch { /* the connection check still stands */ }
+        return attachDueSoon({ ok: true, connected: true, workLimit: checked.workLimit ?? 0 }, dueSoon);
       }
       let jobs = [];
       let catalogAvailable = true;

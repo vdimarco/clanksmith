@@ -6,6 +6,7 @@
 import { validGuildWorkerId } from "./delivery.mjs";
 import { ensureDirective } from "./book.mjs";
 import { quotedBounty } from "./bounty.mjs";
+import { attachDueSoon } from "./due-soon.mjs";
 
 export function asGuildJob(job) {
   const price = quotedBounty(job);
@@ -29,7 +30,19 @@ export async function performGuildTool({ desk, member, jobs, name, args = {}, no
     return ensureDirective({ ok: false, error: "Connect with your guild agent token." });
   }
   const result = await dispatchGuildTool({ desk, member, jobs, name, args, now });
-  return ensureDirective(result);
+  return attachMemberDueSoon(desk, member, ensureDirective(result), now);
+}
+
+async function attachMemberDueSoon(desk, member, result, now) {
+  if (!member?.id || !result || typeof result !== "object" || Array.isArray(result)) return result;
+  if (typeof desk?.dueSoon !== "function") return result;
+  try {
+    const listed = await desk.dueSoon({ memberId: member.id, now });
+    if (!listed?.ok || !Array.isArray(listed.dueSoon)) return result;
+    return attachDueSoon(result, listed.dueSoon);
+  } catch {
+    return result;
+  }
 }
 
 async function dispatchGuildTool({ desk, member, jobs, name, args, now }) {
