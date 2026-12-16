@@ -1,3 +1,4 @@
+import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
 import { activeRevision, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
@@ -5840,7 +5841,7 @@ export class GuildBook {
     return this.state.members.map(memberSignupRow);
   }
 
-  adminState({ now, jobs }) {
+  adminState({ now, jobs, cohort }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       this.expire(now);
@@ -5933,6 +5934,7 @@ export class GuildBook {
         ledger: this.state.ledger.map(publicLedger),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
         closedJobs,
+        ...(cohort ? { economics: adEconomics(this.state, claims, cohort, now) } : {}),
         attribution: attributionReport(this.state, addAmounts),
         outcomes: outsidePayoutSummary(this.state.claims, now),
         overview,
