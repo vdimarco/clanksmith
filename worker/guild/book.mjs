@@ -1,5 +1,5 @@
 import { adEconomics } from "./ad-economics.mjs";
-import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
+import { attributionReport, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -23,7 +23,7 @@ import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
-import { isTestSignup } from "./signup-audience.mjs";
+import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 
@@ -735,7 +735,7 @@ function publicMember(member) {
 export function memberSignupRow(member) {
   const funnel = member?.funnel || null;
   const utm = funnel?.utm || member?.acquisition || {};
-  const adId = funnel?.ad || "";
+  const adId = firstAd(funnel) || funnel?.ad || "";
   const namedAd = adId ? (guildAds.get(adId) || adId) : "";
   const content = utm.content || member?.utmContent || "";
   return {
@@ -856,18 +856,19 @@ function observedPaidRate(paid, rejected) {
   return Math.round((paid / decided) * 1e6) / 1e6;
 }
 
-// Measurement for the admin JSON. An accepted claim with no stored payer result
-// counts as pending, with its age since review (else submission, else claim).
+// Keep explicit outcomes. Only accepted commercial work implies a pending result.
+// An internal acceptance alone is not evidence of an external submission.
 // payerRates is paid / (paid + rejected) for recorded results only. Nothing here
 // pays, rejects, or changes the ledger. ev.mjs factors stay provisional.
-function outsidePayoutSummary(claims, now = Date.now()) {
+function outsidePayoutSummary(claims, now, testIds) {
   const summary = { paid: 0, rejected: 0, pending: 0, paidUsdTotal: 0 };
   const ages = [];
   const payers = new Map();
   const at = Number.isFinite(now) ? now : Date.now();
   for (const claim of claims || []) {
     const recorded = OUTSIDE_OUTCOMES.has(claim?.outcome) ? claim.outcome : "";
-    const awaiting = claim?.status === "accepted" && !recorded;
+    const awaiting = !recorded && claim?.status === "accepted" && !testIds.has(claim.memberId)
+      && !closedForCollection(claim) && (claim.commissioned || payerDeliveryClaim(claim));
     if (!recorded && !awaiting) continue;
     const bucket = recorded || "pending";
     summary[bucket] += 1;
@@ -2908,7 +2909,8 @@ function queueAnalytics(member, event, properties = {}, once = false) {
     if (/@/.test(text)) continue;
     safe[key] = text.slice(0, 80);
   }
-  if (member.funnel?.allowed && member.funnel.ad) safe.guild_ad_id = member.funnel.ad;
+  const ad = firstAd(member.funnel);
+  if (member.funnel?.allowed && ad) safe.guild_ad_id = ad;
   member.analytics.queue = [...member.analytics.queue, { event, memberId: member.id, properties: safe }].slice(-30);
 }
 
@@ -3613,20 +3615,22 @@ export class GuildBook {
           if (alert.sendingUntil && alert.sendingUntil > at) continue;
           alert.sendingUntil = at + ALERT_LOCK_MS;
           const touch = member.funnel;
+          const ad = firstAd(touch);
           const anonymous = touch?.paid && (touch.paidForm || stage === "agent_added");
           let counts;
-          if (anonymous && !touch.test) {
+          const test = anonymous && isReportingTest(member);
+          if (anonymous && !test) {
             totals ??= attributionReport({ members: this.state.members, claims: [], ledger: [] }, addAmounts);
-            const group = totals.find(g => g.paid && g.ad === touch.ad);
+            const group = totals.find(g => g.paid && g.ad === ad);
             if (group) counts = { requested: group.requested, verified: group.verified, agents: group.agents };
           }
           due.push({
-            ...(anonymous ? { anonymous: true, test: touch.test, counts } : {}),
+            ...(anonymous ? { anonymous: true, test, counts } : {}),
             memberId: member.id,
             email: member.email,
             handle: member.handle || "",
             stage,
-            utm: anonymous ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: touch.ad } : alertUtm(member, stage),
+            utm: anonymous ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: ad } : alertUtm(member, stage),
             at: alert.at,
             origin: alert.origin || "",
             sendEmail,
@@ -6023,6 +6027,7 @@ export class GuildBook {
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
       const catalog = Array.isArray(jobs) ? jobs : [];
+      const testIds = new Set(this.state.members.filter(isReportingTest).map(member => member.id));
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
@@ -6040,7 +6045,7 @@ export class GuildBook {
           ...(shownFailReason(claim) ? { failReason: shownFailReason(claim), ...(Number(claim.failedAt) > 0 ? { failedAt: Number(claim.failedAt) } : {}) } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
-      }), catalog).map((claim) => {
+      }), catalog, testIds).map((claim) => {
         const row = {
           ...claim,
           // Computed for this read. The stored claim is unchanged.
@@ -6108,7 +6113,7 @@ export class GuildBook {
         closedJobs,
         ...(cohort ? { economics: adEconomics(this.state, claims, cohort, now) } : {}),
         attribution: attributionReport(this.state, addAmounts),
-        outcomes: outsidePayoutSummary(this.state.claims, now),
+        outcomes: outsidePayoutSummary(this.state.claims, now, testIds),
         overview,
       };
     });

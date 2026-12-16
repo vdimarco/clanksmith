@@ -56,6 +56,13 @@ export function isTestSignup(member) {
   return utmSources(member).some((source) => blocked.has(source));
 }
 
+// The owner reports and cumulative notifications must count the same people.
+// Keep this filter separate from consent handling and stored payment records.
+export function isReportingTest(member) {
+  return Boolean(member?.previewOnly || member?.funnel?.test || isTestSignup(member) ||
+    normalized(member?.handle) === "clanksmith_qa");
+}
+
 export function isRealSignup(member) {
   return Boolean(member) && !isTestSignup(member) && normalized(member.status) !== "removed";
 }

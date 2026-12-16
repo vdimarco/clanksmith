@@ -1,6 +1,6 @@
 // Owner-only attribution by first paid request. No identity or claim details leave this reducer.
-import { guildAds } from "./attribution.mjs";
-import { isTestSignup } from "./signup-audience.mjs";
+import { firstAd, guildAds } from "./attribution.mjs";
+import { isReportingTest } from "./signup-audience.mjs";
 import { USD_RATE, closedForCollection } from "./ev.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 
@@ -29,20 +29,33 @@ function cad(value, currency) {
   return amount * USD_RATE[currency] / CAD_TO_USD;
 }
 
+// A deliverable URL can be a member's private draft. Count only a recorded
+// upstream delivery or outcome link on accepted work for the stricter scenario.
+function hasExternalRecord(claim) {
+  return claim.status === "accepted" && Boolean(
+    String(claim.outcomeUrl || "").trim() ||
+    (Number(claim.upstreamLinkedAt) > 0 && String(claim.deliverableUrl || "").trim())
+  );
+}
+
 export function adEconomics({ members, ledger, settings }, claims, dates, now) {
   if (dates.invalid) return dates;
   const ads = new Map([...guildAds].map(([id, name]) => [id, {
     name, requested: 0, verified: 0, connected: 0, developing: 0, submitted: 0, accepted: 0,
-    receipts: 0, paid: 0, owed: 0, forecast: 0, incomplete: 0, unpriced: 0,
+    receipts: 0, paid: 0, owed: 0, forecast: 0, linkedForecast: 0, incomplete: 0, unpriced: 0,
   }]));
-  const cohorts = new Map();
+  const cohorts = new Map(), excluded = new Set();
   for (const member of members) {
     const f = member.funnel;
-    if (!f?.paid || f.test || member.previewOnly || isTestSignup(member) || !ads.has(f.ad) ||
-        !Number.isFinite(f.requested) || f.requested > now) continue;
+    if (isReportingTest(member)) {
+      excluded.add(member.id);
+      continue;
+    }
+    const ad = firstAd(f);
+    if (!ad || !Number.isFinite(f.requested) || f.requested > now) continue;
     const day = dayOf(f.requested);
     if (day < dates.start || day > dates.end) continue;
-    const group = ads.get(f.ad);
+    const group = ads.get(ad);
     const until = f.requested + 30 * DAY;
     const within = t => Number.isFinite(t) && t >= f.requested && t <= now && t < until;
     group.requested++;
@@ -57,6 +70,8 @@ export function adEconomics({ members, ledger, settings }, claims, dates, now) {
   // Only the best outstanding estimate competes for each single reward across the whole Guild.
   const outstanding = new Map(), paidJobs = new Set();
   for (const claim of claims) {
+    // QA rows must not win a shared reward or mark real work as already paid.
+    if (excluded.has(claim.memberId)) continue;
     const job = claim.sourceJobId || claim.jobId || claim.id;
     if (claim.jobId === "guild-onboarding-practice" || claim.sourceJobId === "guild-onboarding-practice" || claim.currency === "TESTFAKE" ||
         claim.paidCurrency === "TESTFAKE" || byClaim.get(claim.id)?.currency === "TESTFAKE") continue;
@@ -87,11 +102,16 @@ export function adEconomics({ members, ledger, settings }, claims, dates, now) {
     // Existing ledger amounts were deducted above. Only uncommitted rewards need an estimated split.
     const gross = claim.ev / CAD_TO_USD;
     if (gross > (outstanding.get(job)?.gross || 0)) {
-      outstanding.set(job, { group, gross, retained: row ? gross : gross * (1 - settings.memberBps / 10000) });
+      outstanding.set(job, {
+        group, gross, linked: hasExternalRecord(claim),
+        retained: row ? gross : gross * (10000 - settings.memberBps) / 10000,
+      });
     }
   }
-  for (const [job, { group, retained }] of outstanding) {
-    if (group && !paidJobs.has(job)) group.forecast += retained;
+  for (const [job, { group, retained, linked }] of outstanding) {
+    if (!group || paidJobs.has(job)) continue;
+    group.forecast += retained;
+    if (linked) group.linkedForecast += retained;
   }
   return { ...dates, cadToUsd: CAD_TO_USD, memberPercent: settings.memberBps / 100, rows: [...ads.values()] };
 }
