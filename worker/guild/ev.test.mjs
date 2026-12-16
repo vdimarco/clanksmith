@@ -973,7 +973,7 @@ test("owner estimate omits QA and failed submissions but preserves real work and
   assert.match(html, /No deliverable/);
 });
 
-test("both paid cohorts value a real submission after a failed attempt without inventing a receipt", async () => {
+test("all paid cohorts value a real submission after a failed attempt without inventing a receipt", async () => {
   const { guildAds } = await import("./attribution.mjs");
   const desk = new GuildBook();
   const requested = Date.parse("2026-12-15T10:00:00Z");
@@ -987,7 +987,7 @@ test("both paid cohorts value a real submission after a failed attempt without i
   }
   const read = () => desk.adminState({ now, jobs: [], cohort });
   const first = await read();
-  assert.deepEqual(first.economics.rows.map(r => [r.requested, r.submitted, r.forecast]), [[1,1,0],[1,1,0]]);
+  assert.deepEqual(first.economics.rows.map(r => [r.requested, r.submitted, r.forecast]), Array.from(guildAds, () => [1,1,0]));
   for (const c of desk.state.claims) c.grade = { score: 80, flags: [] };
   const next = await read();
   for (const row of next.economics.rows) {

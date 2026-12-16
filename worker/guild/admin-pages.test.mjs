@@ -436,7 +436,7 @@ test("owner economics follows first paid requests on Toronto dates and excludes 
     member("older",{requested:at-1}), member("other",{requested:at+DAY}), member("organic",{paid:false}),
     member("unknown",{ad:"other"}), member("test",{test:true}), {...member("internal"), email:"v+qa@ug.hn"}];
   const data = adEconomics({members, ledger:[], settings:{memberBps:8000}}, [], range, at+45*DAY);
-  assert.deepEqual(data.rows.map(x=>[x.requested,x.verified,x.connected,x.developing]),[[1,1,1,0],[1,1,0,0]]);
+  assert.deepEqual(data.rows.map(x=>[x.requested,x.verified,x.connected,x.developing]),[[1,1,1,0],[1,1,0,0],[0,0,0,0],[0,0,0,0]]);
   assert.doesNotMatch(JSON.stringify(data), /guild\.localhost|ad_12c9|v\+qa/);
 });
 
@@ -473,9 +473,44 @@ test("economics panel is restricted to the authenticated ads page and rejects in
   const read = async (path, options) => (await handleGuild(new Request(path, options), env)).text();
   assert.doesNotMatch(await read(url), /ad-economics|data-report/);
   const page = await read(url, {headers});
+  assert.equal(page.match(/class="ad-profit"/g).length, 4);
+  for (const title of guildAds.values()) assert.ok(page.includes(title));
   assert.match(page, /Expected profit per \$1 spent/);
   assert.match(page, /guild-ad-economics\.js/);
   assert.doesNotMatch(page, /new.member@example.com|older@example.com/);
   assert.match(await read(url+"?from=bad", {headers}), /Choose a valid range/);
   assert.doesNotMatch(await read(url+"?from=bad", {headers}), /data-report=/);
+});
+
+test("reports recover only paid first requests with matching original Guild tags, once per ad", async () => {
+  const at = Date.parse("2026-12-15T10:00:00Z");
+  const book = new GuildBook();
+  const [auto, spare, review, capped] = [...guildAds.keys()];
+  const older = (id, content, change = {}, custom = {}) => ({
+    id, status: "active", email: id + "@example.org", funnel: {
+      requested: at, verified: at + 42, paid: true, ad: "", events: {},
+      utm: { source: "chatgpt", medium: "paid", campaign: "guild_d", content, ...custom }, ...change,
+    },
+  });
+  book.state.members.push(
+    older("review", review), older("alias", "capped_shift"), older("id", capped),
+    older("locked", capped, {ad: auto}), older("unknown", "unknown"),
+    older("organic", "capped_shift", {paid: false}),
+    older("other", "capped_shift", {}, {campaign: "other"}),
+    older("test", spare, {test:true}), older("unrelated", capped, {ad:"other"})
+  );
+  book.state.claims.push({ id:"sale", memberId:"alias", claimedAt:at+44, status:"accepted", outcome:"paid",
+    paidAmount: 73, paidCurrency:"USD" });
+  book.state.ledger.push({ claimId:"sale", memberId:"alias", status:"paid", currency:"USD", memberAmount:"58.4", guildAmount:"14.6" });
+  const original = structuredClone(book.state.members.map(m => m.funnel));
+  const now = at + DAY;
+  const result = await book.adminState({ jobs: [], now, cohort:cohortDates(new URLSearchParams(), now) });
+  assert.deepEqual(result.economics.rows.map(r => r.requested), [1,0,1,2]);
+  assert.deepEqual(result.economics.rows.map(r => Math.round(r.receipts - r.paid)), [0,0,0,20]);
+  const count = name => result.attribution.find(g => g.source === name)?.requested;
+  assert.equal(count("From task to review"), 1);
+  assert.equal(count("Put spare agent time to work"), 2);
+  assert.equal(count("Paid · unknown ad"), 3);
+  assert.equal(count("Other / organic"), 1);
+  assert.deepEqual(book.state.members.map(m => m.funnel), original);
 });

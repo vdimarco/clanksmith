@@ -1,5 +1,5 @@
 import { adEconomics } from "./ad-economics.mjs";
-import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
+import { attributionReport, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -734,7 +734,7 @@ function publicMember(member) {
 export function memberSignupRow(member) {
   const funnel = member?.funnel || null;
   const utm = funnel?.utm || member?.acquisition || {};
-  const adId = funnel?.ad || "";
+  const adId = firstAd(funnel) || funnel?.ad || "";
   const namedAd = adId ? (guildAds.get(adId) || adId) : "";
   const content = utm.content || member?.utmContent || "";
   return {
@@ -2846,7 +2846,8 @@ function queueAnalytics(member, event, properties = {}, once = false) {
     if (/@/.test(text)) continue;
     safe[key] = text.slice(0, 80);
   }
-  if (member.funnel?.allowed && member.funnel.ad) safe.guild_ad_id = member.funnel.ad;
+  const ad = firstAd(member.funnel);
+  if (member.funnel?.allowed && ad) safe.guild_ad_id = ad;
   member.analytics.queue = [...member.analytics.queue, { event, memberId: member.id, properties: safe }].slice(-30);
 }
 
@@ -3551,11 +3552,12 @@ export class GuildBook {
           if (alert.sendingUntil && alert.sendingUntil > at) continue;
           alert.sendingUntil = at + ALERT_LOCK_MS;
           const touch = member.funnel;
+          const ad = firstAd(touch);
           const anonymous = touch?.paid && (touch.paidForm || stage === "agent_added");
           let counts;
           if (anonymous && !touch.test) {
             totals ??= attributionReport({ members: this.state.members, claims: [], ledger: [] }, addAmounts);
-            const group = totals.find(g => g.paid && g.ad === touch.ad);
+            const group = totals.find(g => g.paid && g.ad === ad);
             if (group) counts = { requested: group.requested, verified: group.verified, agents: group.agents };
           }
           due.push({
@@ -3564,7 +3566,7 @@ export class GuildBook {
             email: member.email,
             handle: member.handle || "",
             stage,
-            utm: anonymous ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: touch.ad } : alertUtm(member, stage),
+            utm: anonymous ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: ad } : alertUtm(member, stage),
             at: alert.at,
             origin: alert.origin || "",
             sendEmail,

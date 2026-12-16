@@ -1,8 +1,27 @@
 // The first request owns the source. Subsequent sign-in links cannot reassign a member.
+const cappedShiftAd = "ad_47d34e7e2a2081a1b259887fe8f9ec3f";
 export const guildAds = new Map([
   ["ad_12c9e2ee0c04819c81e7605b9bff68e1", "Autopilot"],
   ["ad_b87c864392b081959833669018b1040c", "Spare Capacity"],
+  ["ad_dc34b5a79f8881a1b5564fe15ce05305", "From task to review"],
+  [cappedShiftAd, "Put spare agent time to work"],
 ]);
+
+function isPaidCampaign(utm) {
+  return utm?.source === "chatgpt" && utm.medium === "paid" && utm.campaign === "guild_d";
+}
+
+// The capped ad's destination has its own utm_content before the campaign
+// template appends the ad ID. Keep one cohort for either form. Older first
+// requests retained their original tags even if the ad was unknown then.
+export function firstAd(touch) {
+  if (!touch?.paid) return "";
+  if (touch.ad) return guildAds.has(touch.ad) ? touch.ad : "";
+  const { utm } = touch;
+  if (!isPaidCampaign(utm)) return "";
+  if (utm.content === "capped_shift") return cappedShiftAd;
+  return guildAds.has(utm.content) ? utm.content : "";
+}
 
 const DAY = 86400000;
 const open = row => row.state === "queued" || row.state === "sending";
@@ -13,9 +32,8 @@ export function privacySignal(request) {
 
 export function firstTouch(utm, onboarding, measurement, now) {
   if (onboarding.onboardingPreview && !onboarding.onboardingPaid && !onboarding.onboardingOrganic) return null;
-  const paid = !onboarding.onboardingOrganic && utm.source === "chatgpt" &&
-    utm.medium === "paid" && utm.campaign === "guild_d";
-  const ad = paid && guildAds.has(utm.content) ? utm.content : "";
+  const paid = !onboarding.onboardingOrganic && isPaidCampaign(utm);
+  const ad = firstAd({ paid, utm });
   const test = Boolean(measurement?.testAddress);
   const allowed = Boolean(paid && !test && measurement?.allowed);
   const ref = measurement?.oppref;
@@ -112,10 +130,11 @@ export function attributionReport({ members, claims, ledger }, sum) {
   for (const member of members) {
     const t = member.funnel;
     if (!t || t.test) continue;
-    const key = t.ad || (t.paid ? "unknown" : "other");
+    const ad = firstAd(t);
+    const key = ad || (t.paid ? "unknown" : "other");
     if (!groups.has(key)) groups.set(key, {
       source: guildAds.get(key) || (key === "unknown" ? "Paid · unknown ad" : key === "other" ? "Other / organic" : key),
-      ad: t.ad, paid: t.paid, requested: 0, verified: 0, agents: 0, claims: 0, accepted: 0, externalPayments: 0,
+      ad, paid: t.paid, requested: 0, verified: 0, agents: 0, claims: 0, accepted: 0, externalPayments: 0,
       receipts: [], guildSplit: [], membersPaid: [], reporting: {}, setup: {},
     });
     const group = groups.get(key);

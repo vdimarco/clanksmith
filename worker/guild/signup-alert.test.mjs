@@ -309,7 +309,7 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
   assert.match(html, /name="ads_scope" value="matching_v2"/);
   assert.match(html, /name="ads_consent" value="yes">/);
   const form = Object.fromEntries([...html.matchAll(/name="(utm_[a-z]+)" value="([^"]+)"/g)].map(m => [m[1],m[2]]));
-  assert.equal(form.utm_content, ad);
+  assert.equal(form.utm_content, new URL(url).searchParams.get("utm_content"));
   const submit = (path, fields, more = {}) => handleRequest(new Request(origin + path, {
     method: "POST", headers: { origin, accept: "application/json", "content-type": "application/json", ...headers, ...more },
     body: JSON.stringify(fields),
@@ -589,4 +589,14 @@ test("browser details never bleed into another event or retry and legacy consent
     assert.equal(user.user_agent, undefined);
     assert.deepEqual(user.external_ids_sha256, change.matching === false ? undefined : [createHash("sha256").update("CaseKept").digest("hex")]);
   }
+});
+
+test("capped ad link and its ID share one cohort without changing the signup's original tags", async () => {
+  const id = "ad_47d34e7e2a2081a1b259887fe8f9ec3f";
+  const { book, member, calls } = await exerciseSignup("capped_shift&utm_content=" + id);
+  assert.equal(member.funnel.utm.content, "capped_shift");
+  assert.equal(member.funnel.ad, id);
+  for (const call of letters(calls)) assert.match(body(call).subject, /Put spare agent time to work/);
+  const view = await book.adminState({ now: Date.now(), jobs: [] });
+  assert.deepEqual(view.attribution.map(r => [r.ad,r.requested,r.verified,r.agents]), [[id,1,1,1]]);
 });
