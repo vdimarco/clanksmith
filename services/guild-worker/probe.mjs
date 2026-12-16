@@ -47,19 +47,21 @@ export async function probe(key, signal) {
     return stdout.trim();
   } catch (error) {
     const reason = diagnosis(error);
-    let access = "";
-    if (reason === "provider rejected request" || reason === "CLI failure") {
-      try {
-        const res = await fetch("https://api.openai.com/v1/models", {
-          headers: { Authorization: "Bearer " + key }, redirect: "error", signal: AbortSignal.timeout(10000),
-        });
-        if (res.ok) {
-          const { data } = await res.json();
-          const available = [model, "gpt-6-luna", "gpt-5.4-mini"].filter(id => data.some(item => item.id === id));
-          access = ". Listed models " + (available.join(", ") || "none of the worker candidates");
-        } else access = ". Model list HTTP " + res.status;
-      } catch { access = ". Model list unavailable"; }
-    }
-    throw new WorkerError("Codex check failed (" + reason + ")" + access);
+    throw new WorkerError("Codex check failed (" + reason + ")" + diagnosticTags(error));
   }
+}
+
+// Fixed vocabulary only. In particular, never record URLs, request IDs,
+// credentials, response bodies, or arbitrary fields from the CLI.
+export function diagnosticTags(error) {
+  const info = String(error.stderr || "").split(/(?:^|\n)(?:ERROR:|error:|Error:)/).at(-1).toLowerCase();
+  const fields = ["billing", "balance", "credit", "quota", "limit", "payment", "plan", "disabled",
+    "organization", "project", "tier", "verified", "access", "permission", "model", "reasoning",
+    "summary", "effort", "tool", "input", "parameter", "instructions", "temperature", "stream",
+    "header", "token", "api key", "auth", "region", "country", "supported", "missing", "required",
+    "context", "empty", "localhost", "websocket", "firewall", "proxy", "denied", "cloudflare",
+    "responses", "account", "codex", "scope", "safety", "policy", "store", "data retention",
+    "invalid", "content", "request", "400", "401", "403", "404", "429"];
+  const tags = fields.filter(field => info.includes(field));
+  return tags.length ? " [" + tags.join(",") + "]" : "";
 }

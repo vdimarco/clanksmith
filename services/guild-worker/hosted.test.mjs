@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { diagnosis, probe } from "./probe.mjs";
+import { diagnosis, probe, diagnosticTags } from "./probe.mjs";
 import { prepare } from "./hosted.mjs";
 
 async function fixture(t) {
@@ -97,6 +97,7 @@ test("diagnostics expose only fixed categories and distinguish quota from rate l
   assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
   assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
   assert.equal(diagnosis({ stderr: "400 Your organization must be verified PRIVATE" }), "organization verification required");
+  assert.equal(diagnosticTags({ stderr: "ERROR: 400 billing PRIVATE" }), " [billing,400]");
   assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
 });
 
