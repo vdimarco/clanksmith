@@ -183,3 +183,119 @@ test("shutdown can wait for a canceled practice assignment to be released", asyn
   assert.equal(finished, true);
   assert.equal(calls.stops, 1);
 });
+
+test("one verified opt-in resumes once, reports live worker metrics and stays stopped after Stop", async () => {
+  const decisions = [];
+  const { setup, calls, user } = fixture({
+    regularWorkerStatus: async () => ({ agent: "codex", workLimit: 2 }),
+    shouldResume: identity => {
+      decisions.push(identity);
+      return identity.accountId === "alice" && identity.agent === "codex" && identity.origin === origin;
+    },
+  });
+  calls.now = 200;
+  await setup.detect();
+  assert.deepEqual(decisions, [{ accountId: "alice", origin, agent: "codex" }]);
+  assert.equal(setup.snapshot().pairingStatus, "ready");
+  assert.equal(calls.regular.length, 1);
+  calls.regular[0].onState({
+    phase: "running", activity: "retrying", workLimit: "continuous", submitted: 3,
+    lastPollAt: 1000, retryAt: 6000, message: "Trying again soon.", privateData: "hidden",
+  });
+  const state = setup.snapshot();
+  assert.equal(state.startedAt, 200);
+  assert.equal(state.lastPollAt, 1000);
+  assert.equal(state.retryAt, 6000);
+  assert.equal(state.activity, "retrying");
+  assert.equal(state.submitted, 3);
+  assert.equal(state.workLimit, "continuous");
+  assert.doesNotMatch(JSON.stringify(calls.states), /alice|hidden/);
+  user.interrupted = true;
+  await setup.checkAccount();
+  assert.equal(calls.stops, 0);
+  await setup.cancel();
+  await setup.startWorker();
+  assert.equal(calls.regular.length, 1);
+  user.interrupted = false;
+  await setup.checkAccount();
+  assert.equal(calls.regular.length, 1);
+  assert.equal(decisions.length, 1);
+  assert.equal(setup.snapshot().submitted, 3);
+  user.accountId = "bob";
+  await setup.checkAccount();
+  assert.equal(setup.snapshot().submitted, undefined);
+  assert.equal(calls.regular.length, 1);
+});
+
+test("a temporary lookup outage defers resume, a rejected pairing or declined opt-in consumes it", async () => {
+  for (const decision of ["approved", "rejected", "declined"]) {
+    let round = 0;
+    const { setup, calls } = fixture({
+      regularWorkerStatus: async () => {
+        if (++round === 1) throw new TypeError("offline");
+        if (round === 2 && decision === "rejected") return null;
+        return { agent: "claude", workLimit: 0 };
+      },
+      shouldResume: () => decision !== "declined",
+    });
+    await setup.detect();
+    assert.equal(setup.snapshot().pairingStatus, "unavailable");
+    assert.equal(calls.regular.length, 0);
+    await setup.checkAccount();
+    await setup.checkAccount();
+    assert.equal(calls.regular.length, decision === "approved" ? 1 : 0);
+    await setup.cancel();
+  }
+});
+
+test("a stale lookup cannot start a worker after a login change or explicit cancel", async () => {
+  for (const action of ["switch", "cancel"]) {
+    let resolve;
+    const first = new Promise(done => { resolve = done; });
+    const { setup, user, calls } = fixture({
+      regularWorkerStatus: async ({ accountId }) => accountId === "alice" ? first : { agent: "claude", workLimit: 1 },
+      shouldResume: () => true,
+    });
+    const lookup = setup.detect();
+    await tick();
+    assert.equal(setup.snapshot().pairingStatus, "checking");
+    if (action === "switch") {
+      user.accountId = "bob";
+      await setup.checkAccount();
+    } else setup.cancel();
+    resolve({ agent: "codex", workLimit: 2 });
+    await lookup;
+    assert.equal(calls.regular.length, 0);
+    assert.equal(setup.snapshot().paired, action === "switch" ? "claude" : "codex");
+  }
+});
+
+test("a rejected running worker clears the current pairing", async () => {
+  const { setup, calls } = fixture({ regularWorkerStatus: async () => ({ agent: "claude", workLimit: 3 }) });
+  await setup.detect();
+  await setup.startWorker();
+  calls.regular[0].onState({ phase: "error", pairingInvalid: true, message: "Sign in again." });
+  assert.equal(setup.snapshot().phase, "error");
+  assert.equal(setup.snapshot().pairingStatus, "none");
+  assert.equal(setup.snapshot().paired, undefined);
+  await setup.startWorker();
+  assert.equal(calls.regular.length, 1);
+});
+
+test("a switched account can use its own pairing only after the previous worker has stopped", async () => {
+  const { setup, calls, user } = fixture({
+    regularWorkerStatus: async ({ accountId }) => ({ agent: accountId === "alice" ? "codex" : "claude", workLimit: 1 }),
+    shouldResume: () => true,
+  });
+  await setup.detect();
+  assert.equal(calls.regular[0].isCurrent(), true);
+  user.accountId = "bob";
+  assert.equal(calls.regular[0].isCurrent(), false);
+  await setup.checkAccount();
+  assert.equal(calls.stops, 1);
+  assert.equal(setup.snapshot().paired, "claude");
+  assert.equal(calls.regular.length, 1);
+  await setup.startWorker();
+  assert.equal(calls.regular[1].agent, "claude");
+  await setup.cancel();
+});

@@ -95,7 +95,7 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: "Guild Doctor can detect an installed Codex or Claude Code CLI, pair it with your approval, and run one private practice draft. Choose your daily limit and start the worker separately for ongoing work. Desktop installers for Windows (.exe), macOS (.dmg) and Linux. The Linux AppImage uses a static runtime and does not need libfuse2. The Linux .tar.gz is the same build in an archive: extract it and run launch.sh. The installers are unsigned. Windows SmartScreen and macOS Gatekeeper will warn the first time you open them. The macOS build is Intel x64. It runs on Apple Silicon Macs through Rosetta."
+          RELEASE_NOTES: "Guild Doctor 0.5.0 adds an Overview for background monitoring. See recent check-ins from a separate paired worker, edit capacity in Workload and troubleshoot in Health. Closing the window keeps Doctor in the tray or minimizes it. Quit stops monitoring and the local worker. Doctor retries temporary outages automatically. In Settings, choose desktop notifications and Launch at login. While a local worker is running, you can opt in to resuming it on launch for the same verified Guild account, server and agent. Stop worker clears that choice. The npm CLI remains at 0.3.0.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_REF}" != "refs/heads/main" ]]; then

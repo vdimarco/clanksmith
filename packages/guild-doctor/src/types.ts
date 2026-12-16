@@ -15,6 +15,20 @@ export type DoctorReport = {
   worst: CheckStatus;
   checks: Check[];
   capacity?: CapacitySnapshot | null;
+  // The desktop requests these separately from the public CLI report.
+  connectionInterrupted?: boolean;
+  work?: {
+    workerPaired: boolean;
+    lastWorkPoll: number;
+    lastPairedWorkPoll: number;
+    lastMcpRequest: number;
+    workLimit: number | "continuous";
+    eligible: number;
+    hold: string;
+    waitReason: string;
+    allowResearch: boolean;
+    research: { cap: number; used: number; capped: boolean; freesAt: number | null };
+  };
 };
 
 export const DEFAULT_ORIGIN = "https://clanksmith.com";

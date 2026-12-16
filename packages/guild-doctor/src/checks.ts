@@ -32,6 +32,7 @@ export type DoctorSnapshot = {
 
 export type RunOptions = {
   version?: string;
+  desktop?: boolean;
   token?: string;
   origin?: string;
   home: string;
@@ -324,6 +325,30 @@ function walletCheck(snapshot: DoctorSnapshot): Check {
   return check("wallet", "Payout wallet", "ok", source, NONE);
 }
 
+// Select only the dashboard fields. The status response also contains free
+// text, diagnostic data and potentially new server fields in future versions.
+function desktopWork({ agent, work }: DoctorSnapshot): DoctorReport["work"] {
+  const { research } = work;
+  const limit = work.workLimit === "0" ? 0 : work.workLimit;
+  if (limit !== "continuous" && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > 24)) return;
+  const count = (value: number) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+  const reason = (value?: string) => typeof value === "string" && /^[a-z_]{1,48}$/.test(value) ? value : "";
+  return {
+    workerPaired: agent.workerPaired === true,
+    lastWorkPoll: count(agent.lastWorkPoll), lastPairedWorkPoll: count(agent.lastPairedWorkPoll),
+    lastMcpRequest: count(agent.lastMcpRequest), workLimit: limit, eligible: count(work.eligible),
+    hold: reason(work.hold), waitReason: reason(work.wait?.reason), allowResearch: work.allowResearch === true,
+    research: {
+      cap: count(research.cap), used: count(research.used), capped: research.capped === true,
+      freesAt: research.freesAt ? count(research.freesAt) || null : null,
+    },
+  };
+}
+
+function retryable(status: number) {
+  return status === 408 || status === 429 || status >= 500;
+}
+
 export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   const origin = safeOrigin(options.origin || DEFAULT_ORIGIN);
   const now = options.now || Date.now();
@@ -335,11 +360,14 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   }
   let snapshot: DoctorSnapshot | null = null;
   let signIn: Check;
+  let statusInterrupted = false;
+  let mcpInterrupted = false;
   try {
     const response = await getStatus(origin, options.token, fetchImpl);
     if (response.status === 401) {
       signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", signInHelp(origin) + " Rotating your token requires updating existing MCP connections.");
     } else if (!response.ok) {
+      statusInterrupted = retryable(response.status);
       signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
     } else {
       snapshot = await readJson(response) as DoctorSnapshot;
@@ -351,11 +379,12 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
       }
     }
   } catch {
+    statusInterrupted = mcpInterrupted = true;
     signIn = check("sign-in", "Sign-in", "fail", "Guild Doctor could not reach " + origin + ".", "Check the network, then run Guild Doctor again.");
   }
 
   let mcp: Check;
-  if (signIn.status === "fail" && signIn.detail.startsWith("Guild Doctor could not reach")) {
+  if (mcpInterrupted) {
     mcp = check("mcp", "Guild MCP", "fail", "Guild Doctor could not reach " + origin + "/guild/mcp.", "Check the network, then run Guild Doctor again.");
   } else {
     try {
@@ -363,11 +392,13 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
       if (probed.status === 401) {
         mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp rejected this credential.", "Use the current Guild agent token in the connector. A bad token is rejected with 401.");
       } else if (probed.status !== 200 || !probed.name) {
+        mcpInterrupted = retryable(probed.status);
         mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp did not accept the initialize call (HTTP " + probed.status + ").", "Confirm the connector URL is " + origin + "/guild/mcp and the Authorization header is Bearer plus the Guild token.");
       } else {
         mcp = check("mcp", "Guild MCP", "ok", origin + "/guild/mcp accepted this credential (" + probed.name + ").", NONE);
       }
     } catch {
+      mcpInterrupted = true;
       mcp = check("mcp", "Guild MCP", "fail", "Guild Doctor could not reach " + origin + "/guild/mcp.", "Check the network, then run Guild Doctor again.");
     }
   }
@@ -404,7 +435,15 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
     ];
   const checks = [signIn, mcp, ...rest, localCheck];
   const worst = worstStatus(checks);
-  return { ok: worst === "ok", worst, checks, capacity, ...(snapshot?.accountId ? { accountId: snapshot.accountId } : {}) };
+  const report: DoctorReport = { ok: worst === "ok", worst, checks, capacity, ...(snapshot?.accountId ? { accountId: snapshot.accountId } : {}) };
+  if (options.desktop) {
+    // A rejected credential or malformed response always outweighs an outage
+    // on the other endpoint. Never treat a rejected login as merely offline.
+    if ((statusInterrupted || mcpInterrupted) && (statusInterrupted || signIn.status === "ok") &&
+        (mcpInterrupted || mcp.status === "ok")) report.connectionInterrupted = true;
+    if (snapshot && mcp.status === "ok") report.work = desktopWork(snapshot);
+  }
+  return report;
 }
 
 export function formatText(report: DoctorReport) {

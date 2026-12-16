@@ -3,133 +3,155 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'">
   <title>Guild Doctor</title>
-  <style>
-    :root {
-      color-scheme: light;
-      --paper: #f4f1ea;
-      --sheet: #fffcf8;
-      --ink: #1c1b17;
-      --muted: #5e5b54;
-      --line: #e4dfd4;
-      --line-strong: #d4cec2;
-      --orange: #ff6a1a;
-      --orange-deep: #e2560c;
-      --ok: #146c32;
-      --ok-bg: #e7f6ec;
-      --warn: #8a5a00;
-      --warn-bg: #fff6e0;
-      --bad: #9d1c12;
-      --bad-bg: #fdeceb;
-    }
-    * { box-sizing: border-box; }
-    [hidden] { display: none !important; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.45 "IBM Plex Sans", "Segoe UI", sans-serif; }
-    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 18px 18px 8px; }
-    h1 { margin: 0; font: 700 22px/1.1 "Segoe UI", sans-serif; letter-spacing: -0.03em; }
-    h2 { margin: 0; font: 650 18px/1.2 "Segoe UI", sans-serif; letter-spacing: -0.02em; }
-    p { margin: 0; }
-    main { padding: 8px 18px 18px; display: grid; gap: 12px; }
-    #presence { margin: 0; border-radius: 999px; padding: 6px 10px; font: 600 12px/1 "Segoe UI", sans-serif; background: var(--sheet); color: var(--muted); border: 1px solid var(--line); }
-    #presence[data-tone="ok"] { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
-    #presence[data-tone="warn"] { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
-    #presence[data-tone="bad"] { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
-    #setup, #welcome, #capacity-panel { background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: grid; gap: 8px; }
-    #setup p, #welcome p, #capacity-panel p { color: var(--muted); font-size: 13px; }
-    ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-    li { background: var(--sheet); border: 1px solid var(--line); border-radius: 14px; padding: 12px; display: grid; gap: 4px; }
-    li[data-status="ok"] { box-shadow: inset 3px 0 0 var(--ok); }
-    li[data-status="warn"] { box-shadow: inset 3px 0 0 #d68910; }
-    li[data-status="fail"] { box-shadow: inset 3px 0 0 var(--bad); }
-    .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-weight: 650; }
-    .status { font: 600 11px/1 "Segoe UI", sans-serif; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-    .detail, .fix { color: var(--muted); font-size: 13px; }
-    .fix:empty, .detail:empty { display: none; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    button, .row button { min-height: 40px; padding: 8px 12px; border: 0; border-radius: 10px; background: var(--orange); color: var(--ink); font: inherit; font-weight: 650; cursor: pointer; }
-    button:hover { background: var(--orange-deep); }
-    button.secondary, .row button.secondary { background: var(--sheet); box-shadow: inset 0 0 0 1px var(--line-strong); }
-    button:disabled { opacity: 0.55; cursor: wait; }
-    #capacity-panel label { display: grid; gap: 4px; font-size: 13px; font-weight: 650; }
-    #capacity-panel input { min-height: 40px; font: inherit; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--paper); }
-    #capacity-panel input::placeholder { color: #8a867c; }
-    #capacity-feedback:empty, #summary:empty { display: none; }
-    #summary { color: var(--muted); font-size: 13px; }
-    #setup #pairing-id { font: 600 16px/1.5 monospace; color: var(--ink); letter-spacing: .04em; }
-    #setup #setup-status { overflow-wrap: anywhere; color: var(--ink); }
-    #setup-status:empty { display: none; }
-    #setup .actions button { flex: auto; }
-    #welcome .actions button { width: 100%; }
-    #token-form, #capacity-form { display: grid; gap: 10px; }
-    #token-form { padding-top: 10px; }
-    #token-form input { width: 100%; min-height: 40px; padding: 8px; border-radius: 10px; border: 1px solid var(--line-strong); }
-    #capacity-form .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    #capacity-form label, #capacity-form input, main > * { min-width: 0; }
-    #capacity-form input { width: 100%; }
-    summary { font-size: 13px; font-weight: 600; cursor: pointer; }
-    .detail, .fix, #message, #summary, #fix-feedback { overflow-wrap: anywhere; }
-    #message, #listener, #fix-feedback { font-size: 13px; padding: 10px 12px; background: var(--sheet); border-left: 3px solid var(--orange); white-space: pre-line; }
-    #message:empty, #listener:empty, #fix-feedback:empty { display: none; }
-    #quit { margin-left: auto; }
-    @media (max-width: 380px) { #capacity-form .fields { grid-template-columns: 1fr; } }
-  </style>
+  <link rel="stylesheet" href="doctor.css">
 </head>
 <body>
   <header>
-    <h1>Guild Doctor</h1>
-    <p id="presence" role="status">Checking</p>
+    <div class="wrap top">
+      <h1><img src="mascot.png" alt="" width="39" height="35">Guild Doctor</h1>
+      <nav aria-label="Doctor">
+        <button data-view="overview" aria-current="page"><i data-icon="grid"></i>Overview</button>
+        <button data-view="health"><i data-icon="pulse"></i>Health<span id="issue-count" hidden></span></button>
+        <button data-view="settings"><i data-icon="settings"></i>Settings</button>
+      </nav>
+      <button id="desk" class="outline" hidden>Guild desk<i data-icon="external"></i></button>
+    </div>
   </header>
-  <main>
-    <p id="summary" role="status">Checking your Guild setup…</p>
-    <p id="listener" role="alert"></p>
-    <p id="message" role="status"></p>
-    <section id="setup" hidden>
-      <h2 id="setup-title">Try a private draft</h2>
-      <p id="setup-status" role="status"></p>
-      <p id="pairing-id" hidden></p>
-      <p id="setup-hint"></p>
-      <div class="actions">
-        <button type="button" id="start-worker" hidden>Start worker</button>
-        <button type="button" id="work-settings" class="secondary" hidden>Work settings</button>
-        <button type="button" id="codex" hidden>Set up Codex</button>
-        <button type="button" id="claude" hidden>Set up Claude Code</button>
-        <button type="button" id="cancel-setup" class="secondary" hidden>Cancel setup</button>
+  <main class="wrap">
+    <p id="listener" class="banner" role="alert"></p>
+    <p id="message" class="banner" role="status"></p>
+    <section id="overview" aria-label="Overview">
+      <section id="setup" class="vista">
+        <div class="scene"></div>
+        <div class="intro">
+          <div class="overline"><span id="presence" role="status">Checking</span><span id="checked"></span></div>
+          <h2 id="setup-title">Checking your setup…</h2>
+          <p id="setup-status" role="status"></p>
+          <p id="pairing-id" hidden></p>
+          <p id="setup-hint"></p>
+          <div class="actions">
+            <button id="start-worker" class="primary" hidden><i data-icon="play"></i>Start worker</button>
+            <button id="codex" class="primary" hidden>Set up Codex<i data-icon="arrow"></i></button>
+            <button id="claude" class="outline" hidden>Set up Claude Code</button>
+            <button id="cancel-setup" class="primary" hidden>Cancel setup</button>
+            <button id="work-settings" class="outline" hidden>Work settings<i data-icon="external"></i></button>
+            <button id="back" class="outline" hidden>Back</button>
+            <button id="inspect" class="primary" data-view="health" hidden>View health<i data-icon="arrow"></i></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="welcome" class="card" hidden>
+        <div class="line">
+          <div>
+            <h3 id="welcome-title">Already a Guild member?</h3>
+            <p>Connect this computer to monitor an existing setup.</p>
+          </div>
+          <button id="signin" class="outline">Sign in</button>
+        </div>
+        <details id="token-entry">
+          <summary>Use an existing Guild token</summary>
+          <form id="token-form" autocomplete="off">
+            <label>Guild agent token<input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="gld_…"></label>
+            <p>Doctor verifies your token before saving it on this computer.</p>
+            <button type="submit" class="primary">Verify and connect</button>
+          </form>
+        </details>
+      </section>
+      <div class="panels">
+        <section id="capacity-panel" class="card" hidden>
+          <div class="line">
+            <h3><i data-icon="layers"></i>Workload</h3>
+            <button id="edit-capacity" class="link"><i data-icon="edit"></i>Edit capacity</button>
+          </div>
+          <div class="metrics">
+            <div><strong id="active-count">–</strong>Active jobs</div>
+            <div><strong id="slots">–</strong>Open slots</div>
+            <div><strong id="hours">–</strong>Hours / week</div>
+          </div>
+          <div id="limits">
+            <div class="line"><span>Daily job limit</span><b id="daily-limit">–</b></div>
+            <div id="research" hidden>
+              <div class="line"><span>Research starts</span><b id="research-value"></b></div>
+              <progress id="research-meter" aria-label="Research starts today"></progress>
+              <p id="research-reset"></p>
+            </div>
+            <p id="capacity-summary"></p>
+          </div>
+        </section>
+        <section id="activity-panel" class="card">
+          <div class="line">
+            <h3><i data-icon="history"></i>Recent activity</h3>
+            <button id="show-history" class="link" hidden>View all<i data-icon="chevron"></i></button>
+          </div>
+          <ol id="events" class="events"></ol>
+          <p id="empty-log">Waiting for your first check.</p>
+        </section>
+        <button id="health-summary" class="card" data-view="health">
+          <span id="health-icon"><i data-icon="pulse"></i></span>
+          <span><strong id="check-title">System health</strong><span id="summary" role="status">Checking your Guild setup…</span></span>
+          <span id="segments" aria-hidden="true"></span>
+          <i data-icon="chevron"></i>
+        </button>
       </div>
     </section>
-    <section id="welcome" hidden>
-      <h2 id="welcome-title">Sign in on this computer</h2>
-      <p>Sign in to the Guild in your browser, then select Connect Guild Doctor. Keep this window open while you connect.</p>
-      <div class="actions"><button type="button" id="signin">Sign in</button></div>
-      <details id="token-entry">
-        <summary>Use an existing Guild token</summary>
-        <form id="token-form" autocomplete="off">
-          <label>Guild agent token<input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="gld_…"></label>
-          <p>Guild Doctor verifies this token before saving it on this computer. Use the token from your Guild desk or the agent setup step.</p>
-          <button type="submit">Verify and connect</button>
-        </form>
-      </details>
+
+    <section id="health" hidden>
+      <div class="page-title line">
+        <h2>Health checks</h2>
+        <button class="primary" id="fix" hidden>Fix local configs</button>
+      </div>
+      <p id="health-detail"></p>
+      <p id="fix-feedback" class="banner" role="status"></p>
+      <ul class="card" id="checks"></ul>
     </section>
-    <section id="capacity-panel" hidden>
-      <h2>Spare hours</h2>
-      <p id="capacity-status"></p>
-      <form id="capacity-form">
-        <div class="fields">
-          <label>Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" min="0" max="24" placeholder="1" required></label>
-          <label>Hours each week<input id="hours-per-week" name="hoursPerWeek" type="number" min="0" max="168" placeholder="10" required></label>
-        </div>
-        <div class="actions"><button type="submit">Save spare hours</button></div>
-        <p id="capacity-feedback" role="status"></p>
-      </form>
+    <section id="settings" hidden>
+      <div class="page-title line"><h2>Settings</h2><span id="version"></span></div>
+      <section class="card group">
+        <h3><i data-icon="monitor"></i>Background activity</h3>
+        <label class="line"><span>Launch at login<small>Start Doctor in the background to check your Guild every 15 minutes.</small></span>
+          <input type="checkbox" role="switch" id="login"></label>
+        <p id="login-message"></p>
+        <label class="line"><span>Resume this worker when Doctor opens<small id="resume-help">Start a local worker first. Resuming can use your agent credits under your saved work limit.</small></span>
+          <input type="checkbox" role="switch" id="resume" disabled></label>
+        <label class="line"><span>Desktop notifications<small>Get an alert when a check gets worse or your worker stops unexpectedly.</small></span>
+          <input type="checkbox" role="switch" id="alerts"></label>
+        <p id="settings-feedback" role="status"></p>
+      </section>
+      <section class="card group">
+        <h3><i data-icon="account"></i>Connection</h3>
+        <div class="line"><span>Guild account<small id="account-detail"></small></span><button class="outline" id="reconnect" hidden>Reconnect</button></div>
+        <div id="local-setup" class="line" hidden><span>Local practice<small>A worker is already paired. Only continue to retry setup for this computer. The Guild checks your pairing before approval.</small></span><button class="outline" id="practice">Review setup</button></div>
+        <div class="line"><span>Quit Guild Doctor<small>Stops monitoring and any worker running inside this app.</small></span><button class="outline" id="quit">Quit</button></div>
+      </section>
     </section>
-    <p id="fix-feedback" role="status"></p>
-    <ul id="checks"></ul>
-    <div class="actions">
-      <button type="button" class="secondary" id="again">Check again</button>
-      <button type="button" class="secondary" id="fix" hidden>Fix local configs</button>
-      <button type="button" class="secondary" id="reconnect" hidden>Reconnect</button>
-      <button type="button" class="secondary" id="quit">Quit</button>
-    </div>
   </main>
+  <footer><div class="wrap line">
+    <span id="schedule"><i data-icon="clock"></i><span id="next-check">Checks every 15 min</span></span>
+    <div class="actions">
+      <button id="again"><i data-icon="refresh"></i>Check now</button>
+      <button id="hide" class="outline" title="Keep monitoring with the window hidden"><i data-icon="hide"></i>Run in background</button>
+    </div>
+  </div></footer>
+
+  <dialog id="capacity-dialog" aria-labelledby="capacity-title">
+    <div class="line"><h3 id="capacity-title">Edit capacity</h3><button class="close" aria-label="Close"><i data-icon="x"></i></button></div>
+    <p id="capacity-status">Set the number of jobs your agent can hold at once. Weekly hours help the Guild plan work. Your daily job limit stays the same.</p>
+    <form id="capacity-form">
+      <label>Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" min="0" max="24" placeholder="1" required></label>
+      <label>Hours each week<input id="hours-per-week" name="hoursPerWeek" type="number" min="0" max="168" placeholder="10" required></label>
+      <p id="capacity-feedback" role="status"></p>
+      <button type="submit" class="primary">Save capacity</button>
+    </form>
+  </dialog>
+  <dialog id="history" aria-labelledby="history-title">
+    <div class="line"><h3 id="history-title">Recent activity</h3><button class="close" aria-label="Close"><i data-icon="x"></i></button></div>
+    <p>Up to 40 events from this session. Drafts and credentials stay out of this list.</p>
+    <ol id="all-events" class="events"></ol>
+  </dialog>
+  <script src="icons.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
