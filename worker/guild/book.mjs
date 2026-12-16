@@ -996,6 +996,7 @@ function startSubmission(claim, now) {
   delete claim.reworkAt;
   delete claim.reworkPrior;
   delete claim.reworkDeclined;
+  delete claim.reworkClosed;
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
@@ -1127,6 +1128,8 @@ function pickLowGradeRework(claims, memberId, jobs, accept, now, onSkip) {
   const rows = [];
   for (const claim of claims || []) {
     if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
+    // The same draft already came back from an automatic return. It waits for the owner.
+    if (claim.reworkClosed) continue;
     // The worker already said this draft cannot be fixed honestly.
     if (String(claim.reworkDeclined || "").trim()) continue;
     if (isRoutineSatReceipt(claim)) continue;
@@ -1625,6 +1628,86 @@ function restoreSubmittedRework(claim, now) {
   return true;
 }
 
+// A low grade would be returned again. Sealing it keeps that one draft in the owner queue.
+function sealLowGradeRework(claim) {
+  const score = autoReviewScore(claim);
+  if (score == null || score > AUTO_REVIEW.reworkScore) return;
+  if (!claim.reworkClosed) claim.reworkClosed = "returned";
+}
+
+function automaticLowGradeReturn(claim) {
+  const score = autoReviewScore(claim);
+  if (score == null || score > AUTO_REVIEW.reworkScore) return false;
+  if (typeof claim.workResult !== "string" || !claim.workResult.trim()) return false;
+  const review = claim.autoReview;
+  if (review?.action === "rework" && review.applied === true && review.undone !== true && review.dryRun !== true) return true;
+  return Boolean(claim.reworkPrior && Number(claim.reworkPrior.submittedAt) > 0);
+}
+
+function reworkSnapshot(claim) {
+  const held = claim?.reworkPrior;
+  if (held && Number(held.submittedAt) > 0) return { prior: held, full: true };
+  const saved = claim?.autoReview?.prior;
+  if (saved && Number(saved.submittedAt) > 0) {
+    return {
+      prior: { submittedAt: Number(saved.submittedAt), note: typeof saved.note === "string" ? saved.note : "" },
+      full: false,
+    };
+  }
+  return null;
+}
+
+function releasedReworkEnding(claim) {
+  if (claim?.declined === true || declinedReworkReason(claim)) return "declined";
+  if (claim?.releaseReason === "unserved" || claim?.note === UNSERVED_NOTE) return "unserved";
+  if (claim?.releaseReason === "rework_stalled" || claim?.note === REWORK_STALL_NOTE) return "stalled";
+  return "";
+}
+
+const REWORK_END_EVENT = {
+  declined: "Rework ended without a new submission. The worker declined. The previous draft stays submitted.",
+  unserved: "Rework ended without a new submission. The automatic claim was never served. The previous draft stays submitted.",
+  stalled: "Rework ended without a new submission. The rework stalled with no new progress. The previous draft stays submitted.",
+};
+
+// An automatic low-grade return that ends without a new submission goes back to the
+// write-up and grade it had before the return. The same draft is not offered again.
+function restoreLowGradeRework(claim, now, ending, declineReason = "") {
+  const reason = ending || releasedReworkEnding(claim);
+  if (reason !== "declined" && reason !== "unserved" && reason !== "stalled") return false;
+  if (!claim || claim.reworkClosed) return false;
+  if (claim.status !== "open" && claim.status !== "released") return false;
+  if (claim.status !== "open" && Number(claim.submittedAt) > 0) return false;
+  if (!automaticLowGradeReturn(claim)) return false;
+  const snap = reworkSnapshot(claim);
+  if (!snap) return false;
+  const declinedText = reason === "declined"
+    ? String(declineReason || declinedReworkReason(claim) || "").trim().slice(0, 200)
+    : "";
+  rememberGiveUp(claim, now);
+  rememberWorkHold(claim, now, "rework_restored");
+  const prior = snap.prior;
+  claim.status = "submitted";
+  claim.submittedAt = Number(prior.submittedAt);
+  claim.note = typeof prior.note === "string" ? prior.note : "";
+  if (snap.full) {
+    for (const key of REWORK_HOLD_KEYS) {
+      if (prior[key] == null) delete claim[key];
+      else claim[key] = prior[key];
+    }
+  }
+  delete claim.releasedAt;
+  delete claim.releaseReason;
+  delete claim.reworkPrior;
+  delete claim.reworkAt;
+  delete claim.reworkServedAt;
+  delete claim.declined;
+  claim.reworkClosed = reason;
+  if (declinedText.length >= 3) noteReworkDeclined(claim, declinedText, now);
+  recordClaimEvent(claim, REWORK_END_EVENT[reason], now);
+  return true;
+}
+
 // The decline reason is why this draft is not served as rework again.
 function noteReworkDeclined(claim, reason, now) {
   const text = String(reason || "").trim().slice(0, 200);
@@ -1636,6 +1719,7 @@ function noteReworkDeclined(claim, reason, now) {
 }
 
 function keepDeclinedReworkDraft(claim, reason, now) {
+  if (restoreLowGradeRework(claim, now, "declined", reason)) return true;
   if (!restoreSubmittedRework(claim, now)) return false;
   noteReworkDeclined(claim, reason, now);
   return true;
@@ -1652,6 +1736,8 @@ function restoreDeclinedReworkReleases(state, now) {
 
 // revisionExpired is the Codex revision window, not this timeout. A saved draft
 // that the sweep already released is still the submitted write-up.
+// Declined, never-served, and stalled automatic returns are put back by
+// restoreAbandonedLowGradeReworks, which keeps the prior write-up and grade.
 function lostSubmittedRework(claim) {
   if (!claim || claim.reworkPrior) return false;
   if (claim.status !== "released" && claim.status !== "expired") return false;
@@ -1666,8 +1752,16 @@ function lostSubmittedRework(claim) {
   return claim.status === "expired" && note.startsWith("Returned for rework. Grade ");
 }
 
+function restoreAbandonedLowGradeReworks(state, now) {
+  for (const claim of state.claims) {
+    if (claim?.status !== "released") continue;
+    restoreLowGradeRework(claim, now);
+  }
+}
+
 function restoreLostSubmittedRework(state, now) {
   restoreDeclinedReworkReleases(state, now);
+  restoreAbandonedLowGradeReworks(state, now);
   for (const claim of state.claims) {
     if (!lostSubmittedRework(claim)) continue;
     rememberWorkHold(claim, now, "rework_restored");
@@ -1679,6 +1773,7 @@ function restoreLostSubmittedRework(state, now) {
     delete claim.releaseReason;
     delete claim.reworkAt;
     delete claim.reworkServedAt;
+    sealLowGradeRework(claim);
     recordClaimEvent(claim, "Restored the submitted draft. Rework ended without a new submission.", now);
   }
 }
@@ -1719,7 +1814,7 @@ function settleExpiringClaims(state, now) {
   for (const claim of state.claims) {
     if (claim.status !== "open") continue;
     if (unservedAutomatic(claim)) {
-      if (Number(claim.expiresAt) <= now) releaseUnserved(state, claim, now);
+      if (Number(claim.expiresAt) <= now && !restoreLowGradeRework(claim, now, "unserved")) releaseUnserved(state, claim, now);
       continue;
     }
     if (trackedIsIdle(claim, now)) {
@@ -1729,7 +1824,7 @@ function settleExpiringClaims(state, now) {
       continue;
     }
     if (reworkIsStalled(claim, now)) {
-      if (restoreSubmittedRework(claim, now)) continue;
+      if (restoreLowGradeRework(claim, now, "stalled") || restoreSubmittedRework(claim, now)) continue;
       releaseStalledRework(state, claim, now);
       released.push(claim.id);
       continue;
@@ -2296,6 +2391,7 @@ export class GuildBook {
     restoreLostSubmittedRework(this.state, now);
     for (const claim of this.state.claims) {
       if (claim.status === "open" && now >= claim.expiresAt) {
+        if (unservedAutomatic(claim) && restoreLowGradeRework(claim, now, "unserved")) continue;
         if (restoreSubmittedRework(claim, now)) continue;
         if (unservedAutomatic(claim)) releaseUnserved(this.state, claim, now);
         else {
@@ -3815,6 +3911,7 @@ export class GuildBook {
       || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
     holdForRework(claim, text, now);
     claim.reworkAt = now;
+    delete claim.reworkClosed;
     delete claim.progressAt;
     delete claim.progressMark;
     delete claim.progressBytes;
@@ -4063,6 +4160,7 @@ export class GuildBook {
     return this.run(() => {
       for (const claim of this.state.claims) {
         if (claim.status !== "submitted" || (args.claimId && args.claimId !== claim.id)) continue;
+        if (claim.reworkClosed) continue;
         if (args.resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
         const independent = independentReviewStatus(claim, this.member(claim.memberId), args.now);
         if (!independent) retireIndependentHold(claim);
@@ -4084,6 +4182,7 @@ export class GuildBook {
     const rows = [];
     for (const claim of this.state.claims) {
       if (claim.status !== "submitted") continue;
+      if (claim.reworkClosed) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
       if (claim.autoReview || claim.autoReviewRetry?.retryAt > now) continue;
@@ -4140,8 +4239,11 @@ export class GuildBook {
       return this.writeAutoReview({ claimId, action, reasons, note, dryRun: dryRun === true, second, prior, now, applied: false });
     }
     if (action === "rework") {
+      const claim = this.state.claims.find((row) => row.id === claimId);
+      const held = claim?.status === "submitted" ? submittedHold(claim) : null;
       const result = this.reworkClaim({ claimId, note, now });
       if (!result.ok) return result;
+      if (held && claim.status === "open") claim.reworkPrior = held;
       return this.writeAutoReview({ claimId, action, reasons, note, dryRun: false, second, prior, now, applied: true });
     }
     if (action !== "accept") return { ok: false, error: "Unknown auto review action." };

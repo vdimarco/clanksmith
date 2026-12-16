@@ -3035,6 +3035,316 @@ test("a released low-grade rework draft is restored once, and other releases sta
   assert.equal(target.state.claims.find((row) => row.id === "lost-draft").submittedAt, reworkAt);
 });
 
+test("declined, never-served, and stalled automatic low-grade rework returns the prior draft and is not offered again", async () => {
+  const now = 93_000_000;
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const workerId = "hourly";
+  const honest = "Cannot honestly finish: rework demands a real exploitable bug and a working PoC. I will not fabricate.";
+  const revised = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I ran npm test. 4 passed. Expected the gate to hold. Actual: it held. See https://example.com/notes";
+  const source = (id) => ({
+    id,
+    title: "Local checkout " + id,
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/106782",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  });
+  const grade = (score) => ({ score, rationale: "No reproduction.", flags: ["no PoC"], source: "model" });
+  const decision = (submittedAt, note) => ({
+    action: "rework",
+    reasons: ["score is at or below 40"],
+    note: "Returned automatically.",
+    at: now - 30 * minute,
+    applied: true,
+    undone: false,
+    dryRun: false,
+    prior: { status: "submitted", version: 1, closed: false, note, submittedAt, reviewedAt: 0 },
+  });
+  const returned = (id, score, note, submittedAt, extra) => ({
+    id,
+    memberId: "",
+    workerId,
+    automatic: true,
+    status: "released",
+    jobId: "draft-" + id,
+    sourceJobId: id,
+    title: "Proposal draft: " + id,
+    claimedAt: submittedAt - hour,
+    expiresAt: now - minute,
+    reworkAt: now - 30 * minute,
+    submittedAt: 0,
+    releasedAt: now - minute,
+    reviewBrief: "Check the public issue on a local checkout.",
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    workResult: "Saved write-up for " + id + ". The note names a file.",
+    grade: grade(score),
+    autoReview: decision(submittedAt, note),
+    versions: [{ result: "Earlier " + id + ".", feedback: "Add a file.", source: "Guild owner" }],
+    ...extra,
+  });
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(target, { email: "back@example.com", handle: "back", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const declinedAt = now - 3 * hour;
+  const unservedAt = now - 4 * hour;
+  const stalledAt = now - 5 * hour;
+  const liveUnservedAt = now - 6 * hour;
+  const liveDeclineAt = now - 2 * hour;
+  target.state.claims.push(
+    returned("gh-sky", 18, "Sky stays with the owner.", declinedAt, {
+      memberId: member.id,
+      declined: true,
+      note: "Released. The worker declined: " + honest,
+    }),
+    returned("gh-cosmos", 22, "Cosmos stays with the owner.", unservedAt, {
+      memberId: member.id,
+      releaseReason: "unserved",
+      note: "Released. This automatic claim was never served.",
+    }),
+    returned("gh-zama", 40, "Zama stays with the owner.", stalledAt, {
+      memberId: member.id,
+      automatic: false,
+      jobId: "gh-zama",
+      releaseReason: "rework_stalled",
+      note: "Released. This rework was served with no new progress, so it is back in the queue.",
+    }),
+    returned("gh-high", 90, "High grade stays released.", now - hour, {
+      memberId: member.id,
+      releaseReason: "unserved",
+      note: "Released. This automatic claim was never served.",
+    }),
+    returned("gh-plain", 15, "Plain decline stays released.", now - hour, {
+      memberId: member.id,
+      declined: true,
+      note: "Released. The worker declined: Not this one.",
+      autoReview: undefined,
+    }),
+    returned("gh-undone", 12, "Undone review stays released.", now - hour, {
+      memberId: member.id,
+      declined: true,
+      note: "Released. The worker declined: Not this draft.",
+      autoReview: { ...decision(now - hour, "Undone review stays released."), undone: true },
+    }),
+    returned("gh-removed", 11, "Removed member stays released.", now - hour, {
+      memberId: member.id,
+      note: "Released because the member was removed.",
+    }),
+    returned("gh-live-unserved", 19, "Live unserved stays with the owner.", liveUnservedAt, {
+      memberId: member.id,
+      status: "open",
+      releasedAt: undefined,
+      releaseReason: undefined,
+      note: "Returned automatically. score 19 is at or below 40.",
+    }),
+    returned("gh-live-stall", 16, "Live stall stays with the owner.", now - 6 * hour, {
+      memberId: member.id,
+      automatic: false,
+      status: "open",
+      jobId: "gh-live-stall",
+      claimedAt: now - 48 * hour,
+      expiresAt: now + day,
+      servedAt: now - 5 * hour,
+      reworkServedAt: now - 5 * hour,
+      reworkAt: now - 5 * hour,
+      workerSeenAt: now - 5 * hour,
+      releasedAt: undefined,
+      note: "Returned automatically. score 16 is at or below 40.",
+    }),
+    returned("gh-live-decline", 14, "Live decline stays with the owner.", liveDeclineAt, {
+      memberId: member.id,
+      status: "open",
+      expiresAt: now + hour,
+      servedAt: now - minute,
+      reworkAt: now - minute,
+      releasedAt: undefined,
+      note: "Returned automatically. score 14 is at or below 40.",
+    }),
+    {
+      id: "fresh-unserved",
+      memberId: member.id,
+      workerId,
+      automatic: true,
+      status: "released",
+      jobId: "draft-gh-fresh",
+      sourceJobId: "gh-fresh",
+      title: "Proposal draft: Fresh",
+      claimedAt: now - hour,
+      expiresAt: now - minute,
+      releasedAt: now - minute,
+      submittedAt: 0,
+      releaseReason: "unserved",
+      note: "Released. This automatic claim was never served.",
+    },
+  );
+  assert.equal(target.state.ledger.length, 0);
+  assert.equal(target.state.settings.memberBps, 8000);
+  assert.equal(Object.hasOwn(emptyBook(), "reworkClosed"), false);
+
+  const view = await target.adminState({ now, jobs: [] });
+  const expectBack = (id, submittedAt, note, score) => {
+    const claim = target.state.claims.find((row) => row.id === id);
+    assert.equal(claim.status, "submitted");
+    assert.equal(claim.submittedAt, submittedAt);
+    assert.equal(claim.note, note);
+    assert.equal(claim.workResult, "Saved write-up for " + id + ". The note names a file.");
+    assert.equal(claim.grade.score, score);
+    assert.deepEqual(claim.grade.flags, ["no PoC"]);
+    assert.equal(claim.versions[0].result, "Earlier " + id + ".");
+    assert.equal(claim.releasedAt, undefined);
+    assert.equal(claim.releaseReason, undefined);
+    assert.equal(claim.declined, undefined);
+    assert.equal(claim.reworkAt, undefined);
+    assert.equal(claim.reworkPrior, undefined);
+    return claim;
+  };
+  const sky = expectBack("gh-sky", declinedAt, "Sky stays with the owner.", 18);
+  const cosmos = expectBack("gh-cosmos", unservedAt, "Cosmos stays with the owner.", 22);
+  const zama = expectBack("gh-zama", stalledAt, "Zama stays with the owner.", 40);
+  const liveUnserved = expectBack("gh-live-unserved", liveUnservedAt, "Live unserved stays with the owner.", 19);
+  for (const id of ["gh-sky", "gh-cosmos", "gh-zama", "gh-live-unserved"]) {
+    assert.equal(view.claims.find((row) => row.id === id).reviewStatus.owner, "owner");
+  }
+  assert.equal(sky.reworkClosed, "declined");
+  assert.equal(sky.reworkDeclined, honest);
+  assert.ok(sky.events.some((event) => event.label.includes(honest)));
+  assert.ok(sky.events.some((event) => event.label.includes("worker declined")));
+  assert.equal(cosmos.reworkClosed, "unserved");
+  assert.ok(cosmos.events.some((event) => event.label.includes("never served")));
+  assert.equal(zama.reworkClosed, "stalled");
+  assert.ok(zama.events.some((event) => event.label.includes("stalled")));
+  assert.equal(liveUnserved.reworkClosed, "unserved");
+  assert.ok(liveUnserved.events.some((event) => event.label.includes("never served")));
+  for (const id of ["gh-high", "gh-plain", "gh-undone", "gh-removed", "fresh-unserved"]) {
+    assert.equal(target.state.claims.find((row) => row.id === id).status, "released");
+  }
+  assert.equal(target.state.claims.find((row) => row.id === "gh-live-stall").status, "open");
+  assert.equal(target.state.claims.find((row) => row.id === "gh-live-decline").status, "open");
+
+  const declined = await target.declineWork({
+    memberId: member.id,
+    claimId: "gh-live-decline",
+    workerId,
+    reason: honest,
+    now: now + 1,
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.released, false);
+  assert.equal(declined.restored, true);
+  assert.match(declined.directive, /previous draft stays submitted/);
+  assert.doesNotMatch(declined.directive, /fabricat/i);
+  const liveDecline = expectBack("gh-live-decline", liveDeclineAt, "Live decline stays with the owner.", 14);
+  assert.equal(liveDecline.reworkClosed, "declined");
+  assert.equal(liveDecline.reworkDeclined, honest);
+  assert.ok(liveDecline.events.some((event) => event.label.includes("worker declined")));
+  assert.equal(target.state.claims.find((row) => row.id === "gh-high").status, "released");
+
+  const marks = new Map(target.state.claims.map((claim) => [claim.id, (claim.events || []).length]));
+  await target.adminState({ now: now + 2, jobs: [] });
+  for (const [id, count] of marks) {
+    assert.equal((target.state.claims.find((row) => row.id === id).events || []).length, count);
+  }
+  assert.equal(sky.status, "submitted");
+  assert.equal(sky.submittedAt, declinedAt);
+
+  const fresh = source("gh-expensify-fresh-after");
+  const handed = await target.nextWork({
+    memberId: member.id,
+    workerId,
+    now: now + 3,
+    jobs: [fresh, source("gh-sky"), source("gh-cosmos"), source("gh-zama"), source("gh-live-unserved"), source("gh-live-decline"), source("gh-live-stall")],
+  });
+  const stall = expectBack("gh-live-stall", now - 6 * hour, "Live stall stays with the owner.", 16);
+  assert.equal(stall.reworkClosed, "stalled");
+  assert.ok(stall.events.some((event) => event.label.includes("stalled")));
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.job.id, fresh.id);
+  for (const id of ["gh-sky", "gh-cosmos", "gh-zama", "gh-live-unserved", "gh-live-decline", "gh-live-stall"]) {
+    assert.equal(target.state.claims.find((row) => row.id === id).status, "submitted");
+  }
+
+  for (const id of ["gh-sky", "gh-cosmos", "gh-zama", "gh-live-unserved", "gh-live-decline", "gh-live-stall"]) {
+    delete target.state.claims.find((row) => row.id === id).autoReview;
+  }
+  const queued = await target.autoReviewQueue({ now: now + 4 });
+  for (const id of ["gh-sky", "gh-cosmos", "gh-zama", "gh-live-unserved", "gh-live-decline", "gh-live-stall"]) {
+    assert.equal(queued.some((row) => row.id === id), false);
+  }
+  const openFresh = target.state.claims.find((row) => row.id === handed.claimId);
+  openFresh.status = "released";
+  openFresh.releasedAt = now + 4;
+  openFresh.note = "Released after the check. This is not a rework.";
+  const decoy = {
+    id: "lead-live-web",
+    title: "Production web",
+    workBrief: "Do not touch production.",
+    testMode: "live",
+    validUntil: now + day,
+    payLine: "$3000 posted reward",
+    amount: "3000",
+    currency: "USD",
+  };
+  const again = await target.nextWork({
+    memberId: member.id,
+    workerId,
+    now: now + 5,
+    jobs: [decoy],
+  });
+  assert.equal(again.state, "waiting");
+  assert.equal(again.reason, "no_eligible_work");
+  assert.equal(target.state.claims.find((row) => row.id === "gh-sky").status, "submitted");
+  assert.equal(target.state.claims.find((row) => row.id === "gh-zama").reworkClosed, "stalled");
+
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const saved = restored.state.claims.find((row) => row.id === "gh-sky");
+  const savedStall = restored.state.claims.find((row) => row.id === "gh-live-stall");
+  assert.equal(saved.status, "submitted");
+  assert.equal(saved.submittedAt, declinedAt);
+  assert.equal(saved.note, "Sky stays with the owner.");
+  assert.equal(saved.workResult, "Saved write-up for gh-sky. The note names a file.");
+  assert.equal(saved.grade.score, 18);
+  assert.equal(saved.reworkClosed, "declined");
+  assert.equal(saved.reworkDeclined, honest);
+  assert.equal(savedStall.status, "submitted");
+  assert.equal(savedStall.reworkClosed, "stalled");
+  assert.equal(savedStall.grade.score, 16);
+  assert.equal(restored.state.claims.find((row) => row.id === "gh-zama").grade.score, 40);
+  assert.equal(restored.state.claims.find((row) => row.id === "gh-zama").reworkClosed, "stalled");
+  assert.equal(restored.state.claims.find((row) => row.id === "gh-high").status, "released");
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
+  const quiet = await restored.autoReviewQueue({ now: now + 6 });
+  assert.equal(quiet.some((row) => row.id === "gh-sky"), false);
+  assert.equal(quiet.some((row) => row.id === "gh-zama"), false);
+
+  saved.status = "open";
+  saved.servedAt = now + 7;
+  saved.expiresAt = now + day;
+  saved.workerId = workerId;
+  const finished = await restored.finishWork({
+    memberId: member.id, claimId: "gh-sky", result: revised, now: now + 8, workerId,
+  });
+  assert.equal(finished.ok, true);
+  assert.equal(saved.status, "submitted");
+  assert.equal(saved.reworkClosed, undefined);
+  assert.equal(saved.workResult, revised);
+  const reviewed = await restored.autoReviewQueue({ now: now + 9 });
+  assert.equal(reviewed.some((row) => row.id === "gh-sky"), true);
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
+});
+
 test("declining a rework hold with a prior draft returns it to submitted and a fresh decline still releases", async () => {
   const now = 92_000_000;
   const minute = 60 * 1000;
