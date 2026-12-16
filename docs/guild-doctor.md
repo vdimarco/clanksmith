@@ -21,7 +21,7 @@ After verifying the sign-in and MCP, `--fix` writes the Guild MCP entry into loc
 
 The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The CLI and tray app share this file. Use `--login` for a hidden prompt or pipe one token to `--token-stdin`. Piped and environment credentials are temporary unless combined with `--login`. Use `--watch` to recheck every 15 minutes.
 
-Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
+Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. An optional `tools` array of short tool names is stored when present. Omitting `tools` leaves any saved list unchanged. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
 
 ```sh
 npx -y clanksmith-guild-doctor@latest --max-concurrent 2 --hours-per-week 10

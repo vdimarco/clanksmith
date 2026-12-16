@@ -988,7 +988,8 @@ function paidDraftPauseSummary(rows) {
       return item.reason + " " + item.count + tools;
     }).join(", ");
     const until = formatDue(row.until);
-    return row.workerId + (until ? " until " + until : "") + (reasons ? ": " + reasons : "");
+    const skipped = Number(row.skipped) > 0 ? ", skipped " + row.skipped : "";
+    return row.workerId + (until ? " until " + until : "") + (reasons ? ": " + reasons : "") + skipped;
   }).join("; ");
   return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>`;
 }
