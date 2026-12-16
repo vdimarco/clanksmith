@@ -3,10 +3,90 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { GuildBook, emptyBook } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
-import { adminWorkersPage, renderMemberDashboard } from "./pages.mjs";
+import { adminWorkersPage, renderClaimReview, renderMemberDashboard } from "./pages.mjs";
 
 const origin = "https://clanksmith.com";
 const dash = { member: { handle: "Member" }, workLimit: 2, workStarts: 1, claims: [] };
+
+const reviewed = {
+  id: "example", handle: "Sample", title: "Compare two plans", status: "submitted",
+  workResult: "Illustrative plan", reviewBrief: "Describe the comparison. <brief>",
+  grade: { score: 90, source: "verified", rationale: "Verification passed. <result>" },
+  nexus: { state: "complete", score: 75, fit: 30, evidence: 30, clarity: 15, model: "sample/model",
+    reason: "The comparison omits the scope of the evidence. <reason>", recommendation: "revise",
+    next: "State the limits of the evidence." },
+};
+
+test("both dashboards and the individual claim show the two rationales against the saved brief", () => {
+  const claims = [reviewed];
+  const member = renderMemberDashboard({ dash: { ...dash, claims, ownerAccess: true, nexusEnabled: true } });
+  const owner = adminWorkersPage({ claims, nexusEnabled: true });
+  const claim = renderClaimReview({ state: { claims }, claim: reviewed });
+  for (const html of [member, owner, claim]) {
+    assert.match(html, /Guild <b>90\/100<\/b> · Machine check/);
+    assert.match(html, /Nexus <b>75\/100<\/b>/);
+    assert.match(html, /Disagreement · -15 pts/);
+    assert.match(html, /15 points below the Guild grade/);
+    assert.match(html, /Verification passed\. &lt;result&gt;/);
+    assert.match(html, /The comparison omits the scope of the evidence\. &lt;reason&gt;/);
+    assert.match(html, /Brief fit 30\/40 · Evidence 30\/40 · Clarity 15\/20/);
+    assert.match(html, /Revise\.<\/strong> State the limits of the evidence/);
+    assert.match(html, /Nexus assesses how well the writing addresses the brief/);
+    assert.match(html, /Nexus is advisory/);
+    assert.match(html, /Saved assignment brief/);
+    assert.match(html, /Describe the comparison/);
+    assert.doesNotMatch(html, /<brief>|<reason>|<result>/);
+  }
+  for (const html of [member, claim, adminWorkersPage({ claims })]) {
+    assert.doesNotMatch(html, /action="\/guild\/admin\/nexus"/);
+  }
+  assert.match(owner, /<form method="post" action="\/guild\/admin\/nexus"><button[^>]*>Review pending with Nexus<\/button><\/form>/);
+  assert.match(owner, /All work history · 1 reviewed/);
+  const blank = { ...reviewed, reviewBrief: "   ", nexus: { state: "missing_brief" } };
+  assert.doesNotMatch(renderClaimReview({ state: { claims: [blank] }, claim: blank }), /Saved assignment brief/);
+  assert.match(owner, /href="#disagreements">1 disagreement<\/a>/);
+  assert.match(owner, /href="\/guild\/admin\/nexus">View progress<\/a>/);
+  assert.match(owner, /across all workers, regardless of filters/);
+  assert.match(owner, /sends the saved brief and draft to Fireworks and uses credits/);
+});
+
+test("score gaps flag both directions at 15 points, including archived and zero grades", () => {
+  const claims = [60, 61, 75, 89, 90, 0].map((score, i) => ({
+    ...reviewed, id: "score-" + score, status: "accepted",
+    grade: { score, source: i ? "model" : "heuristic" },
+    nexus: { ...reviewed.nexus, recommendation: "ready_for_review", next: "none" },
+  }));
+  for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), adminWorkersPage({ claims })]) {
+    assert.match(html, /data-filter="disagreements"[^>]*>Disagreements <span>3<\/span>/);
+    assert.equal((html.match(/ data-disagreement/g) || []).length, 3);
+    assert.match(html, /Disagreement · \+15 pts/);
+    assert.match(html, /Disagreement · -15 pts/);
+    assert.match(html, /Disagreement · \+75 pts/);
+    assert.match(html, /class="gap">\+14 pts/);
+    assert.match(html, /class="gap">-14 pts/);
+    assert.match(html, /Both scores match/);
+    assert.match(html, /Heuristic grade 60\/100/);
+    assert.match(html, /Model grade 0\/100/);
+    assert.doesNotMatch(html, /Ready for review\.<\/strong> none/);
+  }
+});
+
+test("missing or restricted reviews do not leak a stale review or count as zero", () => {
+  const states = ["missing_brief", "private", "restricted", "pending", "running", "unavailable", "complete"];
+  const claims = states.map(state => ({
+    ...reviewed, id: state, reviewBrief: ["private", "restricted", "missing_brief"].includes(state) ? "Withheld brief" : "",
+    nexus: { ...reviewed.nexus, state, score: state === "complete" ? null : 0 },
+  }));
+  claims.push({ ...reviewed, id: "legacy", nexus: undefined });
+  const owner = adminWorkersPage({ claims, nexusEnabled: true });
+  assert.match(owner, /0 reviewed · 1 pending · 1 running/);
+  for (const html of [renderMemberDashboard({ dash: { ...dash, claims } }), owner]) {
+    assert.doesNotMatch(html, / data-disagreement|Withheld brief|Nexus <b>|The comparison omits|class="gap"/);
+    for (const label of ["No saved brief", "Private", "Restricted", "Pending", "Reviewing", "Unavailable"]) {
+      assert.ok(html.includes("Nexus · " + label));
+    }
+  }
+});
 
 test("prizes are discoverable without enrolling the member or exposing Atlas", () => {
   const html = renderMemberDashboard({ dash: { ...dash, allowResearch: true, member: { handle: 'A"><script>broken</script>' } } });

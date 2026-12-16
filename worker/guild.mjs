@@ -1,3 +1,4 @@
+import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
 import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus } from "./fairgame/feed.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
@@ -1642,6 +1643,24 @@ async function fairGameScan(request, env) {
   } catch { return json({ error: "scan_unavailable" }, 503); }
 }
 
+async function adminNexus(request, env) {
+  if (!["GET", "HEAD", "POST"].includes(request.method)) return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login && request.method !== "POST") return html(renderLogin());
+  if (!auth.ok) return json({ error: "unauthorized" }, auth.status);
+  const enabled = Boolean(env.GUILD_NEXUS_KEY?.trim());
+  try {
+    if (request.method === "POST") {
+      if (!enabled) return fail(request, "The Fireworks reviewer is unavailable.", 503);
+      // No draft, member ID, grade or model can be supplied by the client.
+      const status = await deskCall(env, "enqueueNexus", { now: Date.now() });
+      return wantsJson(request) ? json(status, 202) : redirect(new URL("/guild/admin/nexus", request.url).href);
+    }
+    const status = await deskCall(env, "nexusStatus", {});
+    return wantsJson(request) ? json(status) : html(nexusPage(status, enabled));
+  } catch (error) { return deskDown(request, error); }
+}
+
 async function adminWorkers(request, env, activityOnly = false) {
   if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
@@ -1650,7 +1669,7 @@ async function adminWorkers(request, env, activityOnly = false) {
   try {
     const now = Date.now();
     const data = await deskCall(env, "workerOverview", { now, activityOnly, route: env.FAIRGAME_ROUTE || "" });
-    return activityOnly ? json(data) : html(adminWorkersPage(data, now));
+    return activityOnly ? json(data) : html(adminWorkersPage({ ...data, nexusEnabled: Boolean(env.GUILD_NEXUS_KEY?.trim()) }, now));
   } catch (error) { return deskDown(request, error); }
 }
 
@@ -2475,6 +2494,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/fairgame/scan") return fairGameScan(request, env);
+  if (path === "/guild/admin/nexus") return adminNexus(request, env);
   if (path === "/guild/admin/workers") return adminWorkers(request, env);
   if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);
   if (path === "/guild/admin/fairgame") return adminFairGame(request, env);

@@ -3,6 +3,7 @@
 // GuildBook serializes mutations and commits the changed SQLite rows together.
 import { DurableObject } from "cloudflare:workers";
 import { sweepAutoReview } from "../guild.mjs";
+import { runNexusBatch } from "./nexus-queue.mjs";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook } from "./book.mjs";
 
@@ -66,6 +67,8 @@ const METHODS = new Set([
   "dashboard",
   "dashboardActivity",
   "workerOverview",
+  "enqueueNexus",
+  "nexusStatus",
   "agentView",
   "adminState",
   "signupRoster",
@@ -116,9 +119,18 @@ export class GuildDesk extends DurableObject {
     }));
   }
 
+  async alarm() {
+    await this.ready;
+    await runNexusBatch(this.book, this.env, at => this.ctx.storage.setAlarm(at));
+  }
+
   async run(method, args) {
     await this.ready;
     if (!METHODS.has(method)) throw new Error("unknown guild method");
-    return this.book[method](args || {});
+    const result = await this.book[method](args || {});
+    if (method === "enqueueNexus" && (result.queued || result.running)) {
+      await this.ctx.storage.setAlarm(Date.now() + 100);
+    }
+    return result;
   }
 }
