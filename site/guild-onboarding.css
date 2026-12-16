@@ -78,6 +78,11 @@ input[type="radio"], input[type="checkbox"] { width: 18px; height: 18px; flex: n
 .desktop-note { border-top: 1px solid var(--line); }
 .desktop-note summary { min-height: 44px; padding: 10px 0; font-weight: 600; }
 .desktop-note p { color: var(--muted); font-size: 14px; }
+.desktop-note .button { width: 100%; }
+.agent-instructions { max-height: 240px; overflow: auto; margin: 0; }
+.linux-note { display: grid; gap: 6px; }
+.linux-note .command { margin: 0; }
+#doctor-offline { display: grid; gap: 8px; }
 .checklist { padding-left: 22px; display: grid; gap: 8px; }
 .checklist ::marker { font-weight: 650; }
 .notice { padding: 12px 14px; border-radius: 12px; background: var(--paper); display: grid; gap: 4px; }

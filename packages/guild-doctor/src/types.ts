@@ -19,7 +19,7 @@ export type DoctorReport = {
 export const DEFAULT_ORIGIN = "https://clanksmith.com";
 export const RECENT_MS = 6 * 60 * 60 * 1000;
 export const GUILD_MCP_NAME = "clanksmith-guild";
-export const DOCTOR_VERSION = "0.2.0";
+export const DOCTOR_VERSION = "0.2.1";
 
 export type CapacitySnapshot = {
   maxConcurrent: number;

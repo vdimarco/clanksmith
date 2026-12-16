@@ -835,7 +835,7 @@ async function guildPage(request, env) {
         return redirect(organic.href);
       }
       const response = paidOnboarding && (paid || returningPaid) && !olderFlowLink
-        ? html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY, utm: readUtm({}, request) }))
+        ? html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY, utm: readUtm({}, request), origin: new URL(request.url).origin }))
         : await staticJoin(request, env);
       if (paid && request.method === "GET") response.headers.append("set-cookie", setCookie(PAID_FLOW_COOKIE, "1", request, PAID_FLOW_TTL_S));
       return response;
@@ -1001,6 +1001,8 @@ async function onboardingRequest(request, env, ctx, path) {
       utm: organic || paid ? readUtm({}, request) : {}, signupAttribution,
       agentAddedEventId: paid && signedIn ? member.connections.agentAddedEventId : "",
       downloads: doctorDownloadUrls(env),
+      origin: new URL(request.url).origin,
+      email: signedIn ? member.email : "",
     }));
   }
   if (path === ONBOARDING_PATH + "/status" && request.method === "GET") {
@@ -1031,7 +1033,7 @@ async function onboardingRequest(request, env, ctx, path) {
     }
     result = await deskCall(env, "setWorkLimit", { memberId, limit, research: ready.input.research, previewSettings: true });
   } else {
-    const token = await deskCall(env, "takeReveal", { memberId });
+    const token = await deskCall(env, "takeReveal", { memberId, keep: ready.input.keep === true });
     const cursor = token ? cursorInstallLink(new URL(request.url).origin, token) : "";
     return json(cursor ? { token, cursor } : { token });
   }

@@ -45,6 +45,15 @@ test("site Worker preserves redirects, cache rules, and board feed access", asyn
   assert.equal((await get("http://clanksmith.com/")).headers.get("location"), "https://clanksmith.com/");
 });
 
+test("onboarding pages can reach Guild Doctor on this computer", async () => {
+  const page = await handleRequest(new Request("https://clanksmith.com/guild/onboarding"), env);
+  assert.match(page.headers.get("content-security-policy"), /connect-src [^;]*http:\/\/127\.0\.0\.1:47321/);
+  const home = await handleRequest(new Request("https://clanksmith.com/"), env);
+  assert.doesNotMatch(home.headers.get("content-security-policy"), /127\.0\.0\.1:47321/);
+  const desk = await handleRequest(new Request("https://clanksmith.com/guild"), env);
+  assert.doesNotMatch(desk.headers.get("content-security-policy") || "", /127\.0\.0\.1:47321/);
+});
+
 test("/x/webhook is handled by the worker and www still redirects", async () => {
   let assets = 0;
   const counting = {

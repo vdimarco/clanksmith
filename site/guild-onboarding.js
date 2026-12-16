@@ -1,4 +1,6 @@
 import { recentCampaignTags } from "./campaign-capture.js";
+import { copyText } from "./guild-copy.js";
+import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel, LINUX_OFFLINE_HELP } from "./guild-doctor-handoff.js";
 
 const ROOT = "/guild/onboarding";
 const byId = id => document.getElementById(id);
@@ -47,13 +49,11 @@ async function request(path, method = "GET", body) {
   return data;
 }
 
-async function copy(text, feedback) {
-  try {
-    await navigator.clipboard.writeText(text);
-    feedback.textContent = "Copied.";
-  } catch {
-    feedback.textContent = text;
-  }
+function copy(text, feedback) {
+  return copyText(text).then((ok) => {
+    if (feedback) feedback.textContent = ok ? "Copied." : text;
+    return ok;
+  });
 }
 
 function bindSignIn(form) {
@@ -129,6 +129,8 @@ function bindDesk() {
   let pair = onboarding.dataset.pair || "";
   let doctorSeen = false;
   let doctorSignedIn = false;
+  let connecting = false;
+  let handedOff = false;
   let capacitySaved = false;
   let capacityDirty = false;
   let leftDoctor = false;
@@ -356,12 +358,20 @@ function bindDesk() {
     const href = link.dataset[os];
     if (href) link.href = href;
     link.textContent = labels[os];
+    const linux = byId("linux-appimage");
+    if (linux) linux.hidden = os !== "linux";
+  }
+
+  function linuxDesktop() {
+    const ua = navigator.userAgent || "";
+    return /Linux/i.test(ua) && !/Android/i.test(ua);
   }
 
   async function doctorApp() {
     try {
       const response = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/status", {
         cache: "no-store",
+        targetAddressSpace: "loopback",
         signal: AbortSignal.timeout(800),
       });
       if (!response.ok) return null;
@@ -372,30 +382,38 @@ function bindDesk() {
   }
 
   function paintDoctorActions() {
+    if (connecting) return;
     const download = byId("doctor-download");
     const connect = byId("open-doctor");
     const save = byId("spare-capacity").querySelector('button[type="submit"]');
     const lead = byId("doctor-lead");
     byId("doctor-connected").hidden = !doctorSignedIn;
+    if (doctorSignedIn) connect.textContent = doctorButtonLabel("connected");
     if (doctorSignedIn && !capacitySaved) {
       download.className = "text-button";
-      connect.hidden = true;
+      connect.hidden = false;
+      connect.disabled = true;
       save.className = "button";
       if (lead) lead.textContent = "Guild Doctor is connected. Save spare hours to continue.";
     } else if (doctorSignedIn) {
       download.className = "text-button";
-      connect.hidden = true;
+      connect.hidden = false;
+      connect.disabled = true;
       save.className = "button secondary";
       if (lead) lead.textContent = "Guild Doctor is connected.";
     } else if (doctorSeen) {
       download.className = "text-button";
       connect.hidden = false;
+      connect.disabled = false;
+      connect.textContent = doctorButtonLabel("idle");
       connect.className = "button";
       save.className = "button secondary";
       if (lead) lead.textContent = "Guild Doctor is open. Connect it to this Guild account.";
     } else {
       download.className = "button";
       connect.hidden = false;
+      connect.disabled = false;
+      connect.textContent = doctorButtonLabel("idle");
       connect.className = "button secondary";
       save.className = "button secondary";
       if (lead) lead.textContent = "Download it on this computer. This step moves on when Guild Doctor connects.";
@@ -422,13 +440,15 @@ function bindDesk() {
 
   async function pollDoctor() {
     const data = await doctorApp();
-    doctorSeen = Boolean(data);
-    doctorSignedIn = data?.signedIn === true;
+    doctorSeen = Boolean(data) || handedOff;
+    if (data?.signedIn === true || handedOff) doctorSignedIn = true;
+    else doctorSignedIn = false;
     paintDoctorActions();
     maybeAdvanceFromDoctor();
   }
 
   function launchDoctor() {
+    if (linuxDesktop()) return;
     const link = document.createElement("a");
     link.href = "clanksmith-guild-doctor://connect";
     document.body.append(link);
@@ -437,8 +457,6 @@ function bindDesk() {
   }
 
   paintDownload();
-  pollDoctor();
-  setInterval(pollDoctor, 5000);
   loadCapacity();
   byId("spare-capacity").addEventListener("submit", event => {
     event.preventDefault();
@@ -483,41 +501,106 @@ function bindDesk() {
     leftDoctor = true;
     show("choose");
   });
-  byId("open-doctor").addEventListener("click", event => run(event.target, byId("doctor-feedback"), async () => {
-    let app = await doctorApp();
-    if (!app) {
-      launchDoctor();
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 400));
-        app = await doctorApp();
-        if (app) break;
+  byId("open-doctor").addEventListener("click", async (event) => {
+    if (pending) return;
+    pending = true;
+    const button = event.currentTarget;
+    const feedback = byId("doctor-feedback");
+    const offline = byId("doctor-offline");
+    connecting = true;
+    button.disabled = true;
+    offline.hidden = true;
+    button.textContent = doctorButtonLabel("trying");
+    feedback.textContent = "Trying";
+    try {
+      const result = await attemptDoctorConnect({
+        probe: doctorApp,
+        launch: linuxDesktop() ? null : launchDoctor,
+        fetchToken: () => request("token", "POST", { keep: true }),
+        postToken: async (token) => {
+          const posted = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/connect", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            targetAddressSpace: "loopback",
+            body: JSON.stringify({ token, origin: location.origin }),
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!posted.ok) return false;
+          try { await request("token", "POST", {}); } catch { /* Guild Doctor already stored this token. */ }
+          return true;
+        },
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      });
+      if (result.state === "connected") {
+        handedOff = true;
+        doctorSeen = true;
+        doctorSignedIn = true;
+        button.textContent = doctorButtonLabel("connected");
+        feedback.textContent = "Connected";
+        offline.hidden = true;
+        await pollDoctor();
+        maybeAdvanceFromDoctor(true);
+        return;
       }
+      if (result.state === "offline") {
+        button.textContent = doctorButtonLabel("idle");
+        feedback.textContent = "";
+        byId("doctor-offline-help").textContent = result.help || (linuxDesktop() ? LINUX_OFFLINE_HELP : "");
+        offline.hidden = false;
+        return;
+      }
+      button.textContent = doctorButtonLabel("idle");
+      feedback.textContent = result.message || "Guild Doctor did not accept the sign-in.";
+    } finally {
+      connecting = false;
+      paintDoctorActions();
+      if (!doctorSignedIn) button.disabled = false;
+      pending = false;
     }
-    if (!app) {
-      byId("doctor-feedback").textContent = "Open Guild Doctor on this computer after it installs, then click Connect again.";
-      return;
-    }
-    const data = await request("token", "POST", {});
-    if (!data.token) {
-      byId("doctor-feedback").textContent = "This sign-in token was already handed off. If Guild Doctor is open, it keeps the token from the first connect.";
-      await pollDoctor();
-      return;
-    }
-    const posted = await fetch("http://127.0.0.1:" + DOCTOR_PORT + "/connect", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token: data.token, origin: location.origin }),
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!posted.ok) throw new Error("Guild Doctor did not accept the sign-in.");
-    await pollDoctor();
-    byId("doctor-feedback").textContent = "Guild Doctor has the sign-in token.";
-    maybeAdvanceFromDoctor(true);
-  }));
+  });
 }
 
-byId("copy-preview").addEventListener("click", () => copy(location.origin + onboardingPath, byId("preview-feedback")));
+const agentCopy = byId("copy-agent-instructions");
+if (agentCopy) {
+  let copiedTimer;
+  agentCopy.addEventListener("click", () => {
+    const text = byId("agent-instructions").textContent;
+    copyText(text).then((ok) => {
+      const feedback = byId("agent-copy-feedback");
+      if (!ok) {
+        feedback.textContent = "Select the instructions and copy them.";
+        return;
+      }
+      agentCopy.textContent = "Copied";
+      feedback.textContent = "Copied";
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        agentCopy.textContent = "Copy agent instructions";
+        feedback.textContent = "";
+      }, 2000);
+    });
+  });
+}
+const connectCopy = byId("copy-doctor-connect");
+if (connectCopy) {
+  let connectTimer;
+  connectCopy.addEventListener("click", () => {
+    copyText(CONNECT_COMMAND).then((ok) => {
+      const feedback = byId("doctor-connect-copy");
+      if (!ok) {
+        feedback.textContent = CONNECT_COMMAND;
+        return;
+      }
+      connectCopy.textContent = "Copied";
+      feedback.textContent = "Copied";
+      clearTimeout(connectTimer);
+      connectTimer = setTimeout(() => {
+        connectCopy.textContent = "Copy connect command";
+        feedback.textContent = "";
+      }, 2000);
+    });
+  });
+}
 const signIn = byId("preview-login");
 if (signIn) {
   bindSignIn(signIn);

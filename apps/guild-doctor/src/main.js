@@ -1,23 +1,26 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell } from "electron";
-import { createServer } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { applyLocalFixes, loadCredential, runChecks, saveCapacity, saveCredential } from "clanksmith-guild-doctor";
+import { applyLocalFixes, createConnectServer, loadCredential, originOf, runChecks, saveCapacity, saveCredential, tokenOk, CONNECT_PORT } from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
+import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
-const PORT = 47321;
+const PORT = CONNECT_PORT;
 const PROTOCOL = "clanksmith-guild-doctor";
 const home = homedir();
 const here = dirname(fileURLToPath(import.meta.url));
 const selfTest = process.argv.includes("--doctor-self-test");
+const windowTest = process.argv.includes("--doctor-window-test");
 
 if (process.platform === "linux") {
   // Wayland and X11. Chromium picks the session instead of defaulting to X11.
   app.commandLine.appendSwitch("ozone-platform-hint", "auto");
 }
-if (selfTest) {
+if (selfTest || windowTest) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch("ozone-platform", "headless");
 }
@@ -25,22 +28,9 @@ if (selfTest) {
 let tray;
 let windowRef;
 let lastReport;
-let server;
+let listener;
 
 const rank = { ok: 0, warn: 1, fail: 2 };
-
-function originOf(value) {
-  try {
-    const url = new URL(value || "https://clanksmith.com");
-    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (url.protocol === "https:" || (url.protocol === "http:" && local)) return url.origin;
-  } catch { /* use the public Guild */ }
-  return "https://clanksmith.com";
-}
-
-function tokenOk(value) {
-  return /^gld_[A-Za-z0-9_-]{20,120}$/.test(String(value || ""));
-}
 
 function credential() {
   return loadCredential(home) || { token: "", origin: "https://clanksmith.com" };
@@ -71,17 +61,6 @@ function trayImage(status) {
   return image;
 }
 
-function allowOrigin(origin) {
-  if (!origin) return "";
-  try {
-    const url = new URL(origin);
-    const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    if (url.origin === "https://clanksmith.com" || url.origin === "https://www.clanksmith.com") return url.origin;
-    if (url.protocol === "http:" && local) return url.origin;
-  } catch { /* reject */ }
-  return "";
-}
-
 async function check() {
   const saved = credential();
   const previous = lastReport;
@@ -95,54 +74,39 @@ async function check() {
   return report;
 }
 
+function registerLinuxScheme() {
+  if (process.platform !== "linux" || !process.env.APPIMAGE) return;
+  try {
+    const dir = join(home, ".local", "share", "applications");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "guild-doctor.desktop"), linuxDesktopFile(process.env.APPIMAGE));
+    spawn("xdg-mime", ["default", "guild-doctor.desktop", "x-scheme-handler/clanksmith-guild-doctor"], { stdio: "ignore" });
+  } catch {
+    // The page can still use the connect command when the desktop file cannot be written.
+  }
+}
+
+async function openGuild(url) {
+  if (process.platform === "linux" && process.env.APPDIR) {
+    const previous = process.env.LD_LIBRARY_PATH || "";
+    process.env.LD_LIBRARY_PATH = stripAppImageLibraryPath(previous, process.env.APPDIR);
+    try { return await shell.openExternal(url); }
+    finally { process.env.LD_LIBRARY_PATH = previous; }
+  }
+  return shell.openExternal(url);
+}
+
 function startLoopback() {
-  server = createServer((req, res) => {
-    const origin = allowOrigin(req.headers.origin || "");
-    const headers = {
-      "access-control-allow-methods": "GET, POST, OPTIONS",
-      "access-control-allow-headers": "content-type",
-      "access-control-allow-private-network": "true",
-      vary: "origin",
-    };
-    if (origin) headers["access-control-allow-origin"] = origin;
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, headers);
-      res.end();
-      return;
-    }
-    if (req.url === "/status" && req.method === "GET") {
-      const signedIn = lastReport?.checks?.find((row) => row.id === "sign-in")?.status === "ok";
-      res.writeHead(200, { ...headers, "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, signedIn, checkedAt: Date.now() }));
-      return;
-    }
-    if (req.url === "/connect" && req.method === "POST") {
-      if (!origin) {
-        res.writeHead(403, headers);
-        res.end(JSON.stringify({ ok: false }));
-        return;
-      }
-      const chunks = [];
-      req.on("data", (chunk) => chunks.push(chunk));
-      req.on("end", () => {
-        let body = {};
-        try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = {}; }
-        if (!tokenOk(body.token)) {
-          res.writeHead(400, { ...headers, "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: false }));
-          return;
-        }
-        saveCredential(home, { token: body.token, origin: originOf(body.origin) });
-        res.writeHead(200, { ...headers, "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
-        check().catch(() => {});
-      });
-      return;
-    }
-    res.writeHead(404, headers);
-    res.end();
+  createConnectServer({
+    home,
+    port: PORT,
+    signedIn: () => lastReport?.checks?.find((row) => row.id === "sign-in")?.status === "ok",
+    onSaved: () => { check().catch(() => {}); },
+  }).then((started) => {
+    listener = started;
+  }).catch(() => {
+    console.error("Guild Doctor could not listen on 127.0.0.1:" + PORT + ".");
   });
-  server.listen(PORT, "127.0.0.1");
 }
 
 function showWindow() {
@@ -159,7 +123,7 @@ function showWindow() {
     title: "Guild Doctor",
     backgroundColor: "#f4f1ea",
     webPreferences: {
-      preload: join(here, "preload.js"),
+      preload: join(here, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -213,6 +177,32 @@ if (selfTest) {
     console.log("guild-doctor-ready");
     app.exit(0);
   });
+} else if (windowTest) {
+  app.whenReady().then(async () => {
+    const win = new BrowserWindow({
+      show: true,
+      width: 480,
+      height: 760,
+      webPreferences: {
+        preload: join(here, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+      },
+    });
+    await win.loadFile(join(here, "index.html"));
+    const kind = await win.webContents.executeJavaScript("typeof window.guildDoctor");
+    console.log("guild-doctor-preload " + kind);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    if (process.env.GUILD_DOCTOR_SHOT) {
+      const image = await win.webContents.capturePage();
+      writeFileSync(process.env.GUILD_DOCTOR_SHOT, image.toPNG());
+    }
+    app.exit(kind === "object" ? 0 : 1);
+  }).catch((error) => {
+    console.error(error);
+    app.exit(1);
+  });
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -225,10 +215,13 @@ if (selfTest) {
     event.preventDefault();
     acceptLink(url);
   });
-  if (process.defaultApp) app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [process.argv[1]]);
-  else app.setAsDefaultProtocolClient(PROTOCOL);
+  if (!process.env.APPIMAGE) {
+    if (process.defaultApp) app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [process.argv[1]]);
+    else app.setAsDefaultProtocolClient(PROTOCOL);
+  }
 
   app.whenReady().then(() => {
+    registerLinuxScheme();
     startTray();
     startLoopback();
     showWindow();
@@ -241,8 +234,10 @@ if (selfTest) {
 ipcMain.handle("guild-doctor:check", () => check());
 ipcMain.handle("guild-doctor:fix", async () => {
   const saved = credential();
-  if (saved.token) applyLocalFixes({ home, token: saved.token, origin: saved.origin });
-  return check();
+  if (!saved.token) return { ok: false, error: "Sign in first." };
+  const fixes = applyLocalFixes({ home, token: saved.token, origin: saved.origin });
+  const report = await check();
+  return { ok: true, report, fixes };
 });
 ipcMain.handle("guild-doctor:capacity", async (_event, value) => {
   const saved = credential();
@@ -262,7 +257,7 @@ ipcMain.handle("guild-doctor:capacity", async (_event, value) => {
 });
 ipcMain.handle("guild-doctor:sign-in", () => {
   const saved = credential();
-  shell.openExternal(originOf(saved.origin) + "/guild/doctor/connect");
+  return openGuild(originOf(saved.origin) + "/guild/doctor/connect");
 });
 
 app.on("window-all-closed", () => {

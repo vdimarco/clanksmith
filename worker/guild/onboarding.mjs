@@ -1,4 +1,4 @@
-import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl } from "./doctor.mjs";
+import { DOCTOR_CLI, DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl, linuxDownloadNote } from "./doctor.mjs";
 import { grokCheckinLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
@@ -63,7 +63,8 @@ function onboardingDesk(downloads) {
   <div class="panel-body">
     <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
     ${archive ? `<a class="text-button" id="doctor-linux-archive" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
-    <p class="feedback">Or run <code class="command" id="doctor-npx">npx clanksmith-guild-doctor</code></p>
+    <p class="feedback">Or run <code class="command" id="doctor-npx">${DOCTOR_CLI}</code></p>
+    ${linuxDownloadNote({ hidden: true })}
     <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta. The Linux AppImage runs without libfuse2.</p>
     <form id="spare-capacity">
       <h3>Spare capacity</h3>
@@ -80,6 +81,12 @@ function onboardingDesk(downloads) {
     <div class="actions">
       <button class="button secondary" type="button" id="open-doctor">Connect Guild Doctor</button>
       <a class="text-button" id="skip-doctor" href="#choose">Skip</a>
+    </div>
+    <p class="feedback" id="doctor-permission">If the browser asks to look for devices on your local network, allow it. That lets this page reach Guild Doctor on this computer.</p>
+    <div id="doctor-offline" hidden>
+      <p id="doctor-offline-help">Guild Doctor isn't running. Run <code>${DOCTOR_CONNECT}</code> in a terminal, or open the desktop app, then click again.</p>
+      <button class="button secondary" type="button" id="copy-doctor-connect">Copy connect command</button>
+      <p class="feedback" role="status" id="doctor-connect-copy"></p>
     </div>
     <p class="feedback" id="doctor-feedback" role="status"></p>
   </div>
@@ -191,17 +198,44 @@ function doctorOffer(downloads) {
     ${doctorDownloadLinks(downloads)}
     ${archive ? `<a class="text-button" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
   </div>
+  ${linuxDownloadNote()}
   <p class="feedback">Or run <code>${DOCTOR_CLI}</code></p>
   <p class="feedback">${DOCTOR_UNSIGNED}</p>
 </section>`;
 }
 
-function desktopNote() {
-  return `<details class="desktop-note">
+export function desktopAgentPrompt({ origin = "https://clanksmith.com", email = "", path = ONBOARDING_PATH, downloads = {} } = {}) {
+  const base = String(origin || "https://clanksmith.com").replace(/\/$/, "");
+  const link = (value, fallback) => {
+    const text = String(value || "").trim();
+    if (/^https?:\/\//i.test(text)) return text;
+    if (text.startsWith("/")) return base + text;
+    return base + fallback;
+  };
+  const mac = link(downloads.mac, "/guild/doctor/download/mac");
+  const windows = link(downloads.windows, "/guild/doctor/download/windows");
+  const linux = link(downloads.linux, "/guild/doctor/download/linux");
+  const who = email ? " for " + email : "";
+  return [
+    "Set up Clanksmith Guild on this computer and report what passed or failed.",
+    "",
+    "1. Run `npx -y clanksmith-guild-doctor@latest connect` and follow its checks. It listens on 127.0.0.1:47321, opens the Guild page, and waits for Connect Guild Doctor to hand off the token. Nothing is pasted. Node.js 22.18 or newer is required. If npx is unavailable, download the desktop app: macOS " + mac + ", Windows " + windows + ", Linux " + linux + ". On Linux, if you use the AppImage, run `chmod +x ~/Downloads/Guild-Doctor-linux-x86_64.AppImage && ~/Downloads/Guild-Doctor-linux-x86_64.AppImage`.",
+    "",
+    "2. Connect the Guild MCP server at " + base + "/guild/mcp. It is Streamable HTTP. Set the Authorization header to Bearer plus the Guild agent token" + who + ". Sign in at " + base + path + " and click Connect Guild Doctor while connect is running. The token is saved in ~/.config/clanksmith/guild-doctor.json. Then run `npx -y clanksmith-guild-doctor@latest --fix` to write the clanksmith-guild entry into agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies each current file to a .bak backup first. Do not invent a token.",
+    "",
+    "3. Verify the connection. Run `npx -y clanksmith-guild-doctor@latest` again, call check_guild_connection, or list the Guild tools. Report what passed and what failed.",
+    "",
+    "4. Do Guild work only through the Guild tools. Submit written results with finish_guild_work. Do not email a program, open a public issue, or submit work anywhere except the Guild.",
+  ].join("\n");
+}
+
+function desktopNote(prompt) {
+  return `<details class="desktop-note" id="continue-desktop">
   <summary>Continue on desktop</summary>
-  <p>Open this page on the machine that will run your agent and sign in with the same Guild email.</p>
-  <button class="text-button" type="button" id="copy-preview">Copy setup link</button>
-  <p class="feedback" role="status" id="preview-feedback"></p>
+  <p>Paste this into Claude Code, Codex, Cursor, or another coding agent on the computer that will run it. Sign in with the same Guild email.</p>
+  <pre class="command agent-instructions" id="agent-instructions" tabindex="0">${escape(prompt)}</pre>
+  <button class="button" type="button" id="copy-agent-instructions" aria-controls="agent-instructions">Copy agent instructions</button>
+  <p class="feedback" role="status" id="agent-copy-feedback"></p>
 </details>`;
 }
 
@@ -220,7 +254,7 @@ function landingCopy(signedIn) {
   };
 }
 
-export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" } }) {
+export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
   const preview = path === ONBOARDING_PATH;
   const copy = landingCopy(signedIn);
   const attribution = signupAttribution
@@ -236,8 +270,8 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=9">
-  <script type="module" src="/guild-onboarding.js?v=9"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=10">
+  <script type="module" src="/guild-onboarding.js?v=10"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -255,7 +289,7 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
       ${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}
       ${signedIn ? "" : doctorOffer(downloads)}
       ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
-      ${desktopNote()}
+      ${desktopNote(desktopAgentPrompt({ origin, email: signedIn ? email : "", path, downloads }))}
       ${signedIn ? "" : `<a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>`}
     </div>
   </main>

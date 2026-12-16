@@ -104,8 +104,22 @@ function render(report) {
   fix.hidden = !checks.some((row) => row.fixable);
 }
 
+function describeFixes(fixes) {
+  const lines = [];
+  for (const row of fixes || []) {
+    if (row.action === "updated" || row.action === "created") {
+      lines.push(row.path + (row.backup ? " (backup " + row.backup + ")" : ""));
+    } else if (row.action === "failed") {
+      lines.push((row.path || "config") + ": " + (row.error || "not changed"));
+    }
+  }
+  return lines.length ? "Updated " + lines.join(", ") + "." : "";
+}
+
 async function refresh() {
   again.disabled = true;
+  summary.textContent = "Checking…";
+  setPresence("Checking", "idle");
   try {
     render(await window.guildDoctor.check());
   } catch (error) {
@@ -120,7 +134,16 @@ async function refresh() {
 async function runFix(button) {
   button.disabled = true;
   try {
-    render(await window.guildDoctor.fix());
+    const result = await window.guildDoctor.fix();
+    if (result?.error && !result.report) {
+      summary.textContent = result.error;
+      setPresence("Not signed in", "idle");
+      return;
+    }
+    if (result?.report) render(result.report);
+    const note = describeFixes(result?.fixes);
+    if (note) summary.textContent = note;
+    else if (result?.error) summary.textContent = result.error;
   } catch (error) {
     summary.textContent = error instanceof Error ? error.message : "The fix did not finish. Click Fix again.";
     setPresence("Could not fix", "bad");

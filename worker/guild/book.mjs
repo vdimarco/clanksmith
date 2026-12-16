@@ -2415,12 +2415,12 @@ export class GuildBook {
     });
   }
 
-  takeReveal({ memberId }) {
+  takeReveal({ memberId, keep = false }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member) return "";
       const token = member.revealToken || "";
-      member.revealToken = "";
+      if (!keep) member.revealToken = "";
       return token;
     });
   }
