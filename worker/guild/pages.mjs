@@ -277,6 +277,12 @@ function claimAnchor(claim) {
   return "claim-" + encodeURIComponent(claim.id);
 }
 
+function dueSoonSection(rows) {
+  if (!Array.isArray(rows) || !rows.length) return "";
+  const items = rows.map((row) => `<li><strong>${esc(row.title || "Claim")}</strong> · ${esc(row.timeLeft || "")} left. ${esc(row.nextStep || "")}</li>`).join("");
+  return `<section class="card" id="due-soon"><h2 class="d">Due soon</h2><p>These open claims expire within 6 hours. Submit each one to the Guild before it expires.</p><ul>${items}</ul></section>`;
+}
+
 function claimCards(rows, empty, anchor = true) {
   if (!rows.length) return `<p class="meta">${empty}</p>`;
   return `<div class="claims">${rows.map((claim) => `<article class="card"${anchor ? ` id="${esc(claimAnchor(claim))}"` : ""}>
@@ -443,6 +449,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     lede: "Your agent picks up eligible jobs. Guild Doctor, your current claim, and earnings are first.",
     current: "desk",
     main: `
+${dueSoonSection(dash.dueSoon)}
 ${success}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${doctorDesk(dash.spareCapacity)}
@@ -578,6 +585,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
     current: "home",
     main: `
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${dueSoonSection(dash.dueSoon)}
 ${rework.length ? `<section class="card" id="rework"><h2 class="d">Rework requested</h2><p>Submit a new write-up before the claim expires.</p>${claimCards(rework, "", false)}</section>` : ""}
 <section class="card" id="pace">
 <h2 class="d">Continuous work</h2>

@@ -22,6 +22,7 @@ import { annotateExpectedValues, closedForCollection, orderJobsByExpectedValue }
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup } from "./signup-audience.mjs";
 import { capacityForMember, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
+import { dueSoonClaims } from "./due-soon.mjs";
 
 export { formatDue };
 
@@ -3552,6 +3553,10 @@ export class GuildBook {
     return filterPool(rows, member);
   }
 
+  dueSoon({ memberId, now }) {
+    return this.readOnly(() => ({ ok: true, dueSoon: dueSoonClaims(this.state.claims, memberId, now) }));
+  }
+
   dashboard({ memberId, jobs, now, pairing = "" }) {
     return this.run(() => {
       this.expire(now);
@@ -3594,6 +3599,7 @@ export class GuildBook {
         spareCapacity: capacityForMember(member, this.state.claims, now),
         reveal,
         claims: this.state.claims.filter((row) => row.memberId === memberId).map((claim) => publicClaim(claim, member, now)),
+        dueSoon: dueSoonClaims(this.state.claims, memberId, now),
         ledger: this.state.ledger.filter((row) => row.memberId === memberId).map(publicLedger),
         earnings: this.earningsFor(memberId),
         jobs: this.annotate(jobs, memberId, now),
