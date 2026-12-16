@@ -428,7 +428,7 @@ test("paid receipts replace estimates, obligations survive rejection, overlappin
   const row = get();
   assert.deepEqual([row.receipts,row.paid,row.owed,row.unpriced,row.incomplete],[100,64,20,1,0]);
   assert.equal(Math.round(row.forecast),70);
-  assert.deepEqual(economicsMetrics(row,20,6),{signup:10,agent:10,ceiling:40,cash:10,profit:60,gap:0,ratio:3});
+  assert.deepEqual(economicsMetrics(row,20,6),{signup:10,agent:10,ceiling:40,cash:10,profit:60,gap:0,ratio:3,receiptsRatio:-0.5,linkedRatio:-0.5});
   assert.equal(economicsMetrics(row,100,6).gap,20);
   assert.equal(economicsMetrics(row,0,6).ratio,null);
   assert.equal(economicsMetrics(row,20,null).profit,null);
@@ -436,6 +436,60 @@ test("paid receipts replace estimates, obligations survive rejection, overlappin
   claims.push(claim("unsupported",{outcome:"paid",paidCurrency:"ETH",paidAmount:1}));
   assert.equal(economicsMetrics(get(),20,6).profit,null);
   assert.equal(economicsMetrics(get(),20,6).agent,10);
+});
+
+test("collection scenarios keep costs and liabilities and exclude internal draft URLs", () => {
+  const at = Date.parse("2026-12-15T16:00Z");
+  const [ad] = guildAds.keys();
+  const dates = cohortDates(new URLSearchParams(), at + DAY);
+  const members = [{ id: "member", funnel: { paid: true, ad, requested: at, verified: at + 1, agent_added: at + 2 } }];
+  const ledger = [{ claimId: "draft", currency: "CAD", memberAmount: "15", status: "owed" }];
+  const claim = id => ({ id, memberId: "member", claimedAt: at + 3, status: "accepted", ev: 73 });
+  const claims = [
+    { ...claim("draft"), deliverableUrl: "https://example.org/draft" },
+    { ...claim("linked"), deliverableUrl: "https://example.org/upstream", upstreamLinkedAt: at + 4 },
+    { ...claim("waiting"), outcome: "pending", outcomeUrl: "https://example.org/record" },
+    { ...claim("lost"), outcome: "rejected", outcomeUrl: "https://example.org/lost" },
+    { ...claim("withdrawn"), undeliverableReason: "closed" },
+  ];
+  const read = () => adEconomics({members, ledger, settings: {memberBps: 8000}}, claims, dates, at + DAY).rows[0];
+  const row = read();
+  assert.equal(row.forecast, 140);
+  assert.equal(row.linkedForecast, 40);
+  const metrics = economicsMetrics(row, 50, 5);
+  assert.deepEqual([metrics.ratio, metrics.linkedRatio, metrics.receiptsRatio], [1.4, -0.6, -1.4]);
+  for (const [spend, costs] of [[0, 5], [null, 5], [50, null]]) {
+    const m = economicsMetrics(row, spend, costs);
+    assert.deepEqual([m.ratio, m.linkedRatio, m.receiptsRatio], [null, null, null]);
+  }
+  Object.assign(claims[0], { outcome: "paid", paidCurrency: "CAD", paidAmount: 100 });
+  assert.equal(read().linkedForecast, 40);
+  assert.equal(read().forecast, 40);
+  assert.equal(economicsMetrics(read(), 50, 5).receiptsRatio, 0.6);
+  ledger[0].status = "paid";
+  assert.equal(economicsMetrics(read(), 50, 5).receiptsRatio, 0.6);
+  ledger.length = 0;
+  assert.equal(economicsMetrics(read(), 50, 5).linkedRatio, null);
+  assert.equal(economicsMetrics(read(), 50, 5).receiptsRatio, null);
+});
+
+test("shared forecasts stay with one ad and test records cannot displace real work", () => {
+  const at = Date.parse("2026-12-15T16:00Z");
+  const [first, second] = guildAds.keys();
+  const member = (id, ad, test = false) => ({ id, funnel: { paid: true, ad, requested: at, test } });
+  const members = [member("one", first), member("two", second), member("qa", second, true)];
+  const claim = (memberId, ev) => ({ id: memberId, memberId, sourceJobId: "shared", claimedAt: at + 1, status: "accepted", ev });
+  const claims = [claim("one", 73), { ...claim("two", 36.5), outcomeUrl: "https://example.org/record" }, claim("qa", 730)];
+  const dates = cohortDates(new URLSearchParams(), at + DAY);
+  const read = () => adEconomics({ members, ledger: [], settings: {memberBps: 8000}}, claims, dates, at + DAY)
+    .rows.map(row => [row.forecast, row.linkedForecast]);
+  assert.deepEqual(read(), [[20, 0], [0, 0]]);
+  claims[2].outcome = "paid";
+  assert.deepEqual(read(), [[20, 0], [0, 0]]);
+  claims[0].outcome = "rejected";
+  assert.deepEqual(read(), [[0, 0], [10, 10]]);
+  claims.push({ ...claim("organic", 0), outcome: "paid" });
+  assert.deepEqual(read(), [[0, 0], [0, 0]]);
 });
 
 test("economics panel is restricted to the authenticated ads page and rejects invalid date ranges", async () => {
@@ -446,6 +500,9 @@ test("economics panel is restricted to the authenticated ads page and rejects in
   assert.doesNotMatch(await read(url), /ad-economics|data-report/);
   const page = await read(url, {headers});
   assert.match(page, /Expected profit per \$1 spent/);
+  assert.match(page, /data-metric="linkedRatio"/);
+  assert.match(page, /data-metric="receiptsRatio"/);
+  assert.match(page, /hidden data-collection-risk/);
   assert.match(page, /guild-ad-economics\.js/);
   assert.doesNotMatch(page, /new.member@example.com|older@example.com/);
   assert.match(await read(url+"?from=bad", {headers}), /Choose a valid range/);
