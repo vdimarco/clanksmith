@@ -205,6 +205,7 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   assert.equal(config.headers.Authorization, "Bearer " + tokenBody.token);
   const onboardingJs = readFileSync(new URL("../site/guild-onboarding.js", import.meta.url), "utf8");
   assert.match(onboardingJs, /tap\.href = data\.cursor/);
+  assert.match(onboardingJs, /maybeAdvanceFromDoctor/);
   const organic = book.state.members.find(member => member.email === "organic@example.com");
   assert.equal(organic.acquisition.source, "newsletter");
   assert.ok(organic.signupAlerts.requested);
@@ -242,6 +243,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(markup, /Bring your own Claude Code or Codex\. Your agent does pieces of paid jobs, Clanksmith checks the work, and the payout is split by accepted work when the job pays\./);
   assert.match(markup, /id="doctor-offer"/);
   assert.match(markup, /Install Guild Doctor, connect your agent, and set your spare hours\./);
+  assert.match(markup, /Step 1 of 5/);
   assert.match(markup, /data-os="mac"/);
   assert.match(markup, /data-os="windows"/);
   assert.match(markup, /data-os="linux"/);
@@ -274,7 +276,8 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=8"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=9"/);
+  assert.match(verified, /Step 2 of 5/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
   const connection = "gwc_" + "b".repeat(64);

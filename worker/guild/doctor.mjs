@@ -7,6 +7,9 @@ const PLACEHOLDER = {
   linux: "https://clanksmith.com/guild/doctor/download/linux",
 };
 
+const APPIMAGE_NAME = "Guild-Doctor-linux-x86_64.AppImage";
+const ARCHIVE_NAME = "Guild-Doctor-linux-x64.tar.gz";
+
 function cleanUrl(value, fallback) {
   const text = String(value || "").trim();
   if (!text) return fallback;
@@ -27,6 +30,14 @@ export function doctorDownloadUrls(env = {}) {
   };
 }
 
+// The Linux secret points at one file. When that file is the static AppImage,
+// the .tar.gz published beside it is the archive choice. Other URLs stay as-is.
+export function linuxArchiveUrl(linuxUrl) {
+  const text = String(linuxUrl || "");
+  if (!text.endsWith(APPIMAGE_NAME)) return "";
+  return text.slice(0, -APPIMAGE_NAME.length) + ARCHIVE_NAME;
+}
+
 function escape(value = "") {
   return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 }
@@ -45,43 +56,58 @@ export function doctorDownloadLinks(downloads = {}, { primaryClass = "button", s
   }).join("\n");
 }
 
-export function renderDoctorChooser(urls) {
-  const links = Object.entries(LABELS).map(([key, label]) => `<li><a href="${escape(urls[key])}">Download for ${label}</a></li>`).join("");
+function shell(title, main) {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Download Guild Doctor</title>
+  <meta name="theme-color" content="#f4f1ea">
+  <meta name="color-scheme" content="light">
+  <title>${escape(title)}</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=9">
 </head>
 <body>
+  <header class="bar">
+    <div class="bar-inner">
+      <div class="brand"><img class="mark" src="/favicon.svg" alt="">Clanksmith <span class="guild">Guild</span></div>
+      <div class="bar-actions"><a class="text-button" href="/guild/onboarding">Guild setup</a></div>
+    </div>
+  </header>
   <main>
-    <h1>Download Guild Doctor</h1>
-    <ul>${links}</ul>
-    <p>Or run <code>${DOCTOR_CLI}</code>.</p>
+    <div class="flow">${main}</div>
   </main>
 </body>
 </html>`;
 }
 
+export function renderDoctorChooser(urls) {
+  const archive = linuxArchiveUrl(urls.linux);
+  const links = Object.entries(LABELS).map(([key, label]) => `<a class="button" data-os="${key}" href="${escape(urls[key])}">Download for ${label}</a>`).join("");
+  const archiveLink = archive ? `<a class="text-button" href="${escape(archive)}">Linux .tar.gz</a>` : "";
+  return shell("Download Guild Doctor", `<section class="panel">
+  <header class="panel-heading"><h2>Download Guild Doctor</h2><p>Pick the computer that will run your agent.</p></header>
+  <div class="panel-body">
+    <div class="doctor-downloads">${links}${archiveLink}</div>
+    <p class="feedback">Or run <code>${DOCTOR_CLI}</code>.</p>
+    <p class="feedback">The Linux AppImage runs without libfuse2. The .tar.gz is the same app in an archive.</p>
+  </div>
+</section>`);
+}
+
 export function renderDoctorHolding(os) {
   const label = LABELS[os] || "your computer";
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex">
-  <title>Guild Doctor for ${escape(label)}</title>
-</head>
-<body>
-  <main>
-    <h1>Download coming soon</h1>
-    <p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent:</p>
-    <pre>${DOCTOR_CLI}</pre>
-    <p><a href="/guild/onboarding">Back to Guild setup</a></p>
-  </main>
-</body>
-</html>`;
+  const linuxNote = os === "linux"
+    ? `<p class="feedback">When this link is live, it is an AppImage that runs without libfuse2. A .tar.gz archive is on the same release.</p>`
+    : "";
+  return shell("Guild Doctor for " + label, `<section class="panel">
+  <header class="panel-heading"><h2>Download coming soon</h2><p>Guild Doctor for ${escape(label)} is not on this link yet. Run this on the computer that will run your agent.</p></header>
+  <div class="panel-body">
+    <code class="command">${DOCTOR_CLI}</code>
+    ${linuxNote}
+    <p><a class="text-button" href="/guild/onboarding">Back to Guild setup</a></p>
+  </div>
+</section>`);
 }

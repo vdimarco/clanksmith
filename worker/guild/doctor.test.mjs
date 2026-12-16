@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
+import { linuxArchiveUrl } from "./doctor.mjs";
 import { handleGuild } from "../guild.mjs";
 
 const TOKEN = "review-secret";
@@ -168,6 +169,7 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   assert.match(html, /id="choose"[^>]*hidden/);
   assert.match(html, /Choose your agent/);
+  assert.match(html, /Step 2 of 5/);
   const holding = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/linux"), env);
   assert.equal(holding.status, 200);
   const holdingText = await holding.text();
@@ -178,4 +180,11 @@ test("the onboarding page leads with Guild Doctor and the installer link is a pl
   const redirect = await handleGuild(new Request("https://clanksmith.com/guild/doctor/download/mac"), env);
   assert.equal(redirect.status, 303);
   assert.equal(redirect.headers.get("location"), "https://downloads.example/Guild.dmg");
+});
+
+test("the linux archive link is the tar.gz published next to the static AppImage", () => {
+  const appimage = "https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x86_64.AppImage";
+  assert.equal(linuxArchiveUrl(appimage), "https://github.com/vdimarco/clanksmith/releases/download/guild-doctor-v0.2.0/Guild-Doctor-linux-x64.tar.gz");
+  assert.equal(linuxArchiveUrl("https://clanksmith.com/guild/doctor/download/linux"), "");
+  assert.equal(linuxArchiveUrl(""), "");
 });

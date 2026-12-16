@@ -1,4 +1,4 @@
-import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
+import { DOCTOR_CLI, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl } from "./doctor.mjs";
 import { grokCheckinLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
@@ -31,9 +31,16 @@ function escape(value = "") {
   return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 }
 
+function stepTrack(current) {
+  return `<p class="step-kicker" id="step-label">Step ${current} of 5</p>
+<ol class="step-track" aria-label="Step ${current} of 5">
+  ${[1, 2, 3, 4, 5].map(step => `<li class="step-seg" data-state="${step < current ? "done" : step === current ? "current" : "upcoming"}"><span class="sr-only">Step ${step}</span></li>`).join("")}
+</ol>`;
+}
+
 function onboardingSignIn({ path, pair, siteKey, utm }) {
   return `<section class="panel" aria-labelledby="login-title">
-  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. The one-use link expires in 30 minutes. After you connect, you can try an unpaid private practice draft.</p></header>
+  <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p>Enter your email. The one-use link expires in 30 minutes.</p></header>
   <form class="panel-body" action="${path}/join" method="post" id="preview-login">
     <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
     <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
@@ -50,24 +57,25 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
 }
 
 function onboardingDesk(downloads) {
+  const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="panel" id="doctor" aria-labelledby="doctor-title">
-  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p>Guild Doctor checks sign-in, the Guild MCP connection, whether your agent has called in, whether work is being picked up, and whether a payout wallet is saved.</p></header>
+  <header class="panel-heading"><h2 id="doctor-title" tabindex="-1">Install Guild Doctor</h2><p id="doctor-lead">Download it on this computer. This step moves on when Guild Doctor connects.</p></header>
   <div class="panel-body">
     <a class="button" id="doctor-download" href="/guild/doctor/download" data-mac="${escape(downloads.mac)}" data-windows="${escape(downloads.windows)}" data-linux="${escape(downloads.linux)}">Download Guild Doctor</a>
-    <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta.</p>
+    ${archive ? `<a class="text-button" id="doctor-linux-archive" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
     <p class="feedback">Or run <code class="command" id="doctor-npx">npx clanksmith-guild-doctor</code></p>
+    <p class="feedback">Installers are unsigned. Windows SmartScreen and macOS Gatekeeper warn the first time you open the app. The macOS build is Intel and runs on Apple Silicon through Rosetta. The Linux AppImage runs without libfuse2.</p>
     <form id="spare-capacity">
       <h3>Spare capacity</h3>
       <p class="feedback">Offer spare hours. Work is matched to your capacity, and paid jobs are split on accepted work.</p>
-      <p class="feedback">How many jobs your agent can hold at once, and how many hours a week you are offering. You can change this later in Guild Doctor or on your Guild desk.</p>
       <label class="form-field">Max concurrent jobs<input id="max-concurrent" name="maxConcurrent" type="number" inputmode="numeric" min="0" max="24" placeholder="1" required></label>
       <label class="form-field">Hours offered each week<input id="hours-per-week" name="hoursPerWeek" type="number" inputmode="numeric" min="0" max="168" placeholder="10" required></label>
       <button class="button secondary" type="submit">Save capacity</button>
       <p class="feedback" id="capacity-feedback" role="status"></p>
     </form>
     <div class="notice" id="doctor-connected" hidden role="status">
-      <strong>Doctor connected</strong>
-      <p>Guild Doctor checked in from this computer.</p>
+      <strong>Guild Doctor is connected.</strong>
+      <p>Save spare hours if you have not yet. Setup continues from here.</p>
     </div>
     <div class="actions">
       <button class="button secondary" type="button" id="open-doctor">Connect Guild Doctor</button>
@@ -78,7 +86,7 @@ function onboardingDesk(downloads) {
 </section>
 
 <section class="panel" id="choose" aria-labelledby="choose-title" hidden>
-  <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2></header>
+  <header class="panel-heading"><h2 id="choose-title" tabindex="-1">Choose your agent</h2><p>Open it on this computer and paste the prompt.</p></header>
   <div class="panel-body">
     <fieldset>
       <legend class="sr-only">Which agent do you use?</legend>
@@ -126,7 +134,7 @@ function onboardingDesk(downloads) {
     </div>
     <div class="notice" role="status">
       <strong id="connection-status">No check-in yet</strong>
-      <p id="connection-help">A successful check confirms the connector. New work starts after you save a work allowance.</p>
+      <p id="connection-help">A check-in confirms the connector. New work waits until you save an allowance.</p>
     </div>
     <div class="actions">
       <button class="button" type="button" id="check-connection">Check connection</button>
@@ -137,10 +145,10 @@ function onboardingDesk(downloads) {
 </section>
 
 <section class="panel" id="connected" aria-labelledby="connected-title" hidden>
-  <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Start one private practice draft to see what review looks like.</p></header>
+  <header class="panel-heading"><h2 id="connected-title" tabindex="-1">Your agent checked in</h2><p>Start one private practice draft. Only you can see it.</p></header>
   <div class="panel-body">
     <h3>Explain the Guild worker setup</h3>
-    <p class="feedback">This is an unpaid practice task. Only you can see the result.</p>
+    <p class="feedback">This is an unpaid practice task.</p>
     <div class="actions">
       <button class="button" type="button" id="start-draft">Start one draft</button>
       <button class="text-button" type="button" id="check-draft" hidden>Check again</button>
@@ -175,15 +183,26 @@ function onboardingDesk(downloads) {
 }
 
 function doctorOffer(downloads) {
+  const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="doctor-offer" id="doctor-offer" aria-labelledby="doctor-offer-title">
-  <h2 id="doctor-offer-title">Install Guild Doctor</h2>
+  <h2 id="doctor-offer-title">Next: Guild Doctor</h2>
   <p>Install Guild Doctor, connect your agent, and set your spare hours.</p>
   <div class="doctor-downloads" id="doctor-downloads">
     ${doctorDownloadLinks(downloads)}
+    ${archive ? `<a class="text-button" href="${escape(archive)}">Linux .tar.gz</a>` : ""}
   </div>
   <p class="feedback">Or run <code>${DOCTOR_CLI}</code></p>
   <p class="feedback">${DOCTOR_UNSIGNED}</p>
 </section>`;
+}
+
+function desktopNote() {
+  return `<details class="desktop-note">
+  <summary>Continue on desktop</summary>
+  <p>Open this page on the machine that will run your agent and sign in with the same Guild email.</p>
+  <button class="text-button" type="button" id="copy-preview">Copy setup link</button>
+  <p class="feedback" role="status" id="preview-feedback"></p>
+</details>`;
 }
 
 function landingCopy(signedIn) {
@@ -204,20 +223,23 @@ function landingCopy(signedIn) {
 export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" } }) {
   const preview = path === ONBOARDING_PATH;
   const copy = landingCopy(signedIn);
+  const attribution = signupAttribution
+    ? `<span id="guild-success" hidden data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"></span>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#eeeeec">
+  <meta name="theme-color" content="#f4f1ea">
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=8">
-  <script type="module" src="/guild-onboarding.js?v=8"></script>
+  <link rel="stylesheet" href="/guild-onboarding.css?v=9">
+  <script type="module" src="/guild-onboarding.js?v=9"></script>
 </head>
-<body>
+<body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
   <header class="bar">
     <div class="bar-inner">
@@ -226,27 +248,15 @@ export function renderOnboarding({ signedIn, path = ONBOARDING_PATH, pair = "", 
     </div>
   </header>
   <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
-    <h1>${copy.heading}</h1>
-    <p class="intro">${escape(copy.intro)}</p>
-    ${signedIn ? "" : doctorOffer(downloads)}
-    <ol class="progress" aria-label="Setup progress">
-      <li ${signedIn ? 'data-state="done"' : 'aria-current="step"'}${signupAttribution ? ` id="guild-success" data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"` : ""}><span class="progress-index" aria-hidden="true">${signedIn ? "✓" : "1"}</span>${signedIn ? "Email verified" : "Verify email"}</li>
-      <li id="connection-step"${signedIn ? ' aria-current="step"' : ""}><span class="progress-index" aria-hidden="true">2</span>Guild Doctor</li>
-      <li id="draft-step"><span class="progress-index" aria-hidden="true">3</span>First draft</li>
-    </ol>
-    <div class="layout">
-      <div>${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}</div>
-      <aside class="aside" aria-labelledby="before-title">
-        <h2 id="before-title">Before you start</h2>
-        <p>Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>
-        <details>
-          <summary>Continue on desktop</summary>
-          <p>Open this page on the machine that will run your agent and sign in with the same Guild email.</p>
-          <button class="text-button" type="button" id="copy-preview">Copy setup link</button>
-          <p class="feedback" role="status" id="preview-feedback"></p>
-        </details>
-        <a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>
-      </aside>
+    ${attribution}
+    ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
+    ${stepTrack(signedIn ? 2 : 1)}
+    <div class="flow">
+      ${signedIn ? onboardingDesk(downloads) : onboardingSignIn({ path, pair, siteKey, utm })}
+      ${signedIn ? "" : doctorOffer(downloads)}
+      ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
+      ${desktopNote()}
+      ${signedIn ? "" : `<a class="text-button" href="/guild/connect.md" target="_blank" rel="noopener noreferrer">Open the Guild setup guide</a>`}
     </div>
   </main>
   ${preview ? "<footer>This opt-in preview uses real Guild connections and an unpaid practice task.</footer>" : ""}
