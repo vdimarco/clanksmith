@@ -53,6 +53,7 @@ const METHODS = new Set([
   "claimDuePayoutNotes",
   "finishPayoutNote",
   "setSplit",
+  "dueSoon",
   "dashboard",
   "agentView",
   "adminState",
