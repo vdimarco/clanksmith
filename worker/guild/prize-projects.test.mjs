@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { guildJobs, handleGuild } from "../guild.mjs";
 import { emptyBook, GuildBook, RESEARCH_DAILY_CAP } from "./book.mjs";
-import { renderAdmin, renderClaimReview } from "./pages.mjs";
+import { buildGuildOverview } from "./overview.mjs";
+import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
 import { researchCapStarts } from "./research-cap.mjs";
 
 const origin = "https://clanksmith.com";
@@ -203,6 +204,13 @@ test("the owner queue and claim page offer only unpaid accept or reject for a vo
     author: "codex", pairedWorker: true, result, requireIdentity: true });
   const state = await desk.adminState({ jobs: [], now: now + 2 });
   const [claim] = state.claims;
+  const overview = buildGuildOverview({ claims: [claim, { ...claim, id: "accepted", status: "accepted" }], now: now + 2 });
+  assert.equal(overview.action.review, 1);
+  assert.equal(overview.action.regrade, 0);
+  assert.deepEqual(overview.delivery.payers, []);
+  const dash = await desk.dashboard({ memberId: "ada", jobs: [], now: now + 2, revealAgent: false });
+  const memberPage = renderDashboard({ origin, dash });
+  assert.equal(memberPage.split('href="/guild/dashboard#claim-' + claim.id + '"').length, 3);
   const queue = renderAdmin({ state, page: "claims" }).split('<section id="queue">')[1];
   const detail = renderClaimReview({ state, claim });
   for (const html of [queue, detail]) {

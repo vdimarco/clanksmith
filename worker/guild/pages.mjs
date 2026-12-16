@@ -281,6 +281,7 @@ function due(ms) {
 
 function memberReview(claim) {
   if (claim.status !== "submitted") return "";
+  if (claim.prizeProject) return '<p class="meta">Your private plan is waiting for the Guild owner to review it.</p>';
   const review = claim.reviewStatus;
   const owner = review?.owner === "independent" ? "With the independent reviewer"
     : review?.owner === "grader" ? "Waiting for automatic grading" : "With the Guild owner";
@@ -371,11 +372,15 @@ function jobArticle(job, { form = true } = {}) {
   return `<article class="card job"${id}><div class="job-top"><h3><a href="${esc(job.url)}">${esc(job.title)}</a></h3><span class="pay">${esc(job.payLine)}</span>${evFigure(job)}</div>${action}</article>`;
 }
 
+function claimLink(claim) {
+  return claim.url || "/guild/dashboard#" + claimAnchor(claim);
+}
+
 function claimFocus(claim) {
   const dueLine = claim.expiresAt ? " Due " + due(claim.expiresAt) + "." : "";
   const note = claim.note ? `<p>${esc(claim.note)}</p>` : "";
   const state = claim.status === "submitted" ? "In review" : "Open claim";
-  return `<p><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
+  return `<p><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a></p>${note}<p class="meta">${state}.${esc(dueLine)} <a href="#claims">Work history</a></p>`;
 }
 
 function currentWork(dash) {
@@ -441,7 +446,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const practice = dash.practice
     ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
     : "";
-  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${claim.status === "accepted" ? esc(payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim)) : esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
+  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${claim.status === "accepted" ? esc(payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim)) : esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
   const ledger = memberLedger(dash);
   const note = noticeText(notice);
   return shell({
@@ -708,7 +713,8 @@ ${running || resume ? `<form method="post" action="/guild/work-limit">
 
 export function renderMemberDashboard({ dash, notice, wallet = null }) {
   const visible = (dash.claims || []).filter(c => !isRoutineSatReceipt(c)).reverse()
-    .sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
+    .sort((a, b) => Number(b.status === "open") - Number(a.status === "open")
+      || (b.submittedAt || b.claimedAt || 0) - (a.submittedAt || a.claimedAt || 0));
   const rework = visible.filter(c => c.status === "open" && c.note);
   const reviewing = visible.filter(c => historyGroup(c) === "review");
   const accepted = visible.filter(c => c.status === "accepted");
