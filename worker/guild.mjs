@@ -1,3 +1,4 @@
+import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
 // The owner accepts work into a ledger. Nothing here moves money.
@@ -1428,7 +1429,8 @@ async function adminPage(request, env, section = "overview") {
     } catch {
       jobs = [];
     }
-    const state = await deskCall(env, "adminState", { now, jobs });
+    const cohort = section === "attribution" ? cohortDates(new URL(request.url).searchParams, now) : undefined;
+    const state = await deskCall(env, "adminState", { now, jobs, cohort });
     state.adsReportingConfigured = Boolean(env.OPENAI_ADS_CAPI_KEY?.trim());
     const pipeline = await readPipelineRefresh(env.GUILD);
     if (pipeline && state?.overview) state.overview.pipeline = pipeline;

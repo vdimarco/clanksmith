@@ -3,6 +3,10 @@ import test from "node:test";
 import { GuildBook } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
 
+import { adEconomics, cohortDates } from "./ad-economics.mjs";
+import { guildAds } from "./attribution.mjs";
+import { economicsMetrics } from "../../site/guild-ad-economics.js";
+
 const TOKEN = "review-secret";
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -386,3 +390,64 @@ function shape(value) {
   }
   return typeof value;
 }
+
+test("owner economics follows first paid requests on Toronto dates and excludes test, organic and late activity", async () => {
+  const now = Date.parse("2026-12-16T17:00:00Z");
+  const range = cohortDates(new URLSearchParams(), now);
+  assert.deepEqual(range, { start: "2026-12-15", end: "2026-12-15", last: "2026-12-15" });
+  for (const q of ["from=2026-12-16", "from=2026-02-30", "through=2026-12-20", "from=bad"]) {
+    assert.equal(cohortDates(new URLSearchParams(q), now).invalid, true);
+  }
+  assert.equal(cohortDates(new URLSearchParams(), Date.parse("2026-03-09T04:03:00Z")).last, "2026-03-08");
+  const [a,b] = [...guildAds.keys()];
+  const at = Date.parse("2026-12-15T05:00:00Z");
+  const member = (id, attrs) => ({ id, email: id + "@guild.localhost", funnel: {
+    paid: true, ad: a, requested: at, verified: at+1000, agent_added: at+2000, ...attrs,
+  } });
+  const members = [member("yes"), member("also", {ad:b, requested:at+DAY-1, verified:at+DAY, agent_added:at+31*DAY}),
+    member("older",{requested:at-1}), member("other",{requested:at+DAY}), member("organic",{paid:false}),
+    member("unknown",{ad:"other"}), member("test",{test:true}), {...member("internal"), email:"v+qa@ug.hn"}];
+  const data = adEconomics({members, ledger:[], settings:{memberBps:8000}}, [], range, at+45*DAY);
+  assert.deepEqual(data.rows.map(x=>[x.requested,x.verified,x.connected,x.developing]),[[1,1,1,0],[1,1,0,0]]);
+  assert.doesNotMatch(JSON.stringify(data), /guild\.localhost|ad_12c9|v\+qa/);
+});
+
+test("paid receipts replace estimates, obligations survive rejection, overlapping offers count once", () => {
+  const at = Date.parse("2026-12-15T05:17Z");
+  const range = cohortDates(new URLSearchParams(), at+DAY);
+  const [ad] = guildAds.keys();
+  const members = ["a","b"].map(id => ({ id, funnel:{paid:true,ad,requested:at,verified:at+2,agent_added:at+5} }));
+  const claim = (id, extra={}) => ({ id, memberId:"a", jobId:id, claimedAt:at+100, status:"submitted", ev:73, ...extra });
+  const claims = [claim("settled",{outcome:"paid",paidCurrency:"USD",paidAmount:73,status:"accepted",paidAt:new Date(at+39*DAY).toISOString()}),
+    claim("duplicate",{sourceJobId:"settled"}), claim("candidate"), claim("retry",{sourceJobId:"candidate",ev:36.5}),
+    claim("lost",{outcome:"rejected"}), claim("late",{claimedAt:at+30*DAY}), claim("practice",{jobId:"guild-onboarding-practice"}),
+    claim("fake",{currency:"TESTFAKE"}), claim("owed",{status:"accepted",ev:36.5}),claim("unknown",{evBasis:"unpriced",ev:0})];
+  const ledger = [{ claimId:"settled",memberAmount:"60",currency:"CAD",status:"paid" },
+    {claimId:"lost",memberAmount:"4",currency:"CAD",status:"paid"},{claimId:"owed",memberAmount:"20",currency:"CAD",status:"owed"}];
+  const get = () => adEconomics({ members, ledger, settings:{memberBps:8000}},claims,range,at+40*DAY).rows[0];
+  const row = get();
+  assert.deepEqual([row.receipts,row.paid,row.owed,row.unpriced,row.incomplete],[100,64,20,1,0]);
+  assert.equal(Math.round(row.forecast),70);
+  assert.deepEqual(economicsMetrics(row,20,6),{signup:10,agent:10,ceiling:40,cash:10,profit:60,gap:0,ratio:3});
+  assert.equal(economicsMetrics(row,100,6).gap,20);
+  assert.equal(economicsMetrics(row,0,6).ratio,null);
+  assert.equal(economicsMetrics(row,20,null).profit,null);
+  assert.equal(economicsMetrics(row,NaN,6).signup,null);
+  claims.push(claim("unsupported",{outcome:"paid",paidCurrency:"ETH",paidAmount:1}));
+  assert.equal(economicsMetrics(get(),20,6).profit,null);
+  assert.equal(economicsMetrics(get(),20,6).agent,10);
+});
+
+test("economics panel is restricted to the authenticated ads page and rejects invalid date ranges", async () => {
+  const { env } = world();
+  const url = "https://clanksmith.com/guild/admin/attribution";
+  const headers = { authorization: "Bearer " + TOKEN };
+  const read = async (path, options) => (await handleGuild(new Request(path, options), env)).text();
+  assert.doesNotMatch(await read(url), /ad-economics|data-report/);
+  const page = await read(url, {headers});
+  assert.match(page, /Expected profit per \$1 spent/);
+  assert.match(page, /guild-ad-economics\.js/);
+  assert.doesNotMatch(page, /new.member@example.com|older@example.com/);
+  assert.match(await read(url+"?from=bad", {headers}), /Choose a valid range/);
+  assert.doesNotMatch(await read(url+"?from=bad", {headers}), /data-report=/);
+});
