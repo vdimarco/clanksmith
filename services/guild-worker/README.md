@@ -11,7 +11,8 @@ Use service variables for the existing **paired worker** credential
 a dedicated project API key (`CODEX_API_KEY`). Seal sensitive variables where
 supported. Keep sign-in files and member tokens off the service. This worker
 uses API billing. Configure project spending alerts and check Guild work limits
-before switching over. A job can use additional model calls for retries and
+before switching over. Use `GUILD_CODEX_MODEL=gpt-6-luna` for Luna or leave the
+model unset for GPT-6.2 Sol. A job can use additional model calls for retries and
 quality repair. Set `GUILD_AUTO_REVISE=1` only for a worker already doing revisions.
 
 1. Deploy with `GUILD_MODE=verify` (default). The worker checks its pairing with a
@@ -26,7 +27,7 @@ quality repair. Set `GUILD_AUTO_REVISE=1` only for a worker already doing revisi
    of the previous instance. An independent review timer can continue to run.
 4. To roll back, wait for idle, return the service to `verify` and confirm polling
    has stopped before restarting the previous instance. Verify again for any key
-   change. Maintain the same volume across deployments for delivery retries.
+   or model change. Maintain the same volume across deployments for delivery retries.
 
 Run `node --test scripts/guild-worker.test.mjs services/guild-worker/hosted.test.mjs`
 to exercise the protocol with local fixtures. The Docker build runs the tests too.

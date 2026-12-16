@@ -22,6 +22,7 @@ export async function checkPairing(token, request = fetch) {
 
 export async function prepare({ token, workerId, key, stateDir, mode, revisions, signal,
   request = fetch, verify = probe, generate = draft, log = console.log }) {
+  if (!["gpt-6.2-sol", "gpt-6-luna"].includes(model)) throw new WorkerError("Invalid worker model");
   if (!["verify", "active"].includes(mode)) throw new WorkerError("Invalid worker mode");
   if (!/^[a-f0-9-]{36}$/.test(workerId)) throw new WorkerError("Missing or invalid worker ID");
   await checkPairing(token, request);

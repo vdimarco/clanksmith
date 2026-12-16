@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { WorkerError } from "../../scripts/guild-transport.mjs";
 
 const run = promisify(execFile);
-export const model = "gpt-6.2-sol";
+export const model = process.env.GUILD_CODEX_MODEL || "gpt-6.2-sol";
 export const prefix = ["--model", model];
 export const check = "The Guild worker is ready.";
 
@@ -13,6 +13,7 @@ export function diagnosis(error) {
   const text = String(error.stderr || "");
   if (error.code === "ENOENT") return "CLI missing";
   if (error.killed || error.signal) return "CLI interrupted or timed out";
+  if (/billing/i.test(text) && /credit/i.test(text)) return "organization billing or credit balance";
   if (/insufficient.quota|exceeded your current quota|billing.hard.limit|out of credits|usage_limit_reached/i.test(text)) return "project quota or credit limit";
   if (/invalid.api.key|incorrect api key|unauthorized|\b401\b|authentication failed|missing bearer/i.test(text)) return "key rejected";
   if (/must be verified|verify (?:your|the) organization|organization.verification|verification.required/i.test(text)) return "organization verification required";
@@ -47,21 +48,6 @@ export async function probe(key, signal) {
     return stdout.trim();
   } catch (error) {
     const reason = diagnosis(error);
-    throw new WorkerError("Codex check failed (" + reason + ")" + diagnosticTags(error));
+    throw new WorkerError("Codex check failed for " + model + " (" + reason + ")");
   }
-}
-
-// Fixed vocabulary only. In particular, never record URLs, request IDs,
-// credentials, response bodies, or arbitrary fields from the CLI.
-export function diagnosticTags(error) {
-  const info = String(error.stderr || "").split(/(?:^|\n)(?:ERROR:|error:|Error:)/).at(-1).toLowerCase();
-  const fields = ["billing", "balance", "credit", "quota", "limit", "payment", "plan", "disabled",
-    "organization", "project", "tier", "verified", "access", "permission", "model", "reasoning",
-    "summary", "effort", "tool", "input", "parameter", "instructions", "temperature", "stream",
-    "header", "token", "api key", "auth", "region", "country", "supported", "missing", "required",
-    "context", "empty", "localhost", "websocket", "firewall", "proxy", "denied", "cloudflare",
-    "responses", "account", "codex", "scope", "safety", "policy", "store", "data retention",
-    "invalid", "content", "request", "400", "401", "403", "404", "429"];
-  const tags = fields.filter(field => info.includes(field));
-  return tags.length ? " [" + tags.join(",") + "]" : "";
 }
