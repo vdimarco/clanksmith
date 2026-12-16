@@ -7,14 +7,17 @@
 // Scout text often drops those words ("$250,000 pool", "$250K", "$3,000"). Any
 // amount on a lead job is still a cap, unless the pay line is an explicit posted
 // reward for that work. The cap is reported as maxReward and is not the ev amount.
-// With only a cap, ev uses the program's median posted reward when one exists,
-// otherwise 0. The median is built only from posted rewards, never from caps.
-// Nothing here changes a grade, a status, or a payout.
+// With only a cap, ev uses a stated reward floor when the listing already has
+// one, otherwise the program's median posted reward, otherwise 0. The floor is
+// the lowest tier on the job, its stored reward table, or the claim's copied
+// brief. It is not a guess and it is not the program maximum. The median is
+// built only from posted rewards, never from caps or floors. A claim with none
+// of these stays unpriced. Nothing here changes a grade, a status, or a payout.
 
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
-import { statedRewardFloor } from "./reward-floor.mjs";
+import { normalizeRewardFloor, statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
@@ -56,6 +59,37 @@ function rewardReading(record) {
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
   if (isLeadRecord(record) && !isPostedRewardLine(record)) return { postedUsd: null, maxReward: amount, currency };
   return { postedUsd: amount * rate, maxReward: null, currency };
+}
+
+function floorSourceRecord(record) {
+  if (!record || typeof record !== "object") return record;
+  const extra = String(record.reviewBrief || "").trim();
+  if (!extra) return record;
+  const brief = String(record.workBrief || "");
+  if (brief.includes(extra)) return record;
+  return { ...record, workBrief: brief ? brief + "\n" + extra : extra };
+}
+
+// A posted price wins. Otherwise the lowest tier the record already states.
+// The admin catalog replaces a brief with "yes", so a stored floor still counts.
+function concreteFloor(record) {
+  if (!record || typeof record !== "object") return null;
+  const view = floorSourceRecord(record);
+  const floor = statedRewardFloor(view) || normalizeRewardFloor(record.rewardFloor);
+  if (!floor) return null;
+  const amount = Number(floor.amount);
+  const rate = USD_RATE[String(floor.currency || "").toUpperCase()];
+  if (!Number.isFinite(amount) || amount <= 0 || rate == null) return null;
+  const source = String(floor.source || "").replace(/\s+/g, " ").trim();
+  if (!source) return null;
+  return { usd: amount * rate, source };
+}
+
+function floorKind(record, job, own) {
+  if (!own) return "job";
+  if (job && job !== record) return "claim";
+  if (record?.status || record?.memberId || record?.reviewBrief) return "claim";
+  return "job";
 }
 
 function amountSource(kind, record) {
@@ -174,6 +208,19 @@ function pricedAmount(record, job, pool) {
   }
   let evBasis = "priced";
   if (amount == null) {
+    const ownFloor = concreteFloor(record);
+    const linkedFloor = ownFloor || !job || job === record ? null : concreteFloor(job);
+    const floor = ownFloor || linkedFloor;
+    if (floor) {
+      const kind = floorKind(record, job, Boolean(ownFloor));
+      return {
+        amount: floor.usd,
+        evBasis: "reward_floor",
+        evAmountSource: (kind + ":reward floor " + floor.source).slice(0, 96),
+        maxReward,
+        maxCurrency,
+      };
+    }
     const typical = median(pool.get(programKey(record, job)));
     if (maxReward != null) {
       amount = typical == null ? 0 : typical;
@@ -300,7 +347,7 @@ function rankingFloor(job, source) {
 // the minimum of the least severe tier, and a program maximum is not a floor.
 // Grade, payer score, and stage do not exist yet, so they are not applied.
 // Unpaid practice work is 0. This is the offer value used to serve work.
-// A submitted claim's review EV does not read the floor.
+// A submitted claim reads the same stated floor. The stored claim amount stays put.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];

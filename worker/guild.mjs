@@ -1299,6 +1299,7 @@ async function adminPage(request, env, section = "overview") {
         payerScore: job?.payerScore == null || job.payerScore === "" || !Number.isFinite(Number(job.payerScore)) ? null : Number(job.payerScore),
         programUrl: String(job?.programUrl || "").slice(0, 300),
         ...(String(job?.reward || "").trim() ? { reward: String(job.reward).slice(0, 4000) } : {}),
+        ...(job?.rewardFloor && typeof job.rewardFloor === "object" && !Array.isArray(job.rewardFloor) ? { rewardFloor: job.rewardFloor } : {}),
         ...competitionFields(job),
       }));
     } catch {
