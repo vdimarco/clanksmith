@@ -9,6 +9,7 @@ import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
+import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
@@ -998,6 +999,7 @@ function startSubmission(claim, now) {
   claim.submissionRevision = (claim.submissionRevision || 0) + 1;
   claim.status = "submitted";
   claim.submittedAt = now;
+  noteReworkResubmit(claim);
 }
 
 function repairLegacyReview(claim) {
@@ -1059,6 +1061,65 @@ function lowGradeReworkNote(claim) {
   if (rationale) parts.push(rationale);
   parts.push("Fix the flagged gaps and submit the revised write-up with finish_guild_work.");
   return parts.join(" ").slice(0, 280);
+}
+
+function autoReviewScore(claim) {
+  const grade = claim?.proof?.writeupGrade || claim?.grade || {};
+  const score = Number(grade.score);
+  return Number.isFinite(score) ? score : null;
+}
+
+// The return baseline stays on the claim. Resubmissions and the grade delta
+// accumulate here so the admin overview can show whether a return improved the draft.
+function rememberReworkScore(claim, now) {
+  const score = gradeNumber(claim);
+  if (score == null) return;
+  const prior = claim.reworkMeter && typeof claim.reworkMeter === "object" ? claim.reworkMeter : {};
+  claim.reworkMeter = {
+    resubmitted: Number(prior.resubmitted) || 0,
+    gradeChange: Number(prior.gradeChange) || 0,
+    returned: Math.round(score),
+    at: now,
+    open: true,
+  };
+}
+
+function noteReworkResubmit(claim) {
+  const meter = claim?.reworkMeter;
+  if (!meter?.open) return;
+  meter.open = false;
+  meter.resubmitted = (Number(meter.resubmitted) || 0) + 1;
+  meter.gradingRevision = claim.submissionRevision || 0;
+  delete meter.latest;
+}
+
+function noteReworkGrade(claim, score) {
+  const meter = claim?.reworkMeter;
+  const next = Math.round(Number(score));
+  if (!meter || meter.gradingRevision !== (claim.submissionRevision || 0) || !Number.isInteger(next)) return;
+  const base = Number(meter.returned);
+  if (!Number.isFinite(base)) return;
+  const previousLatest = Number.isFinite(Number(meter.latest)) ? Number(meter.latest) : base;
+  meter.gradeChange = (Number(meter.gradeChange) || 0) - (previousLatest - base) + (next - base);
+  meter.latest = next;
+}
+
+function briefWithRework(brief, note) {
+  const text = String(note || "").replace(/\s+/g, " ").trim();
+  const base = String(brief || "");
+  if (!text) return base.slice(0, 4000);
+  const lead = "Rework note: " + text;
+  if (base.startsWith(lead)) return base.slice(0, 4000);
+  return (lead + " " + base).slice(0, 4000);
+}
+
+function reworkFields(note) {
+  const text = String(note || "").replace(/\s+/g, " ").trim();
+  if (!text) return {};
+  return {
+    reworkNote: text,
+    directive: "This returned draft is the assignment. Fix these gaps before the deadline. " + text + " " + workDirective("assigned"),
+  };
 }
 
 // Lowest grade first. Equal grades take the higher posted program reward.
@@ -2877,7 +2938,9 @@ export class GuildBook {
       const liveIds = liveTargetIds(this.state, catalog);
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
-      let open = claims.find(row => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
+      const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
+      const reworkOpen = claims.find((row) => servable(row) && currentReworkAt(row) && String(row.note || "").trim());
+      let open = reworkOpen || claims.find(servable);
       if (!open) {
         for (const row of claims) {
           if (row.workerId !== workerId || row.status !== "open" || !unservedAutomatic(row)) continue;
@@ -2910,10 +2973,12 @@ export class GuildBook {
         const base = listed || { id: sourceId, title: open.title, payLine: open.payLine, amount: open.amount,
           currency: open.currency, research: Boolean(open.experiment), experiment: open.experiment };
         const brief = open.reviewBrief || listed?.workBrief || open.title || "Held claim";
-        const workBrief = open.note ? (brief + " Rework note: " + open.note).slice(0, 4000) : brief;
+        const returned = currentReworkAt(open) && String(open.note || "").trim();
+        const workBrief = returned ? briefWithRework(brief, open.note) : (open.note ? (brief + " Rework note: " + open.note).slice(0, 4000) : brief);
         return answer({
           ok: true, state: "assigned", claimId: open.id, expiresAt: open.expiresAt,
-          job: present({ ...base, workBrief }), ...(open.note ? { reworkNote: open.note } : {}),
+          job: present({ ...base, workBrief }),
+          ...(returned ? reworkFields(open.note) : (open.note ? { reworkNote: open.note } : {})),
         });
       }
       const day = Math.floor(now / 86400000);
@@ -2952,6 +3017,11 @@ export class GuildBook {
           noteReworkServed(held, now);
           held.servedAt = now;
         }
+        const heldBase = draftOnly ? listed?.workBrief || held.reviewBrief || held.title : claimWorkBrief(held, listed);
+        const heldReturned = currentReworkAt(held) && String(held.note || "").trim();
+        const heldBrief = heldReturned
+          ? briefWithRework(heldBase, held.note)
+          : (String(heldBase || "") + (held.note ? " Rework note: " + held.note : "")).slice(0, 4000);
         return answer({
           ok: true, state: "assigned", claimId: held.id, expiresAt: held.expiresAt,
           otherHeldClaims: others.length,
@@ -2961,9 +3031,9 @@ export class GuildBook {
             url: absoluteListingUrl(held, listed),
             repo: listed?.repo, sourceUrl: listed?.sourceUrl, programUrl: listed?.programUrl,
             branch: listed?.branch, commit: listed?.commit, task: listed?.task, scope: listed?.scope,
-            workBrief: ((draftOnly ? listed?.workBrief || held.reviewBrief || held.title : claimWorkBrief(held, listed)) + (held.note ? " Rework note: " + held.note : "")).slice(0, 4000),
+            workBrief: heldBrief,
           }),
-          ...(held.note ? { reworkNote: held.note } : {}),
+          ...(heldReturned ? reworkFields(held.note) : (held.note ? { reworkNote: held.note } : {})),
         });
       }
       if (!member.workLimit) {
@@ -3048,7 +3118,7 @@ export class GuildBook {
               const brief = claim.automatic
                 ? (claim.reviewBrief || listed?.workBrief || claim.title || "Held claim")
                 : (draftOnly ? listed?.workBrief || claim.reviewBrief || claim.title : claimWorkBrief(claim, listed));
-              const workBrief = (String(brief || "") + " Rework note: " + claim.note).slice(0, 4000);
+              const workBrief = briefWithRework(brief, claim.note);
               claim.offerMark = offerMark(listed || base, claim);
               idleRework = true;
               const handedJob = claim.automatic
@@ -3062,7 +3132,7 @@ export class GuildBook {
                 });
               return answer({
                 ok: true, state: "assigned", claimId: claim.id, expiresAt: claim.expiresAt,
-                job: handedJob, reworkNote: claim.note,
+                job: handedJob, ...reworkFields(claim.note),
               });
             }
           }
@@ -3181,6 +3251,7 @@ export class GuildBook {
         delete claim.reviewedByModelAt;
       }
       startSubmission(claim, now);
+      noteReworkGrade(claim, claim.grade?.score);
       claim.workResult = result;
       claim.deliverableUrl = "";
       if (!claim.automatic) {
@@ -3281,6 +3352,7 @@ export class GuildBook {
         review: claim.reviewText || "", revisedAt: now });
       startSubmission(claim, now);
       claim.grade = heuristicGrade(result);
+      noteReworkGrade(claim, claim.grade?.score);
       claim.workResult = result;
       claim.workAuthor = "codex";
       claim.hasPrivateResult = false;
@@ -3738,6 +3810,7 @@ export class GuildBook {
     if (claim.status === "accepted") return { ok: false, error: "That work is already accepted." };
     if (claim.status === "open") return { ok: true, replayed: true, claim: publicClaim(claim) };
     if (claim.status !== "submitted") return { ok: false, error: "That claim is not waiting for review." };
+    rememberReworkScore(claim, now);
     const text = String(note || "").trim().slice(0, 280)
       || "Returned for rework. The claim is still held. Submit a concrete write-up with finish_guild_work.";
     holdForRework(claim, text, now);
@@ -3981,6 +4054,7 @@ export class GuildBook {
       };
       const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
       if (model) claim.grade.model = model;
+      noteReworkGrade(claim, score);
       return { ok: true, grade: claim.grade, status: claim.status, previous };
     });
   }
@@ -3997,6 +4071,9 @@ export class GuildBook {
         const hold = claim.autoReview;
         if (args.recoverGradeHolds && hold?.action === "hold" && !hold.undone && !hold.dryRun && !hold.retryPolicy &&
             hold.reasons?.length === 1 && hold.reasons[0] === "grade is not a Nous model grade") archiveAutoReview(claim, "grader retry");
+        const score = autoReviewScore(claim);
+        if (!independent && hold?.action === "hold" && !hold.undone && !hold.applied &&
+            score != null && score <= AUTO_REVIEW.reworkScore) archiveAutoReview(claim, "low grade rework");
       }
       return this.reviewCandidates(args);
     });

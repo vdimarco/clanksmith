@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS } from "./book.mjs";
+import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { renderAdmin, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
@@ -3728,4 +3729,132 @@ test("accepted claims with no payer result count as pending, with age, and do no
   assert.equal(stored.outcome, "rejected");
   assert.deepEqual(desk.state.ledger, []);
   assert.deepEqual(desk.state.settings, settings);
+});
+
+test("a low grade returns to the member with the grader's gaps before owner review, and the resubmission's grade change is counted", async () => {
+  const writeup = "No issue found after reviewing worker/guild/grade.mjs at commit abc1234. I ran npm test. 4 passed. Expected the gate to hold. Actual: it held. See https://example.com/notes";
+  const graded = (score) => ({ score, source: "model", model: "x-ai/grok-4.3", rationale: "The note has no reproduction.", flags: ["no PoC"] });
+  const facts = (score, extra) => reviewFacts({ text: writeup, grade: graded(score), sourceJobId: "gh-expensify-1", ...extra });
+  assert.equal(AUTO_REVIEW.reworkScore, 40);
+  const missed = decideReview(facts(35, { priorFinished: false, amount: "900", currency: "USD", sourceJobId: "lead-paid" }));
+  assert.equal(missed.action, "rework");
+  assert.match(decisionNote(missed), /no PoC/);
+  assert.match(decisionNote(missed), /no reproduction/);
+  assert.equal(decideReview(facts(40, { priorFinished: false })).action, "rework");
+  assert.equal(decideReview(facts(41, { priorFinished: false })).action, "hold");
+  assert.equal(decideReview(facts(55, { priorFinished: true })).action, "hold");
+  assert.equal(decideReview(facts(95, { priorFinished: false })).action, "hold");
+
+  const now = 90_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(target, { email: "low@example.com", handle: "lowgrade", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const openJob = {
+    id: "gh-expensify-open",
+    title: "Local checkout open",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  };
+  target.state.claims.push(
+    {
+      id: "fresh-open",
+      memberId: member.id,
+      workerId,
+      automatic: true,
+      status: "open",
+      jobId: "draft-gh-expensify-fresh",
+      sourceJobId: "gh-expensify-fresh",
+      title: "Fresh draft",
+      claimedAt: now - 60 * 1000,
+      expiresAt: now + day,
+      reviewBrief: "Check the public issue.",
+    },
+    {
+      id: "low-grade",
+      memberId: member.id,
+      workerId,
+      automatic: true,
+      status: "submitted",
+      jobId: "draft-gh-expensify-low",
+      sourceJobId: "gh-expensify-low",
+      title: "Low draft",
+      claimedAt: now - 2 * 60 * 1000,
+      expiresAt: now + 30 * 60 * 1000,
+      submittedAt: now - 60 * 1000,
+      reviewBrief: "x".repeat(3950),
+      payLine: "Private draft for review",
+      amount: "",
+      currency: "",
+      workResult: "Reviewed the local checkout. The note names a file.",
+      grade: graded(35),
+      autoReview: {
+        action: "hold",
+        reasons: ["first submission from this member"],
+        at: now - 60 * 1000,
+        applied: false,
+        undone: false,
+        dryRun: false,
+      },
+    },
+  );
+  const [candidate] = await target.autoReviewQueue({ claimId: "low-grade", now });
+  assert.equal(candidate.id, "low-grade");
+  const decision = decideReview(reviewFacts(candidate));
+  assert.equal(decision.action, "rework");
+  const applied = await target.applyAutoReview({
+    claimId: "low-grade",
+    expected: candidate,
+    action: decision.action,
+    reasons: decision.reasons,
+    note: decisionNote(decision),
+    dryRun: false,
+    now,
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(target.state.ledger.length, 0);
+  const handed = await target.nextWork({ memberId: member.id, workerId, now, jobs: [openJob] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.claimId, "low-grade");
+  assert.match(handed.reworkNote, /no PoC/);
+  assert.match(handed.reworkNote, /no reproduction/);
+  assert.match(handed.directive, /no PoC/);
+  assert.ok(handed.job.workBrief.indexOf("no PoC") >= 0 && handed.job.workBrief.indexOf("no PoC") < 400);
+  assert.equal(target.state.claims.find((row) => row.id === "fresh-open").status, "open");
+  const dash = await target.dashboard({ memberId: member.id, jobs: [openJob], now });
+  const html = renderDashboard({ origin: "https://clanksmith.com", dash });
+  const focus = html.slice(html.indexOf('id="now"'), html.indexOf('id="capacity"'));
+  assert.match(focus, /no PoC/);
+  const finished = await target.finishWork({
+    memberId: member.id, claimId: "low-grade", result: writeup, now: now + 2, workerId,
+  });
+  assert.equal(finished.ok, true);
+  const saved = await target.saveGrade({
+    claimId: "low-grade",
+    grade: { score: 82, rationale: "Names the reproduction.", flags: [], source: "model", model: "x-ai/grok-4.3" },
+    submissionRevision: finished.submissionRevision,
+    now: now + 3,
+  });
+  assert.equal(saved.ok, true);
+  const view = await target.adminState({ now: now + 3, jobs: [openJob] });
+  assert.equal(view.overview.reworkLoop.resubmitted, 1);
+  assert.equal(view.overview.reworkLoop.gradeChange, 47);
+  assert.equal(view.ledger.length, 0);
+  const page = renderAdmin({ state: view, page: "overview", now: now + 3 });
+  assert.match(page, /1 resubmitted after a return/);
+  assert.match(page, /Grade change after those returns: 47/);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = await restored.adminState({ now: now + 3, jobs: [openJob] });
+  assert.equal(kept.overview.reworkLoop.resubmitted, 1);
+  assert.equal(kept.overview.reworkLoop.gradeChange, 47);
+  assert.equal(restored.state.claims.find((row) => row.id === "low-grade").grade.score, 82);
+  assert.equal(Object.keys(emptyBook()).includes("reworkLoop"), false);
 });
