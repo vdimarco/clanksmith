@@ -808,6 +808,7 @@ const ADMIN_NAV = [
   ["members", "Members", "/guild/admin/members"],
   ["claims", "Claims", "/guild/admin/claims"],
   ["leads", "Leads", "/guild/admin/leads"],
+  ["fairgame", "Fair Game", "/guild/admin/fairgame"],
   ["ledger", "Ledger", "/guild/admin/ledger"],
   ["attribution", "Ads", "/guild/admin/attribution"],
   ["outcomes", "Outcomes", "/guild/admin/outcomes"],
@@ -830,6 +831,46 @@ function adminNav(page) {
     `<li><a href="${href}"${page === id ? ' aria-current="page"' : ""}>${esc(label)}</a></li>`
   ).join("");
   return `<nav class="admin-nav" aria-label="Guild admin"><div class="w"><ul>${items}</ul></div></nav>`;
+}
+
+export function renderFairGameStatus(status) {
+  const { stats, poll, offers = [] } = status;
+  const stamp = value => value ? esc(when(value)) : "No record yet";
+  const checked = poll?.scanAt && poll.scanAt === status.at;
+  const message = !status.enabled ? "The automatic feed is off."
+    : !stats ? "Waiting for the first completed scan."
+    : status.expiresAt <= Date.now() ? "This scan expired. Guild will wait for fresh evidence."
+    : !offers.length ? "No issue passed every check in this scan."
+    : "These issues can compete for the worker’s next available slot. An offer is separate from an assignment.";
+  const reasons = { listing: "Listing or reward", payer: "Payer history", changed: "Issue changed",
+    competition: "Competition or incomplete evidence", budget: "Outside this scan’s sample",
+    model_invalid: "Incomplete model review", model_unavailable: "Model unavailable", model_declined: "Model declined",
+    worth: "Expected return too low", scope: "Scope unclear", restricted: "Restricted work", reward: "Conflicting reward",
+    crowd: "Competition", invalid: "Incomplete evidence", duplicate: "Duplicate", closed: "Closed", guild: "Guild checks" };
+  const drops = [stats?.dropped, stats?.rejected].flatMap(group => Object.entries(group || {}))
+    .filter(([, n]) => n > 0).map(([kind, n]) =>
+      `<div class="row"><span>${esc(reasons[kind] || kind)}</span><strong>${esc(n)}</strong></div>`).join("");
+  const limit = poll?.limit === "continuous" ? "Continuous" : poll?.limit === 0 ? "Paused" :
+    Number.isInteger(poll?.limit) ? esc(poll.limit) + " per day" : "Waiting for check-in";
+  return shell({ title: "Fair Game · Guild review", heading: "Fair Game", current: "admin", admin: "fairgame",
+    lede: "Public GitHub issues pass through Fair Game and Guild before your paired worker can draft privately.",
+    main: `<section class="card"><h2 class="d">Latest scan</h2>
+<p>${message}</p><div class="stats">
+<div class="stat"><b>${esc(stats?.scanned ?? "–")}</b>Issues scanned</div>
+<div class="stat"><b>${esc(stats?.candidates ?? "–")}</b>Shortlisted</div>
+<div class="stat"><b>${esc(stats?.qualified ?? "–")}</b>Qualified</div>
+<div class="stat"><b>${offers.length}</b>Unexpired offers</div></div>
+<p class="meta">Scan time · ${stamp(status.at)}${stats?.cached ? " · Reused a recent review of identical evidence" : ""}</p>
+${offers.map(offer => `<div class="row"><a rel="noreferrer" href="${esc(offer.programUrl)}">${esc(offer.title)}</a></div>`).join("")}
+${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
+<section class="card"><h2 class="d">Railway worker</h2>
+<div class="row"><span>Guild limit</span><strong>${limit}</strong></div>
+<div class="row"><span>Checked this scan</span><strong>${checked ? "Yes" : "Pending"}</strong></div>
+<div class="row"><span>Last recorded check-in</span><strong>${stamp(poll?.at)}</strong></div>
+<div class="row"><span>Queue response</span><strong>${esc(String(poll?.reason || poll?.state || "Pending").replaceAll("_", " "))}</strong></div>
+<div class="row"><span>Last recorded Fair Game assignment</span><strong>${stamp(poll?.lastAssignment)}</strong></div>
+<p class="meta">Check-ins are sampled. A quality pause or full workload can delay an assignment. The worker sends drafts only to Guild.</p>
+<a href="/guild/admin/claims">Review private drafts</a></section>` });
 }
 
 function signupMs(row) {

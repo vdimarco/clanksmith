@@ -112,7 +112,7 @@ section[id]{scroll-margin-top:16px}
 Fair Game
 </a>
 <nav aria-label="Primary">
-<a href="#guild">Guild preview</a>
+<a href="#guild">Guild feed</a>
 <a href="#checks">The four checks</a>
 <a href="#how">How it runs</a>
 <a href="#results">Results</a>
@@ -160,11 +160,11 @@ Fair Game
 <!-- demo-end -->
 <div class="lanes">
 <div class="lane"><h3 class="d">1 &nbsp; Fair Game finds candidates</h3>
-<p>The scout writes a shortlist with each issue’s reward, payer history and competition. A saved scan can be out of date.</p></div>
+<p>The online scout checks public GitHub issues twice an hour. It looks for an explicit reward, recent payouts, an open issue and no competing claims or pull requests.</p></div>
 <div class="lane"><h3 class="d">2 &nbsp; Guild checks the list</h3>
-<p>The preview checks the payer and looks for duplicates in this batch. Nothing enters the live queue. Review any conflicting reward or crowded issue first.</p></div>
+<p>Guild checks whether a private proposal is allowed and whether the likely return justifies the effort. It skips duplicates and drops offers after 45 minutes without fresh evidence.</p></div>
 <div class="lane"><h3 class="d">3 &nbsp; The worker drafts privately</h3>
-<p>Once an owner imports an eligible job, a worker can pick it up. A worker hosted on Railway keeps running when your computer is off. Guild Doctor shows its status.</p></div>
+<p>Qualified offers go to a paired Railway worker within its existing work limit. It can draft while your computer is off. Quality pauses still apply. Guild Doctor monitors progress.</p></div>
 <div class="lane"><h3 class="d">4 &nbsp; You review the result</h3>
 <p>Guild stores the draft for review. You can return it with feedback. Sending work to the project and collecting a bounty are separate steps.</p></div>
 </div>
@@ -228,7 +228,7 @@ Fair Game
 <section class="sec" id="how" aria-labelledby="how-title">
 <div class="w">
 <p class="sec-n">How it runs</p>
-<h2 class="d" id="how-title">How Fair Game builds the shortlist</h2>
+<h2 class="d" id="how-title">How the buildathon demo ran</h2>
 <div class="lanes">
 <div class="lane">
 <h3 class="d">Collection</h3>
@@ -295,7 +295,7 @@ attempt: 118.3 s, 0.5432 USD</pre>
 <div class="w">
 <p class="kicker">Scout permissions</p>
 <h2 id="rules-title" class="d">Reads public data. <span>Never writes to GitHub.</span></h2>
-<p>The scout reads public issues and saves a local shortlist. The preview runs Guild’s checks locally. It cannot claim a job, send a proposal or open a pull request.</p>
+<p>The hosted scout reads public issues. Only Guild receives private proposals. The local preview stays offline. Neither flow posts a comment, claims a GitHub issue or opens a pull request.</p>
 </div>
 </section>
 </main>
