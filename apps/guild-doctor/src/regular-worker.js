@@ -117,12 +117,19 @@ export async function launchRegularWorker(options) {
       report("waiting", "The assignment is no longer available. Checking for new work.");
     } else if (action === "failed" || data.released) {
       report("released", "Assignment ended without a submission.");
-    } else if (data.replayed || input.attempt_id === lastSubmission) {
-      report("waiting", "The Guild already received this draft.");
     } else {
+      // Older leases used the claim ID as their attempt ID. Never count a
+      // generic success or an acknowledgement of another delivery.
+      const receipt = data.receipt;
+      if (action !== "finish" || !receipt || receipt.claimId !== input.claim_id ||
+          (receipt.attemptId ?? receipt.claimId) !== input.attempt_id ||
+          (receipt.status !== undefined && !["submitted", "accepted", "pending_verification", "verified"].includes(receipt.status)))
+        throw new Error("Mismatched delivery receipt.");
+      if (data.replayed || input.attempt_id === lastSubmission)
+        return report("waiting", "The Guild already received this draft.");
       lastSubmission = input.attempt_id;
       submitted++;
-      report("submitted", "Private draft submitted for review.");
+      report("submitted", receipt.status === "pending_verification" ? "Receipt submitted for verification." : "Private draft submitted for review.");
     }
   }
   async function api(action, input) {

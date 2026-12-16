@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("guildDoctor", {
   beginSetup: agent => ipcRenderer.invoke("guild-doctor:begin-setup", agent),
   cancelSetup: () => ipcRenderer.invoke("guild-doctor:cancel-setup"),
   dashboard: section => ipcRenderer.invoke("guild-doctor:dashboard", section),
+  latestRelease: () => ipcRenderer.invoke("guild-doctor:latest-release"),
   workSettings: () => ipcRenderer.invoke("guild-doctor:work-settings"),
   startWorker: () => ipcRenderer.invoke("guild-doctor:start-worker"),
   onSetup: listener => { ipcRenderer.on("guild-doctor:setup-state", (_event, state) => listener(state)); },

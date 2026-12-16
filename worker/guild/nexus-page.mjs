@@ -35,7 +35,7 @@ ${status.priced ? `<small>Fireworks reported USD ${status.reportedUSD.toFixed(5)
 </section>
 <p>${comparable} ${comparable === 1 ? "pair" : "pairs"} of scores · ${disagreements} at least ${status.threshold} points apart</p>
 <p>Nexus reads the saved brief and the corresponding draft. Guild keeps the original grade and review decision.</p>
-<p><a class="go" href="/guild/admin/workers#disagreements">View disagreements</a></p>
+<p><a class="go" href="/guild/admin/workers#disagreements">View score gaps</a></p>
 ${!enabled ? "<p>Nexus is unavailable. Check the Fireworks configuration.</p>" : !active && (unavailable || remaining) ? '<form action="/guild/admin/nexus" method="post"><button>Review outstanding drafts</button></form>' : ""}
 </main></body></html>`;
 }

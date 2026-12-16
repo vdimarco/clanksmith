@@ -110,3 +110,109 @@ test("only the last paired poll supplies the waiting status, including for a leg
   member.lastPairedWorkPoll++;
   assert.equal((await worker()).railwayWorker, false);
 });
+
+test("Doctor separates paired activity from MCP and ignores a stale worker route", async () => {
+  const desk=new GuildBook();
+  const now=Date.now();
+  const member={id:"railway",handle:"member-one",status:"active",lastMcpRequest:now,workerKey:"paired",lastPairedWorkPoll:now-4000,
+    pairedActivity:{at:now-4000,railway:true,state:"waiting",reason:"no_eligible_work"}};
+  desk.state.members.push(member);
+  const status=()=>desk.doctorStatus({memberId:member.id,jobs:[],now});
+  const sample=await status();
+  assert.equal(sample.accountLabel,"member-one");
+  assert.equal(sample.agent.railwayWorker,true);
+  assert.equal(sample.agent.pairedReason,"no_eligible_work");
+  member.lastPairedWorkPoll++;
+  member.handle="private@example.org";
+  const fresh=await status();
+  assert.equal(fresh.agent.railwayWorker,false);
+  assert.equal(fresh.agent.pairedReason,"");
+  assert.equal(fresh.accountLabel,"");
+});
+
+test("the owner shortcut combines live counts without sending another membership's drafts to the personal page", async () => {
+  const {book,get,env}=fixture();
+  const worker=book.member("two");
+  worker.lastPairedWorkPoll=now;
+  worker.pairedActivity={at:now,state:"waiting",railway:true,reason:"no_eligible_work"};
+  const headers={cookie:"guild_session=one",authorization:"Bearer owner"};
+  const owner=await book.workerOverview({now,summaryOnly:true,route:env.FAIRGAME_ROUTE});
+  assert.deepEqual(owner.summary,{drafts:2,review:2,active:0,
+    railway:{handle:"two",drafts:1,review:1,active:0,lastPoll:now,state:"waiting",reason:"no_eligible_work"}});
+  assert.equal(owner.claims,undefined);
+  const page=await (await get("dashboard",headers)).text();
+  const signal=async()=> (await (await get("dashboard/activity",headers)).json()).snapshot;
+  const before=await signal();
+  assert.ok(page.includes(before));
+  assert.doesNotMatch(page,/saved-two|practice-only-two|two@example/);
+  book.state.claims[1].status="accepted";
+  assert.notEqual(await signal(),before);
+});
+
+test("an unchanged score with new evidence refreshes both dashboards and only its own membership", async () => {
+  const { book } = fixture();
+  const claim = book.state.claims[0];
+  claim.grade = { source: "heuristic", score: 75 };
+  const read = async () => ({
+    owner: (await book.workerOverview({ now, activityOnly: true })).snapshot,
+    mine: (await book.dashboardActivity({ memberId: "one", now })).snapshot,
+    other: (await book.dashboardActivity({ memberId: "two", now })).snapshot,
+  });
+  let before = await read();
+  async function changed() {
+    const after = await read();
+    assert.notEqual(after.owner, before.owner);
+    assert.notEqual(after.mine, before.mine);
+    assert.equal(after.other, before.other);
+    before = after;
+  }
+  const grade = { score: 75, source: "model", model: "example", rationale: "Initial review", briefUsed: false };
+  for (const patch of [{}, { briefUsed: true }, { model: "another" }, { rationale: "Updated review" }]) {
+    Object.assign(grade, patch);
+    assert.equal((await book.saveGrade({ claimId: claim.id, grade, now })).ok, true);
+    await changed();
+  }
+  claim.proof = { kernel: "pending" };
+  before = await read();
+  assert.equal((await book.attachWriteupGrade({ claimId: claim.id, grade })).ok, true);
+  await changed();
+});
+
+test("heuristic and verified scores never credit the attempted model, including historical fallback metadata", async () => {
+  const { book } = fixture();
+  const claim = book.state.claims[0];
+  const fallback = { score: 70, source: "heuristic", model: "unavailable-model", briefUsed: true };
+  claim.grade = { ...fallback };
+  const original = structuredClone(claim);
+  const overview = await book.workerOverview({ now });
+  assert.deepEqual(claim, original);
+  assert.equal(overview.claims[0].grade.model, undefined);
+  const saved = await book.saveGrade({ claimId: claim.id, grade: fallback, keepHistory: true, now });
+  assert.equal(saved.ok, true);
+  claim.proof = { kernel: "pending" };
+  const attachment = await book.attachWriteupGrade({ claimId: claim.id, grade: fallback });
+  assert.equal(attachment.ok, true);
+  for (const grade of [saved.grade, saved.previous, attachment.writeupGrade]) {
+    assert.equal(grade.source, "heuristic");
+    assert.equal(grade.model, undefined);
+    assert.equal(grade.briefUsed, undefined);
+  }
+  const verified = await book.saveGrade({ claimId: claim.id, grade: { ...fallback, source: "verified" }, now });
+  assert.equal(verified.grade.model, undefined);
+  assert.equal(verified.grade.briefUsed, undefined);
+});
+
+test("legacy practice claims stay out of owner records, totals and the activity signal", async () => {
+  const { book } = fixture();
+  const original = await book.workerOverview({ now });
+  book.state.claims.push(
+    { id: "legacy", kind: "practice", memberId: "one", status: "submitted", workResult: "Hidden" },
+    { id: "older", practice: true, memberId: "two", status: "open", workResult: "Hidden" },
+  );
+  const summary = await book.workerOverview({ now, summaryOnly: true });
+  assert.equal(summary.summary.drafts, 2);
+  assert.equal(summary.summary.review, 2);
+  assert.equal(summary.summary.active, 0);
+  assert.equal(summary.snapshot, original.activitySnapshot);
+  assert.deepEqual(await book.workerOverview({ now }), original);
+});

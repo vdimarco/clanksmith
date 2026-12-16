@@ -2826,3 +2826,56 @@ test("only an owner can allow the current paused private rework attempt on the p
   assert.equal((await approve(headers)).status, 400);
   assert.equal(book.state.ledger.length, 0);
 });
+
+test("a paired worker receives its saved receipt before grading finishes and cannot override the brief", async () => {
+  const {env,book}=world();
+  const token = "gwr_" + "e".repeat(64);
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))).toString("hex");
+  const member = {id:"one",handle:"person",status:"active",workerKey:hash,workLimit:1};
+  book.state.members.push(member);
+  const id="invoice", now=Date.now();
+  const brief="Write a private test plan comparing the total at two widths.";
+  const draft="In InvoicePanel.tsx the total is clipped at 320px but visible at 820px. Expected result: the total remains visible at both widths.";
+  book.state.claims.push({id,memberId:member.id,jobId:"draft-invoice",sourceJobId:"invoice",
+    claimedAt:now,expiresAt:now+60000,status:"open",workerId:"hosted",automatic:true,reviewBrief:brief});
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const tasks=[], calls=[];
+  env.AI={async run(_model,{messages}) {
+    calls.push(JSON.parse(messages[1].content));
+    await gate;
+    return {response:JSON.stringify({score:82,rationale:"The plan describes both widths."})};
+  }};
+  const send=()=>handleGuild(new Request("https://clanksmith.com/guild/work/finish",{
+    method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},
+    body:JSON.stringify({claim_id:id,worker_id:"hosted",attempt_id:id,result:draft,brief:"wrong brief"}),
+  }),env,{waitUntil:task=>tasks.push(task)});
+  const timeout = AbortSignal.timeout(2000);
+  const early=await Promise.race([send().then(r=>r.json()),new Promise(resolve=>timeout.addEventListener("abort",()=>resolve(null)))]);
+  try {
+    assert.equal(early?.receipt?.status,"submitted");
+    assert.equal(early.receipt.claimId,id);
+    assert.doesNotMatch(JSON.stringify(early), /gradeBrief|two widths/);
+    assert.equal(book.state.claims[0].workResult,draft);
+    assert.equal((await (await send()).json()).replayed,true);
+  } finally { release(); }
+  await Promise.all(tasks);
+  assert.deepEqual(calls,[{brief,draft}]);
+  assert.equal(book.state.claims[0].grade.briefUsed,true);
+  assert.equal((await book.workerOverview({now})).claims[0].grade.briefUsed,true);
+  assert.equal((await book.claimsToRegrade({claimId:id})).claims[0].gradeBrief,brief);
+  assert.equal(book.state.ledger.length,0);
+});
+
+test("a failed regrade preserves the prior score and history", async () => {
+  const {env,book}=world();
+  const claim={id:"held",status:"submitted",workResult:"Example draft.",grade:{score:82,source:"model"}};
+  book.state.claims.push(claim);
+  const result=await handleGuild(new Request("https://clanksmith.com/guild/admin/regrade",{
+    method:"POST",headers:{authorization:"Bearer "+TOKEN,accept:"application/json","content-type":"application/json"},
+    body:JSON.stringify({claimId:claim.id}),
+  }),env);
+  assert.equal((await result.json()).ok,false);
+  assert.deepEqual(claim.grade,{score:82,source:"model"});
+  assert.equal(claim.gradeHistory,undefined);
+});

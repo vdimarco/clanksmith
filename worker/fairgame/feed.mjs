@@ -1,10 +1,12 @@
 import { qualify } from "./qualify.mjs";
+import { scout } from "../../scripts/fairgame-scout.mjs";
 import { validGuildWorkerId } from "../guild/delivery.mjs";
 import { sameSecret } from "../x/sign.mjs";
 
 const ttl = 45 * 60 * 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
 const feedKey = "guild:fairgame:batch:v1";
+const fallbackKey = "guild:fairgame:fallback:v1";
 const receiptKey = "guild:fairgame:poll:v1";
 const configured = env => digestPattern.test(env.FAIRGAME_ROUTE || "") &&
   digestPattern.test(env.FAIRGAME_SOURCE_HASH || "") && !!env.GUILD;
@@ -25,14 +27,43 @@ async function stored(env, key) {
   return record?.route === env.FAIRGAME_ROUTE ? record : null;
 }
 
+// Separate KV keys keep an in-flight backup from replacing a newer Actions
+// scan. Always use a fresh primary, even if it reported zero candidates.
+async function latest(env, now) {
+  const primary = await stored(env, feedKey);
+  if (primary && primary.at + ttl > now) return primary;
+  const backup = await stored(env, fallbackKey);
+  return backup && (!primary || backup.at > primary.at) ? backup : primary;
+}
+
+function due(batch, now) {
+  if (!batch) return true;
+  if (!batch.stats?.fallback) return batch.at + ttl <= now;
+  // Cron has minute precision. Refresh a backup on the next half-hour tick
+  // without extending its original lifetime when a scan fails.
+  return Math.floor(now / 60000) - Math.floor(batch.at / 60000) >= 30;
+}
+
+export async function refreshFairGame(env, { request = fetch, clock = Date.now } = {}) {
+  if (!configured(env) || typeof env.AI?.run !== "function") return null;
+  const at = clock();
+  if (!due(await latest(env, at), at)) return null;
+  const snapshot = await scout({ request, now: at, fallback: true });
+  return saveSnapshot(env, { at, ...snapshot }, clock(), true);
+}
+
 function active(batch, now) {
   if (!batch || !(batch.at <= now && now < batch.at + ttl) || !Array.isArray(batch.offers)) return [];
-  return batch.offers.filter(offer => offer.validUntil > now && offer.draftCompatible === true);
+  return batch.offers.filter(offer => offer.evidenceUntil > now && offer.validUntil > now && offer.draftCompatible === true);
 }
 
 // Only a fresh snapshot from the production collector can replace the previous
 // batch. Never append to the shared leads catalog or consume a member slot here.
-export async function acceptSnapshot(env, input, now) {
+export function acceptSnapshot(env, input, now) {
+  return saveSnapshot(env, input, now, false);
+}
+
+async function saveSnapshot(env, input, now, fallback) {
   if (!configured(env)) return { error: "disabled" };
   const { at, scanned, candidates } = input || {};
   if (!Number.isSafeInteger(at) || at > now + 30000 || now - at > 10 * 60000 ||
@@ -48,20 +79,25 @@ export async function acceptSnapshot(env, input, now) {
     const check = await qualify(env, candidates, now);
     return { ok: true, verifyOnly: true, reviewed: check.reviewed, qualified: check.offers.length, rejected: check.rejected };
   }
-  const prior = await stored(env, feedKey);
-  if (prior?.at >= at) return { error: "superseded" };
+  const prior = await latest(env, now);
+  if (prior?.at >= at || (fallback && !due(prior, at))) return { error: "superseded" };
   const fingerprint = await digest(JSON.stringify(candidates));
   // Unchanged, freshly rechecked public evidence need not incur another model
   // call every half hour. Transient errors are retried on the next refresh.
   const reuse = prior?.fingerprint === fingerprint && now - prior.checkedAt < 6 * 3600000 &&
+    prior.offers.every(offer => offer.evidenceUntil > now) &&
     !prior.stats.rejected.model_unavailable && !prior.stats.rejected.model_invalid;
   const result = reuse ? {
-    offers: prior.offers.map(offer => ({ ...offer, validUntil: now + ttl })),
+    offers: prior.offers.map(offer => ({ ...offer, validUntil: Math.min(offer.evidenceUntil, now + ttl) })),
     rejected: prior.stats.rejected, reviewed: 0,
   } : await qualify(env, candidates, now);
-  const stats = { scanned, dropped, candidates: candidates.length, reviewed: result.reviewed,
+  if (fallback) {
+    if (result.rejected.model_unavailable || result.rejected.model_invalid) return { error: "review_unavailable" };
+    if (!due(await latest(env, now), at)) return { error: "superseded" };
+  }
+  const stats = { ...(fallback ? { fallback: true } : {}), scanned, dropped, candidates: candidates.length, reviewed: result.reviewed,
     qualified: result.offers.length, rejected: result.rejected, cached: Boolean(reuse && candidates.length) };
-  await env.GUILD.put(feedKey, JSON.stringify({
+  await env.GUILD.put(fallback ? fallbackKey : feedKey, JSON.stringify({
     route: env.FAIRGAME_ROUTE, at, checkedAt: reuse ? prior.checkedAt : now,
     offers: result.offers, fingerprint, stats,
   }), { expirationTtl: 86400 });
@@ -76,7 +112,7 @@ export async function matchesWorkerRoute(env, memberId, workerId) {
 
 export async function privateFeed(env, memberId, workerId, now) {
   if (!configured(env) || !await matchesWorkerRoute(env, memberId, workerId)) return null;
-  const batch = await stored(env, feedKey);
+  const batch = await latest(env, now);
   return { at: batch?.at || 0, offers: active(batch, now) };
 }
 
@@ -93,7 +129,7 @@ export async function recordPoll(env, feed, result, limit, now) {
 
 export async function feedStatus(env, now) {
   if (!configured(env)) return { enabled: false };
-  const [batch, receipt] = await Promise.all([stored(env, feedKey), stored(env, receiptKey)]);
+  const [batch, receipt] = await Promise.all([latest(env, now), stored(env, receiptKey)]);
   const { route, ...poll } = receipt || {};
   return { enabled: true, at: batch?.at || null, stats: batch?.stats || null,
     expiresAt: batch ? batch.at + ttl : null, poll: receipt ? poll : null,

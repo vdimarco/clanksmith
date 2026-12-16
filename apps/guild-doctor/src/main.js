@@ -336,10 +336,14 @@ ipcMain.handle("guild-doctor:preferences", (_event, key, enabled) => {
   return settings();
 });
 ipcMain.handle("guild-doctor:start-worker", () => setup.startWorker());
+ipcMain.handle("guild-doctor:latest-release", async () => {
+  if (!windowTest) await openGuild("https://github.com/vdimarco/clanksmith/releases/latest");
+  return true;
+});
 ipcMain.handle("guild-doctor:dashboard", async (_event, section) => {
   const origin = doctor.originOf(session.credential().origin);
-  if (!worker.approvedOrigin(origin) || !["overview", "prizes"].includes(section)) throw new Error("Invalid dashboard destination.");
-  const url = origin + "/guild/dashboard" + (section === "prizes" ? "#prizes" : "");
+  if (!worker.approvedOrigin(origin) || !["overview", "prizes", "drafts"].includes(section)) throw new Error("Invalid dashboard destination.");
+  const url = origin + "/guild/dashboard" + (section === "overview" ? "" : "#" + section);
   if (!windowTest) await openGuild(url);
   return true;
 });
@@ -396,7 +400,16 @@ if (selfTest) {
     if (kind !== "object") throw new Error("Missing Electron preload.");
     const ready = await win.webContents.executeJavaScript(`
       (async () => {
+        // An IPC reply can arrive before its separate report or setup event.
+        const rendered = async (predicate, label) => {
+          const deadline = Date.now() + 2000;
+          while (!predicate()) {
+            if (Date.now() >= deadline) throw new Error("Timed out waiting for " + label);
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+        };
         const report = await window.guildDoctor.check();
+        await rendered(() => document.querySelectorAll("#checks li").length === report.checks.length, "health checks");
         const checks = document.querySelectorAll("#checks li");
         const pass = report.checks.length > 0 && !document.getElementById("welcome").hidden;
         const visible = id => !document.getElementById(id).hidden;
@@ -414,16 +427,29 @@ if (selfTest) {
         document.getElementById("prize-mark").click();
         if (document.querySelector("#prize-projects .reviewed")) return false;
         if (await window.guildDoctor.openPrize("other", "plan")) return false;
-        if (!await window.guildDoctor.dashboard("prizes") || !await window.guildDoctor.dashboard("overview")) return false;
+        if (!await window.guildDoctor.dashboard("prizes") || !await window.guildDoctor.dashboard("overview") ||
+            !await window.guildDoctor.dashboard("drafts")) return false;
         if (await window.guildDoctor.dashboard("other").then(() => true, () => false)) return false;
         document.querySelector("nav [data-view=health]").click();
         if (!visible("health") || visible("overview")) return false;
         document.querySelector("nav [data-view=settings]").click();
         if (!visible("settings") || !document.getElementById("resume").disabled) return false;
+        if (!visible("release") || !await window.guildDoctor.latestRelease()) return false;
         document.querySelector("nav [data-view=overview]").click();
+        const pairedReport = { ...report, accountLabel: "Demo", work: {
+          workerPaired: true, railwayWorker: true, pairedState: "assigned", lastPairedWorkPoll: Date.now(), workLimit: 2,
+        }, checks: report.checks.map(c => ({ ...c, status: "ok" })) };
+        render(pairedReport, true);
+        if (!visible("drafts-link") || !document.getElementById("drafts-account").textContent.includes("Demo")
+            || !document.getElementById("worker-location").textContent.includes("Railway")
+            || !document.getElementById("setup-hint").textContent.includes("assignment")) return false;
+        render(report, true);
+        if (visible("drafts-link") || document.getElementById("account-detail").textContent.includes("Demo")) return false;
         await window.guildDoctor.beginSetup("codex");
+        await rendered(() => visible("cancel-setup") && visible("pairing-id"), "practice approval");
         if (!visible("cancel-setup") || !document.getElementById("pairing-id").textContent.endsWith("abcd1234")) return false;
         await window.guildDoctor.cancelSetup();
+        await rendered(() => visible("codex") && visible("welcome"), "practice cancellation");
         document.getElementById("again").click();
         return pass && checks.length === report.checks.length && visible("codex") && visible("welcome");
       })()

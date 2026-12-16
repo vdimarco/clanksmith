@@ -10,7 +10,7 @@ import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
-import { enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
+import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -784,7 +784,7 @@ function takeTaskMilestones(member) {
 
 function queueRevision(claim, feedback, source, baseVersion, now) {
   const version = claim?.versions?.length || 0;
-  if (!claim?.automatic || claim.prizeProject || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
+  if (!claim?.automatic || !allowsModelReview(claim) || !claim.workResult || claim.status !== "submitted" || !claim.workerId || claim.workerId === "mcp" ||
       claim.workAuthor === "sat-trial" || claim.sourceJobId?.startsWith("math-3sat-") || isProofJobId(claim.sourceJobId) || baseVersion !== version)
     return { ok: false, error: "This draft is no longer available for revision." };
   if (typeof feedback !== "string" || feedback.trim().length < 10 || feedback.length > 3000)
@@ -967,13 +967,19 @@ function writeOutsidePayout(claim, input) {
   return { ok: true };
 }
 
-// A tiny read-only change signal for a dashboard left open. It contains no
-// draft, contact information or credential, and only this member affects it.
+// A regrade can change the evidence and model without changing the number.
+// These fields stay inside the activity digest. Only the hash leaves the desk.
+function gradeActivity(grade) {
+  if (!Number.isFinite(grade?.score)) return null;
+  return [grade.score, grade.source, grade.rationale, grade.model, grade.briefUsed, grade.flags];
+}
+
 function claimActivity(c, member, now) {
   return [
     c.id, c.status, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
     c.revisionRequest?.startedAt, c.revisionRequest?.failure, c.reviewRetryAt, c.versions?.length,
-    c.nexusReview?.at, c.nexusReview?.state, c.grade?.score, c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
+    c.nexusReview?.at, c.nexusReview?.state, gradeActivity(c.grade), gradeActivity(c.proof?.writeupGrade),
+    c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
     submissionReviewStatus(c, member, now)?.owner, c.status === "open" && c.expiresAt <= now,
   ];
 }
@@ -1005,11 +1011,15 @@ function publicClaim(claim, member, now = Date.now()) {
     receiptUrl: guildReceiptPath(claim.id),
     reviewStatus: submissionReviewStatus(claim, member, now),
   };
+  if (view.grade) view.grade = publicGrade(view.grade);
+  if (view.proof?.writeupGrade) view.proof = { ...view.proof, writeupGrade: publicGrade(view.proof.writeupGrade) };
+  if (Array.isArray(view.gradeHistory)) view.gradeHistory = view.gradeHistory.map(publicGrade);
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   // Keep leases, fingerprints and metering private to the desk.
   delete view.nexusReview;
   delete view.boardBrief;
+  delete view.lastRevisionRequestId;
   const advisory = nexusView(claim);
   if (advisory) {
     view.nexus = advisory;
@@ -1032,17 +1042,29 @@ function gradeSource(source) {
   return "heuristic";
 }
 
+// Older fallback scores recorded the model that failed to answer.
+function publicGrade(grade) {
+  if (!grade || grade.source === "model") return grade;
+  const { model, briefUsed, ...plain } = grade;
+  return plain;
+}
+
+function modelAttribution(grade) {
+  if (grade.source !== "model") return {};
+  const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return { ...(model && { model }), ...(typeof grade.briefUsed === "boolean" && { briefUsed: grade.briefUsed }) };
+}
+
 function storeWriteupGrade(claim, grade) {
   const score = Math.round(Number(grade?.score));
-  if (!claim?.proof || !Number.isInteger(score) || score < 0 || score > 100) return false;
+  if (!claim?.proof || !Number.isFinite(grade?.score) || !Number.isInteger(score) || score < 0 || score > 100) return false;
   const stored = {
     score,
     source: grade.source === "model" ? "model" : "heuristic",
+    ...modelAttribution(grade),
     rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
     flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
   };
-  const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
-  if (model) stored.model = model;
   claim.proof.writeupGrade = stored;
   return true;
 }
@@ -1053,6 +1075,7 @@ function regradeBrief(claim) {
     status: claim.status,
     submittedAt: claim.submittedAt || 0,
     submissionRevision: claim.submissionRevision || 0,
+    gradeBrief: nexusBrief(claim),
     workResult: claim.proof ? "" : (typeof claim.workResult === "string" ? claim.workResult : ""),
     writeup: claim.proof?.writeup || "",
     proof: Boolean(claim.proof),
@@ -1446,6 +1469,7 @@ function retireIndependentHold(claim) {
 
 function startSubmission(claim, now) {
   delete claim.nexusReview;
+  delete claim.lastRevisionRequestId;
   delete claim.supervisedRework;
   rememberPriorWorkHold(claim);
   archiveAutoReview(claim);
@@ -1505,7 +1529,7 @@ function programRewardUsd(claim, jobs) {
 }
 
 function gradeNumber(claim) {
-  const score = Number(claim?.grade?.score);
+  const score = claim?.grade?.score;
   return Number.isFinite(score) ? score : null;
 }
 
@@ -1523,8 +1547,7 @@ function lowGradeReworkNote(claim) {
 
 function autoReviewScore(claim) {
   const grade = claim?.proof?.writeupGrade || claim?.grade || {};
-  const score = Number(grade.score);
-  return Number.isFinite(score) ? score : null;
+  return Number.isFinite(grade.score) ? grade.score : null;
 }
 
 // The return baseline stays on the claim. Resubmissions and the grade delta
@@ -3326,10 +3349,11 @@ export class GuildBook {
 
   // Owner reads can combine existing claim records. They never open a member
   // dashboard, consume its one-shot notices, or read its onboarding draft.
-  workerOverview({ now, activityOnly = false, route = "" }) {
+  workerOverview({ now, activityOnly = false, summaryOnly = false, route = "" }) {
     return this.readOnly(() => {
       const members = new Map(this.state.members.map(m => [m.id, m]));
-      const ids = new Set(this.state.claims.map(c => c.memberId));
+      const regular = this.state.claims.filter(c => !c.practice && c.kind !== "practice");
+      const ids = new Set(regular.map(c => c.memberId));
       const workers = [];
       for (const m of members.values()) {
         if (!ids.has(m.id) && !(m.status === "active" && (m.lastWorkPoll || m.lastPairedWorkPoll || m.workerKey))) continue;
@@ -3351,10 +3375,29 @@ export class GuildBook {
           pairedActivity, railwayWorker: pairedActivity?.railway === true,
         });
       }
-      const events = this.state.claims.map(c => claimActivity(c, members.get(c.memberId), now));
+      const events = regular.map(c => claimActivity(c, members.get(c.memberId), now));
       const activitySnapshot = sha256Hex(JSON.stringify([workers, events]));
       if (activityOnly) return { snapshot: activitySnapshot };
-      const claims = this.state.claims.map(c => {
+      if (summaryOnly) {
+        // Only totals cross the owner shortcut boundary. No other member's
+        // draft, claim ID, contact, practice, or payout is part of this view.
+        const worker = workers.filter(w => w.railwayWorker).sort((a,b) => b.lastPairedWorkPoll - a.lastPairedWorkPoll)[0];
+        const railway = worker ? { handle: worker.handle, drafts: 0, review: 0, active: 0,
+          lastPoll: worker.lastPairedWorkPoll, state: worker.pairedActivity?.state || "", reason: worker.pairedActivity?.reason || "" } : null;
+        const summary = { drafts: 0, review: 0, active: 0, railway };
+        const count = (totals, row) => {
+          if (row.researchKind !== "proximity" && (row.workResult || row.versions?.length)) totals.drafts++;
+          if (row.status === "submitted" || row.status === "pending_verification") totals.review++;
+          if (row.status === "open") totals.active++;
+        };
+        for (const row of regular) {
+          if (isRoutineSatReceipt(row)) continue;
+          count(summary, row);
+          if (railway && row.memberId === worker.memberId) count(railway, row);
+        }
+        return { summary, snapshot: activitySnapshot };
+      }
+      const claims = regular.map(c => {
         const m = members.get(c.memberId);
         const view = publicClaim(c, m, now);
         // Keep this view independent of contact, agent, attempt and payment fields.
@@ -3362,7 +3405,8 @@ export class GuildBook {
         if (view.status === "submitted" || view.nexus?.state === "complete") {
           if (view.nexus) row.nexus = view.nexus;
           if (view.nexus && view.nexus.state !== "private" && typeof view.reviewBrief === "string") row.reviewBrief = view.reviewBrief;
-          if (view.grade) row.grade = { score: view.grade.score, source: view.grade.source, rationale: view.grade.rationale, model: view.grade.model };
+          if (view.grade) row.grade = { score: view.grade.score, source: view.grade.source, rationale: view.grade.rationale,
+            ...modelAttribution(view.grade) };
           if (view.proof) row.proof = { kernel: view.proof.kernel, static: view.proof.static };
           row.reworkEnded = Boolean(view.reworkClosed || view.reworkDeclined);
         }
@@ -3393,9 +3437,12 @@ export class GuildBook {
       }));
       const staleCapacityWait = member.lastWait?.reason === "capacity_full" && row.hold !== "capacity_full";
       const waitReason = staleCapacityWait ? "" : member.lastWait?.reason || "";
+      const poll = pairedPoll(member);
+      const code = value => typeof value === "string" && /^[a-z_]{1,55}$/.test(value) ? value : "";
       return {
         ok: true,
         now: at,
+        accountLabel: /^[A-Za-z0-9_.-]{1,64}$/.test(member.handle || "") ? member.handle : "",
         payoutSet: Boolean(String(member.payout || "").trim()),
         payoutSource: member.payoutSource || "",
         agent: {
@@ -3403,6 +3450,9 @@ export class GuildBook {
           lastWorkPoll: Number(member.lastWorkPoll || 0),
           lastPairedWorkPoll: Number(member.lastPairedWorkPoll || 0),
           workerPaired: Boolean(member.workerKey),
+          railwayWorker: poll?.railway === true,
+          pairedReason: code(poll?.reason),
+          pairedState: code(poll?.state),
         },
         work: {
           workLimit: member.workLimit ?? 0,
@@ -4750,6 +4800,7 @@ export class GuildBook {
       delete claim.missingTool;
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const proofFinish = gate.proof ? { proofVerified: true, writeup: gate.proof.record.writeup || "" } : {};
+      const grading = allowsModelReview(claim) && nexusBrief(claim) ? { gradeBrief: nexusBrief(claim) } : {};
       if (claim.automatic && claim.workResult) {
         claim.independentReviewVersion = independentVersion(claim) + 1;
         claim.hasDraftReview = false;
@@ -4763,7 +4814,7 @@ export class GuildBook {
       claim.deliverableUrl = "";
       if (!claim.automatic) {
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
-        return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish };
+        return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish, ...grading };
       }
       if (["codex", "claude", "sat-trial"].includes(author) || (pairedWorker && author === "openai-responses")) claim.workAuthor = author;
 
@@ -4772,7 +4823,7 @@ export class GuildBook {
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(claim, member, now);
       return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(),
-        ...(claim.prizeProject ? { ownerReviewOnly: true } : {}), ...proofFinish };
+        ...(!allowsModelReview(claim) ? { ownerReviewOnly: true } : {}), ...proofFinish, ...grading };
     });
   }
 
@@ -4865,7 +4916,11 @@ export class GuildBook {
         if (!version && claim.status === "open") recordDraftFailure(claim, reason, detail, now);
         return { ok: true };
       }
-      if (version > 0 && version === claim.versions?.length && claim.workResult === result) return { ok: true, replayed: true };
+      const receipt = () => ({ claimId: claim.id, requestId, version, revision: claim.submissionRevision, status: claim.status });
+      if (version > 0 && version === claim.versions?.length && claim.workResult === result) {
+        if (!requestId || claim.lastRevisionRequestId !== requestId) return { ok: true, obsolete: true };
+        return { ok: true, replayed: true, receipt: receipt() };
+      }
       if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
         return { ok: true, obsolete: true };
       const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
@@ -4887,7 +4942,8 @@ export class GuildBook {
       delete claim.reviewFailure;
       delete claim.reviewRetryAt;
       delete claim.revisionRequest;
-      return { ok: true };
+      claim.lastRevisionRequestId = requestId;
+      return { ok: true, receipt: receipt(), gradeBrief: nexusBrief(claim), submissionRevision: claim.submissionRevision };
     });
   }
 
@@ -5575,12 +5631,13 @@ export class GuildBook {
     });
   }
 
-  saveGrade({ claimId, grade, keepHistory, now, expected, submissionRevision }) {
+  saveGrade({ claimId, grade, keepHistory, now, expected, submissionRevision, initialOnly }) {
     return this.run(() => {
       if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0)) return { ok: false };
-      if (!claim || claim.status !== "submitted" || !grade) return { ok: false };
+      if (!claim || claim.status !== "submitted" || !Number.isFinite(grade?.score)) return { ok: false };
+      if (initialOnly && (claim.grade?.source !== "heuristic" || claim.autoReview)) return { ok: false };
       const score = Math.round(Number(grade.score));
       if (!Number.isInteger(score) || score < 0 || score > 100) return { ok: false };
       if (claim.proof && claim.grade?.source === "verified" && grade.source !== "verified") {
@@ -5588,16 +5645,15 @@ export class GuildBook {
         return { ok: true, grade: claim.grade, status: claim.status, previous: null, attached: "writeup" };
       }
       let previous = null;
-      if (keepHistory === true && Number.isFinite(Number(claim.grade?.score))) {
+      if (keepHistory === true && Number.isFinite(claim.grade?.score)) {
         previous = {
           score: Math.round(Number(claim.grade.score)),
           source: gradeSource(claim.grade.source),
+          ...modelAttribution(claim.grade),
           rationale: String(claim.grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
           flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
           at: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
         };
-        const previousModel = String(claim.grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
-        if (previousModel) previous.model = previousModel;
         claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), previous].slice(-20);
       }
       claim.grade = {
@@ -5605,9 +5661,8 @@ export class GuildBook {
         rationale: String(grade.rationale || "").replace(/\s+/g, " ").trim().slice(0, 280),
         flags: (Array.isArray(grade.flags) ? grade.flags : []).filter((item) => typeof item === "string").map((item) => item.slice(0, 80)).slice(0, 6),
         source: gradeSource(grade.source),
+        ...modelAttribution(grade),
       };
-      const model = String(grade.model || "").replace(/\s+/g, " ").trim().slice(0, 80);
-      if (model) claim.grade.model = model;
       noteReworkGrade(claim, score);
       return { ok: true, grade: claim.grade, status: claim.status, previous };
     });
@@ -5638,7 +5693,7 @@ export class GuildBook {
     const id = String(claimId || "");
     const rows = [];
     for (const claim of this.state.claims) {
-      if (claim.status !== "submitted" || claim.prizeProject) continue;
+      if (claim.status !== "submitted" || !allowsModelReview(claim)) continue;
       if (claim.reworkClosed) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
@@ -5657,6 +5712,7 @@ export class GuildBook {
         currency: claim.currency || "",
         deliverableUrl: claim.deliverableUrl || "",
         retryAttempts: claim.autoReviewRetry?.attempts || 0,
+        gradeBrief: nexusBrief(claim),
         text: claim.proof?.writeup || (typeof claim.workResult === "string" ? claim.workResult : ""),
         grade: claim.grade || null,
         proof: claim.proof ? {
@@ -5741,7 +5797,7 @@ export class GuildBook {
       retryPolicy: true,
       applied: applied === true,
       undone: false,
-      second: second && Number.isFinite(Number(second.score)) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
+      second: second && Number.isFinite(second.score) ? { score: Number(second.score), model: String(second.model || "").slice(0, 80) } : null,
       prior,
     };
     if (ledgerId) {
@@ -5786,12 +5842,13 @@ export class GuildBook {
     });
   }
 
-  attachWriteupGrade({ claimId, grade, expected, submissionRevision }) {
+  attachWriteupGrade({ claimId, grade, expected, submissionRevision, initialOnly }) {
     return this.run(() => {
       if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (!claim || claim.status !== "submitted") return { ok: false };
       if (submissionRevision != null && submissionRevision !== (claim.submissionRevision || 0)) return { ok: false };
+      if (initialOnly && (claim.proof?.writeupGrade || claim.autoReview)) return { ok: false };
       if (!storeWriteupGrade(claim, grade)) return { ok: false };
       return { ok: true, grade: claim.grade, writeupGrade: claim.proof.writeupGrade };
     });
@@ -5809,7 +5866,7 @@ export class GuildBook {
       }
       const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
       const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
-      if (Number.isFinite(Number(claim.grade?.score))) {
+      if (Number.isFinite(claim.grade?.score)) {
         claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
           score: Math.round(Number(claim.grade.score)),
           source: gradeSource(claim.grade.source),
@@ -5957,11 +6014,12 @@ export class GuildBook {
         const claim = this.state.claims.find((row) => row.id === id);
         if (!claim) return { ok: false, error: "not found" };
         if (claim.prizeProject) return { ok: false, error: "Volunteer plans use owner review." };
+        if (!allowsModelReview(claim)) return { ok: false, error: "Private work is excluded from model review." };
         if (claim.status !== "submitted") return { ok: false, error: "not submitted" };
         return { ok: true, claims: [regradeBrief(claim)], capped: false };
       }
       const rows = this.state.claims
-        .filter((row) => row.status === "submitted" && !row.prizeProject)
+        .filter((row) => row.status === "submitted" && allowsModelReview(row))
         .slice()
         .sort((a, b) => (Number(a.submittedAt) || 0) - (Number(b.submittedAt) || 0) || String(a.id).localeCompare(String(b.id)));
       return { ok: true, claims: rows.slice(0, take).map(regradeBrief), capped: rows.length > take };

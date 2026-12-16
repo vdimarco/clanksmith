@@ -99,6 +99,10 @@
           </div>
           <ol id="events" class="events"></ol>
           <p id="empty-log">Waiting for your first check.</p>
+          <div class="line" id="drafts-link" hidden>
+            <small id="drafts-account"></small>
+            <button id="drafts" class="link">View drafts<i data-icon="external"></i></button>
+          </div>
         </section>
       </div>
 
@@ -170,7 +174,13 @@
       <ul class="card" id="checks"></ul>
     </section>
     <section id="settings" hidden>
-      <div class="page-title line"><h2>Settings</h2><span id="version"></span></div>
+      <div class="page-title line">
+        <h2>Settings</h2>
+        <div class="actions">
+          <span id="version"></span>
+          <button id="release" class="link">Latest release<i data-icon="external"></i></button>
+        </div>
+      </div>
       <section class="card group">
         <h3><i data-icon="monitor"></i>Background activity</h3>
         <label class="line"><span>Launch at login<small>Start Doctor in the background to check your Guild every 15 minutes.</small></span>

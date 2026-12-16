@@ -387,6 +387,40 @@ test("desktop reports select worker metrics from normal checks without changing 
   assert.equal("connectionInterrupted" in cliReport, false);
 });
 
+test("MCP polls never stand in for an absent or stale paired worker", async () => {
+  const body = doctorBody();
+  const home = homeWith({});
+  for (const [age, expected] of [[null, "fail"], [15, "warn"], [14, "ok"]] as const) {
+    const agent = { ...body.agent, workerPaired: true, railwayWorker: true, lastWorkPoll: body.now,
+      lastPairedWorkPoll: age === null ? 0 : body.now - age * 60000, pairedState: "waiting", pairedReason: "" };
+    const options = connectedOptions(home, {
+      agent, accountLabel: "River.1",
+      work: { ...body.work, wait: { reason: "draft_cooldown", message: "MCP-only wait" } },
+    });
+    const report = await runChecks({ ...options, desktop: true });
+    const worker = report.checks.find(c => c.id === "worker")!;
+    assert.equal(worker.status, expected);
+    assert.match(worker.detail, /Railway worker/);
+    assert.doesNotMatch(formatText(report), /MCP-only wait|River\.1|local worker is paired/);
+    assert.equal(report.accountLabel, "River.1");
+    assert.equal(report.work?.railwayWorker, true);
+    assert.equal(report.work?.pairedState, "waiting");
+    assert.equal(report.work?.waitReason, "");
+  }
+});
+
+test("desktop selects paired wait codes and keeps invalid account labels out of view", async () => {
+  const body = doctorBody();
+  const agent = { ...body.agent, workerPaired: true, lastPairedWorkPoll: body.now - 2000,
+    pairedReason: "draft_cooldown", pairedState: "private message" };
+  const options = connectedOptions(homeWith({}), { accountLabel: "private@example.test", agent });
+  const report = await runChecks({ ...options, desktop: true });
+  assert.equal(report.accountLabel, undefined);
+  assert.equal(report.work?.pairedState, undefined);
+  assert.equal(report.work?.waitReason, "draft_cooldown");
+  assert.match(report.checks.find(c => c.id === "worker")!.fix, /cooldown/);
+});
+
 test("desktop distinguishes transient connectivity issues from rejected or malformed credentials", async () => {
   const home = homeWith({});
   for (const [status, mcp, interrupted] of [

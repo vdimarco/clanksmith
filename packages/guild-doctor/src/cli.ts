@@ -68,7 +68,8 @@ async function promptToken(origin: string) {
 
 function output(report: DoctorReport, fixes: FixResult[], json: boolean) {
   if (json) {
-    console.log(JSON.stringify({ ...report, fixes }, null, 2));
+    const { accountId, accountLabel, ...diagnostics } = report;
+    console.log(JSON.stringify({ ...diagnostics, fixes }, null, 2));
     return;
   }
   for (const row of fixes) {

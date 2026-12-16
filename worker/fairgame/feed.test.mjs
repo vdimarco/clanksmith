@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { GuildBook } from "../guild/book.mjs";
 import { handleGuild, guildJobs } from "../guild.mjs";
-import { acceptSnapshot, digest, feedStatus, privateFeed } from "./feed.mjs";
+import { acceptSnapshot, digest, feedStatus, privateFeed, refreshFairGame } from "./feed.mjs";
 import { refresh, verifyReviewer } from "../../scripts/fairgame-send.mjs";
+import { standaloneTick } from "../../scripts/guild-transport.mjs";
 
 const source = "fg_" + "a".repeat(64);
 const worker = "gwr_" + "c".repeat(64);
@@ -114,6 +118,51 @@ test("expired evidence cannot start work, successful empty scans replace old lis
   assert.equal((await feedStatus(env, now)).enabled, false);
 });
 
+test("a private draft survives a disconnected upload and an empty next scan, with one start and one receipt", async t => {
+  const network = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected network call"); });
+  const stateDir = await mkdtemp(join(tmpdir(), "fairgame-handoff-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const { env, call, book } = await world();
+  assert.equal((await acceptSnapshot(env, snapshot(), now)).qualified, 1);
+  env.AI.run = async () => ({ response: JSON.stringify({ score: 85, rationale: "The plan describes controls.", flags: [] }) });
+  const uploads = [], logs = [];
+  let drafts = 0;
+  const start = () => standaloneTick({ token: worker, workerId: id, stateDir, agent: "codex", log: line => logs.push(line),
+    draft: async brief => {
+      assert.match(brief, /private text proposal/);
+      assert.doesNotMatch(brief, /More source data/);
+      drafts++;
+      return "Proposed steps to reproduce: choose the first tab, then move focus. Expected: one active tab. No tests were run.";
+    },
+    request: async (url, init) => {
+      const path = new URL(url).pathname.slice("/guild/".length);
+      const body = JSON.parse(init.body);
+      if (path === "work/finish") {
+        uploads.push(body);
+        if (uploads.length === 1) throw new Error("disconnected");
+      }
+      return call(path, worker, body);
+    },
+  });
+  await assert.rejects(start()(), /finish connection failed/);
+  assert.equal(book.state.claims[0].fairGame, true);
+  const at = now + 1;
+  await acceptSnapshot(env, { at, scanned: 1, dropped, candidates: [] }, at);
+  await start()();
+  assert.equal(uploads.length, 2);
+  assert.deepEqual(uploads[0], uploads[1]);
+  const replay = await (await call("work/finish", worker, uploads[1])).json();
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.receipt.attemptId, uploads[1].attempt_id);
+  assert.equal(replay.receipt.revision, 1);
+  assert.equal((await (await call("work/next", worker, { worker_id: id })).json()).state, "daily_limit");
+  assert.equal(drafts, 1);
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(book.state.ledger.length, 0);
+  assert.doesNotMatch(logs.join(" "), /More source data|Proposed steps/);
+  assert.equal(network.mock.callCount(), 0);
+});
+
 test("manual model check never inserts its fixture or clears a real batch", async () => {
   const { env, call, kv, book } = await world();
   await acceptSnapshot(env, snapshot(), now);
@@ -123,6 +172,25 @@ test("manual model check never inserts its fixture or clears a real batch", asyn
   assert.equal(await verifyReviewer(source, (url, init) => call("fairgame/scan", source, JSON.parse(init.body))), true);
   assert.deepEqual([...kv.entries()], before);
   assert.equal(book.state.claims.length, 0);
+});
+
+test("a cached verdict cannot extend a listing or payer past its evidence window", async () => {
+  for (const [field, days] of [["updatedAt", 30], ["pushedAt", 180], ["lastPaidAt", 548]]) {
+    const { env, memberId } = await world();
+    const input = snapshot();
+    const boundary = now + 40 * 60000;
+    input.candidates[0][field] = new Date(boundary - days * 86400000).toISOString();
+    assert.equal((await acceptSnapshot(env, input, now)).qualified, 1);
+    const at = now + 30 * 60000;
+    assert.equal((await acceptSnapshot(env, { ...input, at }, at)).cached, true);
+    assert.equal((await privateFeed(env, memberId, id, boundary)).offers.length, 1);
+    assert.equal((await privateFeed(env, memberId, id, boundary + 1)).offers.length, 0);
+    const later = boundary + 60000;
+    const refreshed = await acceptSnapshot(env, { ...input, at: later }, later);
+    assert.equal(refreshed.qualified, 0);
+    assert.equal(refreshed.reviewed, 0);
+    assert.equal((await feedStatus(env, later)).offers.length, 0);
+  }
 });
 
 test("the authenticated worker route identifies the paired poll even with no offers and ignores client labels", async () => {
@@ -139,4 +207,100 @@ test("the authenticated worker route identifies the paired poll even with no off
   assert.equal((await poll(id)).railway, true);
   delete env.FAIRGAME_ROUTE;
   assert.equal((await poll(id)).railway, false);
+});
+
+function publicGithub(repos = ["example/editor"]) {
+  const calls = [];
+  const { title, labels, body } = snapshot().candidates[0];
+  const issue = (repo, number = 2) => ({
+    title, labels, body, number, state: "open", locked: false, updated_at: yesterday, assignees: [], comments: 0,
+    repository_url: "https://api.github.com/repos/" + repo, html_url: "https://github.com/" + repo + "/issues/" + number,
+  });
+  const request = async (url, options) => {
+    const { origin, pathname, searchParams } = new URL(url);
+    calls.push({ origin, options, searchParams });
+    if (pathname === "/search/issues") return Response.json({
+      incomplete_results: false, total_count: repos.length, items: repos.map(repo => issue(repo)),
+    });
+    const [, , owner, name, route, number, tail] = pathname.split("/");
+    const repo = owner + "/" + name;
+    if (!route) return Response.json({ full_name: repo, private: name === "private", archived: false, fork: false, pushed_at: yesterday });
+    if (!number) return Response.json(name === "unpaid" ? [] : [1, 3, 4].map(n => ({
+      ...issue(repo, n), state: "closed", state_reason: "completed", closed_at: yesterday, labels: ["💰 Rewarded"],
+    })));
+    return Response.json(tail ? [] : issue(repo));
+  };
+  return { calls, request };
+}
+
+test("the scheduled backup is anonymous, bounded, and routes only fresh qualified work to the designated worker", async () => {
+  const { env, book, kv, memberId } = await world();
+  const { calls, request } = publicGithub(["example/unpaid", "example/editor", "example/docs", "example/extra"]);
+  env.GITHUB_TOKEN = "unused";
+  const scan = (minutes, bindings = env) => refreshFairGame(bindings, { request, clock: () => now + minutes * 60000 });
+  for (const key of ["GUILD", "FAIRGAME_ROUTE", "FAIRGAME_SOURCE_HASH", "AI"])
+    assert.equal(await scan(0, { ...env, [key]: undefined }), null);
+  assert.equal(calls.length, 0);
+  const first = await scan(0);
+  assert.equal(first.fallback, true);
+  assert.equal(first.candidates, 2);
+  assert.equal(first.rejected.duplicate, 1); // Same title in two repositories.
+  assert.equal(first.qualified, 1);
+  assert.equal(first.dropped.payer, 1);
+  assert.equal(first.dropped.budget, 1);
+  assert.equal(calls.length, 14);
+  assert.ok(calls.every(({ origin, options }) => origin === "https://api.github.com" && options.method === "GET" &&
+    options.redirect === "manual" && options.signal && !new Headers(options.headers).has("authorization")));
+  assert.ok(calls.slice(0, 2).every(({ searchParams }) => searchParams.get("q").includes("is:public")));
+  assert.equal(await privateFeed(env, memberId, crypto.randomUUID(), now), null);
+  assert.equal(await privateFeed(env, "other", id, now), null);
+  assert.equal((await privateFeed(env, memberId, id, now)).offers.length, 1);
+  assert.equal(book.state.claims.length, 0);
+  assert.equal(kv.has("guild:leads:v1"), false);
+  assert.equal((await feedStatus(env, now)).stats.fallback, true);
+  assert.equal(await scan(29), null);
+  assert.equal(calls.length, 14);
+  assert.equal((await scan(30)).cached, true);
+  assert.equal(calls.length, 28);
+  const at = now + 31 * 60000;
+  assert.ok((await acceptSnapshot(env, { at, scanned: 1, dropped, candidates: [] }, at)).ok);
+  assert.equal((await feedStatus(env, at)).offers.length, 0);
+  assert.equal(await scan(75), null);
+  assert.equal(calls.length, 28);
+  assert.equal((await scan(76)).qualified, 1);
+});
+
+test("private repositories, failed checks and incomplete scans never supply backup work or extend an expired scan", async () => {
+  const { env, kv } = await world();
+  const { request } = publicGithub();
+  const clock = () => now + 30 * 60000;
+  assert.equal((await refreshFairGame(env, { request: publicGithub(["example/private"]).request, clock: () => now })).qualified, 0);
+  const before = [...kv.entries()];
+  for (const bad of [new Response(null, { status: 302 }), new Response(null, { status: 429 }),
+    Response.json({ incomplete_results: false, total_count: 1, items: [] }),
+    Response.json({ incomplete_results: true, items: [] }), new Response("{")]) {
+    await assert.rejects(refreshFairGame(env, { clock, request: async () => bad }), /GitHub/);
+  }
+  const offline = { ...env, AI: { run: async () => { throw new Error("offline"); } } };
+  assert.deepEqual(await refreshFairGame(offline, { request, clock }), { error: "review_unavailable" });
+  assert.deepEqual([...kv.entries()], before);
+  assert.equal((await refreshFairGame(env, { request, clock })).qualified, 1);
+  await assert.rejects(refreshFairGame(env, { clock: () => now + 60 * 60000,
+    request: async () => new Response(null, { status: 503 }) }), /GitHub/);
+  assert.equal((await feedStatus(env, now + 74 * 60000)).offers.length, 1);
+  assert.equal((await feedStatus(env, now + 75 * 60000)).offers.length, 0);
+});
+
+test("a primary scan arriving during scheduled review supersedes the backup, including a successful empty result", async () => {
+  const { env } = await world();
+  const run = env.AI.run;
+  env.AI.run = async (...args) => {
+    await acceptSnapshot(env, { at: now + 1, scanned: 1, dropped, candidates: [] }, now + 1);
+    return run(...args);
+  };
+  assert.deepEqual(await refreshFairGame(env, { request: publicGithub().request, clock: () => now }), { error: "superseded" });
+  const status = await feedStatus(env, now + 1);
+  assert.equal(status.at, now + 1);
+  assert.equal(status.offers.length, 0);
+  assert.equal(status.stats.fallback, undefined);
 });

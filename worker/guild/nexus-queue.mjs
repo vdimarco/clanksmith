@@ -18,8 +18,13 @@ export function nexusBrief(c) {
   return typeof c.reviewBrief === "string" && c.reviewBrief.trim() ? c.reviewBrief : c.boardBrief;
 }
 
+// Practice has been stored under two shapes. Neither can enter a model queue.
+export function allowsModelReview(c) {
+  return !c.prizeProject && !c.practice && c.kind !== "practice" && c.researchKind !== "proximity";
+}
+
 function excluded(c) {
-  if (c.prizeProject || c.practice || c.researchKind === "proximity") return "private";
+  if (!allowsModelReview(c)) return "private";
   const brief = nexusBrief(c);
   if (typeof brief !== "string" || !brief.trim()) return "missing_brief";
   return "";

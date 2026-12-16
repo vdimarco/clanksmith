@@ -386,22 +386,31 @@ async function nextAuthenticatedWork(env, member, args) {
   return result;
 }
 
-async function finishAndGrade(env, args) {
-  const result = await deskCall(env, "finishWork", args);
-  if (!result?.passedGate || result.ownerReviewOnly) return result;
+async function finishAndGrade(env, args, ctx) {
+  const { gradeBrief, ...result } = await deskCall(env, "finishWork", args);
+  // finishWork has committed the receipt. A slow provider cannot invalidate it.
+  if (!result.passedGate || result.ownerReviewOnly || result.receipt?.status === "accepted") return result;
+  const text = result.proofVerified ? String(result.writeup || "") : args.result;
+  if (!text?.trim()) return result;
+  const review = gradeSubmission(env, args.claimId, result, text, gradeBrief);
+  if (ctx?.waitUntil) ctx.waitUntil(review);
+  else await review;
+  return result;
+}
+
+async function gradeSubmission(env, claimId, result, text, brief) {
   try {
-    const text = result.proofVerified ? String(result.writeup || "") : args?.result;
-    if (result.proofVerified && !String(text).trim()) return result;
-    const grade = await gradeWriteup(text, env, env?.GUILD_FETCH);
-    if (grade && Number.isFinite(Number(grade.score))) {
+    const grade = await gradeWriteup(text, env, env?.GUILD_FETCH, { brief });
+    if (grade.restricted) return;
+    if (Number.isFinite(grade.score)) {
       const method = result.proofVerified ? "attachWriteupGrade" : "saveGrade";
-      await deskCall(env, method, { claimId: args?.claimId, grade, submissionRevision: result.submissionRevision });
+      const saved = await deskCall(env, method, { claimId, grade, submissionRevision: result.submissionRevision, initialOnly: true });
+      if (!saved?.ok) return;
     }
-    await sweepAutoReview(env, { claimId: args?.claimId });
+    await sweepAutoReview(env, { claimId });
   } catch {
     console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
   }
-  return result;
 }
 
 export async function sweepAutoReview(env, options = {}) {
@@ -434,13 +443,13 @@ async function reviewSubmitted(env, row) {
   const text = String(row.text || "");
   let facts = reviewFacts(row);
   const ownerRequired = ownerReviewReasons(facts).length > 0;
-  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(facts.grade)) {
-    const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch);
+  if (!AUTO_REVIEW.dryRun && text && !isNousGrade(facts.grade) && (env?.HERMES_API_KEY || facts.grade.source !== "model")) {
+    const again = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { brief: row.gradeBrief });
     if (!ownerRequired && again?.retryable && !isNousGrade(again)) {
       const deferred = await retryAutomaticReview(env, row, expected);
       return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
     }
-    if (isNousGrade(again)) {
+    if (isNousGrade(again) || (again.source === "model" && facts.grade.source !== "model")) {
       const method = row.proof ? "attachWriteupGrade" : "saveGrade";
       const saved = await deskCall(env, method, { claimId: row.id, grade: again, expected });
       if (saved?.ok) {
@@ -453,7 +462,7 @@ async function reviewSubmitted(env, row) {
   let decision = decideReview(facts);
   let second = null;
   if (!AUTO_REVIEW.dryRun && text && isNousGrade(facts.grade) && wantsSecondOpinion(facts, decision)) {
-    const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true });
+    const opinion = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { model: FALLBACK_REPLY_MODEL, nousOnly: true, brief: row.gradeBrief });
     if (!ownerRequired && opinion?.retryable && !isNousGrade(opinion)) {
       const deferred = await retryAutomaticReview(env, row, expected);
       return { claimId: row.id, action: deferred.action || "retry", ok: deferred.ok, retryAt: deferred.retryAt };
@@ -518,10 +527,10 @@ function walletOptions(env, member) {
   };
 }
 
-function bookApi(env, member) {
+function bookApi(env, member, ctx) {
   return {
     nextWork: args => nextAuthenticatedWork(env, member, args),
-    finishWork: args => finishAndGrade(env, args),
+    finishWork: args => finishAndGrade(env, args, ctx),
     declineWork: (args) => deskCall(env, "declineWork", args),
     sampleJob: (args) => deskCall(env, "sampleJob", args),
     claim: (args) => deskCall(env, "claim", args),
@@ -1242,6 +1251,15 @@ async function doctorWorkerRequest(request, env, action) {
   return json(result, result.ok ? 200 : 409);
 }
 
+async function afterStoredReview(env, claimId, ctx) {
+  const task = sweepAutoReview(env, { claimId }).catch(() => {
+    // A later scheduled sweep can process the already committed submission.
+    console.log(JSON.stringify({ event: "guild.auto_review", result: "deferred" }));
+  });
+  if (ctx?.waitUntil) ctx.waitUntil(task);
+  else await task;
+}
+
 async function capacityRequest(request, env, action, ctx) {
   const token = bearer(request);
   const pairedWorker = /^gwr_[0-9a-f]{64}$/.test(token);
@@ -1267,10 +1285,14 @@ async function capacityRequest(request, env, action, ctx) {
   }
   if (["request-revision","finish-revision","failed"].includes(action)) {
     if (action !== "failed" && !/^gwr_/.test(token)) return json({ error: "Use your paired worker." }, 403);
-    const updated = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, author: input.author, ...delivery,
+    const { gradeBrief, ...updated } = await deskCall(env, "updateWorkerDraft", { action, memberId: member.id, author: input.author, ...delivery,
       claimId: input.claim_id, version: input.version, requestId: input.request_id, feedback: input.feedback, result: input.result, reason: input.reason, detail: typeof input.detail === "string" ? input.detail : "", now: Date.now(), pairedWorker });
     if (action === "finish-revision" && updated.ok && !updated.replayed && !updated.obsolete) {
-      await sweepAutoReview(env, { claimId: input.claim_id });
+      if (updated.receipt?.status === "submitted" && updated.submissionRevision) {
+        const task = gradeSubmission(env, input.claim_id, updated, input.result, gradeBrief);
+        if (ctx?.waitUntil) ctx.waitUntil(task);
+        else await task;
+      } else await afterStoredReview(env, input.claim_id, ctx);
     }
     return json(updated, updated.ok ? 200 : 400);
   }
@@ -1283,18 +1305,14 @@ async function capacityRequest(request, env, action, ctx) {
           legacyIds: Array.isArray(input.legacy_ids) ? input.legacy_ids.slice(0, 2) : [] })
       : await deskCall(env, "saveDraftReview", { ...args, claimId: input.claim_id, model: input.model, text: input.text, failure: input.failure, version: input.version });
     if (action === "save-review" && review.ok && !review.obsolete && !input.failure) {
-      try {
-        await sweepAutoReview(env, { claimId: input.claim_id });
-      } catch {
-        // The scheduled sweep can resume grading this stored review.
-      }
+      await afterStoredReview(env, input.claim_id, ctx);
     }
     return json(review, review.ok ? 200 : 400);
   }
   let result;
   if (action === "finish") {
     result = await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result,
-      author: input.author, now: Date.now(), pairedWorker, ...delivery });
+      author: input.author, now: Date.now(), pairedWorker, ...delivery }, ctx);
   } else {
     let jobs;
     try { jobs = await guildJobs(env); } catch { jobs = null; }
@@ -1770,7 +1788,11 @@ async function adminRegrade(request, env) {
       if (claim.proof) {
         let graded;
         try {
-          graded = await gradeWriteup(claim.writeup, env, env.GUILD_FETCH || fetch);
+          graded = await gradeWriteup(claim.writeup, env, env.GUILD_FETCH || fetch, { brief: claim.gradeBrief });
+          if (graded?.source !== "model") {
+            results.push({ ok: false, claimId: claim.id, error: "no model grade, existing grade retained" });
+            continue;
+          }
         } catch {
           results.push({ ok: false, claimId: claim.id, error: "grade failed" });
           continue;
@@ -1783,7 +1805,11 @@ async function adminRegrade(request, env) {
       }
       let graded;
       try {
-        graded = await gradeWriteup(claim.workResult, env, env.GUILD_FETCH || fetch);
+        graded = await gradeWriteup(claim.workResult, env, env.GUILD_FETCH || fetch, { brief: claim.gradeBrief });
+        if (graded?.source !== "model") {
+          results.push({ ok: false, claimId: claim.id, error: "no model grade, existing grade retained" });
+          continue;
+        }
       } catch {
         results.push({ ok: false, claimId: claim.id, error: "grade failed" });
         continue;
@@ -2229,7 +2255,7 @@ async function guildMcp(request, env, ctx) {
           }
         }
       }
-      const result = await performGuildTool({ desk: bookApi(env, member), member, jobs, name, args });
+      const result = await performGuildTool({ desk: bookApi(env, member, ctx), member, jobs, name, args });
       if (result?.ok && name === "my_status") {
         await memberFromAgent(request, env, true);
         scheduleSignupAlerts(env, ctx);
@@ -2248,6 +2274,10 @@ async function memberActivity(request, env) {
     const now = Date.now();
     const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(session), now });
     const status = member && await deskCall(env, "dashboardActivity", { memberId: member.id, now });
+    if (status && (await adminAuth(request, env)).ok) {
+      const owner = await deskCall(env, "workerOverview", { now, activityOnly: true, route: env.FAIRGAME_ROUTE || "" });
+      status.snapshot = await sha256(status.snapshot + ":" + owner.snapshot);
+    }
     return status ? json(status) : json({ error: "Sign in to see your dashboard." }, 401);
   } catch (error) { return deskDown(request, error); }
 }
@@ -2260,6 +2290,15 @@ async function memberDashboard(request, env) {
     const url = new URL(request.url);
     const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), revealAgent: false });
     dash.ownerAccess = (await adminAuth(request, env)).ok;
+    if (dash.ownerAccess) {
+      try {
+        const owner = await deskCall(env, "workerOverview", { now: Date.now(), summaryOnly: true, route: env.FAIRGAME_ROUTE || "" });
+        if (owner.summary && owner.snapshot) {
+          dash.ownerSummary = owner.summary;
+          dash.activitySnapshot = await sha256(dash.activitySnapshot + ":" + owner.snapshot);
+        }
+      } catch { /* Keep the personal dashboard and link available during an owner read outage. */ }
+    }
     return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "", wallet: walletOptions(env, dash.member) }));
   } catch (error) {
     return deskDown(request, error);

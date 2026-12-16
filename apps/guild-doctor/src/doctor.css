@@ -102,6 +102,9 @@ main{flex:1;padding-block:18px}
 #prize-summary .actions{margin-left:auto;flex:none;gap:14px}
 #open-prizes{color:#1b5546}
 .metrics{display:grid;grid-template-columns:repeat(3,1fr);margin-top:16px}
+#drafts-link{margin-top:10px;border-top:1px solid var(--line);padding-top:6px}
+#drafts-account{min-width:0}
+#drafts{flex:none}
 .metrics div{font-size:13px;line-height:1.22;color:var(--muted)}
 .metrics div+div{border-left:1px solid var(--line);padding-left:clamp(12px,2.3vw,30px)}
 .metrics strong{font-size:30px;letter-spacing:-1.2px;line-height:1;display:block;color:var(--ink);margin-bottom:6px}

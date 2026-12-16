@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, reviewQueueSummary } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -265,6 +265,14 @@ test("a program maximum is a cap, not the expected payout", async () => {
     { id: "larger-cap", ev: 0, grade: { score: 80 }, maxReward: 5000 },
   ].sort(compareByExpectedValue);
   assert.deepEqual(tied.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
+});
+
+test("the review queue ranks a true zero above missing grades and keeps absent scores blank", () => {
+  const { top } = reviewQueueSummary([
+    { id: "a", grade: { score: null } }, { id: "b", grade: { score: "" } },
+    { id: "c", grade: {} }, { id: "d", grade: { score: 0 } },
+  ]);
+  assert.deepEqual(top.map(row => [row.id, row.grade]), [["d", 0], ["a", null], ["b", null], ["c", null]]);
 });
 
 test("claim EV prices a posted reward or pool, and a lead amount is only a cap", async () => {

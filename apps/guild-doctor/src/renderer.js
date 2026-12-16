@@ -109,11 +109,16 @@ function paint() {
   $("reconnect").textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
   $("desk").hidden = !connected;
   const workerLocation = $("worker-location");
+  const location = work?.railwayWorker ? "Railway worker" : "Paired worker";
   workerLocation.textContent = regular || ready ? "Local worker" : busy ? "Local practice"
-    : managed ? "Paired worker" : "";
+    : managed ? location : "";
   workerLocation.hidden = !workerLocation.textContent;
+  $("drafts-link").hidden = !connected;
+  $("drafts-account").textContent = connected && report.accountLabel ? "Signed in as " + report.accountLabel : "Guild dashboard";
   $("account-detail").textContent = interrupted ? "Waiting for the Guild to reconnect." :
-    connected ? "Connected to the Guild on this computer." : "Connect your account from Overview.";
+    !connected ? "Connect your account from Overview." :
+    report.accountLabel ? "Signed in as " + report.accountLabel + ". If your drafts are missing, choose Switch account on the dashboard." :
+    "Connected to the Guild on this computer.";
   $("setup").dataset.error = phase === "error";
   $("pairing-id").hidden = !pairingId;
   $("pairing-id").textContent = pairingId ? "Pairing ID " + pairingId : "";
@@ -155,13 +160,18 @@ function paint() {
       : limit === 0 ? "New jobs are paused. Choose a daily limit in Work settings to allow work."
       : "Review your daily limit in Work settings before starting. Work can use your agent credits.";
   } else if (managed) {
-    title = "Monitoring your Guild";
+    const stale = limit !== 0 && work.lastPairedWorkPoll && checkedAt - work.lastPairedWorkPoll >= 15 * 60000;
+    title = stale ? "Check your worker" : "Monitoring your Guild";
     if (phase !== "error") detail = work.lastPairedWorkPoll
-      ? "Your paired worker last checked for jobs " + age(work.lastPairedWorkPoll) + "."
+      ? location + " last checked for jobs " + age(work.lastPairedWorkPoll) + "."
       : "Waiting for your paired worker’s first check-in.";
     hint = limit === 0 || work.hold === "paused" ? "New jobs are paused." :
+      stale ? "No recent check-in. A draft or a cooldown can delay the next poll." :
       work.hold === "daily_limit" ? "Daily limit reached. It resets at midnight UTC." :
       work.hold === "capacity_full" ? "All job slots are in use." :
+      work.pairedState === "assigned" ? "The last poll returned an assignment. Check the dashboard for progress." :
+      work.pairedState === "busy" ? "Another worker holds the current assignment." :
+      work.waitReason === "catalog_unavailable" ? "The job list was unavailable at the last check." :
       work.lastPairedWorkPoll && ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
         ? "No matching jobs were available at that check." :
       work.waitReason === "draft_cooldown" ? "The Guild is holding new drafts until the cooldown ends." :
@@ -299,7 +309,7 @@ function render(next, changed = false) {
   if (connected) {
     if (!work?.workerPaired) reviewingSetup = false;
     if (work?.lastPairedWorkPoll && work?.lastPairedWorkPoll !== old?.work?.lastPairedWorkPoll)
-      record("Paired worker checked in", "radio", "ok", work.lastPairedWorkPoll);
+      record(work.railwayWorker ? "Railway worker checked in" : "Paired worker checked in", "radio", "ok", work.lastPairedWorkPoll);
     if (work?.lastWorkPoll && work.lastWorkPoll !== work.lastPairedWorkPoll && work.lastWorkPoll !== old?.work?.lastWorkPoll)
       record("Agent checked for jobs", "layers", "neutral", work.lastWorkPoll);
     if (!verified(old)) record(old?.connectionInterrupted ? "Guild reconnected" : "Guild connected", "radio", "ok");
@@ -375,6 +385,8 @@ function action(id, operation) {
 for (const id of ["codex", "claude"]) action(id, () => bridge.beginSetup(id));
 action("work-settings", () => bridge.workSettings());
 action("desk", () => bridge.dashboard("overview"));
+action("drafts", () => bridge.dashboard("drafts"));
+action("release", () => bridge.latestRelease());
 for (const id of ["prize-opt-in", "choose-projects"]) action(id, () => bridge.dashboard("prizes"));
 action("start-worker", () => bridge.startWorker());
 action("cancel-setup", () => bridge.cancelSetup());

@@ -41,13 +41,7 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
           throw new WorkerError(operation + " " + result.code);
         if (action === "failed" && result?.error === "Unknown worker assignment.")
           throw new WorkerError(operation + " unknown assignment", 120000);
-        if (result?.code === "quality_gate" && action !== "failed") {
-          if (body.author !== "sat-trial") return result;
-          // The deterministic solver cannot improve its answer with a text model.
-          const { claim_id, worker_id, attempt_id, request_id, version } = body;
-          await api("failed", { claim_id, worker_id, attempt_id, request_id, version, reason: "quality_failed" });
-          return { ok: false, code: "quality_failed" };
-        }
+        if (result?.code === "quality_gate" && action !== "failed") return result;
       }
       if ([401, 403].includes(response.status)) throw new WorkerError(operation + ". Check worker pairing.", 300000);
       const retryAfter = response.headers.get("retry-after");
@@ -55,9 +49,21 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
       throw new WorkerError(operation, Number.isFinite(delay) ? Math.max(0, Math.min(3600, delay)) * 1000 : 0);
     }
     if (result?.ok !== true) throw new WorkerError(operation + " invalid receipt");
-    if (action === "finish" && !result.released && !result.obsolete &&
-        (result.receipt?.claimId !== body.claim_id || (result.receipt?.attemptId && result.receipt.attemptId !== body.attempt_id)))
-      throw new WorkerError(operation + " mismatched receipt");
+    if (action === "finish" && !result.released && !result.obsolete) {
+      const receipt = result.receipt;
+      // Practice and legacy receipts may omit the initial attempt, which
+      // shares the claim ID. A rework must identify its distinct attempt.
+      if (!receipt || receipt.claimId !== body.claim_id ||
+          (receipt.attemptId ?? receipt.claimId) !== body.attempt_id ||
+          (receipt.status !== undefined && !["submitted", "accepted", "pending_verification", "verified"].includes(receipt.status)))
+        throw new WorkerError(operation + " mismatched receipt");
+    }
+    if (action === "finish-revision" && !result.obsolete) {
+      const receipt = result.receipt;
+      if (!receipt || receipt.claimId !== body.claim_id || receipt.requestId !== body.request_id ||
+          receipt.version !== body.version || (!result.replayed && receipt.status !== "submitted"))
+        throw new WorkerError(operation + " mismatched revision receipt");
+    }
     if (awaitingPair) log("Worker connected.");
     awaitingPair = false;
     if (action === "next") {
@@ -68,7 +74,8 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
     } else if (result.obsolete) log("Delivery obsolete.");
     else if (result.released) log("Assignment released.");
     else if (action === "failed") log("Failure acknowledged: " + body.reason);
-    else if (result.pendingVerification) log("Delivery pending verification.");
+    else if (result.pendingVerification || result.receipt?.status === "pending_verification") log("Delivery pending verification.");
+    else if (result.replayed) log("Delivery already received.");
     else log(action === "finish" ? "Private draft submitted." : "Private revision submitted.");
     return result;
   };

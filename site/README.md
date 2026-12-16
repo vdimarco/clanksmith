@@ -46,7 +46,9 @@ The hosted path is independent of the local preview. The [production scout](../.
 
 The eligibility rules in `worker/fairgame/checks.mjs` come from the [Fair Game project](https://github.com/vdimarco/fairgame-bounties) under its [MIT license](../worker/fairgame/LICENSE). Automatic drafts need stronger evidence than previews. Only open, unassigned, uncontested software issues with a clear supported price, recent payments and scope suitable for an offline proposal proceed. Cloudflare Workers AI checks whether a proposal is allowed, verifies the amount and estimates hours. Guild withholds ambiguous, unsupported, incomplete or unpriced cases. A recent decision can be reused for six hours only after an identical fresh read. Manual dispatch also tests the model with an isolated example that is never stored.
 
-The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random 32-byte hex value prefixed with `fg_`. Only its SHA-256 hex digest, `FAIRGAME_SOURCE_HASH`, and the SHA-256 hex digest of `fairgame:v1:<member UUID>:<worker UUID>`, `FAIRGAME_ROUTE`, are deployed from repository variables. The scan endpoint cannot change the recipient or work settings. Disable the workflow and remove the route variable, then redeploy to stop new offers immediately. With only the workflow disabled, existing offers expire within 45 minutes of their scan. Already assigned work remains in Guild.
+The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random 32-byte hex value prefixed with `fg_`. Only its SHA-256 hex digest, `FAIRGAME_SOURCE_HASH`, and the SHA-256 hex digest of `fairgame:v1:<member UUID>:<worker UUID>`, `FAIRGAME_ROUTE`, are deployed from repository variables. The scan endpoint cannot change the recipient or work settings. To stop both collectors, disable the workflow, remove the route variable and redeploy. Already assigned work remains in Guild.
+
+If the primary scan has expired or never arrived, the existing half-hour Cloudflare schedule checks up to two detailed candidates using at most 14 anonymous public GitHub reads. It applies the same evidence, model and pairing rules. A separate record keeps this backup from replacing a fresh primary scan, including a scan with zero offers. Failed reads, rate limits or unavailable reviews cannot extend the backup's 45-minute expiry. Disabling GitHub Actions alone leaves the backup active. The owner page identifies which collector supplied the current results.
 
 The private batch never enters public job lists. Only the matching authenticated pair sees the offers during the normal next-work poll. They compete with other work in Guild’s existing ranking. Daily limits, concurrency, cooldown and quality pauses still apply. Repeated scans cannot allocate an already drafted issue. Railway continues its existing private draft process. Nothing submits to GitHub or authorizes payment.
 
@@ -54,10 +56,19 @@ Open `/guild/admin/fairgame` as the owner to see the last scan, filter counts, q
 
 ### Nexus second review
 
-In **Review → Workers**, an owner can choose **Review pending with Nexus**. This queues the current submitted drafts across the Guild, regardless of the worker filter. Use **Disagreements** to find differences of 15 points or more. The gap is Nexus minus Guild. A machine check on a proof and an assessment of the writing measure different things.
+In **Review → Workers**, an owner can choose **Review pending with Nexus**. This queues the current submitted drafts across the Guild, regardless of the worker filter. Use **Score gaps** to find differences of 15 points or more. **Feedback** highlights missing context and revision suggestions. A score gap can occur even when both reviewers describe the same omission. The gap is Nexus minus Guild. A machine check on a proof and an assessment of the writing measure different things.
 
 The owner-only `POST /guild/admin/nexus` queues one review per saved revision. The Guild desk processes three requests at a time in an alarm. Closing the page leaves the batch running. Check progress at `GET /guild/admin/nexus`. A transient failure gets one retry. The owner can retry remaining failures by starting another batch. Completed reviews for unchanged submissions are reused. A changed brief, revision or draft invalidates the comparison. Starting a new batch is an explicit owner action.
 
 Nexus Auto receives the saved assignment brief and current draft text through the Fireworks chat completions API. The request excludes the original score, member record, private practice, prize plans, proximity work and routine benchmark receipts. Email addresses are redacted and suspected credentials block processing. For manually claimed board work, Guild saves the first brief handed to the worker separately from later listing changes and rework notes. Missing original briefs remain unscored. No current listing or title stands in for an original brief.
 
 Configure the optional `GUILD_NEXUS_KEY` as a secret on the existing Worker or in the production deployment workflow. The owner page reports costs supplied by Fireworks for saved results only. The model cannot change the original grade, start work, satisfy an independent review, approve, reject, publish or pay.
+
+
+### Reviewing assignments and deliveries
+
+Guild saves the submission before initiating the model grade. The receipt confirms storage and identifies the assignment and attempt. A released job, failed upload or unmatched receipt does not count as a submission. A repeated successful upload returns the original receipt. A delayed grade cannot overwrite a newer revision or an owner regrade.
+
+New primary grades use the saved brief when available. Earlier model grades received only the write-up. Model output with a missing score is never treated as zero. An unavailable model cannot replace a previous grade during an owner regrade. Nexus remains independent and advisory.
+
+The signed-in dashboard shows that membership’s work and settings. Owners also see totals across memberships and can open the paired Railway worker through **Workers**. Personal account controls affect only the signed-in member.

@@ -1,4 +1,5 @@
 import { refreshPipeline } from "./guild/pipeline.mjs";
+import { refreshFairGame } from "./fairgame/feed.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
 // The Worker in front of the static site in ../site, the relay at /mcp, and the X webhook and post route.
 import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
@@ -20,6 +21,13 @@ export default {
   },
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(warmScheduled(env));
+    ctx.waitUntil(refreshFairGame(env).then(result => {
+      if (result?.ok) console.log(JSON.stringify({ event: "guild.fairgame_backup", result: "ok",
+        scanned: result.scanned, qualified: result.qualified }));
+      else if (result?.error) console.log(JSON.stringify({ event: "guild.fairgame_backup", result: result.error }));
+    }).catch(() => {
+      console.log(JSON.stringify({ event: "guild.fairgame_backup", result: "error" }));
+    }));
     ctx.waitUntil(refreshPipeline(env).catch((error) => {
       const message = String(error?.message || error || "").slice(0, 120);
       console.log(JSON.stringify({ event: "guild.pipeline", result: "error", message }));

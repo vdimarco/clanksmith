@@ -227,7 +227,7 @@ test("a model-not-found 404 retries the fallback model on the same chat URL", as
   const line = JSON.parse(grade.lines[0]);
   assert.equal(line.status, 404);
   assert.equal(line.url, "inference-api.nousresearch.com/v1/chat/completions");
-  assert.match(line.error, /Model 'x-ai\/grok-4\.3' not found/);
+  assert.equal(line.error, "Model not found");
   assert.equal(grade.lines.join("").includes("grade-test-key"), false);
 });
 
@@ -269,7 +269,7 @@ test("Workers AI grades after every Nous model returns a credits 404", async () 
   const http = grade.lines.map((line) => JSON.parse(line)).filter((line) => line.reason === "http");
   assert.equal(http.length, 2);
   assert.equal(http[0].status, 404);
-  assert.match(http[0].error, /requires available credits/);
+  assert.equal(http[0].error, "Insufficient credits");
   assert.equal(grade.lines.join("").includes("grade-test-key"), false);
   assert.equal(JSON.stringify(grade.value).includes("\u2014") || JSON.stringify(grade.value).includes("\u2013"), false);
 });
@@ -332,7 +332,7 @@ test("a Workers AI failure keeps the heuristic grade", async () => {
   const logged = failed.lines.map((line) => JSON.parse(line));
   const ai = logged.find((line) => line.reason === "workers_ai_error");
   assert.ok(ai);
-  assert.match(ai.error, /workers ai down/);
+  assert.equal(ai.error, undefined);
   assert.equal(failed.lines.join("").includes("grade-test-key"), false);
 
   const missingBinding = await captureLogs(() => gradeWriteup(FINDING, {}));
@@ -404,4 +404,46 @@ test("Workers AI uses a 15 second timeout and then the heuristic", async () => {
   } finally {
     globalThis.setTimeout = original;
   }
+});
+
+test("primary and fallback models receive the same redacted saved brief and draft", async () => {
+  const inputs = [];
+  const brief = "Write a layout test plan for finance@example.org without running it.";
+  const draft = "On a narrow screen, confirm that both labels wrap. Control with a wider display.";
+  const grade = await captureLogs(() => gradeWriteup(draft, {
+    HERMES_API_KEY: "test-only",
+    AI: { run(_model, {messages}) {
+      inputs.push(messages);
+      return {response: JSON.stringify({score:84, rationale:"Both cases are present.", flags:[]})};
+    } }
+  }, async (_url,init) => {
+    assert.equal(init.redirect,"manual");
+    inputs.push(JSON.parse(init.body).messages);
+    return new Response("",{status:404});
+  }, {brief}));
+  assert.ok(inputs.length > 1);
+  for (const messages of inputs) {
+    assert.deepEqual(JSON.parse(messages[1].content), { brief:brief.replace("finance@example.org","[email removed]"), draft });
+    assert.match(messages[0].content,/proposal or test plan/);
+  }
+  assert.equal(grade.value.briefUsed,true);
+  const denied = await gradeWriteup(draft, {AI:{run(){inputs.push("unexpected");}}}, undefined, {brief:"Do not disclose. Bearer example12345"});
+  assert.equal(denied.restricted,true);
+  assert.equal(inputs.includes("unexpected"),false);
+});
+
+test("a malformed, refused or unfinished response cannot cause a zero or perfect score", async () => {
+  const raw = score => JSON.stringify({score,rationale:"Test verdict."});
+  const invalid = [null,false,"",[],101,-1,89.6].map(score => ({message:{content:raw(score)}}));
+  invalid.push({message:{content:"", reasoning_content:raw(100)}},
+    {finish_reason:"length",message:{content:raw(0)}}, {message:{refusal:"refused",content:raw(0)}});
+  for (const choice of invalid) {
+    const result = await captureLogs(() => gradeWriteup("Small example.", {AI:{run:()=>({choices:[choice]})}}));
+    assert.equal(result.value.source,"heuristic");
+  }
+  const book = new GuildBook();
+  book.state.claims.push({id:"m", status:"submitted",grade:{score:78,source:"model"}});
+  assert.equal((await book.saveGrade({claimId:"m",grade:{score:null,source:"model"}})).ok,false);
+  assert.equal((await book.saveGrade({claimId:"m",grade:{score:35,source:"model"},initialOnly:true})).ok,false);
+  assert.equal(book.state.claims[0].grade.score,78);
 });

@@ -16,9 +16,12 @@ export type DoctorReport = {
   checks: Check[];
   capacity?: CapacitySnapshot | null;
   // The desktop requests these separately from the public CLI report.
+  accountLabel?: string;
   connectionInterrupted?: boolean;
   work?: {
     workerPaired: boolean;
+    railwayWorker?: boolean;
+    pairedState?: string;
     lastWorkPoll: number;
     lastPairedWorkPoll: number;
     lastMcpRequest: number;
@@ -34,7 +37,7 @@ export type DoctorReport = {
 export const DEFAULT_ORIGIN = "https://clanksmith.com";
 export const RECENT_MS = 6 * 60 * 60 * 1000;
 export const GUILD_MCP_NAME = "clanksmith-guild";
-export const DOCTOR_VERSION = "0.3.0";
+export const DOCTOR_VERSION = "0.3.1";
 
 export type CapacitySnapshot = {
   maxConcurrent: number;
