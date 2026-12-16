@@ -1,5 +1,5 @@
-import { renderFairGameStatus } from "./guild/pages.mjs";
-import { acceptSnapshot, authorizedScout, privateFeed, recordPoll, feedStatus } from "./fairgame/feed.mjs";
+import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
+import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus } from "./fairgame/feed.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
@@ -16,6 +16,7 @@ import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
 import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
+import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
@@ -640,7 +641,7 @@ function isPaidGuildVisit(params) {
     /^(?:paid(?:$|[-_ ])|(?:cpc|ppc|cpm|display)$)/.test(medium);
 }
 
-async function submitJoin(request, env, ctx, onboarding = {}) {
+async function readSignIn(request, env) {
   if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
   let input;
   try {
@@ -661,10 +662,10 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
       return fail(request, "Too many tries from this network. Wait an hour and try again.", 429);
     }
   }
-  const parsed = validateJoin(input);
+  const parsed = validateJoin(input ?? {});
   if (parsed.honeypot) {
     console.log(JSON.stringify({ event: "guild.join", result: "dropped" }));
-    return okJoin(request, { sent: true, devLink: "" });
+    return { input, parsed };
   }
   if (!parsed.ok) {
     console.log(JSON.stringify({ event: "guild.join", result: "invalid" }));
@@ -677,6 +678,14 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     });
     if (!turnstileOk) return fail(request, "Check the box and try again.", 400);
   }
+  return { input, parsed };
+}
+
+async function submitJoin(request, env, ctx, onboarding = {}) {
+  const ready = await readSignIn(request, env);
+  if (ready instanceof Response) return ready;
+  const { input, parsed } = ready;
+  if (parsed.honeypot) return okJoin(request, { sent: true, devLink: "" });
   const announceSignup = !onboarding.onboardingPreview || onboarding.onboardingOrganic || onboarding.onboardingPaid;
   const utm = announceSignup ? readUtm(input, request) : {};
   const blocked = privacySignal(request) || input.measurement_blocked === "1";
@@ -766,6 +775,44 @@ function okJoin(request, { sent, devLink }) {
   return html(renderCheckEmail({ devLink }));
 }
 
+async function emailSwitchLink(env, origin, email) {
+  const member = await deskCall(env, "lookupMember", { email });
+  if (member?.status !== "active") return;
+  const raw = randomToken();
+  const tokenHash = await sha256(raw);
+  const now = Date.now();
+  const saved = await deskCall(env, "saveLink", {
+    memberId: member.id, switchAccount: true, tokenHash, now, expiresAt: now + MAGIC_TTL_MS,
+  });
+  if (!saved.ok) return;
+  const link = new URL("/guild/enter", origin);
+  link.searchParams.set("token", raw);
+  await sendMagicLink({ email: member.email, link: link.href, memberId: member.id, tokenHash, env, fetchImpl: env.GUILD_FETCH });
+}
+
+async function switchAccount(request, env, ctx) {
+  if (!["GET", "HEAD", "POST"].includes(request.method)) return json({ error: "method" }, 405);
+  let current;
+  try { current = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+  if (!current) return redirect(new URL("/guild", request.url).href);
+  if (request.method !== "POST") return html(renderAccountSwitch(escAttr(env.TURNSTILE_SITE_KEY)));
+  const ready = await readSignIn(request, env);
+  if (ready instanceof Response) return ready;
+  // Keep lookup, per-account limits and mail delivery out of the browser response.
+  if (!ready.parsed.honeypot) {
+    const send = emailSwitchLink(env, new URL(request.url).origin, ready.parsed.value.email)
+      .catch(() => console.log(JSON.stringify({ event: "guild.switch", result: "error" })));
+    if (ctx?.waitUntil) ctx.waitUntil(send);
+    else await send;
+  }
+  if (wantsJson(request)) return json({ ok: true });
+  return html(renderMessage({
+    title: "Check your email",
+    message: "If that address belongs to an active Guild account, you’ll receive a one-time link. Open it in this browser and confirm within 30 minutes. Until then, your current account stays signed in.",
+    link: "/guild/dashboard", linkLabel: "Back to dashboard",
+  }));
+}
+
 async function enterGuild(request, env, ctx) {
   const token = new URL(request.url).searchParams.get("token") || "";
   if (!token || token.length > 200) {
@@ -786,6 +833,8 @@ async function enterGuild(request, env, ctx) {
       now,
     });
     if (!result.ok) return html(renderMessage({ title: "Sign-in link unavailable", message: result.error, link: "/guild", linkLabel: "Request a new link" }), 400);
+    const cookie = setCookie("guild_session", session, request, Math.floor(SESSION_TTL_MS / 1000));
+    if (result.switchAccount) return redirect(new URL("/guild/dashboard", request.url).href, [cookie]);
     if (!result.onboardingPreview || result.onboardingOrganic || result.onboardingPaid) {
       scheduleSignupAlerts(env, ctx, signupClient(request, result.verificationEventId));
     }
@@ -797,9 +846,7 @@ async function enterGuild(request, env, ctx) {
       desk.searchParams.set("pair", result.pairing);
       desk.hash = "capacity";
     } else if (result.taskId) desk.hash = "task-" + result.taskId;
-    return redirect(desk.toString(), [
-      setCookie("guild_session", session, request, Math.floor(SESSION_TTL_MS / 1000)),
-    ]);
+    return redirect(desk.toString(), [cookie]);
   } catch (error) {
     return deskDown(request, error);
   }
@@ -1255,6 +1302,7 @@ async function capacityRequest(request, env, action, ctx) {
       const feed = pairedWorker && jobs && workerId
         ? await privateFeed(env, member.id, workerId, now).catch(() => null) : null;
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
+        railwayWorker: Boolean(feed) || (pairedWorker && await matchesWorkerRoute(env, member.id, workerId)),
         ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
@@ -1592,6 +1640,18 @@ async function fairGameScan(request, env) {
     const report = await acceptSnapshot(env, input, Date.now());
     return json(report, report.ok ? 200 : report.error === "superseded" ? 409 : 400);
   } catch { return json({ error: "scan_unavailable" }, 503); }
+}
+
+async function adminWorkers(request, env, activityOnly = false) {
+  if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login && !activityOnly) return html(renderLogin());
+  if (!auth.ok) return json({ error: "unauthorized" }, auth.status);
+  try {
+    const now = Date.now();
+    const data = await deskCall(env, "workerOverview", { now, activityOnly, route: env.FAIRGAME_ROUTE || "" });
+    return activityOnly ? json(data) : html(adminWorkersPage(data, now));
+  } catch (error) { return deskDown(request, error); }
 }
 
 async function adminFairGame(request, env) {
@@ -2161,6 +2221,18 @@ async function guildMcp(request, env, ctx) {
   });
 }
 
+async function memberActivity(request, env) {
+  if (request.method !== "GET") return json({ error: "method" }, 405);
+  const session = readCookie(request, "guild_session");
+  if (!session) return json({ error: "Sign in to see your dashboard." }, 401);
+  try {
+    const now = Date.now();
+    const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(session), now });
+    const status = member && await deskCall(env, "dashboardActivity", { memberId: member.id, now });
+    return status ? json(status) : json({ error: "Sign in to see your dashboard." }, 401);
+  } catch (error) { return deskDown(request, error); }
+}
+
 async function memberDashboard(request, env) {
   let member = null;
   try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
@@ -2168,6 +2240,7 @@ async function memberDashboard(request, env) {
   try {
     const url = new URL(request.url);
     const dash = await deskCall(env, "dashboard", { memberId: member.id, jobs: await guildJobs(env), now: Date.now(), revealAgent: false });
+    dash.ownerAccess = (await adminAuth(request, env)).ok;
     return html(renderMemberDashboard({ dash, notice: url.searchParams.get("notice") || "", wallet: walletOptions(env, dash.member) }));
   } catch (error) {
     return deskDown(request, error);
@@ -2362,6 +2435,7 @@ async function handleGuildRequest(request, env, ctx) {
     return member ? json(member.connections) : json({ error: "Sign in to see your connections." }, 401);
   }
   if (path === "/guild/signups") return exportSignups(request, env);
+  if (path === "/guild/switch") return switchAccount(request, env, ctx);
   if (path === "/guild/enter") {
     if (request.method === "HEAD") return new Response(null, { headers: { "cache-control": "no-store" } });
     if (request.method === "GET") return html(renderSigninConfirmation(new URL(request.url).searchParams.get("desktop") === "1"));
@@ -2370,6 +2444,7 @@ async function handleGuildRequest(request, env, ctx) {
     return enterGuild(request, env, ctx);
   }
   if (path === "/guild/hold") return holdLink(request, env);
+  if (path === "/guild/dashboard/activity") return memberActivity(request, env);
   if (path === "/guild/dashboard") {
     if (request.method === "GET" || request.method === "HEAD") return memberDashboard(request, env);
     return json({ error: "method" }, 405);
@@ -2400,6 +2475,8 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/fairgame/scan") return fairGameScan(request, env);
+  if (path === "/guild/admin/workers") return adminWorkers(request, env);
+  if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);
   if (path === "/guild/admin/fairgame") return adminFairGame(request, env);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
