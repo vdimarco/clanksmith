@@ -296,7 +296,7 @@ const paidEnv = { GUILD_ONBOARDING_PREVIEW: "true", GUILD_ONBOARDING_ORGANIC: "t
   GUILD_ONBOARDING_PAID: "true", OPENAI_ADS_CAPI_KEY: "mock" };
 const adIds = [...guildAds.keys()];
 
-async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = false, live = false, scope = "", email = "fixture@guild-qa.localhost", key = "mock" } = {}) {
+async function exerciseSignup(ad, { desktopInvite = false, headers = {}, consent = "yes", resend = false, live = false, scope = "", email = "fixture@guild-qa.localhost", key = "mock" } = {}) {
   const { env, calls, book } = harness({ env: { ...paidEnv, OPENAI_ADS_CAPI_KEY: key } });
   const bg = background();
   const url = origin + "/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=" + ad;
@@ -315,7 +315,7 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
     body: JSON.stringify(fields),
   }), env, bg);
   async function requestLink(tags) {
-    const response = await submit("/guild/onboarding/paid/join", { email, ...tags, ads_consent: consent, ads_scope: scope, oppref: "fixture-ref" });
+    const response = await submit("/guild/onboarding/paid/join", { email, ...tags, ...(desktopInvite ? { desktop_invite: "yes" } : {}), ads_consent: consent, ads_scope: scope, oppref: "fixture-ref" });
     assert.equal(response.status, 200);
     await bg.drain();
     return (await response.json()).devLink;
@@ -323,12 +323,32 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
   let link = await requestLink(form);
   if (resend) link = await requestLink(resend === "untagged" ? {} : { ...form, utm_content: adIds[1] });
   assert.ok(calls.filter(c => c.url === endpoint).every(c => body(c).events[0].type === "lead_created"));
+  if (desktopInvite) {
+    const email = body(calls.find(c => c.init.headers["idempotency-key"]?.startsWith("guild-magic/")));
+    assert.match(email.subject, /Open on your computer/);
+    assert.match(email.text, /works once/);
+    assert.match(email.text, /does not promise work/);
+    assert.doesNotMatch(email.text, /utm_|oppref|fixture-ref/);
+    assert.ok(email.text.includes(link));
+    const preview = await handleRequest(new Request(link), env, bg);
+    assert.match(await preview.text(), /open the same email on your computer/);
+    assert.equal(book.state.members[0].funnel.verified, undefined);
+  }
   const entered = await handleRequest(new Request(link, { method: "POST", headers }), env, bg);
   await bg.drain();
   const cookie = entered.headers.get("set-cookie").match(/guild_session=[^;]+/)[0];
   const page = await handleRequest(new Request(origin + "/guild/onboarding/paid", { headers: { cookie } }), env, bg);
   assert.doesNotMatch(await page.text(), /bzrcdn|oaiq\.js|fixture-ref/);
   const member = book.state.members[0];
+  if (desktopInvite) {
+    const status = await handleRequest(new Request(origin + "/guild/onboarding/status", { headers: { cookie } }), env, bg);
+    const { accountId } = await status.json();
+    for (const step of ["desktop_view", "desktop_view"]) {
+      assert.equal((await submit("/guild/onboarding/progress", { accountId, step }, { cookie })).status, 200);
+    }
+    assert.equal((await enter(env, link, bg.ctx)).status, 400);
+    assert.equal(member.funnel.agent_added, undefined);
+  }
   const pair = () => submit("/guild/onboarding/pair", { connection: "gwc_" + "b".repeat(64) }, { cookie });
   const connect = () => submit("/guild/mcp", {
     jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_guild_connection", arguments: {} },
@@ -342,6 +362,19 @@ async function exerciseSignup(ad, { headers = {}, consent = "yes", resend = fals
 }
 
 for (const [ad, label] of guildAds) {
+  test(label + " first email on desktop keeps ad attribution without a second sign-in", async () => {
+    const { member, book, calls, sent } = await exerciseSignup(ad, { desktopInvite: true, scope: "matching_v2" });
+    assert.equal(member.funnel.ad, ad);
+    assert.equal(calls.filter(c => c.init.headers["idempotency-key"]?.startsWith("guild-magic/")).length, 1);
+    assert.equal(sent.length, 3);
+    for (const call of sent) assert.doesNotMatch(call.init.body, /desktopInvite|desktop_invite/);
+    const state = await book.adminState({ now: Date.now(), jobs: [] });
+    const [group] = state.attribution;
+    assert.deepEqual([group.requested, group.verified, group.agents], [1, 1, 1]);
+    assert.deepEqual(group.setup, { desktop_view: 1, desktop_invite: 1, desktop_first: 1, connected_desktop_first: 1 });
+    assert.match(renderAdmin({ state, page: "attribution" }), /1 first viewed setup on desktop · 1 then connected an agent/);
+  });
+
   test(label + " landing through verification, first connection, notification and earnings", async () => {
     const { member, book, calls, sent } = await exerciseSignup(ad, { resend: ad === adIds[0], live: true });
     assert.equal(member.acquisition.content, ad);
@@ -422,7 +455,7 @@ async function handoffHarness({ paid = true, mailFails = false } = {}) {
     method: "POST", headers: { cookie, origin: from, accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(fields),
   }), env, bg);
-  const join = await submit(path + "/join", { email, ...(paid ? {
+  const join = await submit(path + "/join", { email, desktop_invite: "yes", ...(paid ? {
     utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d", utm_content: adIds[0],
     ads_consent: "yes", oppref: "test-click-ref",
   } : {}) });
@@ -485,6 +518,9 @@ for (const paid of [true, false]) {
     assert.equal(calls.filter(c => c.url === endpoint).length, paid ? 2 : 0);
     assert.equal(letters(calls).filter(c => body(c).subject.includes("(verified)")).length, 1);
     const [group] = (await book.adminState({ now: Date.now(), jobs: [] })).attribution;
+    assert.equal(group.setup.desktop_invite, 1);
+    assert.equal(group.setup.desktop_first, undefined);
+    assert.equal(group.setup.connected_desktop_first, undefined);
     for (const key of ["mobile_view","handoff_requested","handoff_sent","handoff_confirmed","desktop_view","desktop_resumed","mobile_to_desktop","selected_claude","connected_after_resume","connected_after_mobile"]) {
       assert.equal(group.setup[key], 1, key);
     }
@@ -589,4 +625,10 @@ test("browser details never bleed into another event or retry and legacy consent
     assert.equal(user.user_agent, undefined);
     assert.deepEqual(user.external_ids_sha256, change.matching === false ? undefined : [createHash("sha256").update("CaseKept").digest("hex")]);
   }
+});
+
+test("privacy controls keep desktop setup instructions without ad events or the new reporting flag", async () => {
+  const { member, sent } = await exerciseSignup(adIds[0], { desktopInvite: true, headers: { "sec-gpc": "1" } });
+  assert.equal(member.funnel.desktopInvite, undefined);
+  assert.equal(sent.length, 0);
 });
