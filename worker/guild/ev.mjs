@@ -18,6 +18,10 @@
 // two price claims only. An unpaid research or benchmark line stays unpriced.
 // Open-job ranking does not use them. Nothing here changes a grade, a status,
 // or a payout.
+// A stored grade that says the draft has no payable finding prices that claim
+// at 0 after the formula above. The match is NO_PAYABLE_FINDING_PHRASES against
+// grade.flags and grade.rationale only. evNote is "no_payable_finding".
+// evBasis stays the price basis. Payer and stage factors stay as they are.
 
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
@@ -26,6 +30,22 @@ import { normalizeRewardFloor, statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
+// A bug bounty pays for a valid finding. These phrases, already stored on the
+// grade, mark a draft with nothing to pay. The list is exact and case-insensitive.
+export const NO_PAYABLE_FINDING_PHRASES = Object.freeze([
+  "no vulnerability",
+  "no bug found",
+  "no confirmed vulnerability",
+  "no exploitable bug",
+  "no findings",
+  "no payout",
+  "already fixed",
+  "bounty assigned",
+]);
+const NO_PAYABLE_FINDING = new RegExp(
+  "\\b(?:" + NO_PAYABLE_FINDING_PHRASES.map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")\\b",
+  "i",
+);
 // Provisional weights until external outcomes support calibration.
 const UNKNOWN_COMPETITION_WEIGHT = 0.5;
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
@@ -221,6 +241,25 @@ function expectedUsd(amount, claim, job) {
   return roundUsd(amount * (gradeScore(claim) / 100) * payerFactor(claim, job) * stage);
 }
 
+function noPayableFinding(claim) {
+  const grade = claim?.grade;
+  if (!grade || typeof grade !== "object") return false;
+  const parts = [];
+  if (typeof grade.rationale === "string") parts.push(grade.rationale);
+  if (Array.isArray(grade.flags)) {
+    for (const flag of grade.flags) {
+      if (typeof flag === "string") parts.push(flag);
+    }
+  }
+  return NO_PAYABLE_FINDING.test(parts.join("\n"));
+}
+
+// The priced formula already ran. This only clears the estimate.
+function zeroIfNoPayableFinding(annotated) {
+  if (!noPayableFinding(annotated)) return annotated;
+  return { ...annotated, ev: 0, evNote: "no_payable_finding" };
+}
+
 function rewardPool(claims, jobs) {
   const rows = Array.isArray(claims) ? claims : [];
   const catalog = Array.isArray(jobs) ? jobs : [];
@@ -326,12 +365,12 @@ export function annotateExpectedValues(claims, jobs = []) {
     if (isProximityRecord(claim) || isProximityRecord(job)) {
       const pinned = proximityOfferUsd(job) ?? proximityOfferUsd(claim) ?? 0;
       const ev = claim?.status === "verified" ? pinned : 0;
-      return withPayer({
+      return zeroIfNoPayableFinding(withPayer({
         ...claim,
         ev,
         evBasis: ev > 0 ? "proximity" : "unpriced",
         evAmountSource: "proximity",
-      }, claim, job);
+      }, claim, job));
     }
     const basis = pricedAmount(claim, job, pool);
     const annotated = { ...claim, ev: expectedUsd(basis.amount, claim, job), evBasis: basis.evBasis, evAmountSource: basis.evAmountSource };
@@ -339,7 +378,7 @@ export function annotateExpectedValues(claims, jobs = []) {
       annotated.maxReward = basis.maxReward;
       if (!annotated.currency && basis.maxCurrency) annotated.currency = basis.maxCurrency;
     }
-    return withPayer(annotated, claim, job);
+    return zeroIfNoPayableFinding(withPayer(annotated, claim, job));
   });
 }
 
