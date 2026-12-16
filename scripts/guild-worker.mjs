@@ -90,7 +90,14 @@ async function draft(brief) {
           return reject(failure);
         }
         const result = stdout.trim();
-        if (result.length < 20 || result.length > 6000) return reject(new Error("Draft outside submission length"));
+        const detail = result.length > 6000 ? "over_length"
+          : result.length < 20 && /\b(?:refus\w*|cannot assist|can't assist|cannot help|can't help)\b/i.test(result) ? "refusal"
+          : result.length < 20 ? "empty" : "";
+        if (detail) {
+          const error = new Error(detail === "empty" ? "Draft empty output" : detail === "refusal" ? "Draft refusal" : "Draft over length");
+          error.detail = detail;
+          return reject(error);
+        }
         resolve(result);
       });
       child.stdin.on("error", () => {});
@@ -127,7 +134,9 @@ async function tick() {
   if (attempt.waiting) return 15000;
   const identity = { claim_id: next.claimId, worker_id: workerId, version: next.round || 0, request_id: next.requestId, attempt_id: attemptId };
   if (attempt.failure) {
-    await api("failed", { ...identity, reason: attempt.failure });
+    const failed = { ...identity, reason: attempt.failure };
+    if (attempt.detail) failed.detail = attempt.detail;
+    await api("failed", failed);
     console.error("Assignment released:", next.job.id, attempt.failure);
   } else {
     const finish = result => api(revision ? "finish-revision" : "finish", { ...identity, result, author: experiment ? "sat-trial" : agent });

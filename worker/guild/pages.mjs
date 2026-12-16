@@ -803,6 +803,7 @@ function renderOverviewCards(state, now) {
 <a class="stat" href="/guild/admin/claims"><b>${esc(open)}</b>Open claims</a>
 </div>
 <p>${esc(review)} waiting for the Guild owner. ${esc(state.overview?.reworkLoop?.resubmitted ?? 0)} resubmitted after a return. Grade change after those returns: ${esc(state.overview?.reworkLoop?.gradeChange ?? 0)}. <a href="/guild/admin/claims">Open the review queue</a></p>
+${failureReasonSummary(state.overview?.failureReasons)}
 <p><a class="btn" href="/guild/admin/members">Open new signups</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
 ${leads}
@@ -967,6 +968,13 @@ ${live ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h
 </section>`;
 }
 
+function failureReasonSummary(counts) {
+  const entries = Object.entries(counts || {});
+  if (!entries.length) return "";
+  const text = entries.map(([reason, count]) => reason + " " + count).join(", ");
+  return `<p class="meta">Draft failures in the last 7 days: ${esc(text)}.</p>`;
+}
+
 function renderOverview(overview, view) {
   if (!overview) return "";
   const counts = overview.counts || {};
@@ -1008,6 +1016,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${claimHref(key)}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
 </div>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${failureReasonSummary(overview.failureReasons)}
 ${eligibilitySummary(overview.eligibility)}
 ${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
@@ -1400,6 +1409,7 @@ ${timeline.length ? timeline.map((row) => `<div class="row"><span>${esc(row.labe
 ${(claim.autoReviewHistory || []).map(review => `<p class="meta">${review.supersededBy ? "Superseded review" : "Earlier submission"} · ${review.dryRun ? "Dry run" : "Automatic"} ${esc(review.action)}${review.undone ? " (undone)" : ""} · ${esc(formatDue(review.at))}</p>`).join("")}
 ${claim.autoReview ? `<div class="row"><span>${claim.autoReview.dryRun ? "Dry run" : "Automatic"} ${esc(claim.autoReview.action)}${claim.autoReview.undone ? " undone" : ""}</span><span class="meta">${esc(formatDue(claim.autoReview.at))}</span></div><p class="meta">${esc((claim.autoReview.reasons || []).join(". "))}</p>` : ""}
 ${claim.note ? `<p>Note: ${esc(claim.note)}</p>` : ""}
+${claim.failReason ? `<p>Failure reason: ${esc(claim.failReason)}</p>` : ""}
 ${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and it expired" : claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}
 <p class="meta">The desk stores these timestamps and notes. It does not keep a separate log of every status change.</p>
 </section>

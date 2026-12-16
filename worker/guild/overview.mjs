@@ -181,6 +181,34 @@ function offerable(job, closed, now) {
   return Number(job.validUntil) > now;
 }
 
+const FAIL_REASON = /^(?:quality|model):[a-z_]{1,32}$/;
+const FAILURE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+// A short class only. Legacy rows keep the bare quality_failed or model_failed note.
+export function shownFailReason(claim) {
+  if (claim?.status !== "failed") return "";
+  const stored = String(claim.failReason || "");
+  if (FAIL_REASON.test(stored)) return stored;
+  if (claim.note === "quality_failed" || claim.note === "model_failed") return claim.note;
+  return "";
+}
+
+function failureReasonCounts(claims, now) {
+  const at = Number(now);
+  const counts = {};
+  if (!Number.isFinite(at)) return counts;
+  const cutoff = at - FAILURE_WEEK_MS;
+  for (const claim of claims || []) {
+    const reason = shownFailReason(claim);
+    if (!reason) continue;
+    const failedAt = Number(claim.failedAt);
+    const when = failedAt > 0 ? failedAt : Number(claim.claimedAt);
+    if (!(when >= cutoff && when <= at)) continue;
+    counts[reason] = (counts[reason] || 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
 export function buildGuildOverview({ members = [], claims = [], ledger = [], jobs = [], closedIds = [], now = Date.now() } = {}) {
   const closed = new Set((closedIds || []).map((id) => String(id)));
   const visible = (claims || []).filter((claim) => !isRoutineSatReceipt(claim));
@@ -329,6 +357,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     delivery: deliveryOverview(visible, now),
     leads_with_reward_floor,
     leads_total,
+    failureReasons: failureReasonCounts(claims, now),
     money: { owed, paid },
     proximity: proximityOverview({ jobs, claims: valued.size ? [...valued.values()] : visible }),
     proof: {

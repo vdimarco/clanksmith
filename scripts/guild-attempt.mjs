@@ -15,6 +15,26 @@ async function ownerRunning(marker, path, now) {
   catch (error) { return error.code !== "ESRCH"; }
 }
 
+const MODEL_DETAILS = new Set(["timeout", "empty", "refusal", "over_length"]);
+
+function modelDetail(error) {
+  const named = String(error?.detail || "").trim();
+  if (MODEL_DETAILS.has(named)) return named;
+  const message = String(error?.message || "");
+  if (/timeout|timed out|ETIMEDOUT/i.test(message)) return "timeout";
+  if (/\brefus/i.test(message)) return "refusal";
+  if (/empty output/i.test(message)) return "empty";
+  if (/over length/i.test(message)) return "over_length";
+  return "";
+}
+
+function modelFailure(error) {
+  const failure = error?.ambiguous ? "interrupted" : "model_failed";
+  if (failure !== "model_failed") return { failure };
+  const detail = modelDetail(error);
+  return detail ? { failure, detail } : { failure };
+}
+
 export async function runAttempt(path, generate, now = Date.now()) {
   const saved = await read(path + ".txt");
   if (saved !== null) return { result: saved };
@@ -38,7 +58,7 @@ export async function runAttempt(path, generate, now = Date.now()) {
       await writeFile(marker + ".failure", failure, {mode:0o600});
       // The poll loop backs off before the single retry of a definite failure.
       if (failure === "model_failed" && marker.endsWith(".started")) throw error;
-      return { failure };
+      return modelFailure(error);
     }
     await writeFile(path + ".tmp", result, { mode: 0o600 });
     await rename(path + ".tmp", path + ".txt");
