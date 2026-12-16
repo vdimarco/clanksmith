@@ -237,3 +237,20 @@ test("Responses rejects refusals and partial output and logs only safe failure c
     { message: "Responses API HTTP 400 (cause unconfirmed)" });
   await assert.rejects(attempt(() => { throw new Error("PRIVATE"); }), { ambiguous: true, message: "Responses API connection interrupted" });
 });
+
+test("only the readiness prompt retries a 503 and respects Retry-After within a bounded window", async () => {
+  const delays = [];
+  let attempts = 0;
+  const busy = (seconds = "7") => Response.json({ error: { code: "server_is_overloaded" } },
+    { status: 503, headers: { "retry-after": seconds } });
+  const opts = { key: "fixture-key", project: "proj_test", wait: async delay => delays.push(delay),
+    request: () => ++attempts === 3 ? completed("The Guild worker is ready.") : busy() };
+  assert.equal(await respond(opts), "The Guild worker is ready.");
+  assert.deepEqual(delays, [7000, 10000]);
+  await assert.rejects(respond({ ...opts, request: () => busy("90") }), /model temporarily overloaded/);
+  await assert.rejects(respond({ ...opts, brief: "private" }), /model temporarily overloaded/);
+  await assert.rejects(respond({ ...opts, request: () => new Response(null, { status: 429 }) }), /429/);
+  assert.deepEqual(delays, [7000, 10000]);
+  await assert.rejects(respond(opts), /model temporarily overloaded/);
+  assert.deepEqual(delays, [7000, 10000, 7000, 10000]);
+});

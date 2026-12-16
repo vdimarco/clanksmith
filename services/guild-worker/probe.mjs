@@ -13,6 +13,11 @@ export const check = "The Guild worker is ready.";
 // Keep an allowlist so no arbitrary stderr, key, prompt or response is logged.
 // A general help link can mention both billing and credit on unrelated failures.
 export const reasons = new Map([
+  ["server_is_overloaded", "model temporarily overloaded"],
+  ["service_unavailable_error", "service temporarily unavailable"],
+  ["server_error", "provider server error"],
+  ["unsupported_parameter", "unsupported provider parameter"],
+  ["unsupported_value", "unsupported provider value"],
   ["credit_balance_exhausted", "API credit balance exhausted"],
   ["organization_spend_limit_exceeded", "organization spend limit"],
   ["project_spend_limit_exceeded", "project spend limit"],

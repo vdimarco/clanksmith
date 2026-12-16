@@ -36,8 +36,10 @@ A generic rejection cannot tell you how many credits remain.
 1. Deploy with `GUILD_MODE=verify` (default). The worker checks its pairing with a
    read-only GET, confirms the volume identity and runs one short, non-job generation
    for each new provider, model, project, key or pairing. A cached check
-   reuses a previously successful result, with no new generation. An older pairing can return a valid
-   practice-required response. Verification never calls the job queue.
+   reuses a previous success without a new generation. The Responses readiness
+   check retries at most twice on HTTP 503, respecting Retry-After or stopping
+   when the requested delay exceeds 30 seconds. An older pairing can return
+   a valid practice-required response. Verification never calls the job queue.
 2. Wait for `Verification complete` in deployment logs. A running container alone
    does not prove that it can draft. Keep the previous worker running until the
    check passes and its queue is idle. Resolve any incomplete local attempts.
