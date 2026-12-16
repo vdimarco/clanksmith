@@ -5222,3 +5222,146 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
 });
+
+test("a reported tool list and a named tool_unavailable failure skip briefs that need that tool", async () => {
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const paid = (id, title, amount, extra = {}) => ({
+    id,
+    title,
+    workBrief: "Draft a private proposal for " + title + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+    ...extra,
+  });
+  const anvil = paid("x-anvil", "Fork one", "5000", { requiredTool: "anvil" });
+  const fork = paid("x-fork", "Fork two", "4000", {
+    workBrief: "Start a local fork with anvil --fork-url \"$RPC_URL\". Stay on a local checkout.",
+  });
+  const third = paid("x-third", "Fork three", "3000", { requiredTool: "anvil" });
+  const plain = paid("x-plain", "Read the scope", "1000");
+  const bare = paid("x-bare", "Plain scope", "100");
+  const spare = paid("x-spare", "Spare scope", "900");
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "tools48@example.com", handle: "tools48", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const workerId = "8836d75b-tools";
+  const person = () => desk.state.members.find((row) => row.id === member.id);
+  const claim = (id) => desk.state.claims.find((row) => row.id === id);
+  const fail = (taken, reason, detail, at) => desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: taken.claimId, reason, detail, now: at,
+  });
+
+  const untouched = await desk.nextWork({
+    memberId: member.id, workerId, now, draftOnly: true, jobs: [anvil, plain],
+  });
+  assert.equal(untouched.job.id, anvil.id);
+  assert.equal(person().tools, undefined);
+  assert.equal((await fail(untouched, "interrupted", "", now + 1)).ok, true);
+
+  const bareTake = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 2, draftOnly: true, jobs: [bare],
+  });
+  assert.equal(bareTake.job.id, bare.id);
+  const generic = await desk.finishWork({
+    memberId: member.id, claimId: bareTake.claimId,
+    result: "The submission tool was unavailable, so I could not submit.", now: now + 3,
+  });
+  assert.equal(generic.ok, false);
+  assert.equal(generic.code, "quality_gate");
+  assert.equal(generic.reason, "This write-up says the submission tool was unavailable.");
+  assert.equal(claim(bareTake.claimId).status, "open");
+  assert.equal(claim(bareTake.claimId).missingTool, undefined);
+  assert.equal((await fail(bareTake, "quality_failed", "tool_unavailable", now + 4)).ok, true);
+  assert.equal(claim(bareTake.claimId).failReason, "quality:tool_unavailable");
+  assert.equal(claim(bareTake.claimId).missingTool, undefined);
+
+  const reported = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 5, draftOnly: true, jobs: [fork, plain],
+    tools: ["git", "not a tool", "a".repeat(50), "Anvil", "git"],
+  });
+  assert.equal(reported.job.id, fork.id);
+  assert.deepEqual(person().tools, ["git", "Anvil"]);
+  const namedGate = await desk.finishWork({
+    memberId: member.id, claimId: reported.claimId,
+    result: "anvil was unavailable, so finish_guild_work could not be called.", now: now + 6,
+  });
+  assert.equal(namedGate.ok, false);
+  assert.equal(namedGate.code, "quality_gate");
+  assert.equal(claim(reported.claimId).status, "open");
+  assert.equal(claim(reported.claimId).missingTool, "anvil");
+  assert.equal((await fail(reported, "quality_failed", "tool_unavailable", now + 7)).ok, true);
+  assert.equal(claim(reported.claimId).failReason, "quality:tool_unavailable");
+  assert.equal(claim(reported.claimId).missingTool, "anvil");
+
+  const skipped = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 8, draftOnly: true, jobs: [anvil, fork, third, plain],
+  });
+  assert.equal(skipped.job.id, plain.id);
+  assert.deepEqual(person().tools, ["git", "Anvil"]);
+
+  const other = await activeMember(desk, { email: "next48@example.com", handle: "next48", skills: "" });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now: now + 9 });
+  const handed = await desk.nextWork({
+    memberId: other.id, workerId: "a15c7f99-next", now: now + 9, draftOnly: true, jobs: [third, plain],
+  });
+  assert.equal(handed.job.id, third.id);
+  assert.equal(desk.state.members.find((row) => row.id === other.id).tools, undefined);
+
+  const limited = await activeMember(desk, { email: "git48@example.com", handle: "git48", skills: "" });
+  await desk.setWorkLimit({ memberId: limited.id, limit: "continuous", now: now + 10 });
+  const viaTool = await performGuildTool({
+    desk, member: limited, jobs: [fork, spare], name: "next_guild_work",
+    args: { worker_id: "git-only", tools: ["git"] }, now: now + 10,
+  });
+  assert.equal(viaTool.job.id, spare.id);
+  assert.deepEqual(desk.state.members.find((row) => row.id === limited.id).tools, ["git"]);
+
+  const beat = await desk.recordHeartbeat({
+    memberId: other.id, version: "0.1.0", now: now + 11, tools: ["forge", "bad name"],
+  });
+  assert.equal(beat.ok, true);
+  assert.deepEqual(desk.state.members.find((row) => row.id === other.id).tools, ["forge"]);
+  const keptBeat = await desk.recordHeartbeat({ memberId: other.id, version: "0.1.0", now: now + 11 + 60 * 1000 });
+  assert.equal(keptBeat.ok, true);
+  assert.deepEqual(desk.state.members.find((row) => row.id === other.id).tools, ["forge"]);
+
+  const view = await desk.adminState({ now: now + 11 + 60 * 1000, jobs: [anvil, fork, third, plain, bare, spare] });
+  const row = view.members.find((item) => item.id === member.id);
+  assert.deepEqual(row.tools, ["git", "Anvil"]);
+  assert.equal(row.toolUnavailable.find((item) => item.tool === "anvil").workerId, workerId);
+  assert.equal(row.toolUnavailable.find((item) => item.tool === "anvil").count, 1);
+  assert.equal(row.toolUnavailable.find((item) => item.tool === "unknown").count, 1);
+  assert.equal(view.ledger.length, 0);
+  assert.equal(view.settings.memberBps, 8000);
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  const many = Array.from({ length: 45 }, (_, index) => "t" + index);
+  const capped = await desk.recordHeartbeat({
+    memberId: other.id, version: "0.1.0", now: now + 11 + 120 * 1000, tools: many,
+  });
+  assert.equal(capped.ok, true);
+  assert.equal(desk.state.members.find((item) => item.id === other.id).tools.length, 40);
+  assert.equal(desk.state.members.find((item) => item.id === other.id).tools[0], "t0");
+  assert.equal(desk.state.members.find((item) => item.id === other.id).tools.includes("t40"), false);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.deepEqual(restored.state.members.find((item) => item.id === member.id).tools, ["git", "Anvil"]);
+  assert.equal(restored.state.claims.find((item) => item.id === reported.claimId).missingTool, "anvil");
+  const kept = await restored.adminState({ now: now + 11 + 60 * 1000, jobs: [anvil, fork, third, plain, bare, spare] });
+  assert.equal(kept.members.find((item) => item.id === member.id).toolUnavailable.find((item) => item.tool === "anvil").count, 1);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});

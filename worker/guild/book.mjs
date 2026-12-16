@@ -1198,15 +1198,98 @@ function modelDetail(detail) {
   return "unspecified";
 }
 
+// Words the quality sentence uses that are not a tool name.
+const TOOL_STOP = new Set([
+  "tool", "tools", "submission", "guild", "the", "this", "that", "write", "write-up", "note", "says",
+]);
+
+function namedToolToken(value) {
+  const tool = clipToolName(value);
+  if (!tool) return "";
+  const key = tool.toLowerCase();
+  if (TOOL_STOP.has(key) || QUALITY_CODES.has(key)) return "";
+  return tool;
+}
+
+// A short name sitting next to unavailable language. The quality-check sentence
+// itself only says "submission tool", which is not a name.
+function toolBesideUnavailable(text) {
+  const source = String(text || "").replace(/[’‘]/g, "'");
+  const patterns = [
+    /\b([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b(?:\s+[A-Za-z0-9_.:/+-]{1,40}){0,1}\s+(?:was|is|were|been)\s+unavailable\b/gi,
+    /\b([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b(?:\s+[A-Za-z0-9_.:/+-]{1,40}){0,1}\s+(?:was|is|were)\s+not\s+available\b/gi,
+    /\b(?:could not|couldn't|cannot|can't|unable to)\s+(?:call|use|run|start)\s+([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b/gi,
+    /\b([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b\s+(?:could not|couldn't|cannot|can't)\s+be\s+(?:called|used|run|started)\b/gi,
+  ];
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(source))) {
+      const tool = namedToolToken(match[1]);
+      if (tool) return tool;
+    }
+  }
+  return "";
+}
+
+// Explicit labels, or the fork command the brief already tells the worker to run.
+function toolFromBrief(text) {
+  const source = String(text || "");
+  const labeled = source.match(/\b(?:required|needed)\s+tool\s*[:=]?\s*([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b/i)
+    || source.match(/\btool\s+required\s*[:=]?\s*([A-Za-z][A-Za-z0-9_.:/+-]{0,39})\b/i);
+  if (labeled) {
+    const tool = namedToolToken(labeled[1]);
+    if (tool) return tool;
+  }
+  if (/\banvil\s+--fork-url\b/i.test(source)) return "anvil";
+  return "";
+}
+
+function missingToolName({ draft, reason, detail, brief } = {}) {
+  const fromDraft = toolBesideUnavailable(draft);
+  if (fromDraft) return fromDraft;
+  const fromReason = toolBesideUnavailable(reason);
+  if (fromReason) return fromReason;
+  const detailText = String(detail || "").trim();
+  const detailCode = detailText.toLowerCase().replace(/[\s-]+/g, "_");
+  if (detailText && detailCode !== "tool_unavailable") {
+    const fromDetail = toolBesideUnavailable(detailText) || namedToolToken(detailText);
+    if (fromDetail) return fromDetail;
+  }
+  return toolFromBrief(brief);
+}
+
+// The gate stays as it is. This only remembers a name when one is actually written.
+function noteUnavailableTool(claim, result, reason) {
+  if (!claim) return;
+  if (qualityCheckCode(reason) !== "tool_unavailable") {
+    delete claim.missingTool;
+    return;
+  }
+  const tool = missingToolName({ draft: result, reason, brief: claim.reviewBrief });
+  if (tool) claim.missingTool = tool;
+  else delete claim.missingTool;
+}
+
 function recordDraftFailure(claim, reason, detail, now) {
   claim.status = "failed";
   claim.note = reason;
   if (reason !== "quality_failed" && reason !== "model_failed") {
     delete claim.qualityMiss;
+    delete claim.missingTool;
     return;
   }
   claim.failedAt = now;
   claim.failReason = reason === "quality_failed" ? "quality:" + qualityDetail(claim, detail) : "model:" + modelDetail(detail);
+  if (claim.failReason === "quality:tool_unavailable") {
+    const named = namedToolToken(claim.missingTool) || missingToolName({
+      draft: claim.workResult, detail, brief: claim.reviewBrief,
+    });
+    if (named) claim.missingTool = named;
+    else delete claim.missingTool;
+  } else {
+    delete claim.missingTool;
+  }
   delete claim.qualityMiss;
 }
 
@@ -2010,7 +2093,7 @@ function clipToolName(value) {
 function storedBriefTool(job, claim) {
   for (const record of [job, claim]) {
     if (!record || typeof record !== "object") continue;
-    for (const key of ["requiredTool", "neededTool", "tool"]) {
+    for (const key of ["requiredTool", "neededTool", "tool", "missingTool"]) {
       const tool = clipToolName(record[key]);
       if (tool) return tool;
     }
@@ -2018,23 +2101,121 @@ function storedBriefTool(job, claim) {
   return "";
 }
 
-// member.tools is the only tool list nextWork already has. Missing means unknown.
+const TOOL_LIST_CAP = 40;
+
+// member.tools is the list nextWork reads. It is written only when a next or
+// heartbeat request includes a tools array. Missing means unknown.
 function knownWorkerTools(member) {
   if (!Array.isArray(member?.tools)) return null;
   const names = new Set();
-  for (const item of member.tools.slice(0, 40)) {
+  for (const item of member.tools.slice(0, TOOL_LIST_CAP)) {
     const tool = clipToolName(item).toLowerCase();
     if (tool) names.add(tool);
   }
   return names;
 }
 
-function workerLacksBriefTool(member, job) {
-  const need = clipToolName(job?.requiredTool || job?.neededTool || job?.tool).toLowerCase();
+function reportedToolList(member) {
+  if (!Array.isArray(member?.tools)) return [];
+  const names = [];
+  const seen = new Set();
+  for (const item of member.tools.slice(0, TOOL_LIST_CAP)) {
+    const tool = clipToolName(item);
+    if (!tool) continue;
+    const key = tool.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(tool);
+  }
+  return names;
+}
+
+// Replace the saved list only when this request sent one. Omit keeps it.
+function rememberWorkerTools(member, tools) {
+  if (!member || !Array.isArray(tools)) return;
+  member.tools = reportedToolList({ tools });
+}
+
+function briefNeedsTool(job) {
+  const explicit = clipToolName(job?.requiredTool || job?.neededTool || job?.tool);
+  if (explicit) return explicit.toLowerCase();
+  const fromBrief = toolFromBrief(job?.workBrief);
+  return fromBrief ? fromBrief.toLowerCase() : "";
+}
+
+function recentUnavailableTools(claims, workerId, now) {
+  const names = new Set();
+  const id = String(workerId || "");
+  const at = Number(now);
+  if (!id || !Number.isFinite(at)) return names;
+  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  for (const claim of claims || []) {
+    if (String(claim?.workerId || "") !== id) continue;
+    if (draftFailureReason(claim) !== "quality:tool_unavailable") continue;
+    const stamp = draftFailureStamp(claim);
+    if (!(stamp >= cutoff && stamp <= at)) continue;
+    const tool = storedBriefTool(null, claim).toLowerCase();
+    if (tool) names.add(tool);
+  }
+  return names;
+}
+
+function workerLacksBriefTool(member, job, claims, workerId, now) {
+  const need = briefNeedsTool(job);
   if (!need) return false;
+  // A named tool_unavailable failure in the last 24 hours is enough on its own.
+  if (recentUnavailableTools(claims, workerId, now).has(need)) return true;
   const have = knownWorkerTools(member);
   if (!have) return false;
   return !have.has(need);
+}
+
+const TOOL_COUNT_MS = 7 * 24 * 60 * 60 * 1000;
+const TOOL_COUNT_CAP = 8;
+
+function toolUnavailableCounts(claims, jobs, now) {
+  const at = Number(now);
+  const byWorker = new Map();
+  if (!Number.isFinite(at)) return byWorker;
+  const cutoff = at - TOOL_COUNT_MS;
+  const jobById = new Map();
+  for (const job of jobs || []) {
+    const id = String(job?.id || "");
+    if (id && !jobById.has(id)) jobById.set(id, job);
+  }
+  for (const claim of claims || []) {
+    const memberId = String(claim?.memberId || "");
+    const workerId = String(claim?.workerId || "");
+    if (!memberId || !workerId || draftFailureReason(claim) !== "quality:tool_unavailable") continue;
+    const stamp = draftFailureStamp(claim);
+    if (!(stamp >= cutoff && stamp <= at)) continue;
+    const source = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
+    const job = jobById.get(source) || jobById.get(String(claim.sourceJobId || ""));
+    const named = storedBriefTool(job, claim);
+    const toolKey = named ? named.toLowerCase() : "unknown";
+    const workers = byWorker.get(memberId) || new Map();
+    const rows = workers.get(workerId) || new Map();
+    const bucket = rows.get(toolKey) || { workerId, tool: named || "unknown", count: 0 };
+    bucket.count += 1;
+    rows.set(toolKey, bucket);
+    workers.set(workerId, rows);
+    byWorker.set(memberId, workers);
+  }
+  const out = new Map();
+  for (const [memberId, workers] of byWorker) {
+    const shown = [];
+    const workerIds = [...workers.keys()].sort();
+    for (const workerId of workerIds) {
+      const rows = workers.get(workerId);
+      const unknown = rows.get("unknown");
+      const named = [...rows.values()].filter((row) => row.tool !== "unknown");
+      named.sort((a, b) => b.count - a.count || a.tool.localeCompare(b.tool));
+      shown.push(...named.slice(0, TOOL_COUNT_CAP));
+      if (unknown) shown.push(unknown);
+    }
+    out.set(memberId, shown.slice(0, TOOL_COUNT_CAP + 1));
+  }
+  return out;
 }
 
 function recentDraftFailures(claims, workerId, now) {
@@ -2896,7 +3077,7 @@ export class GuildBook {
     });
   }
 
-  recordHeartbeat({ memberId, version, now }) {
+  recordHeartbeat({ memberId, version, now, tools }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, status: 401, error: "Connect with your guild agent token." };
@@ -2912,6 +3093,7 @@ export class GuildBook {
       const prior = member.doctorHeartbeat && typeof member.doctorHeartbeat === "object" && !Array.isArray(member.doctorHeartbeat)
         ? member.doctorHeartbeat
         : {};
+      rememberWorkerTools(member, tools);
       member.doctorHeartbeat = {
         ...prior,
         at,
@@ -3504,7 +3686,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false }) {
+  nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -3543,6 +3725,7 @@ export class GuildBook {
         recordServe(this.state, { kind: "next", memberId, workerId, now, result: denied });
         return denied;
       }
+      rememberWorkerTools(member, tools);
       const list = (jobs || []).map(ensureTestMode);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims));
@@ -3718,7 +3901,7 @@ export class GuildBook {
       const repeatFail = (row) => repeatLeadFailure(this.state.claims, workerId, row, now);
       const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
       const skipPaidDraft = (row) => paidPaused && isPaidLeadDraft(row);
-      const lacksTool = (row) => workerLacksBriefTool(member, row);
+      const lacksTool = (row) => workerLacksBriefTool(member, row, this.state.claims, workerId, now);
       const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
@@ -3874,6 +4057,7 @@ export class GuildBook {
       }
       if (!gate.ok) {
         rememberQualityMiss(claim, gate.reason);
+        noteUnavailableTool(claim, result, gate.reason);
         return rejectSubmission(gate);
       }
       if (gate.proximity) {
@@ -3883,6 +4067,7 @@ export class GuildBook {
         claim.researchKind = "proximity";
         claim.note = "";
         delete claim.qualityMiss;
+        delete claim.missingTool;
         delete claim.proof;
         delete claim.reviewQueued;
         delete claim.revisionRequest;
@@ -3916,6 +4101,7 @@ export class GuildBook {
       }
       claim.note = "";
       delete claim.qualityMiss;
+      delete claim.missingTool;
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const proofFinish = gate.proof ? { proofVerified: true, writeup: gate.proof.record.writeup || "" } : {};
       if (claim.automatic && claim.workResult) {
@@ -3995,9 +4181,13 @@ export class GuildBook {
       const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
       if (!gate.ok) {
         if (claim) rememberQualityMiss(claim, gate.reason);
+        noteUnavailableTool(claim, result, gate.reason);
         return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
       }
-      if (claim) delete claim.qualityMiss;
+      if (claim) {
+        delete claim.qualityMiss;
+        delete claim.missingTool;
+      }
       return { ok: true, pass: true, reasons: [], add: "" };
     });
   }
@@ -5347,11 +5537,17 @@ export class GuildBook {
       overview.topDeclinedPaid = dropView.topDeclinedPaid;
       overview.noProgressReleases7d = dropView.noProgressReleases7d;
       // Capacity is computed for this read. The stored member is unchanged.
-      const members = this.state.members.map((member) => ({
-        ...publicMember(member),
-        isTest: isTestSignup(member),
-        capacity: capacityForMember(member, this.state.claims, now),
-      }));
+      const unavailableByWorker = toolUnavailableCounts(this.state.claims, catalog, now);
+      const members = this.state.members.map((member) => {
+        const unavailable = unavailableByWorker.get(member.id);
+        return {
+          ...publicMember(member),
+          isTest: isTestSignup(member),
+          capacity: capacityForMember(member, this.state.claims, now),
+          ...(Array.isArray(member.tools) ? { tools: reportedToolList(member) } : {}),
+          ...(unavailable?.length ? { toolUnavailable: unavailable } : {}),
+        };
+      });
       overview.capacity = guildCapacitySummary(members);
       overview.evBasis = countClaimEvBasis(claims);
       overview.payerCounts = countClaimPayers(claims);

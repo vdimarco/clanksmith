@@ -1101,7 +1101,8 @@ async function capacityRequest(request, env, action) {
     try { jobs = await guildJobs(env); } catch { jobs = null; }
     try {
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
-        revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true });
+        revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
+        ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
     } catch (error) {
       await rememberServe(env, { kind: "next", outcome: "error", reason: "exception", memberId: member.id, workerId, now: Date.now() });
       throw error;
@@ -2077,7 +2078,10 @@ async function postHeartbeat(request, env) {
   }
   if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
   try {
-    const result = await deskCall(env, "recordHeartbeat", { memberId: member.id, version: input.version, now: Date.now() });
+    const result = await deskCall(env, "recordHeartbeat", {
+      memberId: member.id, version: input.version, now: Date.now(),
+      ...(Array.isArray(input.tools) ? { tools: input.tools } : {}),
+    });
     if (!result?.ok) return json({ error: result?.error || "Connect with your guild agent token." }, result?.status === 429 ? 429 : 401);
     return json({
       ok: true,
