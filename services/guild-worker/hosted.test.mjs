@@ -92,13 +92,33 @@ test("provider failures suspend polling after the bounded retry", async t => {
 });
 
 test("diagnostics expose only fixed categories and distinguish quota from rate limits", () => {
-  assert.equal(diagnosis({ stderr: "HTTP 429 insufficient_quota PRIVATE" }), "project quota or credit limit");
+  assert.equal(diagnosis({ stderr: "HTTP 429 insufficient_quota PRIVATE" }), "quota exceeded, scope unknown");
   assert.equal(diagnosis({ stderr: "HTTP 429 rate_limit_exceeded PRIVATE" }), "provider rate limit");
   assert.equal(diagnosis({ stderr: "401 invalid_api_key PRIVATE" }), "key rejected");
   assert.equal(diagnosis({ stderr: "model_not_found PRIVATE" }), "model unavailable for project");
   assert.equal(diagnosis({ stderr: "400 Your organization must be verified PRIVATE" }), "organization verification required");
-  assert.equal(diagnosis({ stderr: "ERROR: 400 organization billing credit PRIVATE" }), "organization billing or credit balance");
+  assert.equal(diagnosis({ stderr: "ERROR: 400 organization billing credit PRIVATE" }), "provider rejected request, cause unconfirmed");
   assert.equal(diagnosis({ stderr: "PRIVATE" }), "CLI failure");
+});
+
+test("provider-specific codes win over quota type and incidental billing text", () => {
+  for (const [code, reason] of [
+    ["credit_balance_exhausted", "API credit balance exhausted"],
+    ["organization_spend_limit_exceeded", "organization spend limit"],
+    ["project_spend_limit_exceeded", "project spend limit"],
+    ["api_key_spend_limit_exceeded", "API key spend limit"],
+    ["organization_usage_limit_exceeded", "organization usage limit"],
+    ["billing_hard_limit_reached", "billing hard limit"],
+    ["invalid_api_key", "key rejected"],
+    ["model_not_found", "model unavailable for project"],
+    ["rate_limit_exceeded", "provider rate limit"],
+  ]) {
+    const stderr = 'HTTP 429 {"error":{"type":"insufficient_quota","message":"See billing for credit details PRIVATE","code":"' + code + '"}}';
+    assert.equal(diagnosis({ stderr }), reason);
+  }
+  assert.equal(diagnosis({ stderr: "HTTP 400 service_tier not allowed. See billing for credit options" }), "check project service tier");
+  assert.equal(diagnosis({ stderr: "401 key rejected. See billing for credit options" }), "key rejected");
+  assert.equal(diagnosis({ stderr: "HTTP 400 check billing. credit information PRIVATE" }), "provider rejected request, cause unconfirmed");
 });
 
 test("the CLI probe closes stdin and passes only the dedicated provider key", { timeout: 5000 }, async t => {
@@ -116,4 +136,27 @@ echo "The Guild worker is ready."
 `, { mode: 0o700 });
   process.env.PATH = config.stateDir + ":" + before;
   assert.equal(await probe(config.key), "The Guild worker is ready.");
+});
+
+test("project check uses only the provider credential and blocks mismatches before a CLI call", async t => {
+  const { config, calls, logs } = await fixture(t);
+  const project = "proj_fixture";
+  let allowed = false;
+  const request = async (url, init) => {
+    if (!url.startsWith("https://api.openai.com/")) return config.request(url, init);
+    assert.equal(url, "https://api.openai.com/v1/models");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.method || "GET", "GET");
+    assert.deepEqual(init.headers, { Authorization: "Bearer fixture-key", "OpenAI-Project": project });
+    return allowed ? Response.json({ data: [{ id: model }] })
+      : Response.json({ error: { code: "PRIVATE", message: "PRIVATE" } }, { status: 401 });
+  };
+  await assert.rejects(prepare({ ...config, project, request }), { message: "Provider project check HTTP 401 (check project access)" });
+  assert.deepEqual(calls, ["doctor-status"]);
+  allowed = true;
+  assert.equal(await prepare({ ...config, project, request }), null);
+  assert.deepEqual(calls, ["doctor-status", "doctor-status", "probe"]);
+  assert.match(logs.join(" "), /API project accepted. Configured model listed/);
+  assert.doesNotMatch(logs.join(" "), /PRIVATE|fixture|gwr_/);
+  await assert.rejects(prepare({ ...config, request, project: "proj_other", mode: "active" }), /verify mode/);
 });

@@ -6,13 +6,13 @@ const shutdown = new AbortController();
 const { signal } = shutdown;
 for (const event of ["SIGTERM", "SIGINT"]) process.once(event, () => shutdown.abort());
 const { GUILD_AGENT_TOKEN: token, CODEX_API_KEY: key, GUILD_WORKER_ID: workerId,
-  GUILD_MODE: mode = "verify", GUILD_AUTO_REVISE } = process.env;
+  GUILD_OPENAI_PROJECT: project, GUILD_MODE: mode = "verify", GUILD_AUTO_REVISE } = process.env;
 delete process.env.CODEX_API_KEY;
 delete process.env.GUILD_AGENT_TOKEN;
 
 try {
   if (process.env.RAILWAY_VOLUME_MOUNT_PATH !== "/data") throw new WorkerError("Mount the worker volume at /data");
-  const tick = await prepare({ token, workerId, key, stateDir: "/data/guild", mode, revisions: GUILD_AUTO_REVISE === "1", signal });
+  const tick = await prepare({ token, workerId, key, project, stateDir: "/data/guild", mode, revisions: GUILD_AUTO_REVISE === "1", signal });
   if (tick) {
     console.log("Hosted worker active.");
     await runWorker(tick, { signal });

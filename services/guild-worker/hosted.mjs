@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { draft } from "../../scripts/guild-draft.mjs";
 import { standaloneTick, validatedDraft, WorkerError } from "../../scripts/guild-transport.mjs";
-import { probe, check, model, prefix } from "./probe.mjs";
+import { probe, check, model, prefix, checkProject } from "./probe.mjs";
 const statusUrl = "https://clanksmith.com/guild/work/doctor-status";
 
 // GET never reserves a job. Existing workers that predate Doctor practice get
@@ -21,7 +21,7 @@ export async function checkPairing(token, request = fetch) {
 }
 
 export async function prepare({ token, workerId, key, stateDir, mode, revisions, signal,
-  request = fetch, verify = probe, generate = draft, log = console.log }) {
+  project, request = fetch, verify = probe, generate = draft, log = console.log }) {
   if (!["gpt-6.2-sol", "gpt-6-luna"].includes(model)) throw new WorkerError("Invalid worker model");
   if (!["verify", "active"].includes(mode)) throw new WorkerError("Invalid worker mode");
   if (!/^[a-f0-9-]{36}$/.test(workerId)) throw new WorkerError("Missing or invalid worker ID");
@@ -33,9 +33,13 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
   log("Guild pairing verified. Persistent worker ID confirmed.");
   if (!key?.trim()) throw new WorkerError("Waiting for CODEX_API_KEY");
 
+  if (project && mode === "verify") {
+    const listed = await checkProject(key, project, signal, request);
+    log("API project accepted. Configured model " + (listed ? "listed." : "absent from catalog."));
+  }
   const generateDraft = (brief, abort) => generate("codex", brief, { prefix, signal: abort, env: { CODEX_API_KEY: key } });
   const marker = join(stateDir, "verified");
-  const signature = createHmac("sha256", key).update(token + ":" + workerId + ":" + model).digest("hex");
+  const signature = createHmac("sha256", key).update(token + ":" + workerId + ":" + model + (project ? ":" + project : "")).digest("hex");
   const verified = await readFile(marker, "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
     return "";

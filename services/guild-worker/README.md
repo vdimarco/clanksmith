@@ -15,6 +15,14 @@ before switching over. Use `GUILD_CODEX_MODEL=gpt-6-luna` for Luna or leave the
 model unset for GPT-6.2 Sol. A job can use additional model calls for retries and
 quality repair. Set `GUILD_AUTO_REVISE=1` only for a worker already doing revisions.
 
+To check a specific project, set `GUILD_OPENAI_PROJECT` to its project ID
+before verification. The optional read-only check asks the OpenAI models
+endpoint for that project. It does not generate output or change billing.
+Use a dedicated project key. The project check confirms access and does not
+override the key's default project for CLI requests. Verification reports
+only fixed diagnostic categories. A generic rejection cannot tell you how
+many credits remain.
+
 1. Deploy with `GUILD_MODE=verify` (default). The worker checks its pairing with a
    read-only GET, confirms the volume identity and runs one short, non-job Codex
    check for each new key or pairing. An older pairing can return a valid
