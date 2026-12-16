@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GuildBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues } from "./ev.mjs";
+import { GuildBook, emptyBook } from "./book.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -800,4 +800,125 @@ test("claims take a payer and a price from a stored listing or a title bounty", 
   assert.equal(desk.state.claims[0].payer, savedPayer);
   assert.equal(desk.state.claims[0].offerMark.includes("$250 posted reward"), true);
   assert.deepEqual(admin.overview.payerCounts, { "(none)": 1, Expensify: 1 });
+});
+
+test("a grade with no payable finding prices that claim at zero", async () => {
+  assert.deepEqual([...NO_PAYABLE_FINDING_PHRASES], [
+    "no vulnerability",
+    "no bug found",
+    "no confirmed vulnerability",
+    "no exploitable bug",
+    "no findings",
+    "no payout",
+    "already fixed",
+    "bounty assigned",
+  ]);
+
+  const job = {
+    id: "lead-chainlink",
+    payerName: "Chainlink",
+    payLine: "up to $3,000,000",
+    amount: "3000000",
+    currency: "USD",
+    rewardFloor: { amount: "100000", currency: "USD", source: "Low $100,000" },
+  };
+  const chainlinkGrade = {
+    score: 35,
+    rationale: "Detailed single-file review but no bug found",
+    flags: ["no vulnerability", "limited scope", "no PoC", "no tests run"],
+  };
+  const draft = {
+    id: "chainlink",
+    status: "submitted",
+    title: "Proposal draft: Chainlink bug bounty",
+    payer: "Chainlink",
+    sourceJobId: "lead-chainlink",
+    payLine: "Private draft for review",
+    amount: null,
+    payerScore: 1,
+    grade: chainlinkGrade,
+  };
+  // Floor $100,000, grade 35, payer score 1, submitted: 100000 * 0.35 * 0.25 * 0.5.
+  const priced = annotateExpectedValues([{
+    ...draft,
+    id: "payable",
+    grade: { score: 35, rationale: "Possible issue in the report parser.", flags: ["limited scope", "no PoC", "no tests run"] },
+    workResult: "no bug found",
+  }], [job])[0];
+  assert.equal(priced.ev, 4375);
+  assert.equal(priced.evBasis, "reward_floor");
+  assert.equal(priced.evNote, undefined);
+  assert.equal(priced.grade.score, 35);
+
+  const zeroed = annotateExpectedValues([draft], [job])[0];
+  assert.equal(zeroed.ev, 0);
+  assert.equal(zeroed.evNote, "no_payable_finding");
+  assert.equal(zeroed.evBasis, "reward_floor");
+  assert.equal(zeroed.grade.score, 35);
+  assert.deepEqual(zeroed.grade.flags, chainlinkGrade.flags);
+  assert.equal(zeroed.status, "submitted");
+  assert.equal(claimExpectedValue(draft, { jobs: [job] }).ev, 0);
+
+  for (const phrase of NO_PAYABLE_FINDING_PHRASES) {
+    const byFlag = annotateExpectedValues([{
+      ...draft,
+      id: "flag",
+      grade: { score: 35, rationale: "Reviewed the diff.", flags: [phrase.toUpperCase()] },
+    }], [job])[0];
+    assert.equal(byFlag.ev, 0, phrase);
+    assert.equal(byFlag.evNote, "no_payable_finding", phrase);
+    const byRationale = annotateExpectedValues([{
+      ...draft,
+      id: "why",
+      grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: ["limited scope"] },
+    }], [job])[0];
+    assert.equal(byRationale.ev, 0, phrase);
+    assert.equal(byRationale.evNote, "no_payable_finding", phrase);
+  }
+
+  for (const phrase of ["no issue found", "limited scope", "no PoC", "no tests run", "no finding"]) {
+    const kept = annotateExpectedValues([{
+      ...draft,
+      grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: [phrase] },
+    }], [job])[0];
+    assert.equal(kept.ev, 4375, phrase);
+    assert.equal(kept.evNote, undefined, phrase);
+  }
+
+  const numbered = annotateExpectedValues([{
+    ...draft,
+    grade: 35,
+    workResult: "no vulnerability",
+  }], [job])[0];
+  assert.equal(numbered.evNote, undefined);
+  assert.equal(numbered.evBasis, "reward_floor");
+
+  const offered = jobExpectedValues([job], { claims: [draft] })[0];
+  const offeredAlone = jobExpectedValues([job])[0];
+  assert.equal(offered.ev, offeredAlone.ev);
+  assert.equal(offered.p_win, offeredAlone.p_win);
+  const released = { ...draft, status: "released" };
+  const releasedPlain = { ...released, grade: { score: 35, rationale: "Returned.", flags: [] } };
+  assert.equal(jobExpectedValues([job], { claims: [released] })[0].ev, jobExpectedValues([job], { claims: [releasedPlain] })[0].ev);
+
+  const now = Date.parse("2026-12-16T10:50:00.000Z");
+  const book = new GuildBook();
+  book.state.claims.push(structuredClone(draft), {
+    ...draft,
+    id: "payable",
+    grade: { score: 35, rationale: "Possible issue in the report parser.", flags: ["limited scope"] },
+    submittedAt: 2,
+  });
+  const stored = structuredClone(book.state.claims);
+  const view = await book.adminState({ now, jobs: [job] });
+  assert.equal(view.overview.noPayableFinding, 1);
+  assert.equal(view.claims.find((row) => row.id === "chainlink").ev, 0);
+  assert.equal(view.claims.find((row) => row.id === "chainlink").evNote, "no_payable_finding");
+  assert.equal(view.claims.find((row) => row.id === "payable").ev, 4375);
+  assert.equal(view.claims.find((row) => row.id === "payable").evNote, undefined);
+  assert.equal(view.overview.reviewQueue.totalEv, 4375);
+  assert.deepEqual(book.state.claims, stored);
+  assert.equal(book.state.ledger.length, 0);
+  assert.equal(Object.hasOwn(emptyBook(), "noPayableFinding"), false);
+  assert.deepEqual(Object.keys(book.state).sort(), Object.keys(emptyBook()).sort());
 });

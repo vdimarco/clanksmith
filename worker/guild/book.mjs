@@ -2245,6 +2245,14 @@ function countClaimPayers(claims) {
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+function countNoPayableFinding(claims) {
+  let count = 0;
+  for (const claim of claims || []) {
+    if (claim?.evNote === "no_payable_finding") count += 1;
+  }
+  return count;
+}
+
 export class GuildBook {
   constructor(state, options = {}) {
     this.state = normalize(state);
@@ -4765,6 +4773,8 @@ export class GuildBook {
       overview.capacity = guildCapacitySummary(members);
       overview.evBasis = countClaimEvBasis(claims);
       overview.payerCounts = countClaimPayers(claims);
+      // Computed for this read. The stored grade and claim are unchanged.
+      overview.noPayableFinding = countNoPayableFinding(claims);
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
