@@ -2771,3 +2771,58 @@ test("admin records outside payout outcomes without changing the ledger", async 
   assert.equal(body.ledger[0].status, "owed");
   assert.equal(body.ledger[0].id, "owed-1");
 });
+
+test("only an owner can allow the current paused private rework attempt on the paired worker", async () => {
+  const { env, book } = world({ dev: true });
+  await signIn(env);
+  const { createHash } = await import("node:crypto");
+  const token = "gwr_" + "3".repeat(64);
+  const connection = "gwc_" + createHash("sha256").update(token).digest("hex");
+  const memberId = book.state.members[0].id;
+  const workerId = crypto.randomUUID();
+  const now = Date.now();
+  await book.setWorkLimit({ memberId, connection, limit: 2 });
+  await env.GUILD.put("pipeline:expensify:v1", JSON.stringify({ checkedAt: now, issues: [
+    { number: 91935, title: "[$250] Spend - Default sort is descending", created_at: "2026-12-01" },
+  ] }));
+  const job = (await guildJobs(env)).find(j => j.id === "gh-expensify-91935");
+  const ctx = { memberId, workerId, pairedWorker: true, draftOnly: true, jobs: [job], now };
+  const { claimId, attemptId } = await book.nextWork(ctx);
+  const first = await book.finishWork({ ...ctx, claimId, attemptId, result: "Verify the default order in src/ExpenseList.tsx after clearing preferences.", author: "codex" });
+  assert.equal(first.receipt.revision, 1);
+  await book.returnToRework({ claimId, submissionRevision: 1, note: "Include a controlled comparison.", now });
+  for (let i = 0; i < 3; i++) book.state.claims.push({
+    id: crypto.randomUUID(), memberId, workerId, automatic: true, status: "failed", claimedAt: now - 86400000,
+    jobId: "draft-other-" + i, sourceJobId: "other-" + i, failedAt: now - 1000, failReason: "quality:no_evidence",
+  });
+  const headers = { authorization: "Bearer " + TOKEN };
+  const url = "https://clanksmith.com/guild/admin/claim?id=" + claimId;
+  const page = async () => (await handleGuild(new Request(url, { headers }), env)).text();
+  const claim = book.state.claims.find(c => c.id === claimId);
+  const approve = (auth, attempt = claim.attemptId) => handleGuild(new Request("https://clanksmith.com/guild/admin/rework", {
+    method: "POST", headers: auth, body: new URLSearchParams({ action: "supervise", claim_id: claimId,
+      worker_id: workerId, attempt_id: attempt, submission_revision: "1", next: new URL(url).pathname + new URL(url).search }),
+  }), env);
+  assert.match(await page(), /Allow this rework once/i);
+  assert.equal((await approve({ authorization: "Bearer " + token })).status, 401);
+  assert.equal((await approve(headers, attemptId)).status, 400);
+  assert.equal((await book.nextWork({ ...ctx, now: Date.now() })).state, "waiting");
+  const approved = await approve(headers);
+  assert.equal(approved.headers.get("location"), url + "&notice=supervised");
+  assert.match(await page(), /Supervised rework authorized/i);
+  const paired = (action, input) => handleGuild(new Request("https://clanksmith.com/guild/work/" + action, {
+    method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ worker_id: workerId, ...input }),
+  }), env).then(res => res.json());
+  const handoff = await paired("next", { draft_only: true });
+  assert.equal(handoff.state, "assigned");
+  assert.equal(handoff.attemptId, claim.attemptId);
+  assert.match(handoff.job.workBrief, /controlled comparison/);
+  const done = await paired("finish", { claim_id: claimId, attempt_id: handoff.attemptId, author: "openai-responses",
+    result: "Check src/ExpenseList.tsx with and without a stored preference. The default sort applies only to the fresh fixture." });
+  assert.deepEqual(done.receipt, { claimId, attemptId: handoff.attemptId, revision: 2, status: "submitted" });
+  assert.equal(claim.workAuthor, "openai-responses");
+  assert.doesNotMatch(await page(), /Allow this rework once/i);
+  assert.equal((await approve(headers)).status, 400);
+  assert.equal(book.state.ledger.length, 0);
+});

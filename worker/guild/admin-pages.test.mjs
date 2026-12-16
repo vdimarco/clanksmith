@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
+import { renderClaimReview } from "./pages.mjs";
 
 import { adEconomics, cohortDates } from "./ad-economics.mjs";
 import { guildAds } from "./attribution.mjs";
@@ -141,6 +142,33 @@ function world() {
   };
   return { book, env };
 }
+
+test("owner can authorize only the displayed rework attempt and see its handoff", () => {
+  const render = extra => renderClaimReview({ state: {}, notice: "supervised", claim: {
+    id: "claim-1", status: "open", workerId: "worker-1", attemptId: "attempt-2", submissionRevision: 3, ...extra,
+  } });
+  assert.doesNotMatch(render({}), /Allow this rework|Supervised rework|Approval saved/);
+  assert.doesNotMatch(render({ canSuperviseRework: "true" }), /Allow this rework/);
+  const eligible = render({ canSuperviseRework: true });
+  assert.match(eligible, /id="actions"[\s\S]*Worker quality pause/);
+  assert.match(eligible, /Nothing goes to the sponsor/);
+  assert.doesNotMatch(eligible, /Approval saved/);
+  const form = eligible.match(/<form method="post" action="\/guild\/admin\/rework">([\s\S]*?)<\/form>/)[1];
+  assert.match(form, />Allow this rework once<\/button>/);
+  assert.deepEqual(Object.fromEntries([...form.matchAll(/name="([^"]+)" value="([^"]+)"/g)].map(([, key, value]) => [key, value])), {
+    action: "supervise", claim_id: "claim-1", worker_id: "worker-1", attempt_id: "attempt-2",
+    submission_revision: "3", next: "/guild/admin/claim?id=claim-1",
+  });
+  const approved = { canSuperviseRework: true, supervisedReworkApproved: true };
+  const queued = render(approved);
+  assert.match(queued, /Supervised rework authorized/);
+  assert.match(queued, /Approval saved/);
+  assert.match(queued, /Queued for the worker/);
+  assert.doesNotMatch(queued, /Allow this rework|name="attempt_id"/);
+  const started = render({ ...approved, servedAt: 1234 });
+  assert.match(started, /attempt is underway/);
+  assert.doesNotMatch(started, /Allow this rework|Queued for the worker/);
+});
 
 test("GET /guild/admin JSON shape stays the same for format=json and Accept", async () => {
   const { env } = world();

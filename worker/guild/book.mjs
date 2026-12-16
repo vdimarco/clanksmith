@@ -1,6 +1,6 @@
 import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, finishEvent, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
-import { deliveryAttemptId, deliveryIssue } from "./delivery.mjs";
+import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
@@ -978,6 +978,7 @@ function publicClaim(claim, member, now = Date.now()) {
   };
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
+  delete view.supervisedRework;
   delete view.workHolds;
   delete view.giveUp;
   delete view.offerMark;
@@ -1405,6 +1406,7 @@ function retireIndependentHold(claim) {
 }
 
 function startSubmission(claim, now) {
+  delete claim.supervisedRework;
   rememberPriorWorkHold(claim);
   archiveAutoReview(claim);
   delete claim.autoReviewRetry;
@@ -1569,6 +1571,7 @@ function pickLowGradeRework(claims, memberId, jobs, accept, now, onSkip) {
 }
 
 function holdForRework(claim, note, now) {
+  delete claim.supervisedRework;
   rememberPriorWorkHold(claim);
   rememberWorkHold(claim, now, "submitted");
   claim.status = "open";
@@ -2381,6 +2384,24 @@ function paidDraftPauseUntil(rows, now) {
   for (const row of rows) if (row.at > latest) latest = row.at;
   const until = latest + PAID_DRAFT_PAUSE_MS;
   return until > now ? until : 0;
+}
+
+// A supervisor can authorize a single already-returned private proposal. Bind
+// it to the current delivery identity so a takeover or another return cannot
+// inherit this decision. No new assignment uses this path.
+function privateRework(claim, now) {
+  return claim?.status === "open" && claim.expiresAt > now && isProposalDraft(claim)
+    && !claim.amount && !claim.currency && !claim.researchKind && !claim.experiment
+    && claim.draftCompatible === true && validGuildWorkerId(claim.workerId)
+    && claim.reworkAt > 0 && !claim.reworkPrior && claim.submissionRevision > 0
+    && Boolean(claim.attemptId && claim.note?.trim()) && hasDraftProgress(claim);
+}
+
+function supervisedAttempt(claim, now) {
+  const decision = claim?.supervisedRework;
+  return Boolean(decision && privateRework(claim, now) && decision.until > now
+    && decision.workerId === claim.workerId && decision.attemptId === claim.attemptId
+    && decision.revision === claim.submissionRevision);
 }
 
 function paidDraftSkipCount(skips, workerId, now) {
@@ -4102,6 +4123,7 @@ export class GuildBook {
       const reworkHandoff = (row) => Boolean(row && currentReworkAt(row) && String(row.note || "").trim());
       const hiddenRework = (row) => {
         if (!reworkHandoff(row) || !pausedPaidDraft(row)) return false;
+        if (pairedWorker && draftOnly && workerId === row.workerId && supervisedAttempt(row, now)) return false;
         notePauseSkip("rework", row.id);
         return true;
       };
@@ -5037,7 +5059,20 @@ export class GuildBook {
   }
 
   returnToRework(args) {
-    return this.run(() => this.reworkClaim(args));
+    return this.run(() => {
+      if (args.action !== "supervise") return this.reworkClaim(args);
+      const { claimId, workerId, attemptId, submissionRevision, now } = args;
+      const claim = this.state.claims.find(row => row.id === claimId);
+      if (!privateRework(claim, now) || claim.workerId !== workerId || claim.attemptId !== attemptId ||
+          claim.submissionRevision !== submissionRevision || this.isClosedJob(claim.sourceJobId || claim.jobId))
+        return { ok: false, error: "Reload this claim and check the current rework attempt." };
+      if (supervisedAttempt(claim, now)) return { ok: true, replayed: true };
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now);
+      if (!until || !unservedAutomatic(claim)) return { ok: false, error: "This attempt no longer needs approval." };
+      claim.supervisedRework = { workerId, attemptId, revision: submissionRevision, until: Math.min(until, claim.expiresAt) };
+      recordClaimEvent(claim, "Owner approved this rework attempt during the worker’s quality pause.", now);
+      return { ok: true };
+    });
   }
 
   reworkClaim({ claimId, note, submissionRevision, now }) {
@@ -5859,6 +5894,11 @@ export class GuildBook {
       const catalog = Array.isArray(jobs) ? jobs : [];
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
+        if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
+          if (supervisedAttempt(claim, now)) view.supervisedReworkApproved = true;
+          else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now), now))
+            view.canSuperviseRework = true;
+        }
         const offerMark = String(claim.offerMark || "");
         return {
           ...view,
