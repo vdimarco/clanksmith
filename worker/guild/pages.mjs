@@ -787,7 +787,7 @@ function ownerDeliverySection(state) {
   ).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
 ${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
-${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)}</p>` : ""}
+${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)} Pending includes internally accepted commercial work even when no external submission has been recorded.</p>` : ""}
 </section>`;
 }
 
@@ -1169,7 +1169,7 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this claim</a></p>
 <p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
-<p class="meta">Expected value ${esc(Number.isFinite(Number(claim.ev)) ? claim.ev : 0)} USD (${esc(claim.evBasis || "unpriced")}).</p>
+<p class="meta">Expected value ${esc(Number.isFinite(Number(claim.ev)) ? claim.ev : 0)} USD (${esc(claim.evBasis || "unpriced")}).${claim.evNote === "test_work" ? " Test or preview work excluded from forecasts." : claim.evNote === "no_deliverable" ? " No deliverable identified by review." : ""}</p>
 <p class="meta">${esc(payoutText(claim.memberId))}</p>
 ${gradeText(claim)}
 ${regradeHistory(claim)}

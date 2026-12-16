@@ -254,13 +254,25 @@ function noPayableFinding(claim) {
   return NO_PAYABLE_FINDING.test(parts.join("\n"));
 }
 
-// The priced formula already ran. This only clears the estimate.
-function zeroIfNoPayableFinding(annotated) {
+// A private draft normally has no external work yet. Require corroborating
+// flags on the current grade, never a substring of the worker's submission.
+function noDeliverable(claim) {
+  const flags = claim?.grade?.flags;
+  if (!Array.isArray(flags) || claim.status !== "submitted" || claim.commissioned) return false;
+  const set = new Set(flags.filter(f => typeof f === "string").map(f => f.trim().toLowerCase()));
+  return (set.has("submission failed") && set.has("no external work")) ||
+    (set.has("already assigned") && set.has("correct skip recommendation"));
+}
+
+// Keep the price basis and review status even when a forecast is excluded.
+function applyForecastExclusions(annotated, testIds) {
+  if (testIds?.has(annotated.memberId)) return { ...annotated, ev: 0, evNote: "test_work" };
+  if (noDeliverable(annotated)) return { ...annotated, ev: 0, evNote: "no_deliverable" };
   if (!noPayableFinding(annotated)) return annotated;
   return { ...annotated, ev: 0, evNote: "no_payable_finding" };
 }
 
-function rewardPool(claims, jobs) {
+function rewardPool(claims, jobs, testIds) {
   const rows = Array.isArray(claims) ? claims : [];
   const catalog = Array.isArray(jobs) ? jobs : [];
   const links = rows.map((claim) => linkedJob(claim, catalog));
@@ -273,7 +285,7 @@ function rewardPool(claims, jobs) {
   };
   const covered = new Set();
   rows.forEach((claim, index) => {
-    if (isProximityRecord(claim)) return;
+    if (isProximityRecord(claim) || testIds?.has(claim.memberId)) return;
     const usd = rewardReading(claim).postedUsd;
     if (usd == null) return;
     const job = links[index];
@@ -357,20 +369,20 @@ function pricedAmount(record, job, pool) {
   return { amount, evBasis, evAmountSource, maxReward, maxCurrency };
 }
 
-export function annotateExpectedValues(claims, jobs = []) {
+export function annotateExpectedValues(claims, jobs = [], testIds) {
   const rows = Array.isArray(claims) ? claims : [];
-  const { links, pool } = rewardPool(rows, jobs);
+  const { links, pool } = rewardPool(rows, jobs, testIds);
   return rows.map((claim, index) => {
     const job = links[index];
     if (isProximityRecord(claim) || isProximityRecord(job)) {
       const pinned = proximityOfferUsd(job) ?? proximityOfferUsd(claim) ?? 0;
       const ev = claim?.status === "verified" ? pinned : 0;
-      return zeroIfNoPayableFinding(withPayer({
+      return applyForecastExclusions(withPayer({
         ...claim,
         ev,
         evBasis: ev > 0 ? "proximity" : "unpriced",
         evAmountSource: "proximity",
-      }, claim, job));
+      }, claim, job), testIds);
     }
     const basis = pricedAmount(claim, job, pool);
     const annotated = { ...claim, ev: expectedUsd(basis.amount, claim, job), evBasis: basis.evBasis, evAmountSource: basis.evAmountSource };
@@ -378,7 +390,7 @@ export function annotateExpectedValues(claims, jobs = []) {
       annotated.maxReward = basis.maxReward;
       if (!annotated.currency && basis.maxCurrency) annotated.currency = basis.maxCurrency;
     }
-    return zeroIfNoPayableFinding(withPayer(annotated, claim, job));
+    return applyForecastExclusions(withPayer(annotated, claim, job), testIds);
   });
 }
 

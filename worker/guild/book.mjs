@@ -855,18 +855,19 @@ function observedPaidRate(paid, rejected) {
   return Math.round((paid / decided) * 1e6) / 1e6;
 }
 
-// Measurement for the admin JSON. An accepted claim with no stored payer result
-// counts as pending, with its age since review (else submission, else claim).
+// Keep explicit outcomes. Only accepted commercial work implies a pending result.
+// An internal acceptance alone is not evidence of an external submission.
 // payerRates is paid / (paid + rejected) for recorded results only. Nothing here
 // pays, rejects, or changes the ledger. ev.mjs factors stay provisional.
-function outsidePayoutSummary(claims, now = Date.now()) {
+function outsidePayoutSummary(claims, now, testIds) {
   const summary = { paid: 0, rejected: 0, pending: 0, paidUsdTotal: 0 };
   const ages = [];
   const payers = new Map();
   const at = Number.isFinite(now) ? now : Date.now();
   for (const claim of claims || []) {
     const recorded = OUTSIDE_OUTCOMES.has(claim?.outcome) ? claim.outcome : "";
-    const awaiting = claim?.status === "accepted" && !recorded;
+    const awaiting = !recorded && claim?.status === "accepted" && !testIds.has(claim.memberId)
+      && !closedForCollection(claim) && (claim.commissioned || payerDeliveryClaim(claim));
     if (!recorded && !awaiting) continue;
     const bucket = recorded || "pending";
     summary[bucket] += 1;
@@ -5892,6 +5893,10 @@ export class GuildBook {
         .sort((a, b) => b.at - a.at)
         .slice(0, 40);
       const catalog = Array.isArray(jobs) ? jobs : [];
+      // Reuse the signup exclusions, plus the dedicated Guild QA account. Avoid
+      // excluding ordinary customers with words like "test" in their handles.
+      const testIds = new Set(this.state.members.filter(member => member.previewOnly || member.funnel?.test ||
+        isTestSignup(member) || member.handle?.toLowerCase() === "clanksmith_qa").map(member => member.id));
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
         const view = publicClaim(claim, this.member(claim.memberId), now);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
@@ -5909,7 +5914,7 @@ export class GuildBook {
           ...(shownFailReason(claim) ? { failReason: shownFailReason(claim), ...(Number(claim.failedAt) > 0 ? { failedAt: Number(claim.failedAt) } : {}) } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
-      }), catalog).map((claim) => {
+      }), catalog, testIds).map((claim) => {
         const row = {
           ...claim,
           // Computed for this read. The stored claim is unchanged.
@@ -5977,7 +5982,7 @@ export class GuildBook {
         closedJobs,
         ...(cohort ? { economics: adEconomics(this.state, claims, cohort, now) } : {}),
         attribution: attributionReport(this.state, addAmounts),
-        outcomes: outsidePayoutSummary(this.state.claims, now),
+        outcomes: outsidePayoutSummary(this.state.claims, now, testIds),
         overview,
       };
     });

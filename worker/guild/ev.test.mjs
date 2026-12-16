@@ -922,3 +922,93 @@ test("a grade with no payable finding prices that claim at zero", async () => {
   assert.equal(Object.hasOwn(emptyBook(), "noPayableFinding"), false);
   assert.deepEqual(Object.keys(book.state).sort(), Object.keys(emptyBook()).sort());
 });
+
+test("owner estimate omits QA and failed submissions but preserves real work and cash records", async () => {
+  const desk = new GuildBook();
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  const people = [
+    { id: "qa", handle: "clanksmith_qa" },
+    { id: "test", handle: "tester", isTest: true },
+    { id: "preview", handle: "trial", previewOnly: true },
+    { id: "internal", handle: "staff", funnel: { test: true } },
+    { id: "real", handle: "real-person" },
+  ];
+  desk.state.members.push(...people.map(m => ({ ...m, status: "active", email: m.id + "@example.org" })));
+  const draft = { status: "submitted", memberId: "real", submittedAt: now - 100, payer: "Widget",
+    amount: "250", currency: "USD", grade: { score: 80 } };
+  desk.state.claims.push(
+    ...people.slice(0, 4).map(m => ({ ...draft, id: m.id, memberId: m.id, amount: "5000" })),
+    { ...draft, id: "failed", grade: { score: 10, flags: ["no tests run", "Submission failed", "no external work"] } },
+    { ...draft, id: "assigned", grade: { score: 85, flags: ["already assigned", "no reproduction", "correct skip recommendation"] } },
+    { ...draft, id: "genuine", grade: { score: 80, flags: ["already assigned"], rationale: "Assigned to our team." } },
+    { ...draft, id: "open-results", grade: { score: 80, flags: ["no external work"] } },
+    { ...draft, id: "unpriced", amount: "", currency: "" },
+    { ...draft, id: "qa-accepted", status: "accepted", memberId: "qa" },
+    { ...draft, id: "unpaid", status: "accepted", sourceJobId: "math-3sat-6-18-1", research: true },
+    { ...draft, id: "real-accepted", status: "accepted" },
+    { ...draft, id: "commission", status: "accepted", commissioned: true, sourceJobId: "math-fixture" },
+    { ...draft, id: "paid", status: "accepted", memberId: "qa", outcome: "paid", paidAmount: 50, paidCurrency: "USD" },
+  );
+  const before = structuredClone(desk.state.claims);
+  const view = await desk.adminState({ jobs: [], now });
+  const row = id => view.claims.find(c => c.id === id);
+  for (const id of ["qa", "test", "preview", "internal", "qa-accepted"]) {
+    assert.equal(row(id).ev, 0, id);
+    assert.equal(row(id).evNote, "test_work");
+  }
+  for (const id of ["failed", "assigned"]) {
+    assert.equal(row(id).ev, 0);
+    assert.equal(row(id).evNote, "no_deliverable");
+  }
+  for (const id of ["genuine", "open-results", "unpriced"]) assert.equal(row(id).ev, 50, id);
+  assert.equal(view.overview.reviewQueue.totalEv, 150);
+  assert.equal(view.overview.reviewQueue.count, 9);
+  assert.equal(view.outcomes.pending, 2);
+  assert.equal(view.outcomes.paid, 1);
+  assert.equal(view.outcomes.paidUsdTotal, 50);
+  assert.deepEqual(desk.state.claims, before);
+  assert.deepEqual(desk.state.ledger, []);
+  const html = renderAdmin({ state: view, page: "claims" });
+  assert.match(html, /Test or preview work/);
+  assert.match(html, /No deliverable/);
+});
+
+test("both paid cohorts value a real submission after a failed attempt without inventing a receipt", async () => {
+  const { guildAds } = await import("./attribution.mjs");
+  const desk = new GuildBook();
+  const requested = Date.parse("2026-12-15T10:00:00Z");
+  const now = requested + 86400000;
+  const cohort = { start: "2026-12-15", end: "2026-12-15" };
+  for (const [ad, name] of guildAds) {
+    desk.state.members.push({ id: name, status: "active", handle: "customer", funnel: { paid: true, ad, requested, events: {} } });
+    desk.state.claims.push({ id: name, memberId: name, status: "submitted", claimedAt: requested + 1000,
+      submittedAt: requested + 2000, amount: "250", currency: "USD",
+      grade: { score: 10, flags: ["submission failed", "no external work"] } });
+  }
+  const read = () => desk.adminState({ now, jobs: [], cohort });
+  const first = await read();
+  assert.deepEqual(first.economics.rows.map(r => [r.requested, r.submitted, r.forecast]), [[1,1,0],[1,1,0]]);
+  for (const c of desk.state.claims) c.grade = { score: 80, flags: [] };
+  const next = await read();
+  for (const row of next.economics.rows) {
+    assert.ok(Math.abs(row.forecast * next.economics.cadToUsd - 10) < 1e-8);
+    assert.equal(row.receipts, 0);
+  }
+});
+
+test("routine benchmark receipts cannot inflate a pending payer count", async () => {
+  const { satTrial } = await import("../../lib/sat-trial.mjs");
+  const desk = new GuildBook();
+  const workResult = JSON.stringify(satTrial({ variables: 6, clauses: 26, seed: 1 }));
+  for (let n = 1; n <= 165; n++) {
+    desk.state.claims.push({ id: "trial-" + n, sourceJobId: "math-3sat-6-26-1-r" + n, status: "accepted",
+      payLine: "Unpaid P versus NP research", reviewedAt: 1, workResult });
+  }
+  desk.state.claims.push({ id: "commercial", status: "accepted", payer: "Client", reviewedAt: 900 });
+  const view = await desk.adminState({ now: 1000, jobs: [] });
+  assert.equal(view.outcomes.pending, 1);
+  assert.equal(view.outcomes.pendingAge.oldestMs, 100);
+  assert.equal(view.outcomes.paid, 0);
+  assert.equal(view.overview.counts.accepted, 1);
+  assert.equal(desk.state.claims.length, 166);
+});
