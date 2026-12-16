@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld("guildDoctor", {
   workSettings: () => ipcRenderer.invoke("guild-doctor:work-settings"),
   startWorker: () => ipcRenderer.invoke("guild-doctor:start-worker"),
   onSetup: listener => { ipcRenderer.on("guild-doctor:setup-state", (_event, state) => listener(state)); },
+  prizeAtlas: () => ipcRenderer.invoke("guild-doctor:prize-atlas"),
+  openPrize: (id, target) => ipcRenderer.invoke("guild-doctor:open-prize", id, target),
   check: () => ipcRenderer.invoke("guild-doctor:check"),
   fix: () => ipcRenderer.invoke("guild-doctor:fix"),
   signIn: () => ipcRenderer.invoke("guild-doctor:sign-in"),

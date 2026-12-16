@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const bridge = window.guildDoctor;
-const views = ["overview", "health", "settings"];
+const views = ["overview", "prizes", "health", "settings"];
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const localTime = ms => clock.format(new Date(ms));
 const verified = report => ["sign-in", "mcp"].every(id => report?.checks.some(c => c.id === id && c.status === "ok"));
@@ -23,6 +23,8 @@ function show(view) {
     else button.removeAttribute("aria-current");
   }
   window.scrollTo(0, 0);
+  if (view === "prizes") prizeView.refresh();
+  updateClock();
   if (view === "settings" && bridge) readPreferences();
 }
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => show(button.dataset.view));
@@ -72,7 +74,7 @@ $("show-history").addEventListener("click", () => $("history").showModal());
 
 function updateClock() {
   $("checked").textContent = checkedAt ? "Checked " + age(checkedAt) : "";
-  $("next-check").textContent = report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
+  $("next-check").textContent = !$("prizes").hidden ? "Board refreshes every 30 sec" : report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
     ? "Retrying in 1 min" : "Checks every 15 min";
 }
 function paint() {
@@ -353,7 +355,7 @@ for (const id of ["desk", "work-settings"]) action(id, () => bridge.workSettings
 action("start-worker", () => bridge.startWorker());
 action("cancel-setup", () => bridge.cancelSetup());
 action("signin", () => bridge.signIn());
-$("again").addEventListener("click", refresh);
+$("again").addEventListener("click", () => $("prizes").hidden ? refresh() : prizeView.refresh());
 $("hide").addEventListener("click", () => bridge.hide());
 $("quit").addEventListener("click", () => bridge.quit());
 $("practice").addEventListener("click", () => {
@@ -465,10 +467,10 @@ if (fixture && !bridge) {
     $("token-entry").open = Boolean(text);
   });
   setInterval(() => {
-    if (!document.hidden) { paint(); renderHistory(); }
+    if (!document.hidden) { paint(); renderHistory(); prizeView.checkVisible(); }
   }, 30000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) { paint(); renderHistory(); }
+    if (!document.hidden) { paint(); renderHistory(); prizeView.checkVisible(); }
   });
 } else {
   for (const button of document.querySelectorAll("button")) button.disabled = true;

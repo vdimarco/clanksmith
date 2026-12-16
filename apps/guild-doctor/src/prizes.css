@@ -1,0 +1,61 @@
+#prizes .page-title{gap:12px;margin:3px 0 19px}
+#atlas-status{display:flex;align-items:center;margin-top:6px;font-size:13px;white-space:pre-wrap}
+#atlas-status:before{content:"";width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--warn)}
+#atlas-status[data-connected=true]:before{background:var(--green)}
+#atlas-board{flex:none}
+#prize-projects{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.project{display:flex;flex-direction:column;min-width:0}
+.project-heading{display:flex;gap:14px;align-items:center}
+.project-heading h3{font-size:20px;letter-spacing:-.65px}
+.project-heading small{margin-top:1px;font-size:14px}
+.project-art{width:72px;height:58px;border-radius:11px;flex:none;background:#fff1d7 url("papyrus.svg") center/cover no-repeat}
+[data-project="rule30-periodicity"] .project-art{background:#e1f1ea url("cells.svg") center/cover no-repeat}
+.project-progress{margin-top:19px;font-size:13px;color:var(--muted)}
+.project-progress b{color:var(--ink)}
+.project progress{margin:7px 0 0;height:5px}
+.project[data-project="first-letters"] progress::-webkit-progress-value{background:#de762e}
+.project-label,.detail-label{font-size:14px;margin:19px 0 5px;color:var(--ink)}
+.project-label time{font-size:12px;color:var(--muted)}
+.project-copy{font-size:14px;line-height:1.47;color:#415151}
+.project-next{border-top:1px solid var(--line);margin:17px 0 21px}
+.project-next .project-label{margin-top:14px}
+.project-next p{color:var(--ink)}
+.reviewed{display:flex;align-items:center;gap:4px;font-size:13px;color:var(--green);font-weight:500}
+.reviewed svg{width:15px;height:15px;stroke-width:2.4}
+.project-actions{margin-top:auto}
+#atlas-privacy{display:flex;align-items:center;gap:9px;font-size:13px;margin:17px 2px 0}
+#prize-review{width:min(580px,94%);max-height:89vh;overflow:auto}
+#prize-review h3{font-size:21px;letter-spacing:-.7px}
+#prize-detail{overflow-wrap:anywhere}
+#prize-detail p{line-height:1.5;color:#384847}
+#prize-detail .detail-label{display:block}
+.project-steps{margin:4px 0 18px;padding-left:21px;color:#40504f}
+.project-steps li{padding-left:3px;margin-top:6px}
+.project-steps li::marker{color:var(--muted)}
+.project-history{border-block:1px solid var(--line);padding:10px 0;margin-top:16px}
+.project-history[open]{padding-bottom:16px}
+.project-history summary{padding-block:4px}
+#review-help{font-size:13px;margin:16px 0}
+@media(max-width:890px) and (min-width:751px){
+  nav button{padding-inline:6px;gap:5px}
+  nav{gap:1px}
+  .top{grid-template-columns:auto 1fr auto;gap:7px}
+  nav{justify-content:center}
+  .project-heading h3{font-size:18px}
+  .project-heading{gap:10px}
+  .project-art{width:59px;height:48px}
+}
+@media(max-width:750px){
+  #prize-projects{grid-template-columns:minmax(0,1fr);gap:13px}
+  .project-next{margin-bottom:16px}
+}
+@media(max-width:480px){
+  nav{gap:2px}
+  nav button svg{display:none}
+  nav button{padding-inline:4px}
+  #prizes .page-title{align-items:flex-start;flex-wrap:wrap}
+  #prizes h2{font-size:24px}
+  #atlas-status{font-size:12px}
+  #atlas-board{padding-inline:10px}
+  .project-heading h3{font-size:18px}
+}

@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'">
   <title>Guild Doctor</title>
   <link rel="stylesheet" href="doctor.css">
+  <link rel="stylesheet" href="prizes.css">
 </head>
 <body>
   <header>
@@ -13,6 +14,7 @@
       <h1><img src="mascot.png" alt="" width="39" height="35">Guild Doctor</h1>
       <nav aria-label="Doctor">
         <button data-view="overview" aria-current="page"><i data-icon="grid"></i>Overview</button>
+        <button data-view="prizes"><i data-icon="trophy"></i>Prizes</button>
         <button data-view="health"><i data-icon="pulse"></i>Health<span id="issue-count" hidden></span></button>
         <button data-view="settings"><i data-icon="settings"></i>Settings</button>
       </nav>
@@ -98,6 +100,18 @@
       </div>
     </section>
 
+    <section id="prizes" aria-labelledby="prizes-title" hidden>
+      <div class="page-title line">
+        <div>
+          <h2 id="prizes-title">Prize research</h2>
+          <p id="atlas-status" role="status">Reading Prize Atlas…</p>
+        </div>
+        <button class="outline" id="atlas-board">Open board<i data-icon="external"></i></button>
+      </div>
+      <p class="banner" id="atlas-alert" role="alert"></p>
+      <div id="prize-projects"></div>
+      <p id="atlas-privacy"><i data-icon="monitor"></i>Local only. Reviewing a task leaves the board unchanged and uses no worker credits.</p>
+    </section>
     <section id="health" hidden>
       <div class="page-title line">
         <h2>Health checks</h2>
@@ -151,7 +165,20 @@
     <p>Up to 40 events from this session. Drafts and credentials stay out of this list.</p>
     <ol id="all-events" class="events"></ol>
   </dialog>
+  <dialog id="prize-review" aria-labelledby="prize-review-title">
+    <div class="line">
+      <h3 id="prize-review-title"></h3>
+      <button class="close" aria-label="Close task review"><i data-icon="x"></i></button>
+    </div>
+    <div id="prize-detail"></div>
+    <p id="review-help" role="status"></p>
+    <div class="actions">
+      <button id="prize-mark" class="primary">Mark reviewed</button>
+      <button id="prize-report" class="outline">Open report<i data-icon="external"></i></button>
+    </div>
+  </dialog>
   <script src="icons.js"></script>
+  <script src="prize-view.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
