@@ -64,6 +64,18 @@ function sumMoney(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: fromUnits(units) }));
 }
 
+function reworkLoopSummary(claims) {
+  let resubmitted = 0;
+  let gradeChange = 0;
+  for (const claim of claims || []) {
+    const meter = claim?.reworkMeter;
+    if (!meter || typeof meter !== "object") continue;
+    resubmitted += Number(meter.resubmitted) || 0;
+    gradeChange += Number(meter.gradeChange) || 0;
+  }
+  return { resubmitted, gradeChange };
+}
+
 function payerName(claim) {
   const name = String(claim?.payer || "").replace(/\s+/g, " ").trim();
   return name ? name.slice(0, 80) : null;
@@ -281,6 +293,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
       held: inProgress.length,
     },
     reviewQueue,
+    reworkLoop: reworkLoopSummary(claims),
     workerHours: summarizeWorkerHours({ claims: visible, members, now }),
     delivery: deliveryOverview(visible, now),
     leads_with_reward_floor,

@@ -94,18 +94,19 @@ function passReasons(facts, config) {
 }
 
 export function decideReview(facts, config = AUTO_REVIEW) {
+  const score = Number(facts.grade?.score);
+  // The rework cutoff is unchanged. A score at or below it goes back to the member
+  // with the grader's gaps before any stake reason parks it in the owner queue.
+  if (Number.isFinite(score) && score <= config.reworkScore) {
+    const reasons = ["score " + score + " is at or below " + config.reworkScore, ...failReasons(facts)];
+    if (facts.grade?.rationale) reasons.push(facts.grade.rationale);
+    return { action: "rework", reasons };
+  }
   const stakes = stakeReasons(facts, config);
   if (stakes.length) return { action: "hold", reasons: stakes };
-  const score = Number(facts.grade?.score);
   const second = Number(facts.secondScore);
   if (Number.isFinite(score) && Number.isFinite(second) && Math.abs(score - second) >= config.disagreeBy) {
     return { action: "hold", reasons: ["grader disagreement " + score + " and " + second] };
-  }
-  const failures = failReasons(facts);
-  if (Number.isFinite(score) && score <= config.reworkScore) {
-    const reasons = ["score " + score + " is at or below " + config.reworkScore, ...failures];
-    if (facts.grade?.rationale) reasons.push(facts.grade.rationale);
-    return { action: "rework", reasons };
   }
   const passed = passReasons(facts, config);
   if (passed.ok) return { action: "accept", reasons: passed.reasons };

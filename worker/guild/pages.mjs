@@ -802,7 +802,7 @@ function renderOverviewCards(state, now) {
 <a class="stat" href="/guild/admin/members"><b>${esc(week)}</b>New in 7 days</a>
 <a class="stat" href="/guild/admin/claims"><b>${esc(open)}</b>Open claims</a>
 </div>
-<p>${esc(review)} waiting for the Guild owner. <a href="/guild/admin/claims">Open the review queue</a></p>
+<p>${esc(review)} waiting for the Guild owner. ${esc(state.overview?.reworkLoop?.resubmitted ?? 0)} resubmitted after a return. Grade change after those returns: ${esc(state.overview?.reworkLoop?.gradeChange ?? 0)}. <a href="/guild/admin/claims">Open the review queue</a></p>
 <p><a class="btn" href="/guild/admin/members">Open new signups</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
 ${leads}
@@ -1015,7 +1015,7 @@ ${renderProximityOverview(overview.proximity)}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
 ${progress}
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
-<p>${esc(action.review ?? 0)} waiting for the Guild owner. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
+<p>${esc(action.review ?? 0)} waiting for the Guild owner. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(overview.reworkLoop?.resubmitted ?? 0)} resubmitted after a return. Grade change after those returns: ${esc(overview.reworkLoop?.gradeChange ?? 0)}. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
 ${renderReviewQueue(overview.reviewQueue)}
 <p><a class="btn" href="#queue">Open the review queue</a></p>
 <h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>

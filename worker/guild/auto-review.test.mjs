@@ -262,7 +262,9 @@ test("startup catch-up processes only pending resubmissions", async () => {
     { ...setup, id: "resubmitted", submissionRevision: 2 },
     { ...setup, id: "decided", submissionRevision: 2, autoReview: { at: 21, action: "hold" } });
   const result = await sweepAutoReview({ GUILD_BOOK: book }, { resubmissionsOnly: true });
-  assert.deepEqual(result.results.map(row => [row.claimId, row.ok]), [["recovered", true], ["resubmitted", true]]);
+  assert.deepEqual(result.results.map(row => [row.claimId, row.ok]), [["recovered", true], ["resubmitted", true], ["decided", true]]);
+  assert.equal(book.state.claims.find((row) => row.id === "decided").status, "open");
+  assert.equal(book.state.claims.find((row) => row.id === "new").status, "submitted");
   assert.deepEqual((await book.autoReviewQueue()).map(row => row.id), ["new"]);
   assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: book }, { resubmissionsOnly: true })).results, []);
 });
