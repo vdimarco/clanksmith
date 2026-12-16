@@ -11,7 +11,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview } from "./overview.mjs";
+import { buildGuildOverview, shownFailReason } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -733,6 +733,9 @@ function publicClaim(claim, member, now = Date.now()) {
   delete view.workHolds;
   delete view.giveUp;
   delete view.offerMark;
+  delete view.qualityMiss;
+  delete view.failReason;
+  delete view.failedAt;
   return view;
 }
 
@@ -938,6 +941,60 @@ export function ensureDirective(result) {
 
 function rejectSubmission(gate) {
   return { ok: false, code: "quality_gate", reason: gate.reason, directive: gate.directive, error: gate.reason };
+}
+
+const QUALITY_CODES = new Set([
+  "not_text", "over_length", "too_short", "tool_unavailable", "elsewhere", "placeholder", "no_evidence", "other",
+]);
+const MODEL_CODES = new Set(["timeout", "empty", "refusal", "over_length"]);
+const QUALITY_CHECK_CODES = new Map([
+  ["Submit the written result as text.", "not_text"],
+  ["This write-up is longer than 6000 characters.", "over_length"],
+  ["This write-up is too short to review.", "too_short"],
+  ["This practice draft is too short.", "too_short"],
+  ["This write-up says the submission tool was unavailable.", "tool_unavailable"],
+  ["This write-up says the draft lives somewhere else.", "elsewhere"],
+  ["This write-up is a placeholder.", "placeholder"],
+  ["This write-up has no concrete findings or evidence.", "no_evidence"],
+]);
+
+function qualityCheckCode(reason) {
+  const text = String(reason || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  return QUALITY_CHECK_CODES.get(text) || "other";
+}
+
+function rememberQualityMiss(claim, reason) {
+  const code = qualityCheckCode(reason);
+  if (claim && code) claim.qualityMiss = code;
+}
+
+function qualityDetail(claim, detail) {
+  const server = String(claim?.qualityMiss || "");
+  if (QUALITY_CODES.has(server)) return server;
+  const text = String(detail || "").trim().toLowerCase().replace(/[\s-]+/g, "_").slice(0, 40);
+  if (QUALITY_CODES.has(text) && text !== "other") return text;
+  return "unspecified";
+}
+
+function modelDetail(detail) {
+  const text = String(detail || "").trim().toLowerCase().replace(/[\s-]+/g, "_").slice(0, 40);
+  if (text === "empty_output") return "empty";
+  if (text === "overlength") return "over_length";
+  if (MODEL_CODES.has(text)) return text;
+  return "unspecified";
+}
+
+function recordDraftFailure(claim, reason, detail, now) {
+  claim.status = "failed";
+  claim.note = reason;
+  if (reason !== "quality_failed" && reason !== "model_failed") {
+    delete claim.qualityMiss;
+    return;
+  }
+  claim.failedAt = now;
+  claim.failReason = reason === "quality_failed" ? "quality:" + qualityDetail(claim, detail) : "model:" + modelDetail(detail);
+  delete claim.qualityMiss;
 }
 
 const WINDOW_48 = "This claim_job window is 48 hours. Submit before it ends.";
@@ -1435,6 +1492,8 @@ function workerOnDraftCooldown(member, workerId, now) {
 
 const DEATH_ALL_MS = 24 * 60 * 60 * 1000;
 const DEATH_MINE_MS = 6 * 60 * 60 * 1000;
+// Same worker, same lead, same stored failure reason. Other workers are not skipped.
+const REPEAT_FAIL_MS = 24 * HOUR_MS;
 // A member who released a job with no progress, or declined it, does not see that
 // job again until this window ends or the reward, review, or brief changes.
 const GIVE_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -1616,6 +1675,20 @@ function memberSkippedJob(claims, memberId, job, now) {
   for (const claim of claims || []) {
     if (claim?.memberId !== memberId || !sameSource(claim, id)) continue;
     if (claimBlocksJob(claim, job, now)) return true;
+  }
+  return false;
+}
+
+function repeatLeadFailure(claims, workerId, job, now) {
+  const id = String(workerId || "");
+  if (!id) return false;
+  for (const claim of claims || []) {
+    if (String(claim?.workerId || "") !== id || !sameSource(claim, job?.id)) continue;
+    if (!shownFailReason(claim)) continue;
+    const failedAt = Number(claim.failedAt);
+    const at = failedAt > 0 ? failedAt : Number(claim.claimedAt);
+    if (!(at > 0) || now < at || now - at >= REPEAT_FAIL_MS) continue;
+    return true;
   }
   return false;
 }
@@ -3220,7 +3293,8 @@ export class GuildBook {
       // Offer value already uses ev.mjs amount and payer inputs. Skill rank only
       // breaks ties. A zero-value benchmark still cannot jump a startable payer job.
       const payerOffer = (row) => (row.ev || 0) > 0 && Boolean(payerOf(row.job));
-      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row);
+      const repeatFail = (row) => repeatLeadFailure(this.state.claims, workerId, row, now);
+      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
       job = available.find((row) => {
@@ -3229,6 +3303,7 @@ export class GuildBook {
           noteRecentReleaseSkip(this.state);
           return false;
         }
+        if (repeatFail(row)) return false;
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
@@ -3371,13 +3446,17 @@ export class GuildBook {
           directive: "This target is live-only and has no public source. The claim was released and is not a miss. Call next_guild_work again.",
         };
       }
-      if (!gate.ok) return rejectSubmission(gate);
+      if (!gate.ok) {
+        rememberQualityMiss(claim, gate.reason);
+        return rejectSubmission(gate);
+      }
       if (gate.proximity) {
         claim.hasPrivateResult = false;
         claim.proximity = gate.proximity.record;
         claim.grade = gate.proximity.grade;
         claim.researchKind = "proximity";
         claim.note = "";
+        delete claim.qualityMiss;
         delete claim.proof;
         delete claim.reviewQueued;
         delete claim.revisionRequest;
@@ -3410,6 +3489,7 @@ export class GuildBook {
         claim.grade = heuristicGrade(result);
       }
       claim.note = "";
+      delete claim.qualityMiss;
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const proofFinish = gate.proof ? { proofVerified: true, writeup: gate.proof.record.writeup || "" } : {};
       if (claim.automatic && claim.workResult) {
@@ -3481,12 +3561,16 @@ export class GuildBook {
       if (claim) noteDraftProgress(claim, result, now, "check");
       touchActivity(member, claimId, now);
       const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
-      if (!gate.ok) return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
+      if (!gate.ok) {
+        if (claim) rememberQualityMiss(claim, gate.reason);
+        return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
+      }
+      if (claim) delete claim.qualityMiss;
       return { ok: true, pass: true, reasons: [], add: "" };
     });
   }
 
-  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, reason, now, pairedWorker = false, attemptId, requireIdentity = false }) {
+  updateWorkerDraft({ action, memberId, workerId, claimId, feedback, version, requestId, result, reason, detail, now, pairedWorker = false, attemptId, requireIdentity = false }) {
     return this.run(() => {
       const practice = this.member(memberId)?.onboardingPractice;
       if (action === "failed" && pairedWorker && claimId && practice?.claimId === claimId && practice.workerId === workerId) {
@@ -3508,7 +3592,7 @@ export class GuildBook {
             return { ok: true, obsolete: true };
           request.failure = reason;
         }
-        if (!version && claim.status === "open") { claim.status = "failed"; claim.note = reason; }
+        if (!version && claim.status === "open") recordDraftFailure(claim, reason, detail, now);
         return { ok: true };
       }
       if (version > 0 && version === claim.versions?.length && claim.workResult === result) return { ok: true, replayed: true };
@@ -4770,6 +4854,7 @@ export class GuildBook {
           // The public view hides this. EV still needs the stored pay line.
           ...(offerMark ? { offerMark } : {}),
           ...(Array.isArray(claim.workHolds) && claim.workHolds.length ? { workHolds: claim.workHolds } : {}),
+          ...(shownFailReason(claim) ? { failReason: shownFailReason(claim), ...(Number(claim.failedAt) > 0 ? { failedAt: Number(claim.failedAt) } : {}) } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
         };
       }), catalog).map((claim) => {
