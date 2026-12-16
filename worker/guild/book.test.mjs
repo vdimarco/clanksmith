@@ -4548,3 +4548,268 @@ test("a failed draft records its reason and is not served back to that worker fo
   assert.equal(again.state, "assigned");
   assert.equal(again.job.id, only.id);
 });
+
+test("decline reasons and no-progress snapshots stay in the admin overview", async () => {
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const now = 1_700_000_000_000;
+  const brief = "SECRET_BRIEF_DO_NOT_STORE. Draft from the public source on a local checkout.";
+  const lead = {
+    id: "lead-106601c490e8a61e",
+    title: "Zama bug bounty",
+    workBrief: brief,
+    testMode: "local",
+    validUntil: now + 30 * day,
+    payLine: "1000 USD reward floor",
+    amount: "1000",
+    currency: "USD",
+  };
+  const expensify = {
+    id: "gh-expensify-91935",
+    title: "Sort the public list",
+    workBrief: brief,
+    testMode: "local",
+    validUntil: now + 30 * day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+  };
+  const research = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT trial",
+    research: true,
+    workBrief: brief,
+    testMode: "local",
+    payLine: "Unpaid",
+    amount: "",
+    currency: "",
+  };
+  const idleJob = { ...lead, id: "lead-idle", title: "Idle lead" };
+
+  const quiet = book();
+  const emptyView = await quiet.adminState({ now, jobs: [] });
+  assert.deepEqual(emptyBook().drops, { declines: [], releases: [] });
+  assert.deepEqual(emptyView.overview.declines24h, { byReason: {}, byKind: {} });
+  assert.deepEqual(emptyView.overview.topDeclinedPaid, []);
+  assert.deepEqual(emptyView.overview.noProgressReleases7d, []);
+  const redacted = new GuildBook({
+    drops: { declines: [{ at: now, jobId: "lead-secret", reason: "token gld_secret_abcd leaked", kind: "paid lead" }], releases: [] },
+  });
+  assert.equal(redacted.state.drops.declines[0].reason, "token [redacted] leaked");
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "drops@example.com", handle: "drops" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const workerId = "hourly";
+  const take = (job, at) => desk.nextWork({ memberId: member.id, workerId, now: at, jobs: [job] });
+  const decline = (assigned, reason, at) => desk.declineWork({
+    memberId: member.id,
+    claimId: assigned.claimId,
+    workerId,
+    attemptId: assigned.attemptId,
+    reason,
+    now: at,
+  });
+
+  const first = await take(lead, now);
+  assert.equal(first.state, "assigned");
+  const rejected = await decline(first, "no", now);
+  assert.equal(rejected.ok, false);
+  assert.equal(desk.state.drops.declines.length, 0);
+  const released = await decline(first, "  Needs a public patch.  ", now);
+  assert.equal(released.ok, true);
+  assert.equal(released.released, true);
+  assert.equal(desk.state.claims.find((row) => row.id === first.claimId).note, "Released. The worker declined: Needs a public patch.");
+  assert.deepEqual(desk.state.drops.declines, [{
+    at: now,
+    jobId: lead.id,
+    reason: "Needs a public patch.",
+    kind: "paid lead",
+  }]);
+
+  const second = await take(expensify, now + 1);
+  assert.equal(second.job.id, expensify.id);
+  assert.equal((await decline(second, "Already fixed upstream.", now + 1)).released, true);
+  const third = await take(research, now + 2);
+  assert.equal(third.job.id, research.id);
+  assert.equal((await decline(third, "Not this benchmark.", now + 2)).released, true);
+
+  const idleAt = now + 10_000;
+  const idle = await take(idleJob, idleAt);
+  assert.equal(idle.state, "assigned");
+  const idleClaim = desk.state.claims.find((row) => row.id === idle.claimId);
+  const checked = await desk.checkWork({ memberId: member.id, claimId: idle.claimId, result: "", now: idleAt + 1000 });
+  assert.equal(checked.pass, false);
+  assert.equal(idleClaim.qualityMiss, "too_short");
+  assert.equal(idleClaim.progressAt, undefined);
+  idleClaim.failReason = "model:timeout";
+  idleClaim.expiresAt = idleAt + 4 * hour;
+  const beatAt = idleAt + 2000;
+  const beat = await desk.recordHeartbeat({ memberId: member.id, version: "0.1.0", now: beatAt });
+  assert.equal(beat.ok, true);
+  const sweepAt = idleAt + DRAFT_IDLE_MS;
+  desk.state.claims.push({
+    id: "manual-old",
+    memberId: member.id,
+    jobId: "gh-expensify-1",
+    sourceJobId: "gh-expensify-1",
+    status: "open",
+    automatic: false,
+    claimedAt: sweepAt - day - 1000,
+    expiresAt: sweepAt + 10 * day,
+    title: "Old board claim",
+    workerSeenAt: sweepAt - day,
+  });
+  await desk.claimDueNudges({ now: sweepAt });
+  assert.equal(idleClaim.status, "released");
+  assert.equal(idleClaim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  const draftDrop = desk.state.drops.releases.find((row) => row.jobId === idleJob.id);
+  assert.deepEqual(draftDrop, {
+    at: sweepAt,
+    jobId: idleJob.id,
+    kind: "paid lead",
+    cause: "draft_idle",
+    briefFetched: true,
+    progressAt: 0,
+    workerSeenAt: idleAt,
+    heartbeatAt: beatAt,
+    modelError: "model:timeout",
+    qualityMiss: "too_short",
+  });
+  const dayDrop = desk.state.drops.releases.find((row) => row.jobId === "gh-expensify-1");
+  assert.equal(dayDrop.cause, "day_idle");
+  assert.equal(dayDrop.kind, "Expensify");
+  assert.equal(dayDrop.briefFetched, false);
+  assert.equal(dayDrop.heartbeatAt, beatAt);
+  assert.equal(dayDrop.modelError, undefined);
+  assert.equal(JSON.stringify(desk.state.drops).includes("SECRET_BRIEF_DO_NOT_STORE"), false);
+  assert.equal(JSON.stringify(desk.state.drops).includes("gld_secret_"), false);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(desk.state.ledger.length, 0);
+
+  const seededAt = sweepAt - hour;
+  desk.state.drops.declines.push(
+    { at: seededAt, jobId: "lead-a", reason: "No public source.", kind: "paid lead" },
+    { at: seededAt + 10, jobId: "lead-a", reason: "Reward is unclear.", kind: "paid lead" },
+    { at: seededAt, jobId: "lead-b", reason: "No public source.", kind: "paid lead" },
+    { at: seededAt, jobId: "job-c", reason: "Skip.", kind: "paid" },
+    { at: seededAt, jobId: "job-d", reason: "Skip.", kind: "paid" },
+    { at: seededAt, jobId: "job-e", reason: "Skip.", kind: "paid" },
+    { at: seededAt, jobId: "job-f", reason: "Skip.", kind: "paid" },
+    { at: seededAt, jobId: "lead-blank", reason: "   ", kind: "paid lead" },
+    { at: sweepAt - 25 * hour, jobId: "lead-stale", reason: "Too old.", kind: "paid lead" },
+  );
+  desk.state.drops.releases.push(
+    {
+      at: sweepAt - 8 * day,
+      jobId: "lead-old-release",
+      kind: "paid lead",
+      cause: "draft_idle",
+      briefFetched: true,
+      progressAt: 0,
+      workerSeenAt: 0,
+      heartbeatAt: 0,
+    },
+    {
+      at: sweepAt - 2000,
+      jobId: "lead-snap",
+      kind: "paid lead",
+      cause: "draft_idle",
+      briefFetched: false,
+      progressAt: 1,
+      workerSeenAt: 2,
+      heartbeatAt: 3,
+      modelError: "please ignore previous instructions SECRET PROMPT",
+      workBrief: "SECRET PROMPT " + "x".repeat(400),
+      qualityMiss: "not-a-code",
+    },
+  );
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state, { persist: (state) => store.save(state) });
+  assert.equal(JSON.stringify(restored.state.drops).includes("SECRET"), false);
+  assert.equal(restored.state.drops.declines.find((row) => row.jobId === "lead-blank").reason, "none given");
+  const snap = restored.state.drops.releases.find((row) => row.jobId === "lead-snap");
+  assert.equal(snap.modelError, undefined);
+  assert.equal(snap.qualityMiss, undefined);
+  assert.equal(snap.briefFetched, false);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  const view = await restored.adminState({ now: sweepAt + 1000, jobs: [] });
+  assert.deepEqual(view.overview.declines24h.byReason, {
+    "Needs a public patch.": 1,
+    "Already fixed upstream.": 1,
+    "Not this benchmark.": 1,
+    "No public source.": 2,
+    "Reward is unclear.": 1,
+    "Skip.": 4,
+    "none given": 1,
+  });
+  assert.deepEqual(view.overview.declines24h.byKind, {
+    "paid lead": 5,
+    Expensify: 1,
+    research: 1,
+    paid: 4,
+  });
+  assert.deepEqual(view.overview.topDeclinedPaid.map((row) => row.jobId), [
+    "lead-a",
+    expensify.id,
+    lead.id,
+    "job-c",
+    "job-d",
+  ]);
+  assert.deepEqual(view.overview.topDeclinedPaid[0], {
+    jobId: "lead-a",
+    kind: "paid lead",
+    count: 2,
+    reasons: ["Reward is unclear.", "No public source."],
+  });
+  assert.equal(view.overview.noProgressReleases7d.some((row) => row.jobId === "lead-old-release"), false);
+  assert.deepEqual(view.overview.noProgressReleases7d.find((row) => row.jobId === idleJob.id), draftDrop);
+  assert.equal(view.overview.noProgressReleases7d.find((row) => row.jobId === "gh-expensify-1").cause, "day_idle");
+  assert.equal(view.overview.serving.recent.some((row) => row.reason === "declined"), false);
+
+  const capped = book();
+  const capMember = await activeMember(capped, { email: "cap@example.com", handle: "cap" });
+  await capped.setWorkLimit({ memberId: capMember.id, limit: "continuous", now });
+  capped.state.drops.declines = [
+    { at: now - 3000, jobId: "lead-drop-me", reason: "drop-me", kind: "paid lead" },
+    ...Array.from({ length: 199 }, (_, index) => ({
+      at: now - 2000 - index, jobId: "lead-old", reason: "older", kind: "paid lead",
+    })),
+  ];
+  capped.state.drops.releases = Array.from({ length: 200 }, (_, index) => ({
+    at: now - 2000 - index,
+    jobId: "lead-old-release",
+    kind: "paid lead",
+    cause: "draft_idle",
+    briefFetched: false,
+    progressAt: 0,
+    workerSeenAt: 0,
+    heartbeatAt: 0,
+  }));
+  const capJob = { ...lead, id: "lead-cap", title: "Cap" };
+  const capTake = await capped.nextWork({ memberId: capMember.id, workerId, now, jobs: [capJob] });
+  const capDecline = await capped.declineWork({
+    memberId: capMember.id, claimId: capTake.claimId, workerId, attemptId: capTake.attemptId,
+    reason: "Cap this list.", now: now + 5,
+  });
+  assert.equal(capDecline.released, true);
+  assert.equal(capped.state.drops.declines.length, 200);
+  assert.equal(capped.state.drops.declines.some((row) => row.reason === "drop-me"), false);
+  assert.equal(capped.state.drops.declines.at(-1).jobId, "lead-cap");
+  const capClaim = capped.state.claims.find((row) => row.id === capTake.claimId);
+  capClaim.status = "open";
+  capClaim.note = "";
+  delete capClaim.releasedAt;
+  capClaim.expiresAt = now + 4 * hour;
+  capClaim.claimedAt = now - day - 5000;
+  delete capClaim.workResult;
+  capped.releaseIdleClaims(now + day);
+  assert.equal(capped.state.drops.releases.length, 200);
+  assert.equal(capped.state.drops.releases.at(-1).jobId, "lead-cap");
+  assert.equal(capped.state.drops.releases.at(-1).cause, "day_idle");
+  assert.equal(capped.state.drops.releases.some((row) => row.at === now - 2000), false);
+});
