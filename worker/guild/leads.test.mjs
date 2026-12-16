@@ -257,6 +257,7 @@ test("POST /guild/admin/import-leads is admin only, idempotent, and hands the jo
   const jobs = await guildJobs(env);
   const offer = jobs.find((row) => row.id === savedBody.created[0].id);
   assert.ok(offer);
+  assert.equal(offer.draftCompatible, true);
   assert.ok(offer.validUntil > NOW);
   for (const rule of LEAD_RULES) assert.ok(offer.workBrief.includes(rule));
 
@@ -288,6 +289,8 @@ test("a code-only member and a member with no skills both see bug bounty and con
   ], now);
   const offers = imported.jobs.map(leadOffer);
   assert.equal(offers.every((job) => job.openToAll === true), true);
+  assert.equal(offers.every((job) => job.draftCompatible === true), true);
+  assert.equal(leadOffer({ id: "lead-empty", title: "Empty", workBrief: "   " }).draftCompatible, false);
   const stored = {
     id: "lead-already",
     title: "Stored contest",

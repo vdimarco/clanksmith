@@ -187,8 +187,13 @@ function serveRow(input) {
   if (until) row.cooldownUntil = until;
   const cause = clipServe(classified.cause || "");
   if (cause) row.cause = cause;
+  const countedWait = outcome === "no_eligible" && (reason === "no_eligible_work" || reason === "no_compatible_work");
   const reasons = outcome === "no_eligible" && reason === "no_eligible_work" ? boundReasons(input.reasons) : null;
   if (reasons) row.reasons = reasons;
+  const paidNoCompatible = Number(input.paidNoCompatible);
+  if (countedWait && Number.isInteger(paidNoCompatible) && paidNoCompatible >= 0 && paidNoCompatible <= 10000) {
+    row.paidNoCompatible = paidNoCompatible;
+  }
   if (input.rework === true) row.rework = true;
   return row;
 }
@@ -240,6 +245,7 @@ function normalizeServing(value) {
       cause: row.cause,
       reasons: row.reasons,
       rework: row.rework,
+      paidNoCompatible: row.paidNoCompatible,
     }));
   }
   return {
@@ -250,17 +256,33 @@ function normalizeServing(value) {
   };
 }
 
+// Paid jobs that cleared the shared board gates and then failed the worker's compatibility check.
+// A poll recorded after this field exists stores the exact count. An older poll that also recorded
+// research_cap counted research first, so the compatibility remainder on that poll is paid work.
+function paidIncompatibleCount(row) {
+  if (Object.hasOwn(row || {}, "paidNoCompatible")) {
+    const exact = Number(row.paidNoCompatible);
+    return Number.isInteger(exact) && exact >= 0 && exact <= 10000 ? exact : 0;
+  }
+  const cap = Number(row?.reasons?.research_cap);
+  const missed = Number(row?.reasons?.no_compatible_work);
+  if (Number.isInteger(cap) && cap >= 1 && Number.isInteger(missed) && missed >= 1 && missed <= 10000) return missed;
+  return 0;
+}
+
 function servingOverview(serving, now) {
   const recent = Array.isArray(serving?.recent) ? serving.recent.slice(-SERVE_LOG_LIMIT) : [];
   const cutoff = Number(now) - SERVE_DAY_MS;
   const last24h = {};
   let research_cap_blocked_24h = 0;
   let research_cap_only_no_eligible_24h = 0;
+  let eligible_paid_no_compatible_24h = 0;
   for (const row of recent) {
     if (Number(row?.at) < cutoff) continue;
     const key = SERVE_OUTCOMES.has(row.outcome) ? row.outcome : "error";
     last24h[key] = (last24h[key] || 0) + 1;
     if (row.rework === true) last24h.rework = (last24h.rework || 0) + 1;
+    eligible_paid_no_compatible_24h += paidIncompatibleCount(row);
     const cap = Number(row?.reasons?.research_cap);
     if (!Number.isInteger(cap) || cap < 1) continue;
     research_cap_blocked_24h += cap;
@@ -280,6 +302,8 @@ function servingOverview(serving, now) {
     // Jobs research_cap refused on polls in this window, and polls where that was the only reason for no_eligible.
     research_cap_blocked_24h,
     research_cap_only_no_eligible_24h,
+    // Eligible paid jobs a worker could not take, summed across polls in this window.
+    eligible_paid_no_compatible_24h,
   };
 }
 
@@ -2128,6 +2152,14 @@ function boundReasons(value) {
 // Jobs that clear the shared board gates and are not blocked for every member.
 // The counts say why this member still could not take them. Offer value only
 // orders that set. A low value does not remove a job.
+function paidBoardJob(job) {
+  if (!job || isResearchOffer(job)) return false;
+  if (/\bunpaid\b/i.test(String(job.payLine || "") + " " + String(job.title || ""))) return false;
+  if (payerOf(job)) return true;
+  const amount = Number(String(job.amount ?? "").replace(/,/g, ""));
+  return Number.isFinite(amount) && amount > 0;
+}
+
 function memberRefusalReasons(jobs, ctx) {
   const open = {
     liveIds: ctx.liveIds,
@@ -2138,6 +2170,7 @@ function memberRefusalReasons(jobs, ctx) {
   };
   const seen = new Set();
   const bag = {};
+  let paidNoCompatible = 0;
   for (const job of jobs || []) {
     const id = String(job?.id || "");
     if (id) {
@@ -2147,9 +2180,10 @@ function memberRefusalReasons(jobs, ctx) {
     if (eligibilityReason(job, open)) continue;
     const reason = eligibilityReason(job, ctx);
     if (reason) tallyReason(reason, bag);
+    if (reason === "no_compatible_work" && paidBoardJob(job)) paidNoCompatible += 1;
   }
   const reasons = packReasons(bag);
-  return Object.keys(reasons).length ? reasons : null;
+  return { reasons: Object.keys(reasons).length ? reasons : null, paidNoCompatible };
 }
 
 function majorityReason(reasons) {
@@ -2980,6 +3014,7 @@ export class GuildBook {
   nextWork({ memberId, jobs, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false }) {
     return this.run(() => {
       let serveReasons = null;
+      let paidNoCompatible = null;
       let idleRework = false;
       const answer = (result) => {
         let next = result;
@@ -3003,6 +3038,7 @@ export class GuildBook {
         recordServe(this.state, {
           kind: "next", memberId, workerId, now, result: delivered,
           reasons: delivered?.reason === "no_eligible_work" ? serveReasons : null,
+          paidNoCompatible: delivered?.reason === "no_eligible_work" || delivered?.reason === "no_compatible_work" ? paidNoCompatible : undefined,
           rework: idleRework,
         });
         return delivered;
@@ -3205,8 +3241,8 @@ export class GuildBook {
         });
         // Paying drafts stay withheld until cooldown ends. Unpaid practice does not take their place.
         if (reason === "draft_cooldown") return answer(draftCooldownWait(member, workerId));
-        if (reason === "no_eligible_work") {
-          serveReasons = memberRefusalReasons([...commissions, ...pool], {
+        if (reason === "no_eligible_work" || reason === "no_compatible_work") {
+          const refusal = memberRefusalReasons([...commissions, ...pool], {
             liveIds,
             isClosed: (id) => this.isClosedJob(id),
             allowResearch: member.allowResearch,
@@ -3219,6 +3255,10 @@ export class GuildBook {
             cooled,
             neutralStart: (id) => this.startBlock(id, now, [], ""),
           });
+          if (reason === "no_eligible_work") serveReasons = refusal.reasons;
+          paidNoCompatible = refusal.paidNoCompatible;
+        }
+        if (reason === "no_eligible_work") {
           const picked = pickLowGradeRework(this.state.claims, memberId, catalog, (claim) => (
             compatibleClaim(claim)
             && !claimMatchesLive(claim, liveIds)

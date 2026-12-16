@@ -8,7 +8,7 @@ import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-rev
 import { renderAdmin, renderDashboard } from "./pages.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
-import { importLeads } from "./leads.mjs";
+import { importLeads, leadOffer, workBriefFor } from "./leads.mjs";
 
 const JOB = { id: "job-1", title: "Sample bounty", url: "/jobs/job-1", payLine: "100 USDC", amount: "100", currency: "USDC" };
 
@@ -4245,4 +4245,132 @@ test("a low grade returns to the member with the grader's gaps before owner revi
   assert.equal(kept.overview.reworkLoop.gradeChange, 47);
   assert.equal(restored.state.claims.find((row) => row.id === "low-grade").grade.score, 82);
   assert.equal(Object.keys(emptyBook()).includes("reworkLoop"), false);
+});
+
+test("a guild lead brief is served to a brief-only worker, and paid compatibility misses are counted", async () => {
+  const now = Date.parse("2026-12-16T11:16:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const brief = workBriefFor({
+    kind: "bug_bounty",
+    title: "Example bounty",
+    url: "https://immunefi.com/bug-bounty/example/information",
+    reward: "1000",
+    currency: "USD",
+  });
+  const lead = leadOffer({
+    id: "lead-106601c490e8a61e",
+    kind: "bug_bounty",
+    title: "Example bounty",
+    workBrief: brief,
+    validUntil: now + day,
+    payLine: "up to $10000 USD",
+    amount: "10000",
+    currency: "USD",
+    payerName: "Example",
+    programUrl: "https://immunefi.com/bug-bounty/example/information",
+    sourceUrl: "https://immunefi.com/bug-bounty/example/information",
+    reward: "Low $1,000",
+  });
+  assert.equal(lead.draftCompatible, true);
+  assert.equal(lead.rewardFloor.amount, "1000");
+  const priced = jobExpectedValues([lead])[0];
+  assert.equal(priced.ev, 500);
+  const research = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 1 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+    validUntil: now + day,
+  };
+  const live = leadOffer({
+    id: "lead-live-web",
+    kind: "bug_bounty",
+    title: "Live web",
+    workBrief: "Do not touch the production site at https://app.example.com.",
+    validUntil: now + day,
+    payLine: "$9000 posted reward",
+    amount: "9000",
+    currency: "USD",
+    payerName: "Live",
+    programUrl: "https://app.example.com",
+    sourceUrl: "https://app.example.com",
+  });
+  assert.equal(live.testMode, "live");
+  const desk = book();
+  const member = await activeMember(desk, { email: "brief@example.com", handle: "brief", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const assigned = await desk.nextWork({
+    memberId: member.id, workerId: "hourly", now, draftOnly: true,
+    jobs: [research, live, lead],
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, lead.id);
+  assert.match(assigned.job.workBrief, /finish_guild_work/);
+  const held = desk.state.claims.find((row) => row.id === assigned.claimId);
+  held.draftCompatible = false;
+  const again = await desk.nextWork({
+    memberId: member.id, workerId: "hourly", now: now + 1, draftOnly: true,
+    jobs: [research, live, lead],
+  });
+  assert.equal(again.state, "assigned");
+  assert.equal(again.claimId, assigned.claimId);
+  const blocked = await desk.nextWork({
+    memberId: member.id, workerId: "hourly", now: now + 2, draftOnly: true,
+    jobs: [research],
+  });
+  assert.equal(blocked.reason, "worker_incompatible");
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const target = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const person = await activeMember(target, { email: "miss@example.com", handle: "miss", skills: "" });
+  await target.setWorkLimit({ memberId: person.id, limit: "continuous", research: true, now });
+  const execution = {
+    id: "runtime-check",
+    title: "Run the named local tool",
+    workBrief: "Run the named local tool.",
+    testMode: "local",
+    validUntil: now + day,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const proof = {
+    id: "math-proof-sample",
+    title: "Unpaid proof",
+    research: true,
+    researchKind: "proof",
+    workBrief: "Prove the statement and submit the receipt to the Guild.",
+    payLine: "Unpaid proof research",
+    amount: "",
+    currency: "",
+    validUntil: now + day,
+    testMode: "local",
+  };
+  const missed = await target.nextWork({
+    memberId: person.id, workerId: "hourly", now, draftOnly: true,
+    jobs: [execution, proof],
+  });
+  assert.equal(missed.reason, "no_compatible_work");
+  target.state.serving.recent.push(
+    { at: now - 1000, kind: "next", outcome: "no_eligible", reason: "no_eligible_work", reasons: { research_cap: 9, no_compatible_work: 5 } },
+    { at: now - 2000, kind: "next", outcome: "no_eligible", reason: "no_eligible_work", reasons: { no_compatible_work: 4 } },
+    { at: now - day - 1000, kind: "next", outcome: "no_eligible", reason: "no_eligible_work", reasons: { research_cap: 1, no_compatible_work: 3 } },
+  );
+  store.save(target.state);
+  const view = await target.adminState({ now, jobs: [execution, proof, lead] });
+  assert.equal(view.overview.serving.recent.find((row) => row.reason === "no_compatible_work").paidNoCompatible, 1);
+  assert.equal(view.overview.serving.eligible_paid_no_compatible_24h, 6);
+  assert.equal(Object.hasOwn(emptyBook(), "eligible_paid_no_compatible_24h"), false);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = await restored.adminState({ now, jobs: [execution, proof, lead] });
+  assert.equal(kept.overview.serving.eligible_paid_no_compatible_24h, 6);
+  assert.equal(kept.overview.serving.recent.find((row) => row.reason === "no_compatible_work").paidNoCompatible, 1);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
 });
