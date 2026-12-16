@@ -94,6 +94,8 @@
 .dashboard #due-soon ul{padding-left:17px}
 #prizes{background:white;padding:clamp(18px,2.2vw,28px);border:1px solid #e5e6e3;box-shadow:0 2px 9px #17180a05;border-radius:12px}
 #prizes h2 .ico{width:30px;height:30px;stroke-width:1.7}
+#prizes .prize-account{margin-top:6px;font-size:14px;color:var(--steel);overflow-wrap:anywhere}
+#prizes .prize-account a{font-weight:600;color:var(--ink);text-underline-offset:3px}
 #prizes .intro{margin-block:10px 16px;font-size:15px;color:#434842}
 .project{display:grid;grid-template-columns:minmax(100px,.92fr) minmax(0,1fr);align-items:center;gap:clamp(14px,1.55vw,22px);padding-block:18px;border-bottom:1px solid var(--rule)}
 .project .illustration{width:100%;height:auto;aspect-ratio:1.45;background:#dff0e2;border-radius:7px;object-fit:cover}
