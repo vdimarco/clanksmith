@@ -495,6 +495,19 @@ for (const paid of [true, false]) {
   });
 }
 
+test("a phone handoff resumes the same Doctor request on desktop without starting a worker", async () => {
+  const { book, env, bg, action, path, desktopLink } = await handoffHarness();
+  const setup = crypto.randomUUID();
+  const result = await action("handoff", { doctor: "connect", setup });
+  assert.equal(result.status, 200);
+  const link = desktopLink();
+  assert.equal(new URL(link).searchParams.has("setup"), false);
+  const login = await enter(env, link, bg.ctx);
+  assert.equal(login.headers.get("location"), origin + path + "?doctor=connect&setup=" + setup);
+  assert.ok(!book.state.members[0].workerKey);
+  assert.ok(!book.state.members[0].onboardingPractice);
+});
+
 test("a failed handoff delivery offers the copy fallback and an expired link cannot resume setup", async () => {
   const failure = await handoffHarness({ mailFails: true });
   const res = await failure.action("handoff");

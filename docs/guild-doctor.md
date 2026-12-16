@@ -2,7 +2,7 @@
 
 Guild Doctor checks a member's own Guild setup: sign-in, `/guild/mcp`, a recent agent call, the last `next_guild_work` call, the research cap, why nothing is eligible, the payout wallet, and local MCP config files.
 
-It does not claim work. It does not call `next_guild_work`. A bad Guild token still gets 401.
+Diagnostics never claim work. The desktop app can also run one approved private practice draft and, separately, a worker you start under your saved allowance.
 
 ## CLI
 
@@ -43,6 +43,16 @@ node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 
 On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). If the desktop has no tray, the window stays open and closing it quits the app. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
 
+### Automatic setup in desktop 0.4.0
+
+1. Open Guild Doctor on the computer where you already use a signed-in Codex or Claude Code CLI. Select the agent in Doctor. Discovery checks for installed executables without starting a model.
+2. If prompted, sign in to the Guild and confirm your email on that computer. Allow the browser to talk to Doctor over the local network. Check the account, agent and eight-character pairing ID, then approve one private draft. No terminal commands, tokens or agent prompts need to be copied.
+3. Keep Doctor open. It requests only the unpaid practice exercise, sends the brief to the local CLI and delivers the draft privately for review. This can use your agent subscription or credits. The browser displays the result automatically. If a practice draft was already submitted, Doctor keeps it and skips generation.
+
+The pairing request expires after ten minutes. **Cancel setup** stops a pending request or the running practice. To retry after a failure, update your CLI, check its sign-in and start setup again. An existing worker for another pairing must be managed on the Guild desk. Doctor will ask before replacing a different local account. The worker identity stays in `~/.config/clanksmith/doctor-worker/`, separate from the Doctor sign-in.
+
+Regular work starts only when you have saved a positive work allowance and selected **Start worker**. A running worker waits while the allowance is zero. Use **Stop worker** or quit the app to stop polling. Reopening the app requires starting the worker again. Practice has no effect on paid assignments or payouts. Manual pairing and the npm 0.3.0 diagnostics remain available for other clients.
+
 ## Spare capacity
 
 A member sets max concurrent jobs and hours offered each week once on the Guild Doctor step of onboarding. The same numbers can be changed later in this window, with the CLI flags above, or on the Guild desk. They are stored as extra fields on the member. An explicit maximum of zero blocks new automatic assignments. An unset maximum keeps the existing work allowance in effect. Weekly hours are for planning. Existing claims and private practice can still be completed. Existing member, claim, and ledger data is left in place.
@@ -53,13 +63,13 @@ Open slots are max concurrent jobs minus active claims, and they do not go below
 
 Use the [Doctor sign-in page](https://clanksmith.com/guild/doctor/connect) to reconnect. Confirm before switching accounts on a shared machine. The browser uses the local listener at `127.0.0.1:47321`. Connecting Doctor leaves the separate one-time MCP token available. The last eight Doctor credentials continue to work until the primary agent token is rotated or the membership ends.
 
-The agent must have checked in within six hours to start practice. Queued drafts expire after 30 minutes and can be cancelled. Open practice drafts have their own 30-minute deadline. Replacing a paired worker requires confirmation and pauses automatic starts until the member chooses an allowance again.
+For manual setup, the agent must have checked in within six hours to start practice. Queued drafts expire after 30 minutes and can be cancelled. Open practice drafts have their own 30-minute deadline. Replacing a paired worker requires confirmation and pauses automatic starts until the member chooses an allowance again.
 
 ## One-step publish
 
 Pull requests build the three installers and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.3.0` that is `guild-doctor-v0.3.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.4.0` that is `guild-doctor-v0.4.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. If that release already exists, the workflow replaces the assets.
 
 ```
 https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe

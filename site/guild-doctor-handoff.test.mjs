@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel, OFFLINE_HELP } from "./guild-doctor-handoff.js";
+import { attemptDoctorConnect, CONNECT_COMMAND, doctorButtonLabel, doctorSetup, doctorSetupId, setupConflict, OFFLINE_HELP } from "./guild-doctor-handoff.js";
 
 const signedIn = { ok: true, signedIn: true, accountId: "member" };
 const handoff = (overrides = {}) => attemptDoctorConnect({
@@ -55,4 +55,36 @@ test("the onboarding page uses a separate Doctor credential and wires the copy f
   assert.match(copy, /textarea/);
   assert.match(copy, /execCommand\("copy"\)/);
   assert.match(copy, /setSelectionRange/);
+});
+
+const launch = {
+  id: "391a1020-8943-4d2a-88a9-f17984551229",
+  connection: "gwc_" + "a".repeat(64),
+  agent: "codex",
+};
+
+test("automatic setup uses the exact agent and full worker proposed by this launch", () => {
+  const app = { ok: true, setup: launch };
+  for (const id of ["", undefined, "invalid", launch.id.replace("-4d2a-", "-1d2a-")]) {
+    assert.equal(doctorSetupId(id), "");
+    assert.equal(doctorSetup(app, id), null);
+  }
+  assert.equal(doctorSetup(app, launch.id), launch);
+  assert.equal(doctorSetup(app, launch.id.replace("391a", "291a")), null);
+  assert.equal(doctorSetup(signedIn, launch.id), null);
+  for (const fields of [{ agent: "mcp" }, { connection: "gwc_bad" }, { agent: "claude" },
+    { connection: "gwc_" + "b".repeat(56) + "a".repeat(8) }]) {
+    const changed = { ...app, setup: { ...launch, ...fields } };
+    assert.equal(doctorSetup(changed, launch.id, launch), null);
+  }
+});
+
+test("automatic setup never replaces a worker or changes an active allowance", () => {
+  const state = { workerPaired: true, workerPairingId: "aaaaaaaa", workLimit: 0 };
+  assert.equal(setupConflict(state, launch), "");
+  assert.equal(setupConflict({ workerPaired: false, workLimit: 0 }, launch), "");
+  assert.match(setupConflict({ ...state, workerPairingId: "ab123456" }, launch), /different worker/);
+  for (const workLimit of [1, "continuous", undefined]) {
+    assert.match(setupConflict({ ...state, workLimit }, launch), /allowance/);
+  }
 });

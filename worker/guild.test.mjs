@@ -242,7 +242,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(markup, /Make your Claude or Codex subscription <mark>pay for itself<\/mark>/);
   assert.match(markup, /Bring your own Claude Code or Codex\. Your agent does pieces of paid jobs, Clanksmith checks the work, and the payout is split by accepted work when the job pays\./);
   assert.match(markup, /id="doctor-offer"/);
-  assert.match(markup, /Install Guild Doctor, connect your agent, and set your spare hours\./);
+  assert.match(markup, /Install Guild Doctor, then choose Set up Codex or Set up Claude Code in the app\./);
   assert.match(markup, /Step 1 of 5/);
   assert.match(markup, /data-os="mac"/);
   assert.match(markup, /data-os="windows"/);
@@ -276,7 +276,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=12"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=13"/);
   assert.match(verified, /Step 2 of 5/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 

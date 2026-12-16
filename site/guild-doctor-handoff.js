@@ -31,3 +31,26 @@ export async function attemptDoctorConnect({ accountId, probe, fetchToken, postT
   if (result?.ok && !result.accountId && result.signedIn === undefined) return { state: "verifying" };
   return { state: "rejected", message: result?.error || "Guild Doctor could not verify this account. Try connecting again." };
 }
+
+// The URL identifies a launch. Only Doctor on this computer supplies the
+// proposed worker and agent. Recheck the complete proposal at consent time.
+export function doctorSetupId(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value : "";
+}
+
+export function doctorSetup(app, id, previous) {
+  const setup = app?.setup;
+  if (!app?.ok || !doctorSetupId(id) || setup?.id !== id ||
+      !["codex", "claude"].includes(setup.agent) ||
+      typeof setup.connection !== "string" || !/^gwc_[0-9a-f]{64}$/.test(setup.connection)) return null;
+  if (previous && (previous.connection !== setup.connection || previous.agent !== setup.agent)) return null;
+  return setup;
+}
+
+export function setupConflict(state, setup) {
+  if (state.workerPaired && state.workerPairingId !== setup.connection.slice(-8))
+    return "A different worker is already paired. Use manual setup to review a replacement.";
+  if (state.workLimit !== 0)
+    return "Your work allowance is active. Pause automatic starts in the Guild desk before trying again.";
+  return "";
+}

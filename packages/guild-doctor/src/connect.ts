@@ -104,6 +104,8 @@ export function createConnectServer(options: {
   singleUse?: boolean;
   signedIn?: () => boolean;
   status?: () => ConnectStatus;
+  pendingSetup?: (origin: string) => { id: string; connection: string; agent: string } | undefined;
+  startSetup?: (input: { id: string; accountId: string; origin: string }) => Promise<{ ok: boolean; error?: string }>;
   // A tray verifier checks the submitted account and can reuse the report
   // when updating the UI. No credentials are written until it returns true.
   verify?: (value: SavedCredential, expectedAccountId?: string) => Promise<boolean>;
@@ -137,7 +139,26 @@ export function createConnectServer(options: {
     const fail = (code: number, error: string) => send(res, code, headers, JSON.stringify({ ok: false, error }));
     if (req.method === "OPTIONS") return send(res, 204, headers);
     if (req.url === "/status" && req.method === "GET") {
-      return send(res, 200, headers, JSON.stringify(status()));
+      const setup = origin && options.pendingSetup?.(origin);
+      return send(res, 200, headers, JSON.stringify({ ...status(), ...(setup ? { setup } : {}) }));
+    }
+    if (req.url === "/setup" && req.method === "POST" && options.startSetup) {
+      if (!origin) return fail(403, "Open your Guild setup page.");
+      let body: { id?: unknown; accountId?: unknown };
+      try { body = JSON.parse(await readBody(req)); }
+      catch { return fail(400, "Could not read the setup request."); }
+      const current = status();
+      const pending = options.pendingSetup?.(origin);
+      if (closed || verifying || !pending || body?.id !== pending.id || !current.signedIn ||
+          !current.accountId || current.accountId !== body?.accountId) {
+        return fail(409, "Restart setup in Guild Doctor for this account.");
+      }
+      try {
+        const result = await options.startSetup({ id: pending.id, accountId: current.accountId, origin });
+        return send(res, result.ok ? 200 : 409, headers, JSON.stringify(result));
+      } catch {
+        return fail(503, "Could not start the local agent. Open Guild Doctor to retry.");
+      }
     }
     if (req.url !== "/connect" || req.method !== "POST") return send(res, 404, headers);
     if (!origin) return fail(403, "Open the Guild sign-in page on this computer.");

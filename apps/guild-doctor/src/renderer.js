@@ -23,6 +23,71 @@ let editingCapacity = false;
 let changingAccount = false;
 let accountRevision = 0;
 let fixing = false;
+let setupBusy = false;
+let verifiedAccount = false;
+let hasAgents = false;
+
+const setupPanel = document.getElementById("setup");
+const setupTitle = document.getElementById("setup-title");
+const setupHint = document.getElementById("setup-hint");
+const setupStatus = document.getElementById("setup-status");
+const pairing = document.getElementById("pairing-id");
+const startWorker = document.getElementById("start-worker");
+const cancelSetup = document.getElementById("cancel-setup");
+const providers = ["codex", "claude"].map(id => document.getElementById(id));
+
+function renderSignIn() {
+  welcome.hidden = setupBusy || (verifiedAccount && !changingAccount);
+  reconnect.hidden = setupBusy || !verifiedAccount;
+  signin.classList.toggle("secondary", hasAgents);
+  signin.textContent = hasAgents ? "Sign in without practice" : "Sign in";
+}
+
+function renderSetup({ agents, agent, phase, busy, regular, paired, workLimit, pairingId, message }) {
+  setupBusy = busy;
+  hasAgents = agents.length > 0;
+  renderSignIn();
+  setupPanel.hidden = !hasAgents && phase === "detecting";
+  if (!hasAgents) {
+    setupTitle.textContent = "Want to try a private draft?";
+    setupHint.textContent = "Guild Doctor couldn’t find a local CLI. Install and sign in to Codex or Claude Code, then reopen this app. You can still connect to the Guild below.";
+    return;
+  }
+  setupStatus.textContent = message;
+  pairing.hidden = !pairingId;
+  pairing.textContent = pairingId ? "Pairing ID " + pairingId : "";
+  const ready = paired && !busy;
+  const name = (agent || paired) === "codex" ? "Codex" : "Claude Code";
+  setupTitle.textContent = regular || ready ? name + " worker"
+    : phase === "pending" ? "Approve " + name + " in your browser" : busy ? name + " practice" : "Try a private draft";
+  if (regular || ready) {
+    setupHint.textContent = workLimit === "continuous" ? "Your saved allowance permits continuous work."
+      : workLimit ? "Your saved daily limit is " + workLimit + ". Starting the worker can use your CLI immediately."
+      : "Uses your saved work allowance. New jobs stay paused until you choose a daily limit.";
+  } else {
+    setupHint.textContent = busy ? "" : "Approve one private, unpaid draft in your browser. It uses your signed-in CLI and counts toward its usage limit. Automatic starts stay paused.";
+  }
+  setupHint.hidden = !setupHint.textContent;
+  startWorker.hidden = !ready;
+  document.getElementById("work-settings").hidden = !ready && !regular;
+  cancelSetup.hidden = !busy;
+  cancelSetup.textContent = regular ? "Stop worker" : "Cancel setup";
+  cancelSetup.disabled = phase === "stopping";
+  for (const button of providers) {
+    button.hidden = busy || Boolean(ready) || !agents.includes(button.id);
+  }
+}
+
+async function setupAction(action) {
+  try { await action(); }
+  catch { setupStatus.textContent = "Could not update the worker. Check Guild Doctor and try again."; }
+}
+for (const button of providers) {
+  button.addEventListener("click", () => setupAction(() => bridge.beginSetup(button.id)));
+}
+document.getElementById("work-settings").addEventListener("click", () => setupAction(() => bridge.workSettings()));
+startWorker.addEventListener("click", () => setupAction(() => bridge.startWorker()));
+cancelSetup.addEventListener("click", () => setupAction(() => bridge.cancelSetup()));
 
 function seenLabel(capacity) {
   if (!capacity.lastSeen) return "never";
@@ -71,8 +136,8 @@ function render(report, accountChanged = false) {
   const signedIn = signIn?.status === "ok";
   const verified = signedIn && checks.some(row => row.id === "mcp" && row.status === "ok");
   renderCapacity(verified ? report : null);
-  welcome.hidden = verified && !changingAccount;
-  reconnect.hidden = !verified;
+  verifiedAccount = verified;
+  renderSignIn();
   reconnect.textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
   document.getElementById("welcome-title").textContent = signedIn ? "Reconnect Guild Doctor" : "Sign in on this computer";
   list.hidden = !signedIn;
@@ -112,8 +177,11 @@ function render(report, accountChanged = false) {
     summary.textContent = "Checking…";
     setPresence("Checking", "idle");
   } else if (!signedIn) {
-    summary.textContent = signIn?.detail || "Sign in to check your Guild account.";
+    summary.textContent = signIn?.detail === "Guild Doctor does not have a Guild token yet." ? "" : signIn?.detail || "Sign in to check your Guild account.";
     setPresence("Not signed in", "idle");
+  } else if (verified && report.worst === "fail" && checks.every(row => row.status !== "fail" || row.id === "wallet")) {
+    summary.textContent = "Guild Doctor is connected. Add a wallet on the Guild desk before payouts. You can practice without one.";
+    setPresence("Wallet needed", "warn");
   } else if (report.worst === "fail") {
     summary.textContent = "Something failed. Use the note on that row, then check again.";
     setPresence("Needs a fix", "bad");
@@ -244,6 +312,7 @@ const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
   render(JSON.parse(fixture));
 } else if (bridge) {
+  bridge.onSetup?.(renderSetup);
   bridge.onReport(render);
   bridge.onMessage(text => { message.textContent = text; });
   bridge.onListener(text => {

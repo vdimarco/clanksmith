@@ -697,6 +697,7 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
       taskId: boardTaskId(input.task),
       pairing: pairingCode(input.pair),
       connectDoctor: onboarding.onboardingPreview && input.doctor === "connect",
+      doctorSetupId: onboarding.onboardingPreview && input.doctor === "connect" ? setupId(input.setup) : "",
       ...onboarding,
       utm,
       expiresAt: now + MAGIC_TTL_MS,
@@ -763,6 +764,7 @@ async function enterGuild(request, env, ctx) {
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
     if (result.connectDoctor) desk.searchParams.set("doctor", "connect");
+    if (result.doctorSetupId) desk.searchParams.set("setup", result.doctorSetupId);
     if (result.pairing) {
       desk.searchParams.set("pair", result.pairing);
       desk.hash = "capacity";
@@ -984,6 +986,10 @@ function setupPath(member, env) {
   return (member && memberOnboardingPath(member, env)) || (organicOnboardingEnabled(env) ? ORGANIC_ONBOARDING_PATH : "");
 }
 
+function setupId(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value : "";
+}
+
 function doctorAccountId(memberId) {
   return sha256("guild-doctor:" + memberId);
 }
@@ -998,6 +1004,7 @@ async function sendDesktopHandoff(request, env, member, input) {
     memberId, tokenHash, now, expiresAt: now + MAGIC_TTL_MS, desktopHandoff: true,
     onboardingPreview: true, onboardingOrganic: path === ORGANIC_ONBOARDING_PATH,
     onboardingPaid: path === PAID_ONBOARDING_PATH, connectDoctor: input.doctor === "connect",
+    doctorSetupId: input.doctor === "connect" ? setupId(input.setup) : "",
   });
   if (!saved.ok) return json({ error: saved.error }, 429);
   // Recipient, route and destination are server-owned. Never include the one-time link in a response.
@@ -1036,7 +1043,7 @@ async function onboardingRequest(request, env, ctx, path) {
       ? await deskCall(env, "takeSignupAttribution", { memberId: member.id })
       : null;
     return html(renderOnboarding({
-      signedIn, path: landingPath, pair, siteKey: env.TURNSTILE_SITE_KEY,
+      signedIn, path: landingPath, pair, setup: url.searchParams.get("doctor") === "connect" ? setupId(url.searchParams.get("setup")) : "", siteKey: env.TURNSTILE_SITE_KEY,
       utm: organic || paid ? readUtm({}, request) : {}, signupAttribution,
       agentAddedEventId: paid && signedIn ? member.connections.agentAddedEventId : "",
       downloads: doctorDownloadUrls(env),
@@ -1053,7 +1060,7 @@ async function onboardingRequest(request, env, ctx, path) {
       ...(member.onboardingPaid ? { agentAddedEventId: member.connections.agentAddedEventId } : {}) });
   }
   const action = path.slice(ONBOARDING_PATH.length + 1);
-  if (!["pair", "practice", "settings", "token", "doctor", "handoff", "progress"].includes(action)) return json({ error: "Not found." }, 404);
+  if (!["pair", "practice", "settings", "token", "doctor", "automatic", "handoff", "progress"].includes(action)) return json({ error: "Not found." }, 404);
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
   const ready = await memberPost(request, env);
   if (ready instanceof Response) return ready;
@@ -1074,6 +1081,17 @@ async function onboardingRequest(request, env, ctx, path) {
     const token = randomToken("gld_");
     result = await deskCall(env, "issueDoctorToken", { memberId, tokenHash: await sha256(token) });
     if (result.ok) return json({ token, accountId });
+  } else if (action === "automatic") {
+    const { agent, connection } = ready.input;
+    const id = setupId(ready.input.setupId);
+    if (ready.input.accountId !== accountId || !id || !["codex", "claude"].includes(agent) ||
+        typeof connection !== "string" || !/^gwc_[0-9a-f]{64}$/.test(connection)) {
+      return json({ error: "Open setup from Guild Doctor on this computer." }, 400);
+    }
+    result = await deskCall(env, "approveDoctorPractice", {
+      memberId, workerKey: connection.slice(4), agent, setupId: id, blocked: privacySignal(request),
+    });
+    if (result.ok) scheduleSignupAlerts(env, ctx);
   } else if (action === "pair") {
     const connection = localApprovalCode(String(ready.input.connection || "").trim(), new URL(request.url).origin);
     if (!connection) return json({ error: "Use the full approval link from your local worker." }, 400);
@@ -1093,6 +1111,31 @@ async function onboardingRequest(request, env, ctx, path) {
     return json(cursor ? { token, cursor } : { token });
   }
   return json(result, result.ok ? 200 : 400);
+}
+
+// A paired Doctor gets exactly the approved private exercise here. This route
+// never calls nextWork, even when the member has held work or a daily limit.
+async function doctorWorkerRequest(request, env, action) {
+  const status = action === "doctor-status";
+  if (request.method !== (status ? "GET" : "POST")) return json({ error: "Method not allowed." }, 405);
+  if (!onboardingEnabled(env)) return json({ error: "Not found." }, 404);
+  const token = bearer(request);
+  if (!/^gwr_[0-9a-f]{64}$/.test(token)) return json({ error: "Use your paired worker." }, 401);
+  const workerKey = await sha256(token);
+  const member = await deskCall(env, "findWorker", { tokenHash: workerKey });
+  if (!member) return json({ error: "Approve this worker in Guild Doctor first." }, 401);
+  const accountId = await doctorAccountId(member.id);
+  if (status) {
+    const result = await deskCall(env, "doctorWorkerStatus", { memberId: member.id, workerKey });
+    return result ? json({ ...result, accountId }) : json({ error: "Complete the practice draft first." }, 409);
+  }
+  let body;
+  try { body = await readBody(request); } catch { return json({ error: "Invalid setup request." }, 400); }
+  const id = setupId(body?.setupId);
+  if (accountId !== body?.accountId || !id || !validGuildWorkerId(body?.worker_id))
+    return json({ error: "Refresh your Guild Doctor setup." }, 409);
+  const result = await deskCall(env, "startDoctorPractice", { memberId: member.id, workerKey, setupId: id, workerId: body.worker_id });
+  return json(result, result.ok ? 200 : 409);
 }
 
 async function capacityRequest(request, env, action) {
@@ -2070,6 +2113,8 @@ async function guildDoctor(request, env, path) {
     try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
     const next = setupPath(member, env);
     const url = new URL(next || "/guild", request.url);
+    const id = setupId(new URL(request.url).searchParams.get("setup"));
+    if (next && id) url.searchParams.set("setup", id);
     if (next) url.searchParams.set("doctor", "connect");
     else if (member) url.hash = "agent-tools";
     return redirect(url.toString());
@@ -2275,6 +2320,8 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/submit") return request.method === "POST" ? postSubmit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/work-limit") return request.method === "POST" ? postWorkLimit(request, env, ctx) : json({ error: "method" }, 405);
   if (path === "/guild/capacity") return request.method === "POST" ? postCapacity(request, env, "/guild?notice=capacity#capacity") : json({ error: "method" }, 405);
+  if (["/guild/work/doctor-practice", "/guild/work/doctor-status"].includes(path))
+    return doctorWorkerRequest(request, env, path.slice("/guild/work/".length));
   if (["/guild/work/next", "/guild/work/finish", "/guild/work/check", "/guild/work/next-review", "/guild/work/save-review", "/guild/work/request-revision", "/guild/work/finish-revision", "/guild/work/failed"].includes(path)) return request.method === "POST" ? capacityRequest(request, env, path.split("/").pop()) : json({ error: "method" }, 405);
   if (path === "/guild/sample-limit") return request.method === "POST" ? postSampleLimit(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/profile") return request.method === "POST" ? postProfile(request, env) : json({ error: "method" }, 405);

@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import * as doctor from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
 import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
+import { createSetup } from "./setup.js";
+import * as worker from "./auto-worker.js";
+import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
 import { createSession } from "./session.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -61,8 +64,10 @@ function trayImage(status) {
 }
 
 const session = createSession({
-  home, doctor, message,
+  home, message,
+  doctor: { ...doctor, runChecks: options => doctor.runChecks({ ...options, version: app.getVersion() }) },
   publish(report, previous, changed) {
+    setup.checkAccount(changed);
     tray?.setImage(trayImage(report.worst));
     tray?.setToolTip("Guild Doctor: " + report.worst);
     send("report", report, changed);
@@ -70,7 +75,24 @@ const session = createSession({
   },
 });
 
+const setup = createSetup({
+  home, regularWorkerStatus, launchRegularWorker, connectPage: doctor.connectPage, refresh: backgroundCheck,
+  worker: windowTest ? {
+    detectAgents: async () => ["codex", "claude"],
+    prepareWorker: async () => ({ connection: "gwc_" + "0".repeat(56) + "abcd1234" }),
+  } : worker,
+  openGuild: windowTest ? async () => {} : openGuild,
+  account() {
+    return { accountId: session.status().accountId, origin: doctor.originOf(session.credential().origin) };
+  },
+  publish(state) {
+    if (state.phase === "starting" && feedback) message("");
+    send("setup-state", state);
+  },
+});
+
 function backgroundCheck() {
+  if (quitting) return;
   session.check().catch(() => message("The checks did not finish. Click Check again."));
 }
 
@@ -104,7 +126,9 @@ async function startLoopback() {
       home, port: doctor.CONNECT_PORT,
       signedIn: session.signedIn, status: session.status,
       verify: session.verify, onSaved: session.onSaved,
+      pendingSetup: setup.pendingSetup, startSetup: setup.startSetup,
     });
+    await setup.detect();
   } catch {
     loopbackIssue = "Browser sign-in is unavailable on port " + doctor.CONNECT_PORT + ". Close any other Guild Doctor session and reopen this app, or enter your existing token below.";
     send("listener", loopbackIssue);
@@ -152,6 +176,7 @@ function showWindow() {
   win.on("close", closeWindow);
   win.on("closed", () => { windowRef = undefined; });
   win.webContents.on("did-finish-load", () => {
+    send("setup-state", setup.snapshot());
     if (loopbackIssue) send("listener", loopbackIssue);
     if (feedback) send("message", feedback);
   });
@@ -190,6 +215,14 @@ function startTray() {
   }
 }
 
+ipcMain.handle("guild-doctor:begin-setup", (_event, agent) => setup.begin(agent));
+ipcMain.handle("guild-doctor:cancel-setup", () => setup.cancel());
+ipcMain.handle("guild-doctor:start-worker", () => setup.startWorker());
+ipcMain.handle("guild-doctor:work-settings", async () => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!session.signedIn() || !worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
+  await openGuild(origin + "/guild#capacity");
+});
 ipcMain.handle("guild-doctor:check", () => session.check());
 ipcMain.handle("guild-doctor:fix", () => session.fix());
 ipcMain.handle("guild-doctor:capacity", (_event, value) => session.saveCapacity(value));
@@ -204,7 +237,19 @@ ipcMain.handle("guild-doctor:sign-in", async () => {
   }
 });
 ipcMain.on("guild-doctor:quit", () => app.quit());
-app.on("before-quit", () => { quitting = true; });
+app.on("before-quit", event => {
+  if (quitting) return;
+  quitting = true;
+  const stopping = setup.cancel();
+  if (!stopping) return;
+  // Allow the canceled practice run to release its assignment before exit.
+  event.preventDefault();
+  const timeout = setTimeout(() => app.quit(), 7000);
+  stopping.catch(() => {}).finally(() => {
+    clearTimeout(timeout);
+    app.quit();
+  });
+});
 app.on("will-quit", () => { listener?.close().catch(() => {}); });
 app.on("window-all-closed", () => { if (!tray) app.quit(); });
 
@@ -215,6 +260,7 @@ if (selfTest) {
   });
 } else if (windowTest) {
   app.whenReady().then(async () => {
+    await setup.detect();
     const win = showWindow();
     const kind = await win.webContents.executeJavaScript("typeof window.guildDoctor");
     console.log("guild-doctor-preload " + kind);
@@ -224,8 +270,13 @@ if (selfTest) {
         const report = await window.guildDoctor.check();
         const checks = document.querySelectorAll("#checks li");
         const pass = report.checks.length > 0 && !document.getElementById("welcome").hidden;
+        const visible = id => !document.getElementById(id).hidden;
+        if (!visible("setup") || !visible("codex") || !visible("claude")) return false;
+        await window.guildDoctor.beginSetup("codex");
+        if (!visible("cancel-setup") || !document.getElementById("pairing-id").textContent.endsWith("abcd1234")) return false;
+        await window.guildDoctor.cancelSetup();
         document.getElementById("again").click();
-        return pass && checks.length === report.checks.length;
+        return pass && checks.length === report.checks.length && visible("codex") && visible("welcome");
       })()
     `);
     if (!ready) throw new Error("Renderer did not display the checks.");

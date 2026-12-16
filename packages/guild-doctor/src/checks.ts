@@ -31,6 +31,7 @@ export type DoctorSnapshot = {
 };
 
 export type RunOptions = {
+  version?: string;
   token?: string;
   origin?: string;
   home: string;
@@ -267,7 +268,7 @@ export async function saveCapacity(options: {
   return { ok: true, capacity: body.capacity || null };
 }
 
-async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike) {
+async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike, version: string = DOCTOR_VERSION) {
   const response = await fetchImpl(origin + "/guild/doctor/heartbeat", {
     method: "POST",
     headers: {
@@ -275,7 +276,7 @@ async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike
       accept: "application/json",
       "content-type": "application/json",
     },
-    body: JSON.stringify({ version: DOCTOR_VERSION, at: Date.now() }),
+    body: JSON.stringify({ version, at: Date.now() }),
     signal: AbortSignal.timeout(8000),
   });
   const body = await readJson(response) as { error?: string; capacity?: CapacitySnapshot } | null;
@@ -375,7 +376,7 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   let heartbeatStatus = 0;
   if (snapshot) {
     try {
-      const heartbeat = await postHeartbeat(origin, options.token, fetchImpl);
+      const heartbeat = await postHeartbeat(origin, options.token, fetchImpl, options.version);
       heartbeatStatus = heartbeat.status;
       if (heartbeatStatus === 200 && heartbeat.body?.capacity) {
         capacity = heartbeat.body.capacity;
