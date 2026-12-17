@@ -95,7 +95,7 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: "Guild Doctor 0.5.2 shows the connected Guild account, separates Railway check-ins from local agent activity and checks submission receipts before counting a draft. Monitoring does not start work. Settings includes a link to the latest release.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
+          RELEASE_NOTES: "Guild Doctor 0.5.3 distinguishes private drafts, 3-SAT benchmark receipts and results awaiting verification in Recent activity. You can still check the connected account and worker status while monitoring only. This update leaves your work settings unchanged.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_REF}" != "refs/heads/main" ]]; then
