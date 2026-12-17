@@ -275,6 +275,70 @@ test("a paid quality pause still withholds a qualified bounty before and after t
   assert.equal(book.state.ledger.length, 0);
 });
 
+test("one owner-requested compact delivery retains the original claim, brief, deadline and paid hold", async () => {
+  const { book, env, call, memberId } = await world();
+  await book.setWorkLimit({ memberId, limit: "continuous", research: false, now });
+  for (const job of await guildJobs(env)) book.state.closedJobs[job.id] = { at: now, reason: "closed" };
+  const path = "admin/fairgame";
+  const retry = { action: "shorten-backup-plan" };
+  const owner = () => call(path, "admin", retry);
+  const page = async () => (await call(path, "admin", undefined, "text/html")).text();
+  const poll = async (workerId = id) => (await call("work/next", worker, { worker_id: workerId })).json();
+  assert.equal((await owner()).status, 409);
+  await call(path, "admin", requestPlan);
+  const first = await poll();
+  assert.equal(first.state, "assigned");
+  assert.equal((await owner()).status, 409);
+  const failed = { worker_id: id, claim_id: first.claimId, attempt_id: first.attemptId,
+    reason: "model_failed", detail: "over_length" };
+  assert.equal((await call("work/failed", worker, failed)).status, 200);
+  const claim = book.state.claims[0];
+  assert.equal(claim.failReason, "model:over_length");
+  const stamp = claim.failedAt;
+  assert.match(await page(), /Retry with a shorter draft/);
+  assert.equal((await call(path, worker, retry)).status, 401);
+  assert.equal((await call(path, source, retry)).status, 401);
+  assert.equal((await book.feedPlan({ route: env.FAIRGAME_ROUTE, now: first.expiresAt, shorten: true })), null);
+  assert.equal((await book.feedPlan({ route: "f".repeat(64), now: stamp + 1, shorten: true })), null);
+  await call(path, "admin", requestPlan);
+  assert.equal((await poll()).state, "waiting");
+  assert.equal(claim.compactRequestedAt, undefined);
+  for (let i = 0; i < 2; i++) book.state.claims.push({ id: crypto.randomUUID(), memberId, workerId: id,
+    jobId: "draft-fixture-" + i, status: "failed", automatic: true, failedAt: stamp - 5000, failReason: "model:empty" });
+  const hold = async () => (await (await call(path, "admin")).json()).plan.paidPauseUntil;
+  const before = await hold();
+  assert.ok(before > stamp);
+  assert.equal((await (await owner()).json()).compact, "requested");
+  assert.equal((await (await owner()).json()).compact, "requested");
+  assert.match(await page(), /Shorter draft requested/);
+  await book.setWorkLimit({ memberId, limit: 0, now });
+  assert.equal((await poll()).state, "paused");
+  await book.setWorkLimit({ memberId, limit: "continuous", now });
+  assert.notEqual((await poll(crypto.randomUUID())).claimId, first.claimId);
+  const [next, duplicate] = await Promise.all([poll(), poll()]);
+  assert.equal(next.state, "assigned");
+  assert.equal(next.claimId, first.claimId);
+  assert.equal(next.job.workBrief, first.job.workBrief);
+  assert.equal(next.expiresAt, first.expiresAt);
+  assert.notEqual(next.attemptId, first.attemptId);
+  assert.equal(next.attemptId, duplicate.attemptId);
+  assert.equal((await (await call("work/failed", worker, failed)).json()).code, "obsolete_attempt");
+  const body = { worker_id: id, claim_id: first.claimId, attempt_id: first.attemptId, author: "openai-responses",
+    result: "Proposed steps to reproduce: request a backup in two regions at minute 30. Expected: one lease and one read. No tests were run." };
+  assert.equal((await (await call("work/finish", worker, body)).json()).code, "obsolete_attempt");
+  body.attempt_id = next.attemptId;
+  env.AI.run = async () => ({ response: JSON.stringify({ score: 85, rationale: "The plan describes controls.", flags: [] }) });
+  assert.equal((await (await call("work/finish", worker, body)).json()).receipt.status, "submitted");
+  assert.equal((await (await call("work/finish", worker, body)).json()).replayed, true);
+  assert.equal((await owner()).status, 409);
+  assert.equal(await hold(), before);
+  assert.equal(claim.failedAt, stamp);
+  assert.equal(claim.status, "submitted");
+  assert.equal(book.state.claims.length, 3);
+  assert.equal(book.state.ledger.length, 0);
+  assert.equal((await poll()).state, "waiting");
+});
+
 test("requests survive restart, expire after 30 minutes and never displace an eligible offer", async () => {
   const { book, call, env, memberId } = await world();
   const plan = await (await call("admin/fairgame", "admin", requestPlan)).json();

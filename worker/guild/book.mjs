@@ -11,7 +11,7 @@ import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
-import { isMaintenance, maintenanceOffer, planStatus } from "../fairgame/maintenance.mjs";
+import { canShorten, isMaintenance, maintenanceOffer, planStatus } from "../fairgame/maintenance.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -1082,6 +1082,8 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   delete view.qualityMiss;
   delete view.failReason;
   delete view.failedAt;
+  delete view.compactAttemptAt;
+  delete view.compactRequestedAt;
   return view;
 }
 
@@ -2282,6 +2284,9 @@ function draftFailureStamp(claim) {
 
 // Automatic drafts only. Interrupted, released, and expired claims are not this count.
 function draftFailureReason(claim) {
+  // A successful shorter delivery must not erase the original failure from
+  // the paid-work pause. Keep the original time and reason on this claim.
+  if (isMaintenance(claim) && claim.compactAttemptAt && claim.failReason === "model:over_length") return claim.failReason;
   if (claim?.status !== "failed" || claim.automatic !== true) return "";
   const stored = String(claim.failReason || "");
   if (DRAFT_FAIL_REASON.test(stored)) return stored;
@@ -3378,7 +3383,13 @@ export class GuildBook {
     });
   }
 
-  feedPlan({ route, now, request = false }) {
+  feedPlan({ route, now, request = false, shorten = false }) {
+    if (shorten) return this.run(() => {
+      const claim = this.state.claims.find(isMaintenance);
+      if (!canShorten(claim, now) || sha256Hex("fairgame:v1:" + claim.memberId + ":" + claim.workerId) !== route) return null;
+      claim.compactRequestedAt ||= now;
+      return planStatus(this.state, route, now);
+    });
     if (request) return this.run(() => planStatus(this.state, route, now, true));
     return this.readOnly(() => {
       const plan = planStatus(this.state, route, now);
@@ -4675,6 +4686,23 @@ export class GuildBook {
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
+      // This is a delivery retry, not a second claim. Preserve the start,
+      // original expiry, brief and hold history. Require an owner request,
+      // an idle paired worker and all normal capacity checks above.
+      if (!job && routed && feedEnabled && !cooled) {
+        const retry = claims.find(row => row.workerId === workerId && row.compactRequestedAt && canShorten(row, now));
+        if (retry && !this.isClosedJob(retry.sourceJobId) && !liveIds.has(retry.sourceJobId) && !toolHeld(retry.sourceJobId)) {
+          clearWait(member);
+          retry.status = "open";
+          retry.compactAttemptAt = now;
+          retry.attemptId = crypto.randomUUID();
+          retry.workerSeenAt = now;
+          retry.note = "";
+          recordClaimEvent(retry, "The first response exceeded the draft length limit. The owner requested one shorter delivery.", now);
+          return answer({ ok: true, state: "assigned", claimId: retry.id, expiresAt: retry.expiresAt,
+            job: present({ id: retry.sourceJobId, title: retry.title, workBrief: retry.reviewBrief }) });
+        }
+      }
       if (!job) {
         const skippedDraft = cooled && available.some(row => isCooldownJob(row) && canStart(row));
         const reason = skippedDraft ? "draft_cooldown" : researchCapped && plans.length && !available.length

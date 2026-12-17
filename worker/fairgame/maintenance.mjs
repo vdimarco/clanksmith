@@ -8,10 +8,19 @@ export function isMaintenance(row) {
   return (row?.sourceJobId || row?.id) === id;
 }
 
+// Recovery can only finish the same undelivered, unexpired assignment.
+// Never make a new offer or re-run a completed or rejected draft.
+export function canShorten(claim, now) {
+  return isMaintenance(claim) && claim.automatic && claim.railwayWorker && claim.status === "failed" &&
+    claim.failReason === "model:over_length" && claim.failedAt > 0 && !claim.workResult &&
+    !claim.submittedAt && !claim.compactAttemptAt && claim.expiresAt > now && !!claim.reviewBrief;
+}
+
 export function planStatus(state, route, now, request = false) {
   if (!routePattern.test(route || "")) return null;
   const claim = state.claims.find(isMaintenance);
-  if (claim) return { state: claim.status, claimId: claim.id };
+  if (claim) return { state: claim.status, claimId: claim.id,
+    ...(canShorten(claim, now) ? { compact: claim.compactRequestedAt ? "requested" : "available", expiresAt: claim.expiresAt } : {}) };
   let pending = state.settings.feedPlan;
   if (pending?.route !== route || !Number.isSafeInteger(pending.at) || pending.at > now || now >= pending.at + windowMs) {
     if (!request) return { state: "available" };

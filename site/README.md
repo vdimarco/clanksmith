@@ -60,6 +60,11 @@ Open `/guild/admin/fairgame` as the owner to see the last scan, filter counts, q
 
 The owner can request one internal, unpaid engineering plan for coordinating backup checks across regions. This action creates no GitHub listing or payment. It expires after 30 minutes if unclaimed. The paired Railway worker can take the plan only after other eligible offers, within its existing work limit and quality controls. It uses the configured API budget and goes through the normal submission and grading checks. The owner reviews it once. The plan cannot create a ledger entry or trigger automatic rework.
 
+If the internal plan fails because the response was too long and nothing was
+saved, the owner can request one shorter delivery before the original deadline.
+It uses the existing claim, worker and API budget. Guild keeps the failure in
+the paid-work pause history and rejects late uploads from the previous attempt.
+
 ### Nexus second review
 
 In **Review → Workers**, an owner can choose **Review pending with Nexus**. This queues the current submitted drafts across the Guild, regardless of the worker filter. Use **Score gaps** to find differences of 15 points or more. **Feedback** highlights missing context and revision suggestions. A score gap can occur even when both reviewers describe the same omission. The gap is Nexus minus Guild. A machine check on a proof and an assessment of the writing measure different things.
