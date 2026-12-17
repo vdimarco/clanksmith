@@ -579,6 +579,52 @@ test("shared forecasts stay with one ad and test records cannot displace real wo
   assert.deepEqual(read(), [[0, 0], [0, 0], [0, 0], [0, 0]]);
 });
 
+test("ads without attributed claims bypass catalog, overview and writes even with unrelated work", async () => {
+  const { book, env } = world();
+  const now = Date.now();
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const baseline = await new GuildBook(structuredClone(book.state)).adminState({ now, cohort, jobs: [] });
+  const before = structuredClone(book.state);
+  let writes = 0, catalogReads = 0;
+  book.persist = () => { writes++; };
+  book.buildEligibility = () => { throw new Error("unexpected overview"); };
+  env.jobsInbox = { listBoardJobs: async () => { catalogReads++; return []; } };
+  const report = await book.adminState({ now, cohort, attributionOnly: true });
+  assert.deepEqual(report, { attribution: baseline.attribution, economics: baseline.economics });
+  const response = await handleGuild(new Request("https://clanksmith.com/guild/admin/attribution", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Guild acquisition/);
+  assert.deepEqual(book.state, before);
+  assert.equal(writes, 0);
+  assert.equal(catalogReads, 0);
+});
+
+test("ads with attributed work use the same pricing, ledger and competing claims as the full report", async () => {
+  const { book } = world();
+  const now = Date.now();
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const at = now - DAY;
+  const f = book.member("new").funnel;
+  Object.assign(f, { requested: at, verified: at + 1, agent_added: at + 2 });
+  const claim = { memberId: "new", claimedAt: at + 3, status: "accepted", amount: "100", currency: "USD" };
+  book.state.claims.push({ ...claim, id: "paid", jobId: "job-paid", outcome: "paid", paidAmount: 100, paidCurrency: "USD" },
+    { ...claim, id: "unpaid", jobId: "job-open" },
+    { ...claim, id: "other", memberId: "old", jobId: "job-open" });
+  book.state.ledger.push({ id: "row", memberId: "new", claimId: "paid", status: "owed",
+    currency: "USD", memberAmount: "80", guildAmount: "20" });
+  const jobs = [{ id: "job-open", amount: "100", currency: "USD", payLine: "100 USD" }];
+  const baseline = await new GuildBook(structuredClone(book.state)).adminState({ now, cohort, jobs });
+  assert.ok(baseline.economics.rows[0].receipts > 0);
+  assert.ok(baseline.economics.rows[0].owed > 0);
+  book.buildEligibility = () => { throw new Error("unexpected overview"); };
+  assert.deepEqual(await book.adminState({ now, cohort, attributionOnly: true }), { needsCatalog: true });
+  const report = await book.adminState({ now, cohort, jobs, attributionOnly: true });
+  assert.deepEqual(report, { attribution: baseline.attribution, economics: baseline.economics });
+  assert.doesNotMatch(JSON.stringify(report), /@example|workerKey|memberId|claimId/);
+});
+
 test("economics panel is restricted to the authenticated ads page and rejects invalid date ranges", async () => {
   const { env } = world();
   const url = "https://clanksmith.com/guild/admin/attribution";

@@ -1652,7 +1652,39 @@ function renderReviewStatus(claim) {
   return `<p class="meta">${esc(review.reason + retry + cutoff)}</p>`;
 }
 
+function adminShell(current, note, content) {
+  const [heading, lede] = ADMIN_COPY[current];
+  return shell({
+    title: heading + " · Clanksmith guild",
+    heading,
+    lede,
+    current: "admin",
+    admin: current,
+    main: `
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${content}`,
+  });
+}
+
 export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
+  const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
+    : notice === "rejected" ? "Rejected. The job can be claimed again."
+    : notice === "rework" ? "Returned for rework. The claim stays with the member."
+    : notice === "reopened" ? "Board job reopened. It can be claimed again."
+    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
+    : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
+    : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
+    : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
+    : notice === "removed" ? "Member removed. Open claims went back to the pool."
+    : notice === "resent" ? "Sign-in email sent again."
+    : notice === "paid" ? "Payment recorded."
+    : notice === "payment-reference" ? "Payment reference saved."
+    : notice === "split" ? "The cut is saved for the next acceptance."
+    : noticeText(notice);
+  if (page === "attribution") {
+    const content = economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
+    return adminShell(page, note, content);
+  }
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
@@ -1770,20 +1802,6 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
   const testIds = new Set();
   for (const row of roster) if (isTestSignup(row)) testIds.add(row.id);
   for (const row of state.members || []) if (isTestSignup(row)) testIds.add(row.id);
-  const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
-    : notice === "rejected" ? "Rejected. The job can be claimed again."
-    : notice === "rework" ? "Returned for rework. The claim stays with the member."
-    : notice === "reopened" ? "Board job reopened. It can be claimed again."
-    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
-    : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
-    : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
-    : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
-    : notice === "removed" ? "Member removed. Open claims went back to the pool."
-    : notice === "resent" ? "Sign-in email sent again."
-    : notice === "paid" ? "Payment recorded."
-    : notice === "payment-reference" ? "Payment reference saved."
-    : notice === "split" ? "The cut is saved for the next acceptance."
-    : noticeText(notice);
   const filtered = (() => {
     const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
     if (!allowed.has(view)) return "";
@@ -1833,22 +1851,11 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
     ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
-    attribution: economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`),
     outcomes: `${deliveryLine(state.overview?.delivery)}${ownerDeliverySection(state)}${closed}`,
     settings,
   };
   const current = Object.hasOwn(sections, page) ? page : "overview";
-  const [heading, lede] = ADMIN_COPY[current];
-  return shell({
-    title: heading + " · Clanksmith guild",
-    heading,
-    lede,
-    current: "admin",
-    admin: current,
-    main: `
-${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-${sections[current]}`,
-  });
+  return adminShell(current, note, sections[current]);
 }
 
 function reviewOrder(claims) {

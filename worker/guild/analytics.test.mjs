@@ -85,3 +85,18 @@ test("the desk queues each funnel step by member id and does not repeat the firs
   assert.equal(events.every((row) => row.memberId === joined.member.id && !JSON.stringify(row.properties).includes("@")), true);
   assert.equal((await book.takeAnalytics()).length, 0);
 });
+
+test("empty analytics reads skip writes and concurrent drains deliver queued events once", async () => {
+  let saves = 0;
+  const book = new GuildBook(undefined, { persist: async () => { saves++; } });
+  assert.deepEqual(await book.takeAnalytics(), []);
+  assert.equal(saves, 0);
+  const queued = [{ event: "signup_started" }, { event: "signin_completed" }];
+  book.state.members.push({ id: "fixture", analytics: { queue: structuredClone(queued) } });
+  const drained = await Promise.all([book.takeAnalytics(), book.takeAnalytics()]);
+  assert.deepEqual(drained.flat(), queued);
+  const before = saves;
+  assert.ok(before > 0);
+  assert.deepEqual(await book.takeAnalytics(), []);
+  assert.equal(saves, before);
+});

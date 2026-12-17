@@ -5652,7 +5652,10 @@ export class GuildBook {
     });
   }
 
-  takeAnalytics() {
+  async takeAnalytics() {
+    // Every Guild route drains analytics. An empty queue needs no snapshot or save.
+    const pending = await this.readOnly(() => this.state.members.some(m => m.analytics?.queue?.length));
+    if (!pending) return [];
     return this.run(() => {
       const events = [];
       for (const member of this.state.members) {
@@ -6257,7 +6260,17 @@ export class GuildBook {
     return this.state.members.map(memberSignupRow);
   }
 
-  adminState({ now, jobs, cohort }) {
+  adminState({ now, jobs, cohort, attributionOnly = false }) {
+    // Most acquisition reads have no work to price. Avoid a full state clone,
+    // write and catalog load unless an attributed member actually has claims.
+    if (attributionOnly && cohort && jobs === undefined) return this.readOnly(() => {
+      const paid = new Set(this.state.members.filter(m => firstAd(m.funnel) && !isReportingTest(m)).map(m => m.id));
+      if (!cohort.invalid && this.state.claims.some(c => paid.has(c.memberId))) return { needsCatalog: true };
+      return {
+        attribution: attributionReport(this.state, addAmounts),
+        economics: adEconomics(this.state, [], cohort, now),
+      };
+    });
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       this.expire(now);
@@ -6303,6 +6316,12 @@ export class GuildBook {
         delete row.offerMark;
         return row;
       });
+      // Keep every competing claim in the standard pricing pass. Only the
+      // aggregate report crosses the Durable Object boundary for this page.
+      if (attributionOnly && cohort) return {
+        economics: adEconomics(this.state, claims, cohort, now),
+        attribution: attributionReport(this.state, addAmounts),
+      };
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,

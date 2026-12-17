@@ -1517,8 +1517,19 @@ async function adminPage(request, env, section = "overview") {
   if (!auth.ok && auth.login) return html(renderLogin());
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   try {
-    await ensureImported(env);
+    // Waitlist imports have no first-touch data and are irrelevant to this report.
+    if (section !== "attribution") await ensureImported(env);
     const now = Date.now();
+    const cohort = section === "attribution" ? cohortDates(new URL(request.url).searchParams, now) : undefined;
+    const adsPage = state => html(renderAdmin({
+      state: { ...state, adsReportingConfigured: Boolean(env.OPENAI_ADS_CAPI_KEY?.trim()) },
+      notice: new URL(request.url).searchParams.get("notice") || "",
+      page: "attribution", now,
+    }));
+    if (cohort) {
+      const report = await deskCall(env, "adminState", { now, cohort, attributionOnly: true });
+      if (!report.needsCatalog) return adsPage(report);
+    }
     try { await refreshLeadRewards(env, env.GUILD_FETCH || fetch, now); }
     catch { /* the cron reads the same pages again */ }
     let jobs = [];
@@ -1548,8 +1559,8 @@ async function adminPage(request, env, section = "overview") {
     } catch {
       jobs = [];
     }
-    const cohort = section === "attribution" ? cohortDates(new URL(request.url).searchParams, now) : undefined;
-    const state = await deskCall(env, "adminState", { now, jobs, cohort });
+    const state = await deskCall(env, "adminState", { now, jobs, cohort, attributionOnly: Boolean(cohort) });
+    if (cohort) return adsPage(state);
     state.adsReportingConfigured = Boolean(env.OPENAI_ADS_CAPI_KEY?.trim());
     const pipeline = await readPipelineRefresh(env.GUILD);
     if (pipeline && state?.overview) state.overview.pipeline = pipeline;
