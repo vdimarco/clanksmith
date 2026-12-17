@@ -55,7 +55,7 @@ test("clear passes auto-accept, clear misses return, and hard calls wait", () =>
   assert.deepEqual(seeded, ["accept", "rework", "hold", "hold", "hold", "hold"]);
 });
 
-test("a live accept writes the ledger and one undo puts the claim back", async () => {
+test("an unpaid automatic acceptance leaves the ledger empty and one undo puts the claim back", async () => {
   const book = new GuildBook();
   book.state.members.push({ id: "m1", handle: "ada", status: "active" });
   book.state.claims.push({
@@ -63,12 +63,12 @@ test("a live accept writes the ledger and one undo puts the claim back", async (
   });
   book.state.claims.push({
     id: "c1", memberId: "m1", handle: "ada", status: "submitted", title: "Clear pass",
-    sourceJobId: "gh-expensify-1", jobId: "draft-gh-expensify-1", amount: "10", currency: "USD",
+    sourceJobId: "gh-expensify-1", jobId: "draft-gh-expensify-1",
     submittedAt: 2, workResult: TEXT,
     grade: { score: 95, source: "model", model: "x-ai/grok-4.3", rationale: "Names the file and the test output.", flags: [] },
   });
   const decision = decideReview(reviewFacts({
-    text: TEXT, sourceJobId: "gh-expensify-1", amount: "10", currency: "USD",
+    text: TEXT, sourceJobId: "gh-expensify-1",
     grade: { score: 95, source: "model", model: "x-ai/grok-4.3", rationale: "Names the file and the test output.", flags: [] },
     priorFinished: true,
   }));
@@ -78,9 +78,7 @@ test("a live accept writes the ledger and one undo puts the claim back", async (
   });
   assert.equal(applied.ok, true);
   assert.equal(book.state.claims.find((row) => row.id === "c1").status, "accepted");
-  assert.equal(book.state.ledger.length, 1);
-  assert.equal(book.state.ledger[0].auto, true);
-  assert.equal(book.state.ledger[0].status, "owed");
+  assert.equal(book.state.ledger.length, 0);
   const undone = await book.undoAutoReview({ claimId: "c1", now: 4 });
   assert.equal(undone.ok, true);
   assert.equal(book.state.claims.find((row) => row.id === "c1").status, "submitted");
@@ -164,7 +162,7 @@ test("a fallback grade is regraded through Nous before a live decision", async (
   book.state.claims.push({ id: "older", memberId: "m1", status: "accepted", submittedAt: 1 });
   book.state.claims.push({
     id: "c-fallback", memberId: "m1", handle: "ada", status: "submitted", title: "Fallback",
-    sourceJobId: "gh-expensify-9", amount: "10", currency: "USD", submittedAt: 2, workResult: TEXT,
+    sourceJobId: "gh-expensify-9", submittedAt: 2, workResult: TEXT,
     grade: { score: 40, source: "model", model: "@cf/openai/gpt-oss-120b", rationale: "Workers AI.", flags: [] },
   });
   const env = {
@@ -231,7 +229,7 @@ test("a resubmission gets a fresh decision, even for identical text and timestam
   assert.deepEqual(await book.autoReviewQueue(), []);
 });
 
-test("a restored Expensify-style resubmission runs through the normal sweep once", async () => {
+test("a failed resubmission reaches the owner instead of looping through automatic rework", async () => {
   const book = new GuildBook();
   const oldDecision = { action: "rework", at: 10, applied: true, prior: { submittedAt: 1, version: 0 } };
   const result = "I couldn’t submit the private review for /jobs/ui because finish_guild_work isn’t available in this session. No tests were run.";
@@ -244,11 +242,11 @@ test("a restored Expensify-style resubmission runs through the normal sweep once
   assert.deepEqual(claim.autoReviewHistory, [oldDecision]);
   assert.deepEqual((await book.autoReviewQueue()).map(row => row.id), ["returned"]);
   const swept = await sweepAutoReview({ GUILD_BOOK: book });
-  assert.deepEqual(swept.results, [{ claimId: "returned", action: "rework", ok: true }]);
-  assert.equal(claim.status, "open");
-  assert.match(claim.autoReview.reasons.join(" "), /unavailable/);
+  assert.deepEqual(swept.results, [{ claimId: "returned", action: "hold", ok: true }]);
+  assert.equal(claim.status, "submitted");
+  assert.match(claim.autoReview.reasons.join(" "), /already returned/);
   await book.settleStaleHolds({ now: 32 });
-  assert.equal(claim.status, "open");
+  assert.equal(claim.status, "submitted");
   assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: book })).results, []);
   assert.equal(book.state.ledger.length, 0);
 });
@@ -372,7 +370,7 @@ test("a rejection from an older admin tab cannot discard open rework", async () 
   assert.equal(book.state.claims[0].status, "open");
 });
 
-test("hard-policy holds stay with the owner when either grading provider call fails", async () => {
+test("real-money leads go directly to the owner without contacting the grading provider", async () => {
   const book = new GuildBook();
   const now = Date.now();
   book.state.members.push({ id: "m", status: "active" });
@@ -381,10 +379,12 @@ test("hard-policy holds stay with the owner when either grading provider call fa
     { id: "second", memberId: "m", status: "submitted", submittedAt: now - 1, sourceJobId: "lead-fixture", workResult: TEXT,
       grade: { score: 96, source: "model", model: "fixture" } },
   );
+  let calls = 0;
   const result = await sweepAutoReview({
     GUILD_BOOK: book, HERMES_API_KEY: "fixture",
-    GUILD_FETCH: async () => Response.json({ error: "Provider unavailable" }, { status: 503 }),
+    GUILD_FETCH: async () => { calls++; return new Response(null, { status: 503 }); },
   });
+  assert.equal(calls, 0);
   assert.deepEqual(result.results.map(row => row.action), ["hold", "hold"]);
   for (const claim of book.state.claims) {
     assert.equal(claim.autoReviewRetry, undefined);
@@ -465,4 +465,80 @@ test("a sweep recovers an interrupted grade with the original brief, keeping the
   assert.equal(book.state.ledger.length, 0);
   await sweepAutoReview(env, { claimId: "recovery" });
   assert.equal(inputs.length, 1);
+});
+
+test("payout and specialist holds precede either score cutoff and survive a restart", async () => {
+  const cases = [
+    { amount: "10", currency: "USD" }, { currency: "CAD" }, { amount: "0" }, { amount: 0 },
+    { amount: "0.001", currency: "ETH" }, { payLine: "Reward of 10 USDC" }, { commissioned: true },
+    { outcome: "pending" }, { paidAmount: "1" }, { sourceJobId: "draft-lead-example" },
+    { requiresSpecialistReview: true }, { kind: "bug_bounty" }, { boardBrief: "A specialist must review this." },
+    { title: "Security review" }, { programUrl: "https://hackenproof.com/example" },
+    { proof: { kernel: "pending", static: "pass" } }, { sourceJobId: "draft-math-proof-example" },
+    { sourceJobId: "math-3sat-6-18-1" }, { sourceJobId: "prize-plan-test" }, { sourceJobId: "prox-test" },
+  ];
+  for (const extra of cases) {
+    for (const score of [1, 80, 99]) {
+      const book = new GuildBook();
+      book.state.members.push({ id: "m", status: "active" });
+      const claim = { id: "test", memberId: "m", submittedAt: 10, status: "submitted", workResult: TEXT,
+        grade: { score, source: "model", model: "fixture" }, ...extra };
+      book.state.claims.push({ id: "previous", memberId: "m", status: "accepted" }, claim);
+      const [expected] = await book.autoReviewQueue();
+      assert.ok(expected.ownerHold, JSON.stringify(extra));
+      for (const action of ["accept", "rework", "retry"]) {
+        const forced = await book.applyAutoReview({ claimId: claim.id, expected, action, now: 11 });
+        assert.equal(forced.ok, false);
+      }
+      let calls = 0;
+      const result = await sweepAutoReview({ GUILD_BOOK: book, HERMES_API_KEY: "fixture",
+        GUILD_FETCH: async () => { calls++; return new Response(null, { status: 503 }); } });
+      assert.deepEqual(result.results, [{ claimId: claim.id, action: "hold", ok: true }]);
+      assert.equal(calls, 0);
+      const restored = new GuildBook(structuredClone(book.state));
+      await restored.repairSubmissions({ now: 15 });
+      assert.deepEqual((await sweepAutoReview({ GUILD_BOOK: restored })).results, []);
+      assert.equal(restored.state.claims[1].status, "submitted");
+      assert.deepEqual(restored.state.ledger, []);
+    }
+  }
+});
+
+test("assignment-only flags and partial prices survive claim creation and leave the owner in control", async () => {
+  for (const extra of [{ kind: "bug_bounty" }, { specialistReview: true }, { currency: "USD" },
+    { workBrief: "Requires specialist review." }, { programUrl: "https://immunefi.com/example" }]) {
+    const book = new GuildBook();
+    const member = { id: "m", status: "active" };
+    book.state.members.push(member);
+    const { claim } = book.createClaim(member, { id: "job", title: "Example", ...extra }, 10, 10000);
+    const submitted = await book.finishWork({ memberId: member.id, claimId: claim.id, result: TEXT, now: 20 });
+    assert.equal(submitted.ownerReviewOnly, true);
+    const [candidate] = await book.autoReviewQueue();
+    assert.ok(candidate.ownerHold);
+    const manual = await book.review({ claimId: claim.id, decision: "reject", now: 40 });
+    assert.equal(manual.ok, true);
+    assert.deepEqual(book.state.ledger, []);
+  }
+});
+
+test("a ledger entry added during grading or independent review invalidates the pending result", async () => {
+  const book = new GuildBook();
+  const now = Date.now();
+  const ctx = { memberId: "m", workerId: "local", now };
+  book.state.members.push({ id: "m", status: "active", workLimit: 1, reviewAll: true });
+  const row = { ...ctx, id: "test", status: "submitted", sourceJobId: "gh-expensify-123", automatic: true,
+    autoRevise: true, submittedAt: now, workResult: TEXT, workAuthor: "codex" };
+  book.state.claims.push(row);
+  const [expected] = await book.autoReviewQueue();
+  book.state.ledger.push({ claimId: row.id, memberId: "m", currency: "CAD", memberAmount: "1", status: "owed" });
+  const original = structuredClone(book.state.ledger);
+  assert.equal((await book.applyAutoReview({ claimId: row.id, expected, action: "accept", now })).ok, false);
+  Object.assign(row, { reviewQueued: true, reviewAttemptAt: now, autoReviewRetry: { retryAt: now + 10000 } });
+  const late = await book.saveDraftReview({ ...ctx, claimId: row.id, version: 0, text: "READY\nTest", model: "fixture" });
+  assert.equal(late.obsolete, true);
+  assert.equal((await book.nextDraftReview({ ...ctx, reserve: true })).pending, 0);
+  assert.equal((await book.adminState({ now })).claims[0].reviewStatus.owner, "owner");
+  assert.equal((await book.workerOverview({ now })).claims[0].reviewStatus.owner, "owner");
+  assert.equal(row.status, "submitted");
+  assert.deepEqual(book.state.ledger, original);
 });

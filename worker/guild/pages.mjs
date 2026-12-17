@@ -308,8 +308,8 @@ function dueSoonSection(rows) {
 
 function payoutLabel(row, claim) {
   if (row?.status === "paid") return "Payment recorded";
-  if (row?.status === "owed" && row.memberAmount !== "0") return "Owed";
-  if (!row && claim && !claim.commissioned && !claim.amount && !claim.currency) return "Accepted · unpaid";
+  if (row?.status === "owed" && row.memberAmount !== "0") return "Share recorded · payment unconfirmed";
+  if (!row && claim && !claim.commissioned && !claim.amount && !claim.currency) return "Accepted · no payout";
   return "No member payout";
 }
 
@@ -469,7 +469,7 @@ ${doctorDesk(dash.spareCapacity)}
 <section class="card" id="now">
 <h2 class="d">Current work</h2>
 ${focus.html}
-<p class="now-earn">Owed: ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
+<p class="now-earn">Unpaid share · ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
 ${practice ? '<p><a href="#practice-result">Practice draft</a></p>' : ""}
 ${["queued", "open", "failed"].includes(dash.practiceStatus) && dash.onboardingPath ? `<p>Practice draft ${dash.practiceStatus === "open" ? "in progress" : dash.practiceStatus}. <a href="${esc(dash.onboardingPath)}">Resume setup</a></p>` : ""}
 </section>
@@ -556,10 +556,10 @@ ${shift.samples.map((sample, i) => sample.state === "available" ? "" : `<div cla
 ${!member.payout ? `<p class="notice"><a href="#profile">Add payout details</a> when you are ready to receive credit for accepted work.</p>` : ""}
 <details class="card" id="earnings">
 <summary>Earnings ledger</summary>
-<p>Owed: ${money(dash.earnings?.owed)}</p>
+<p>Unpaid share · ${money(dash.earnings?.owed)}</p>
 <p>Paid: ${money(dash.earnings?.paid)}</p>
 ${ledger}
-<p class="meta">The ledger records the split. Nothing on this page moves money. The owner marks a row paid by hand.</p>
+<p class="meta">An unpaid share is a ledger entry with no payment recorded. Nothing on this page moves money. The owner marks a row paid by hand.</p>
 </details>
 <details class="card" id="profile">
 <summary>Profile</summary>
@@ -970,7 +970,7 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="totals">
 <div><span>Starts today</span><strong>${esc(dash.workStarts || 0)}</strong></div>
 <a href="#in-review"><span>In review</span><strong>${reviewing.length}</strong></a>
-<a href="#earnings"><span>Owed</span><strong>${amount(dash.earnings?.owed)}</strong></a>
+<a href="#earnings"><span>Unpaid share</span><strong>${amount(dash.earnings?.owed)}</strong></a>
 <a href="#earnings"><span>Paid</span><strong>${amount(dash.earnings?.paid)}</strong></a>
 </div>
 <div class="dash-grid">
@@ -981,9 +981,9 @@ ${workHistory(dash, visible, receipts)}
 <div class="preferences">
 <details id="earnings"><summary>${glyph("coins")}Earnings &amp; payouts${glyph("arrow")}</summary>
 <div class="preference-body">
-<p>Owed: ${money(dash.earnings?.owed)}</p><p>Paid: ${money(dash.earnings?.paid)}</p>
+<p>Unpaid share · ${money(dash.earnings?.owed)}</p><p>Paid: ${money(dash.earnings?.paid)}</p>
 <div id="accepted">${accepted.length ? "" : "<p>No accepted work yet.</p>"}${memberLedger(dash)}</div>
-<p class="meta">Payment records for ${esc(dash.member.handle)}. This page cannot send money.</p>
+<p class="meta">An unpaid share is a ledger entry for ${esc(dash.member.handle)} with no payment recorded. It does not confirm that a sponsor has paid. This page cannot send money.</p>
 ${walletBlock(wallet, true)}</div>
 </details>
 <details id="reminders"${notice === "reminders" ? " open" : ""}><summary>${glyph("mail")}Email reminders${glyph("arrow")}</summary>
@@ -1147,7 +1147,7 @@ function economicsSection(data) {
     <p class="meta">${row.developing ? row.developing + " still within 30 days" : row.requested ? "30-day follow-up complete" : "No matching first requests"}</p>
     <div class="row"><span>Sponsor receipts</span><strong>${money(row.receipts)}</strong></div>
     <div class="row"><span>Member payouts</span><strong>${money(row.paid)}</strong></div>
-    <div class="row"><span>Owed to members</span><strong>${money(row.owed)}</strong></div>
+    <div class="row"><span>Unpaid member shares</span><strong>${money(row.owed)}</strong></div>
     <div class="row"><span>Expected from open work</span><strong>${money(row.forecast)}</strong></div>
     ${row.forecast > row.linkedForecast ? `<p class="meta">${money(row.forecast - row.linkedForecast)} of this forecast lacks a recorded external submission or outcome link.</p>` : ""}
     ${row.incomplete ? '<p class="notice">Unreconciled receipt or payout. Check the ledger before estimating profit.</p>' : ""}
@@ -1175,8 +1175,8 @@ function economicsSection(data) {
     <details><summary>How the estimates work</summary>
     <p class="meta">Adding an agent records pairing or a connector check. A work request means a worker asked for a task, including private practice or a request when no work was available. Each member counts once. A request does not imply a paid assignment.</p>
     <p class="meta">We follow each member for 30 days and include later payments for work claimed in that window. These are first-touch estimates for work already claimed. They do not establish how much work the ads caused. Tests and organic visits are excluded. Tracking began December 14, 2026 and December 17 is the first complete day after the measurement update.</p>
-    <p class="meta">The second scenario counts forecasts only for accepted work with a recorded upstream submission or payer outcome link. A link does not guarantee payment. The receipts scenario counts no forecasts. Both deduct member payments, amounts owed, operating costs and ad spend. Each reward stays with the original forecast winner in every scenario.</p>
-    <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts amounts owed and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all members who added an agent, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
+    <p class="meta">The second scenario counts forecasts only for accepted work with a recorded upstream submission or payer outcome link. A link does not guarantee payment. The receipts scenario counts no forecasts. Both deduct member payments, unpaid member shares, operating costs and ad spend. Each reward stays with the original forecast winner in every scenario.</p>
+    <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts unpaid member shares and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all members who added an agent, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
     <script type="module" src="/guild-ad-economics.js?v=3"></script></section>`;
 }
 
@@ -1270,7 +1270,7 @@ const ADMIN_COPY = {
   members: ["Members", "Newest signups first. New means the last 24 hours."],
   claims: ["Claims", "Open work, the review queue, and claim filters."],
   leads: ["Leads", "Imported lead jobs, newest first."],
-  ledger: ["Ledger", "Owed and paid rows, plus sponsor commissions. Nothing here moves money."],
+  ledger: ["Ledger", "Member shares, recorded payments and sponsor commissions. Nothing here moves money."],
   attribution: ["Ads", "First signup source since tracking began."],
   outcomes: ["Outcomes", "External results and closed board jobs."],
   settings: ["Settings", "The member and guild cut for the next acceptance."],
@@ -1517,9 +1517,9 @@ function renderPeople(overview, showAll, testIds) {
 function renderMoney(overview) {
   const money = overview?.money || {};
   return `<section class="card" id="money"><h2 class="d">Totals</h2>
-<p>Owed: ${moneyLine(money.owed, "Nothing owed.")}</p>
+<p>Unpaid member shares · ${moneyLine(money.owed, "None recorded.")}</p>
 <p>Paid: ${moneyLine(money.paid, "Nothing marked paid.")}</p>
-<p class="meta">These totals are the ledger. This page does not move money.</p></section>`;
+<p class="meta">Unpaid shares are ledger entries with no member payment recorded. Sponsor receipts and forecasts are separate. This page does not move money.</p></section>`;
 }
 
 function renderLeadsPage(state, jobs) {
@@ -1754,7 +1754,7 @@ ${revisionHistory(claim)}${draftReview(claim)}
 <input type="hidden" name="decision" value="accept">
 <label>Amount<input name="gross" inputmode="decimal" value="${esc(claim.amount)}"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
 <label>Currency<input name="currency" value="${esc(currency)}" maxlength="12"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
-<p class="meta">${optional ? "Leave amount and currency blank to approve with no payout, or fill both to record an owed earning at the current split." : "Approving records the member share at the current split."} Nothing here moves money.</p>
+<p class="meta">${optional ? "Leave amount and currency blank to approve with no payout, or fill both to record a member share at the current split." : "Approving records the member share at the current split."} Nothing here moves money.</p>
 <label>Note<input name="note" maxlength="280"></label>
 <button class="btn hot" type="submit">Approve</button>
 </form>
@@ -2063,7 +2063,7 @@ ${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and 
 <p class="meta">${esc(accepted)} accepted. ${esc(rejected)} rejected. ${average == null ? "No average score yet." : "Average score " + average + "."}</p>
 </section>
 <section class="card" id="pay"><h2 class="d">Ledger</h2>
-${isMaintenance(claim) ? "<p>Internal plans are unpaid and have no ledger entry.</p>" : claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, status ${esc(ledgerRow.status)}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
+${isMaintenance(claim) ? "<p>Internal plans are unpaid and have no ledger entry.</p>" : claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, ${esc(payoutLabel(ledgerRow))}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>

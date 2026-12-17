@@ -695,6 +695,17 @@ test("benchmark receipts file on arrival and older submitted receipts reconcile"
   assert.equal(claim.workResult, result);
   assert.equal((await target.agentView({ ...ctx, jobs: [] })).claims.length, 0);
   assert.equal(target.state.ledger.length, 0);
+
+  // Even a matching benchmark receipt cannot bypass a payment hold.
+  claim.status = "submitted";
+  claim.currency = "USD";
+  await target.nextDraftReview({ ...ctx, reserve: true });
+  assert.equal(claim.status, "submitted");
+  const [visible] = (await target.workerOverview({ now: ctx.now })).claims;
+  assert.equal(visible.reviewStatus.ownerOnly, true);
+  assert.equal(visible.currency, undefined);
+  assert.equal((await target.adminState({ now: ctx.now })).overview.action.review, 1);
+  assert.equal(target.state.ledger.length, 0);
 });
 
 test("pairing keeps research off until opt-in and waiting says why", async () => {
@@ -2966,7 +2977,6 @@ test("a rework claim that times out returns to submitted with its draft and grad
     claimedAt: now - 30 * minute,
     expiresAt: now,
     submittedAt,
-    reviewQueued: true,
     reviewBrief: job.workBrief,
     payLine: "Private draft for review",
     amount: "",
@@ -3006,7 +3016,7 @@ test("a rework claim that times out returns to submitted with its draft and grad
   assert.equal(restored.workResult, draft);
   assert.equal(restored.grade, grade);
   assert.equal(restored.submittedAt, submittedAt);
-  assert.equal(restored.reviewQueued, true);
+  assert.equal(restored.reviewQueued, undefined);
   assert.equal(restored.versions[0].result, "Earlier draft.");
   assert.equal(restored.releasedAt, undefined);
   assert.equal(restored.draftMissed, undefined);
@@ -3600,7 +3610,6 @@ test("declining a rework hold with a prior draft returns it to submitted and a f
     claimedAt: otherSubmittedAt - hour,
     expiresAt: now + day,
     submittedAt: otherSubmittedAt,
-    reviewQueued: true,
     note: "",
     reviewBrief: otherJob.workBrief,
     payLine: "Private draft for review",
@@ -3649,7 +3658,7 @@ test("declining a rework hold with a prior draft returns it to submitted and a f
   assert.equal(open.workResult, otherDraft);
   assert.equal(open.grade, otherGrade);
   assert.equal(open.submittedAt, otherSubmittedAt);
-  assert.equal(open.reviewQueued, true);
+  assert.equal(open.reviewQueued, undefined);
   assert.equal(open.reworkDeclined, otherReason);
   assert.equal(open.reworkPrior, undefined);
   assert.equal(open.reworkAt, undefined);
@@ -4202,7 +4211,9 @@ test("a low grade returns to the member with the grader's gaps before owner revi
   const graded = (score) => ({ score, source: "model", model: "x-ai/grok-4.3", rationale: "The note has no reproduction.", flags: ["no PoC"] });
   const facts = (score, extra) => reviewFacts({ text: writeup, grade: graded(score), sourceJobId: "gh-expensify-1", ...extra });
   assert.equal(AUTO_REVIEW.reworkScore, 40);
-  const missed = decideReview(facts(35, { priorFinished: false, amount: "900", currency: "USD", sourceJobId: "lead-paid" }));
+  const paid = decideReview(facts(35, { priorFinished: false, amount: "900", currency: "USD", sourceJobId: "lead-paid" }));
+  assert.equal(paid.action, "hold");
+  const missed = decideReview(facts(35, { priorFinished: false }));
   assert.equal(missed.action, "rework");
   assert.match(decisionNote(missed), /no PoC/);
   assert.match(decisionNote(missed), /no reproduction/);
@@ -6221,4 +6232,30 @@ test("a three-plan sponsor agreement reconciles gross receipts, obligations and 
   assert.equal(settled.paid, 360);
   assert.equal(economicsMetrics(settled, 25, 0).cash, 65);
   assert.equal(economicsMetrics(settled, 25, 0).profit, 65);
+});
+
+test("idle workers skip protected and independent holds, including old automatic returns", async () => {
+  const target = book();
+  const { id: memberId } = await activeMember(target);
+  const now = Date.now();
+  const workerId = "local";
+  await target.setWorkLimit({ memberId, limit: 2, now });
+  const base = { memberId, workerId, automatic: true, status: "submitted", claimedAt: now - 9000, submittedAt: now - 5000,
+    expiresAt: now + 100000, workResult: "Draft at src/page.js needs a test.", grade: { score: 12, source: "model" } };
+  const flags = [{ amount: "10", currency: "CAD" }, { requiresSpecialistReview: true },
+    { reviewQueued: true }, { autoReview: { action: "hold", undone: true } }, { reworkMeter: { resubmitted: 1 } },
+    { amount: "10", currency: "CAD", status: "open", reworkAt: now - 100, submittedAt: 0,
+      note: "Returned automatically.", reworkPrior: { submittedAt: base.submittedAt } }];
+  const jobs = flags.map((_, i) => ({ id: "gh-expensify-" + i, title: "Local draft", workBrief: "Check a local fixture.",
+    testMode: "local", validUntil: now + 100000 }));
+  flags.forEach((extra, i) => target.state.claims.push({ ...base, id: "claim-" + i, jobId: "draft-" + jobs[i].id,
+    sourceJobId: jobs[i].id, reviewBrief: jobs[i].workBrief, ...extra }));
+  await target.repairSubmissions({ now });
+  await target.nextWork({ memberId, workerId, jobs, now });
+  for (const claim of target.state.claims.slice(0, flags.length)) {
+    assert.equal(claim.status, "submitted", claim.id);
+    assert.equal(claim.submittedAt, base.submittedAt);
+  }
+  assert.equal(target.state.claims[flags.length - 1].reworkClosed, "protected");
+  assert.deepEqual(target.state.ledger, []);
 });

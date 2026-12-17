@@ -108,7 +108,7 @@ test("an offline or stale desk leads with the Guild Doctor download and folds th
     assert.match(html, /Your agent picks up eligible jobs/);
     const now = between(html, 'id="now"', 'id="capacity"');
     assert.match(now, /Review the gate/);
-    assert.match(now, /Owed: 4 USDC/);
+    assert.match(now, /Unpaid share · 4 USDC/);
     assert.match(now, /Paid: Nothing yet/);
     assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
   }

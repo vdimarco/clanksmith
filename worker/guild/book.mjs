@@ -12,7 +12,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { isMaintenance, maintenanceOffer, planStatus } from "../fairgame/maintenance.mjs";
-import { AUTO_REVIEW } from "./auto-review.mjs";
+import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
@@ -826,8 +826,32 @@ function independentVersion(claim) {
   return claim.independentReviewVersion ?? claim.versions?.length ?? 0;
 }
 
-function fileReviewedWork(claim, member, now) {
-  if (claim.status !== "submitted" || !claim.automatic) return;
+// Use the stored claim and ledger here. The admin view can include a forecast currency.
+function automaticReviewHold(state, claim) {
+  if (state.ledger.some(row => row.claimId === claim.id)) return "Existing ledger entry.";
+  const reason = protectedReviewReason(claim);
+  if (reason) return reason;
+  const id = bareJobId(claim.sourceJobId || claim.jobId);
+  if (researchKey(id) && !isRoutineSatReceipt(claim)) return "Benchmark receipt needs verification.";
+  if (id.startsWith("math-proof-") && !claim.proof) return "Proof needs verification.";
+  if (id.startsWith("prize-plan-") || isProximityJobId(id)) return "Specialist review required.";
+  if (claim.reworkClosed || claim.reworkDeclined) return "Rework ended without a new submission.";
+  return "";
+}
+
+function alreadyReturned(claim) {
+  return claim.reworkMeter?.resubmitted > 0 || Boolean(claim.autoReviewHistory?.some(
+    review => review.action === "rework" && review.applied && !review.undone && !review.dryRun));
+}
+
+function revisionAllowed(state, claim) {
+  const source = claim.revisionRequest?.source;
+  return source === "Guild owner" || source === "Worker operator" || !automaticReviewHold(state, claim);
+}
+
+function fileReviewedWork(state, claim, member, now) {
+  if (claim.status !== "submitted" || !claim.automatic || automaticReviewHold(state, claim) ||
+      independentReviewStatus(claim, member, now)) return;
   if (isRoutineSatReceipt(claim)) {
     claim.status = "accepted";
     claim.note = "Benchmark receipt filed automatically.";
@@ -1023,7 +1047,7 @@ function activitySnapshot(state, member, now) {
   ]));
 }
 
-function publicClaim(claim, member, now = Date.now()) {
+function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   const price = quotedBounty(claim);
   const revisionExpired = Boolean(claim.revisionRequest && !claim.revisionRequest.failure && !activeRevision(claim, now));
   const view = {
@@ -1033,7 +1057,7 @@ function publicClaim(claim, member, now = Date.now()) {
     payer: price.payer,
     revisionExpired,
     receiptUrl: guildReceiptPath(claim.id),
-    reviewStatus: submissionReviewStatus(claim, member, now),
+    reviewStatus: submissionReviewStatus(claim, member, now, ownerHold),
   };
   if (view.grade) view.grade = publicGrade(view.grade);
   if (view.proof?.writeupGrade) view.proof = { ...view.proof, writeupGrade: publicGrade(view.proof.writeupGrade) };
@@ -2698,6 +2722,7 @@ function releasedReworkEnding(claim) {
 }
 
 const REWORK_END_EVENT = {
+  protected: "Automatic rework stopped. The previous draft is awaiting an owner decision.",
   declined: "Rework ended without a new submission. The worker declined. The previous draft stays submitted.",
   unserved: "Rework ended without a new submission. The automatic claim was never served. The previous draft stays submitted.",
   stalled: "Rework ended without a new submission. The rework stalled with no new progress. The previous draft stays submitted.",
@@ -2707,7 +2732,7 @@ const REWORK_END_EVENT = {
 // write-up and grade it had before the return. The same draft is not offered again.
 function restoreLowGradeRework(claim, now, ending, declineReason = "") {
   const reason = ending || releasedReworkEnding(claim);
-  if (reason !== "declined" && reason !== "unserved" && reason !== "stalled") return false;
+  if (!Object.hasOwn(REWORK_END_EVENT, reason)) return false;
   if (!claim || claim.reworkClosed) return false;
   if (claim.status !== "open" && claim.status !== "released") return false;
   if (claim.status !== "open" && Number(claim.submittedAt) > 0) return false;
@@ -2796,6 +2821,10 @@ function restoreLostSubmittedRework(state, now) {
   restoreDeclinedReworkReleases(state, now);
   restoreAbandonedLowGradeReworks(state, now);
   for (const claim of state.claims) {
+    // Older automatic returns can outlive a policy change. Manual rework has no automatic snapshot.
+    if (claim.status === "open" && automaticLowGradeReturn(claim) && automaticReviewHold(state, claim)) {
+      restoreLowGradeRework(claim, now, "protected");
+    }
     if (!lostSubmittedRework(claim)) continue;
     rememberWorkHold(claim, now, "rework_restored");
     const submittedAt = Number(claim.reworkAt) || now;
@@ -3441,7 +3470,8 @@ export class GuildBook {
       }
       const claims = regular.map(c => {
         const m = members.get(c.memberId);
-        const view = publicClaim(c, m, now);
+        const ownerHold = c.status === "submitted" ? automaticReviewHold(this.state, c) : "";
+        const view = publicClaim(c, m, now, ownerHold);
         // Keep this view independent of contact, agent, attempt and payment fields.
         const row = { handle: m?.handle || "Member" };
         if (view.status === "submitted" || view.nexus?.state === "complete") {
@@ -4041,10 +4071,13 @@ export class GuildBook {
   createClaim(member, job, now, windowMs, allocation = null) {
     const memberId = member.id;
     const price = quotedBounty(job);
+    // Keep the hold even when the public claim omits the original kind or a partial price.
+    const ownerHold = protectedReviewReason({ ...job, jobId: job.id, reviewBrief: job.workBrief }, { assignment: true });
     const issueUrl = issueFor(job);
     const claim = {
       id: crypto.randomUUID(),
       jobId: job.id,
+      ...(ownerHold ? { ownerHold } : {}),
       memberId,
       handle: member.handle,
       status: "open",
@@ -4515,7 +4548,8 @@ export class GuildBook {
       }
       const day = Math.floor(now / 86400000);
       if (revisions) {
-        const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" && activeRevision(c, now) && compatibleClaim(c));
+        const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" &&
+          activeRevision(c, now) && revisionAllowed(this.state, c) && compatibleClaim(c));
         const used = member.revisionBudget?.day === day ? member.revisionBudget.used : 0;
         const claim = pending.find(c => c.revisionRequest.startedAt) || ((member.workLimit === "continuous" || used < Math.min(2, member.workLimit)) && pending[0]);
         if (claim) {
@@ -4674,7 +4708,10 @@ export class GuildBook {
           let picked = null;
           for (;;) {
             const candidate = pickLowGradeRework(this.state.claims, memberId, catalog, (claim) => (
-              compatibleClaim(claim)
+              !claim.autoReviewRetry && !alreadyReturned(claim)
+              && !automaticReviewHold(this.state, claim)
+              && !independentReviewStatus(claim, member, now)
+              && compatibleClaim(claim)
               && !claimMatchesLive(claim, liveIds)
               && !this.isClosedJob(claim.sourceJobId || claim.jobId)
               && !passedRework.has(claim.id)
@@ -4738,7 +4775,7 @@ export class GuildBook {
       }
       clearWait(member);
       const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
-        payLine: "Private draft for review", amount: "", currency: "" };
+        payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
       const proof = job.researchKind === "proof";
       const proximity = job.researchKind === "proximity";
       const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
@@ -4856,7 +4893,6 @@ export class GuildBook {
       delete claim.missingTool;
       queueAnalytics(member, "submission_passed_gate", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId });
       const proofFinish = gate.proof ? { proofVerified: true, writeup: gate.proof.record.writeup || "" } : {};
-      const grading = allowsModelReview(claim) && nexusBrief(claim) ? { gradeBrief: nexusBrief(claim) } : {};
       if (claim.automatic && claim.workResult) {
         claim.independentReviewVersion = independentVersion(claim) + 1;
         claim.hasDraftReview = false;
@@ -4868,18 +4904,19 @@ export class GuildBook {
       noteReworkGrade(claim, claim.grade?.score);
       claim.workResult = result;
       claim.deliverableUrl = "";
+      const ownerReviewOnly = !allowsModelReview(claim) || Boolean(automaticReviewHold(this.state, claim));
+      const grading = ownerReviewOnly ? { ownerReviewOnly: true } : nexusBrief(claim) ? { gradeBrief: nexusBrief(claim) } : {};
       if (!claim.automatic) {
         recordTaskMilestone(member, "guild_board_task_submitted", now, claim.jobId);
         return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish, ...grading };
       }
       if (["codex", "claude", "sat-trial"].includes(author) || (pairedWorker && author === "openai-responses")) claim.workAuthor = author;
 
-      if (usesAutomaticReview(claim, member)) claim.reviewQueued = true;
+      if (usesAutomaticReview(claim, member) && !ownerReviewOnly) claim.reviewQueued = true;
       if (!claim.prizeProject && !isMaintenance(claim)) clearDraftStrikes(member, claim.workerId);
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
-      fileReviewedWork(claim, member, now);
-      return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(),
-        ...(!allowsModelReview(claim) ? { ownerReviewOnly: true } : {}), ...proofFinish, ...grading };
+      fileReviewedWork(this.state, claim, member, now);
+      return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish, ...grading };
     });
   }
 
@@ -4977,7 +5014,8 @@ export class GuildBook {
         if (!requestId || claim.lastRevisionRequestId !== requestId) return { ok: true, obsolete: true };
         return { ok: true, replayed: true, receipt: receipt() };
       }
-      if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
+      if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version ||
+          claim.status !== "submitted" || !revisionAllowed(this.state, claim))
         return { ok: true, obsolete: true };
       const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
@@ -4993,13 +5031,16 @@ export class GuildBook {
       claim.hasPrivateResult = false;
       claim.hasDraftReview = false;
       claim.autoRevise = true;
-      claim.reviewQueued = true;
+      const ownerReviewOnly = Boolean(automaticReviewHold(this.state, claim));
+      if (ownerReviewOnly) delete claim.reviewQueued;
+      else claim.reviewQueued = true;
       delete claim.reviewText;
       delete claim.reviewFailure;
       delete claim.reviewRetryAt;
       delete claim.revisionRequest;
       claim.lastRevisionRequestId = requestId;
-      return { ok: true, receipt: receipt(), gradeBrief: nexusBrief(claim), submissionRevision: claim.submissionRevision };
+      return { ok: true, receipt: receipt(), submissionRevision: claim.submissionRevision,
+        ...(ownerReviewOnly ? { ownerReviewOnly: true } : { gradeBrief: nexusBrief(claim) }) };
     });
   }
 
@@ -5009,8 +5050,10 @@ export class GuildBook {
       if (!member?.workLimit) return { ok: true, state: "paused" };
       const mine = this.state.claims.filter(c => c.memberId === memberId && c.workerId === workerId && c.automatic && !c.prizeProject && !isMaintenance(c));
       // Reconcile submissions saved before automatic filing was enabled.
-      for (const claim of mine) fileReviewedWork(claim, member, now);
+      for (const claim of mine) fileReviewedWork(this.state, claim, member, now);
       const pending = mine.filter(c => c.status === "submitted" && c.workResult && !c.revisionRequest && !c.reviewText &&
+        (!c.autoReviewRetry || c.reviewQueued) && now < independentReviewDeadline(c, now) &&
+        !automaticReviewHold(this.state, c) &&
         (canReceiveClaudeReview(c.workAuthor) || (!c.workAuthor && legacyIds.includes(c.id))));
       for (const claim of pending) claim.reviewQueued = true;
       if (!reserve || !pending.length) return { ok: true, state: "waiting", pending: pending.length };
@@ -5018,7 +5061,7 @@ export class GuildBook {
       const attemptedToday = c => c.reviewAttemptAt != null && Math.floor(c.reviewAttemptAt / 86400000) === today;
       if (!member.reviewAll && this.state.claims.filter(c => c.memberId === memberId && attemptedToday(c)).length >= 2)
         return { ok: true, state: "daily_limit" };
-      const available = c => (c.reviewRetryAt || 0) <= now && now < independentReviewDeadline(c, now);
+      const available = c => (c.reviewRetryAt || 0) <= now;
       const claim = pending.filter(c => available(c) && ((member.reviewAll && (c.reviewAttemptVersion || 0) !== independentVersion(c)) ||
         (!attemptedToday(c) && (c.reviewAttemptAt == null || c.reviewAttemptAt <= now - 10 * 60000))))
         .sort((a,b) => (a.reviewAttemptAt || 0) - (b.reviewAttemptAt || 0))[0];
@@ -5037,7 +5080,7 @@ export class GuildBook {
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (claim?.reviewAttemptAt == null) return { ok: false, error: "No reserved review." };
       if (claim.status !== "submitted" || version !== independentVersion(claim) || version !== (claim.reviewAttemptVersion || 0) ||
-          claim.revisionRequest || now >= independentReviewDeadline(claim, now))
+          claim.revisionRequest || now >= independentReviewDeadline(claim, now) || automaticReviewHold(this.state, claim))
         return { ok: true, obsolete: true };
       if (failure === "quota_limited" || failure === "review_failed") {
         if (!claim.reviewText) {
@@ -5059,7 +5102,7 @@ export class GuildBook {
       claim.reviewModel = model;
       claim.reviewedByModelAt = now;
       if (claim.autoRevise && /^REVISE\r?\n/.test(text)) queueRevision(claim, text, model, claim.versions?.length || 0, now);
-      fileReviewedWork(claim, this.member(memberId), now);
+      fileReviewedWork(this.state, claim, this.member(memberId), now);
       return { ok: true };
     });
   }
@@ -5492,9 +5535,11 @@ export class GuildBook {
     return this.run(() => {
       const ids = [];
       for (const claim of this.state.claims) {
+        if (claim.status !== "submitted" || claim.submissionRevision || claim.autoReviewRetry ||
+            automaticReviewHold(this.state, claim) || independentReviewStatus(claim, this.member(claim.memberId), now)) continue;
         repairLegacyReview(claim);
         // Versioned submissions already passed intake and go through the normal reviewer.
-        if (claim.submissionRevision || claim.status !== "submitted" || claim.reviewedAt || claim.reviewText) continue;
+        if (claim.submissionRevision || claim.reviewedAt || claim.reviewText || alreadyReturned(claim)) continue;
         if (!claim.workResult) continue;
         if (isRoutineSatReceipt(claim)) continue;
         const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "" });
@@ -5734,17 +5779,17 @@ export class GuildBook {
     return this.run(() => {
       for (const claim of this.state.claims) {
         if (claim.status !== "submitted" || (args.claimId && args.claimId !== claim.id)) continue;
-        if (claim.reworkClosed) continue;
+        if (automaticReviewHold(this.state, claim)) continue;
         if (args.resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
-        const independent = independentReviewStatus(claim, this.member(claim.memberId), args.now);
-        if (!independent) retireIndependentHold(claim);
+        if (independentReviewStatus(claim, this.member(claim.memberId), args.now)) continue;
+        retireIndependentHold(claim);
         // Earlier Workers treated a temporary provider outage as a permanent hold.
         // Retry old grade-only holds once when automatic grading is configured.
         const hold = claim.autoReview;
         if (args.recoverGradeHolds && hold?.action === "hold" && !hold.undone && !hold.dryRun && !hold.retryPolicy &&
             hold.reasons?.length === 1 && hold.reasons[0] === "grade is not a Nous model grade") archiveAutoReview(claim, "grader retry");
         const score = autoReviewScore(claim);
-        if (!independent && hold?.action === "hold" && !hold.undone && !hold.applied &&
+        if (!alreadyReturned(claim) && hold?.action === "hold" && !hold.undone && !hold.applied &&
             score != null && score <= AUTO_REVIEW.reworkScore) archiveAutoReview(claim, "low grade rework");
       }
       return this.reviewCandidates(args);
@@ -5756,7 +5801,7 @@ export class GuildBook {
     const rows = [];
     for (const claim of this.state.claims) {
       if (claim.status !== "submitted" || !allowsModelReview(claim) || isMaintenance(claim)) continue;
-      if (claim.reworkClosed) continue;
+      if (claim.reworkClosed || claim.reworkDeclined) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
       if (claim.autoReview || claim.autoReviewRetry?.retryAt > now) continue;
@@ -5772,6 +5817,8 @@ export class GuildBook {
         jobId: claim.jobId || "",
         amount: claim.amount || "",
         currency: claim.currency || "",
+        ownerHold: automaticReviewHold(this.state, claim),
+        alreadyReturned: alreadyReturned(claim),
         deliverableUrl: claim.deliverableUrl || "",
         retryAttempts: claim.autoReviewRetry?.attempts || 0,
         gradeBrief: nexusBrief(claim),
@@ -5795,9 +5842,11 @@ export class GuildBook {
   }
 
   commitAutoReview({ expected, claimId, action, reasons, note, dryRun, second, now }) {
-    const [candidate] = this.reviewCandidates({ claimId, limit: 1 });
+    const [candidate] = this.reviewCandidates({ claimId, limit: 1, now });
     if (!expected || !candidate || JSON.stringify(expected) !== JSON.stringify(candidate))
       return { ok: false, error: "The submission changed during review." };
+    if (candidate.ownerHold && action !== "hold") return { ok: false, error: candidate.ownerHold };
+    if (candidate.alreadyReturned && action === "rework") return { ok: false, error: "Already returned for rework." };
     const prior = this.readAutoPrior({ claimId });
     if (!prior.ok) return prior;
     if (action === "retry") {
@@ -6312,7 +6361,8 @@ export class GuildBook {
       const catalog = Array.isArray(jobs) ? jobs : [];
       const testIds = new Set(this.state.members.filter(isReportingTest).map(member => member.id));
       const claims = annotateExpectedValues(this.state.claims.map((claim) => {
-        const view = publicClaim(claim, this.member(claim.memberId), now);
+        const ownerHold = claim.status === "submitted" ? automaticReviewHold(this.state, claim) : "";
+        const view = publicClaim(claim, this.member(claim.memberId), now, ownerHold);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
           if (supervisedAttempt(claim, now)) view.supervisedReworkApproved = true;
           else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now), now))
