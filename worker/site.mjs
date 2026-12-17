@@ -1,3 +1,5 @@
+import { readMarkets } from "./markets/feed.mjs";
+import { renderMarkets } from "./markets/page.mjs";
 import { closedRounds, readPipeline } from "./guild/pipeline.mjs";
 // Response rules for the clanksmith.com Worker.
 // www and plain HTTP go to https://clanksmith.com.
@@ -90,6 +92,17 @@ async function routeSite(request, env, options = {}) {
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
+  if (["/jobs/markets", "/jobs/markets/", "/jobs/markets.json"].includes(url.pathname)) {
+    if (!["GET", "HEAD"].includes(request.method))
+      return new Response(null, { status: 405, headers: { ...SECURITY, allow: "GET, HEAD" } });
+    const json = url.pathname.endsWith(".json");
+    const view = await readMarkets(env.GUILD, Object.fromEntries(url.searchParams));
+    const body = json ? JSON.stringify(view) : renderMarkets(view);
+    return new Response(request.method === "HEAD" ? null : body, {
+      headers: { ...SECURITY, "cache-control": "public, max-age=60",
+        "content-type": (json ? "application/json" : "text/html") + "; charset=utf-8" },
+    });
+  }
   if (url.pathname === "/jobs.json") {
     const inbox = options.jobsInbox || await boardInbox(env);
     const payload = jobsJsonResponse(url, await publicJobs(inbox, env));

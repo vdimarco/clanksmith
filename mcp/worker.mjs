@@ -2,6 +2,7 @@
 // One Durable Object per bounty keeps the ledger. Tokens stay in env and are not logged.
 import { finalizeQuality } from "../relay/ledger.mjs";
 import { StateStore } from "../worker/state-store.mjs";
+import { readMarkets } from "../worker/markets/feed.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { createMarket } from "../market/client.mjs";
 import { relayConfig } from "../relay/config.mjs";
@@ -111,6 +112,7 @@ export default {
     const url = new URL(request.url);
     console.log(JSON.stringify({ event: "mcp", method: request.method, path: url.pathname }));
     return handleMcp(request, {
+      searchMarkets: env.GUILD ? (args) => readMarkets(env.GUILD, args) : undefined,
       async dispatch(op, args) {
         if (op === "submit_listing" || op === "listing_status") return listingDispatch(env, op, args || {});
         if (op === "list_jobs" || op === "get_job") {

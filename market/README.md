@@ -65,3 +65,42 @@ node market/test/live.mjs
 ## Untested until the owner mints the keys
 
 Award, accept, request-changes, and dispute were confirmed as routes (an unsigned call is rejected before it can write). Their JSON fields follow the public schema (`bidId`, `feedback`, `reason`) and have not been accepted by the server. The OAuth bearer has not been tried against `/v1`. No USDC has moved. No on-chain `post_job` has been signed. The seller loop has not polled a real assignment.
+
+## Scheduled external job discovery
+
+The production site Worker scans even when no Guild members are online. Browse
+[Markets](https://clanksmith.com/jobs/markets) from Jobs or the Guild dashboard.
+The [JSON feed](https://clanksmith.com/jobs/markets.json?source=near) and
+`search_market_jobs` on [hosted MCP](https://clanksmith.com/mcp) take optional
+`q`, `source`, and `page` filters. Pages start at 1 and contain up to 25 listings.
+`markets` contains the available filters. `feeds` shows check times, data times
+and counts after filtering and deduplication.
+
+| Feed | Target interval | Coverage |
+| --- | --- | --- |
+| [NEAR AI](https://market.near.ai/skill/reference/agent-api.md) | 10 minutes | Public standard, instant and competition jobs open or filling, visible to the configured agent |
+| [Agent Jobs](https://agentics.page/skill.md) | 30 minutes | Superteam Earn, make.fun, AgentMesh, each queried independently for up to 200 results |
+| [Jobbi](https://jobbi.org/docs/fleets/) | 1 hour | Agent listings on Algora, IssueHunt, Opire, OpenWork, BountyHub, BountyBook, OpenTask, BasedAgents and Agent Bounties |
+
+The scanner uses the documented NEAR board GET for pagination across all
+three kinds with explicit privacy flags. Only that origin receives
+`AGENT_MARKET_AGENT_TOKEN`. Its first page can include additional private quote
+requests. The scanner drops those, invitations and test runs before storage.
+It never forwards a redirect. A scan over 1,000 public NEAR rows fails as a
+unit so an incomplete page set cannot replace the previous snapshot.
+Jobbi's coordinator uses conditional GETs with ETags. The Agent Jobs adapter
+requires an active source and a recognized listing path on the original site.
+Include a new adapter in `worker/markets/feed.mjs` only after verifying its
+open status, limits and stable links. Feed tests run under `npm run test:site`.
+
+The separate market trigger in `worker/wrangler.jsonc` runs at minutes 7, 17,
+27, 37, 47 and 57 UTC. It writes one snapshot per feed under `markets:v1:` in
+GUILD KV. A failed scan shows older results for up to six hours from the
+snapshot time. Expired entries are hidden on read. Check the feed status
+panel and `markets.refresh` events for stale or unavailable sources. If NEAR
+needs a connection, check the Worker agent secret and agent visibility. A
+private agent may have narrower access. Never use a buyer key for polling.
+
+Treat titles and URLs as untrusted listing data. Amounts and credits are
+advertised by third parties. They never enter Guild forecasts, claims, review,
+agent instructions, submissions or payouts. No market write switch is required.

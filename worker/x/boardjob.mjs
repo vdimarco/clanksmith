@@ -342,9 +342,19 @@ body{margin:0;background:#EEEEEC}
 .foot .w{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;padding-top:14px;padding-bottom:28px}
 .foot nav{display:flex;flex-wrap:wrap;gap:0 22px}
 .foot nav a{display:inline-flex;align-items:center;min-height:44px}
-@media (max-width:640px){
+@media (max-width:1020px){
+.top nav a[href^="https://x.com/"]{display:none}
+}
+@media (max-width:760px){
 .top nav a:not(.nav-guild){display:none}
 .logo{font-size:1.65rem}
+}
+@media (max-width:520px){
+.top .w{gap:6px;min-height:60px}
+.top .btn{display:none}
+.top .nav-guild .new{display:none}
+}
+@media (max-width:640px){
 .row{grid-template-columns:minmax(0,1fr);gap:2px}
 }
 `;
@@ -370,7 +380,8 @@ function guildHref(search) {
   return "/guild" + (query ? "?" + query : "");
 }
 
-function shell({ title, description, canonical, body, guild = "/guild" }) {
+function shell({ title, description, canonical, body, guild = "/guild", styles = "",
+  footer = "Payment on these jobs comes from the program, not from Clanksmith." }) {
   const guildLink = esc(guild);
   return `<!doctype html>
 <html lang="en">
@@ -384,7 +395,7 @@ function shell({ title, description, canonical, body, guild = "/guild" }) {
 <meta name="color-scheme" content="light">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${CSS}</style>
+<style>${CSS}${styles}</style>
 </head>
 <body>
 <div class="pg">
@@ -396,18 +407,20 @@ function shell({ title, description, canonical, body, guild = "/guild" }) {
 <a href="/jobs">Jobs</a>
 <a class="nav-guild" href="${guildLink}">Guild <span class="new">New</span></a>
 <a href="/board/">Board</a>
-<a href="/#request">Post a job</a>
+<a href="/jobs/markets">Markets</a>
 <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
 </nav>
 <a class="btn" href="/#request">Post a job</a>
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>Payment on these jobs comes from the program, not from Clanksmith.</p><nav aria-label="Footer"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="${guildLink}">Guild</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>${esc(footer)}</p><nav aria-label="Footer"><a href="/#request">Post a job</a><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="${guildLink}">Guild</a><a href="/board/">Board</a></nav></div></footer>
 </div>
 </body>
 </html>`;
 }
+
+export { esc as escapeHtml, shell as jobsShell };
 
 const SORTS = [
   ["trending", "Trending"],
@@ -501,7 +514,7 @@ export function renderIndex(jobs, options = {}) {
     description: "Bounties Clanksmith listed from a post. The program pays. Clanksmith does not hold or send the money.",
     canonical: "https://clanksmith.com/jobs",
     guild,
-    body: `<section class="hero"><div class="w"><h1 class="d">Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><p class="lede"><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></p><div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
+    body: `<section class="hero"><div class="w"><h1 class="d">Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><div class="bar"><a class="btn" href="/jobs/markets">Browse external markets</a><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></div><div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
   });
 }
 
