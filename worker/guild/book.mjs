@@ -3328,8 +3328,20 @@ export class GuildBook {
   }
 
   feedPlan({ route, now, request = false }) {
-    const status = () => planStatus(this.state, route, now, request);
-    return request ? this.run(status) : this.readOnly(status);
+    if (request) return this.run(() => planStatus(this.state, route, now, true));
+    return this.readOnly(() => {
+      const plan = planStatus(this.state, route, now);
+      // Only the configured pair's poll can explain its work restrictions.
+      // A membership can have more than one active worker.
+      const poll = this.state.serving.recent.findLast(e => e.kind === "next" && e.memberId &&
+        validGuildWorkerId(e.workerId) && sha256Hex("fairgame:v1:" + e.memberId + ":" + e.workerId) === route);
+      if (!plan || !poll) return plan;
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, poll.workerId, now), now);
+      if (until) plan.paidPauseUntil = until;
+      const member = this.member(poll.memberId);
+      if (workerOnDraftCooldown(member, poll.workerId, now)) plan.cooldownUntil = member.draftCooldown[poll.workerId].until;
+      return plan;
+    });
   }
 
   enqueueNexus({ now }) {
@@ -4566,7 +4578,9 @@ export class GuildBook {
       const cooled = workerOnDraftCooldown(member, workerId, now);
       // No external lead or review is created by an owner request. A private
       // maintenance proposal comes last and consumes the usual start slot.
-      if (routed && feedEnabled && !cooled && !paidPaused && this.state.settings.feedPlan) {
+      // Apply the same value-based pause in skipPaidDraft below as for every
+      // other offer. A worker's paid-only pause does not block unpaid work.
+      if (routed && feedEnabled && !cooled && this.state.settings.feedPlan) {
         const offer = maintenanceOffer(this.state, sha256Hex("fairgame:v1:" + memberId + ":" + workerId), now);
         if (offer && eligible(offer)) available.push(offer);
       }

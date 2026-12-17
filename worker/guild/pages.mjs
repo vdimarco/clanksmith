@@ -1319,6 +1319,8 @@ ${offers.map(offer => `<div class="row"><a rel="noreferrer" href="${esc(offer.pr
 ${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
 <section class="card"><h2 class="d">Railway worker</h2>
 <div class="row"><span>Guild limit</span><strong>${limit}</strong></div>
+${plan?.paidPauseUntil ? `<p>Paid drafts are paused until ${stamp(plan.paidPauseUntil)} after recent failures. The unpaid internal plan can still use an available slot.</p>` : ""}
+${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on cooldown until ${stamp(plan.cooldownUntil)}.</p>` : ""}
 <div class="row"><span>Checked this scan</span><strong>${checked ? "Yes" : "Pending"}</strong></div>
 <div class="row"><span>Last recorded check-in</span><strong>${stamp(poll?.at)}</strong></div>
 <div class="row"><span>Queue response</span><strong>${esc(String(poll?.reason || poll?.state || "Pending").replaceAll("_", " "))}</strong></div>

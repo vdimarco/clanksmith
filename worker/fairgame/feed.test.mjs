@@ -243,6 +243,38 @@ test("only the owner can request a fixed internal plan, bound to the configured 
   assert.equal(book.state.ledger.length, 0);
 });
 
+test("a paid quality pause still withholds a qualified bounty before and after the unpaid owner plan", async () => {
+  const { book, env, call, memberId } = await world();
+  await book.setWorkLimit({ memberId, limit: "continuous", research: false, now });
+  for (let index = 0; index < 3; index++) {
+    book.state.claims.push({ id: crypto.randomUUID(), memberId, workerId: id, automatic: true,
+      jobId: "draft-lead-old" + index, sourceJobId: "lead-old" + index, status: "failed",
+      claimedAt: now - 60000, failedAt: now - 30000, failReason: "quality:no_evidence" });
+  }
+  assert.equal((await acceptSnapshot(env, snapshot(), now)).qualified, 1);
+  const { offers } = await privateFeed(env, memberId, id, now);
+  const poll = () => book.nextWork({ memberId, workerId: id, pairedWorker: true, draftOnly: true,
+    railwayWorker: true, feedEnabled: true, jobs: [], now: Date.now(), fairGameJobs: offers });
+  assert.equal((await poll()).state, "waiting");
+  const diagnostic = await (await call("admin/fairgame", "admin", undefined, "text/html")).text();
+  assert.match(diagnostic, /Paid drafts are paused until/);
+  assert.ok(!diagnostic.includes(id));
+  assert.ok(!diagnostic.includes(memberId));
+  assert.equal((await call("admin/fairgame", "admin", requestPlan)).status, 202);
+  const plan = await poll();
+  assert.equal(plan.state, "assigned");
+  assert.match(plan.job.title, /internal.*unpaid/);
+  assert.equal(plan.fairGame, undefined);
+  const delivery = await book.finishWork({ memberId, workerId: id, claimId: plan.claimId, attemptId: plan.attemptId,
+    now: Date.now(), pairedWorker: true, author: "openai-responses",
+    result: "Proposed steps to reproduce: start two readers at minute 30 with delayed KV. Expected: one read. No tests were run." });
+  assert.equal(delivery.receipt.status, "submitted");
+  assert.equal((await poll()).state, "waiting");
+  assert.equal(book.state.claims.filter(row => row.status === "failed").length, 3);
+  assert.equal(book.state.claims.some(row => row.fairGame), false);
+  assert.equal(book.state.ledger.length, 0);
+});
+
 test("requests survive restart, expire after 30 minutes and never displace an eligible offer", async () => {
   const { book, call, env, memberId } = await world();
   const plan = await (await call("admin/fairgame", "admin", requestPlan)).json();
