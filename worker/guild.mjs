@@ -1,6 +1,7 @@
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
-import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus } from "./fairgame/feed.mjs";
+import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
+import { probeBackupScout } from "./fairgame/probe.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
 // Clanksmith guild. Members join with a magic link, connect their own agent, claim a job, and submit a link.
@@ -1325,8 +1326,17 @@ async function capacityRequest(request, env, action, ctx) {
         ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
-      if (feed && result.ok && ctx?.waitUntil)
+      if (feed && result.ok && ctx?.waitUntil) {
         ctx.waitUntil(recordPoll(env, feed, result, member.workLimit, now).catch(() => {}));
+        // Never delay this poll or change its assignment. A successful recovery
+        // becomes eligible on a later poll through the normal private feed.
+        if (result.state === "waiting" && result.reason === "no_eligible_work" &&
+            (member.workLimit === "continuous" || member.workLimit > 0)) {
+          ctx.waitUntil(retryExpiredFeed(env, feed, { request: env.FAIRGAME_FETCH || fetch }).catch(() => {
+            console.log(JSON.stringify({ event: "guild.fairgame_retry", result: "unavailable" }));
+          }));
+        }
+      }
     } catch (error) {
       await rememberServe(env, { kind: "next", outcome: "error", reason: "exception", memberId: member.id, workerId, now: Date.now() });
       throw error;
@@ -1657,6 +1667,8 @@ async function fairGameScan(request, env) {
   catch { return json({ error: "snapshot_too_large" }, 413); }
   try {
     const report = await acceptSnapshot(env, input, Date.now());
+    if (report.ok && report.verifyOnly && input.checkBackup === true)
+      report.backup = await probeBackupScout(env.FAIRGAME_FETCH || fetch);
     return json(report, report.ok ? 200 : report.error === "superseded" ? 409 : 400);
   } catch { return json({ error: "scan_unavailable" }, 503); }
 }

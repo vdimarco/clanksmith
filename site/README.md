@@ -50,6 +50,10 @@ The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random
 
 If the primary scan has expired or never arrived, the existing half-hour Cloudflare schedule checks up to two detailed candidates using at most 14 anonymous public GitHub reads. It applies the same evidence, model and pairing rules. A separate record keeps this backup from replacing a fresh primary scan, including a scan with zero offers. Failed reads, rate limits or unavailable reviews cannot extend the backup's 45-minute expiry. Disabling GitHub Actions alone leaves the backup active. The owner page identifies which collector supplied the current results.
 
+When an enabled paired worker has no eligible work and the scan has expired, Guild can also retry the same public checks in the background. A separate 30-minute cooldown limits poll retries. A retry never assigns the current poll or extends old evidence. Only a subsequent normal poll can pick up a new offer. The cooldown uses eventually consistent KV, so simultaneous requests from different regions may overlap.
+
+A manual Actions run tests the backup’s public GitHub reads from Cloudflare as well as the isolated scope example. The backup test reports a count or a short failure category. It never persists an offer, starts a task or changes the primary scan.
+
 The private batch never enters public job lists. Only the matching authenticated pair sees the offers during the normal next-work poll. They compete with other work in Guild’s existing ranking. Daily limits, concurrency, cooldown and quality pauses still apply. Repeated scans cannot allocate an already drafted issue. Railway continues its existing private draft process. Nothing submits to GitHub or authorizes payment.
 
 Open `/guild/admin/fairgame` as the owner to see the last scan, filter counts, qualifying offers, the recorded work limit, and the paired worker’s last sampled check-in. A check-in with no assignment is expected when nothing qualifies or the worker is paused. The feed stores its latest snapshot and check-in separately for up to a day. The standard claim history remains the record of actual drafts.
