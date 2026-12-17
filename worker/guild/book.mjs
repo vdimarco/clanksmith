@@ -5,14 +5,14 @@ import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
-import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
+import { PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
-import { canShorten, isMaintenance, maintenanceOffer, planStatus } from "../fairgame/maintenance.mjs";
+import { canCheckSaved, canShorten, isMaintenance, maintenanceOffer, planRequested, planStatus } from "../fairgame/maintenance.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -1088,6 +1088,9 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   delete view.failedAt;
   delete view.compactAttemptAt;
   delete view.compactRequestedAt;
+  delete view.savedCheckAt;
+  delete view.savedCheckEnded;
+  delete view.savedCheckPreview;
   return view;
 }
 
@@ -1324,6 +1327,7 @@ const QUALITY_CHECK_CODES = new Map([
   ["This write-up says the draft lives somewhere else.", "elsewhere"],
   ["This write-up is a placeholder.", "placeholder"],
   ["This write-up has no concrete findings or evidence.", "no_evidence"],
+  [PLAN_EVIDENCE_REASON, "no_evidence"],
 ]);
 
 function qualityCheckCode(reason) {
@@ -1746,7 +1750,7 @@ function reworkIsStalled(claim, now) {
 
 function passingWriteup(claim) {
   const text = claim?.workResult;
-  if (typeof text !== "string" || !submissionQuality(text).ok) return "";
+  if (typeof text !== "string" || !submissionQuality(text, { planRequested: planRequested(claim) }).ok) return "";
   return text;
 }
 
@@ -1754,7 +1758,7 @@ function unavailableHold(claim) {
   if (STALE_UNAVAILABLE.test(String(claim?.note || ""))) return true;
   const text = claim?.workResult;
   if (typeof text !== "string" || !text.trim()) return false;
-  const gate = submissionQuality(text);
+  const gate = submissionQuality(text, { planRequested: planRequested(claim) });
   return !gate.ok && STALE_UNAVAILABLE.test(String(gate.reason || ""));
 }
 
@@ -2294,6 +2298,7 @@ function draftFailureReason(claim) {
   // A successful shorter delivery must not erase the original failure from
   // the paid-work pause. Keep the original time and reason on this claim.
   if (isMaintenance(claim) && claim.compactAttemptAt && claim.failReason === "model:over_length") return claim.failReason;
+  if (isMaintenance(claim) && claim.savedCheckAt && claim.failReason === "quality:no_evidence") return claim.failReason;
   if (claim?.status !== "failed" || claim.automatic !== true) return "";
   const stored = String(claim.failReason || "");
   if (DRAFT_FAIL_REASON.test(stored)) return stored;
@@ -3394,7 +3399,13 @@ export class GuildBook {
     });
   }
 
-  feedPlan({ route, now, request = false, shorten = false }) {
+  feedPlan({ route, now, request = false, shorten = false, recheck = false }) {
+    if (recheck) return this.run(() => {
+      const claim = this.state.claims.find(isMaintenance);
+      if (!canCheckSaved(claim, now) || sha256Hex("fairgame:v1:" + claim.memberId + ":" + claim.workerId) !== route) return null;
+      claim.savedCheckAt ||= now;
+      return planStatus(this.state, route, now);
+    });
     if (shorten) return this.run(() => {
       const claim = this.state.claims.find(isMaintenance);
       if (!canShorten(claim, now) || sha256Hex("fairgame:v1:" + claim.memberId + ":" + claim.workerId) !== route) return null;
@@ -4387,7 +4398,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, fairGameJobs = [], railwayWorker = false, feedEnabled = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, fairGameJobs = [], railwayWorker = false, feedEnabled = false, savedPlan = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -4703,6 +4714,12 @@ export class GuildBook {
       // original expiry, brief and hold history. Require an owner request,
       // an idle paired worker and all normal capacity checks above.
       if (!job && routed && feedEnabled && !cooled) {
+        const saved = savedPlan && claims.find(row => row.workerId === workerId && row.savedCheckAt && canCheckSaved(row, now));
+        if (saved && !this.isClosedJob(saved.sourceJobId) && !liveIds.has(saved.sourceJobId) && !toolHeld(saved.sourceJobId)) {
+          // No new lease or model prompt. This worker can resend an existing
+          // response for the original delivery attempt, until its deadline.
+          return answer({ ok: true, state: "recheck_saved", claimId: saved.id, workerId, attemptId: saved.attemptId });
+        }
         const retry = claims.find(row => row.workerId === workerId && row.compactRequestedAt && canShorten(row, now));
         if (retry && !this.isClosedJob(retry.sourceJobId) && !liveIds.has(retry.sourceJobId) && !toolHeld(retry.sourceJobId)) {
           clearWait(member);
@@ -4836,7 +4853,7 @@ export class GuildBook {
     });
   }
 
-  finishWork({ memberId, claimId, result, author, now, pairedWorker = false, workerId, attemptId, requireIdentity = false }) {
+  finishWork({ memberId, claimId, result, author, now, pairedWorker = false, workerId, attemptId, requireIdentity = false, savedPlan = false }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
@@ -4863,11 +4880,23 @@ export class GuildBook {
       if (["submitted", "accepted", "pending_verification", "verified"].includes(claim?.status) && claim.workResult === result && typeof result === "string" && claim.submittedAt) {
         return { ok: true, replayed: true, receipt: receipt(), directive: CONTINUE };
       }
-      if (!claim || claim.status !== "open") return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
+      const recheck = savedPlan && pairedWorker && claim?.savedCheckAt && canCheckSaved(claim, now) &&
+        member.workLimit && !workerOnDraftCooldown(member, workerId, now) && !this.isClosedJob(claim.sourceJobId);
+      if (!claim || (savedPlan ? !recheck : claim.status !== "open")) return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
       noteDraftProgress(claim, result, now, "finish");
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
-      const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
+      const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
+      if (recheck) {
+        if (!gate.ok || gate.scopeReview || gate.proof || gate.proximity) {
+          if (gate.reason === PLAN_EVIDENCE_REASON && !claim.savedCheckPreview)
+            claim.savedCheckPreview = result.trim().slice(0, WRITEUP_RESULT_MAX);
+          return rejectSubmission(gate.ok ? { reason: PLAN_EVIDENCE_REASON } : gate);
+        }
+        delete claim.savedCheckPreview;
+        claim.savedCheckEnded = now;
+        recordClaimEvent(claim, "The worker resubmitted its saved plan for the regression evidence check.", now);
+      }
       if (gate.scopeReview) {
         const jobId = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
         this.state.liveTargets ??= {};
@@ -5010,7 +5039,7 @@ export class GuildBook {
       if (issue) return issue;
       if (claim) noteDraftProgress(claim, result, now, "check");
       touchActivity(member, claimId, now);
-      const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
+      const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "", planRequested: planRequested(claim) });
       if (!gate.ok) {
         if (claim) rememberQualityMiss(claim, gate.reason);
         noteUnavailableTool(claim, result, gate.reason);
@@ -5041,6 +5070,10 @@ export class GuildBook {
           const issue = claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker });
           if (issue) return issue;
         }
+        if (reason === "saved_plan_unavailable" && !version && claim.savedCheckAt && canCheckSaved(claim, now)) {
+          claim.savedCheckEnded = now;
+          return { ok: true };
+        }
         if (!["model_failed", "interrupted", "quality_failed"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
         if (version) {
           if (!activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
@@ -5058,7 +5091,7 @@ export class GuildBook {
       if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version ||
           claim.status !== "submitted" || !revisionAllowed(this.state, claim))
         return { ok: true, obsolete: true };
-      const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
+      const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
       claim.independentReviewVersion = independentVersion(claim) + 1;
       (claim.versions ||= []).push({ result: claim.workResult, workAuthor: claim.workAuthor, feedback: request.feedback, source: request.source,
@@ -5583,7 +5616,7 @@ export class GuildBook {
         if (claim.submissionRevision || claim.reviewedAt || claim.reviewText || alreadyReturned(claim)) continue;
         if (!claim.workResult) continue;
         if (isRoutineSatReceipt(claim)) continue;
-        const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "" });
+        const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
         if (gate.ok) continue;
         const note = (gate.reason + " Add concrete findings and call finish_guild_work again.").slice(0, 280);
         holdForRework(claim, note, now);

@@ -1,5 +1,5 @@
 import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount, ELIGIBILITY_TEXT, httpsUrl } from "./book.mjs";
-import { isMaintenance } from "../fairgame/maintenance.mjs";
+import { isMaintenance, planRequested } from "../fairgame/maintenance.mjs";
 import { renderMarkdown, httpsLinks } from "./markdown.mjs";
 import { submissionQuality } from "./quality.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
@@ -1342,7 +1342,11 @@ ${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on coo
 ${plan ? `<section class="card" id="maintenance"><h2 class="d">Internal work · Backup coordination</h2>
 <p>Request a private design and regression plan for overlapping backup checks. This unpaid Clanksmith job uses the paired worker’s API budget and one normal work slot. Bounties take priority.</p>
 ${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>
-${plan.compact === "available" ? `<p>The response exceeded the draft limit. One shorter attempt can use the existing API budget before ${stamp(plan.expiresAt)}. The assignment and deadline stay the same.</p>
+${plan.saved === "available" ? `<p>The evidence check rejected the test plan. Railway can resend its saved text for evaluation before ${stamp(plan.expiresAt)} without generating another draft.</p>
+<form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="recheck-saved-plan"><button class="btn" type="submit">Check saved plan</button></form>`
+  : plan.saved === "requested" ? `<p>Waiting for Railway to resend the saved text before ${stamp(plan.expiresAt)}.</p>`
+  : plan.saved === "unaccepted" ? `<p>No saved draft passed the evidence check.</p>${plan.preview ? `<details><summary>View rejected text</summary><pre style="white-space:pre-wrap">${esc(plan.preview)}</pre></details>` : ""}`
+  : plan.compact === "available" ? `<p>The response exceeded the draft limit. One shorter attempt can use the existing API budget before ${stamp(plan.expiresAt)}. The assignment and deadline stay the same.</p>
 <form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="shorten-backup-plan"><button class="btn" type="submit">Retry with a shorter draft</button></form>`
   : plan.compact === "requested" ? `<p>Shorter draft requested. The original deadline is ${stamp(plan.expiresAt)}.</p>` : ""}`
   : plan.state === "queued" ? `<p>Queued for Railway until ${stamp(plan.expiresAt)}. Waiting for an available slot.</p>`
@@ -2005,7 +2009,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const parts = gross ? splitAmount(gross, bps) : null;
   const ledgerRow = (state.ledger || []).find((row) => row.claimId === claim.id);
   const writeup = String(claim.workResult || "");
-  const gate = writeup ? submissionQuality(writeup) : null;
+  const gate = writeup ? submissionQuality(writeup, { planRequested: planRequested(claim) }) : null;
   const versions = Array.isArray(claim.versions) ? claim.versions : [];
   const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory.filter(row => Number.isFinite(row?.score)) : [];
   const evidence = httpsLinks([

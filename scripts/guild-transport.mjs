@@ -1,7 +1,9 @@
 // Standalone workers use the same delivery protocol as Guild Doctor. Keep jobs,
 // drafts, raw server responses and credentials out of hosted logs.
 import { createTick } from "./guild-runner.mjs";
+import { savedResult } from "./guild-attempt.mjs";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const endpoint = "https://clanksmith.com/guild/work/";
@@ -98,8 +100,38 @@ export function validatedDraft(result) {
   return result;
 }
 
+// The server binds the existing plan attempt to this worker. Never enter
+// runAttempt here, even if neither file exists or both fail the quality gate.
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+async function recheckSaved(api, next, { stateDir, workerId, agent }) {
+  const { claimId, attemptId } = next;
+  if (next.workerId !== workerId || claimId === attemptId ||
+      ![workerId, claimId, attemptId].every(id => typeof id === "string" && uuid.test(id)) ||
+      "job" in next || "brief" in next || "workBrief" in next)
+    throw new WorkerError("Invalid saved plan assignment");
+
+  const identity = { worker_id: workerId, claim_id: claimId, attempt_id: attemptId };
+  const path = join(stateDir, attemptId);
+  let rejected = "";
+  for (const candidate of [path + ".quality", path]) {
+    const result = await savedResult(candidate);
+    if (!result?.trim() || result.trim() === rejected) continue;
+    const response = await api("finish", { ...identity, author: agent, result, saved_plan: true });
+    if (response.code !== "quality_gate") return;
+    rejected = result.trim();
+  }
+  await api("failed", { ...identity, reason: "saved_plan_unavailable" });
+}
+
 export function standaloneTick({ token, pairing, signal, request, log, draft, ...options }) {
-  const api = createClient({ token, pairing, signal, request, log });
+  const client = createClient({ token, pairing, signal, request, log });
+  const api = async (action, body) => {
+    if (action !== "next" || options.agent !== "openai-responses") return client(action, body);
+    const next = await client("next", { ...body, saved_plan: true });
+    if (next.state !== "recheck_saved") return next;
+    await recheckSaved(client, next, options);
+    return { ok: true, state: "waiting" };
+  };
   let cooldown = 0;
   const tick = createTick({
     ...options, api,
