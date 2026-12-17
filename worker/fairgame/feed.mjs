@@ -1,15 +1,15 @@
 import { qualify } from "./qualify.mjs";
+import { deskCall } from "../guild.mjs";
+import { due, retryInterval, ttl } from "./coordination.mjs";
 import { collectBackupScout } from "./probe.mjs";
 import { validGuildWorkerId } from "../guild/delivery.mjs";
 import { sameSecret } from "../x/sign.mjs";
 
-const ttl = 45 * 60 * 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
 const feedKey = "guild:fairgame:batch:v1";
 const fallbackKey = "guild:fairgame:fallback:v1";
 const failureKey = "guild:fairgame:backup-failure:v1";
 const retryKey = "guild:fairgame:retry:v1";
-const retryInterval = 30 * 60000;
 const retrying = new Set();
 const receiptKey = "guild:fairgame:poll:v1";
 const configured = env => digestPattern.test(env.FAIRGAME_ROUTE || "") &&
@@ -23,6 +23,11 @@ export async function digest(value) {
 export async function authorizedScout(env, token) {
   return configured(env) && /^fg_[0-9a-f]{64}$/.test(token) &&
     await sameSecret(await digest(token), env.FAIRGAME_SOURCE_HASH);
+}
+
+export async function backupCoolingDown(env, now) {
+  const failure = await stored(env, failureKey);
+  return failure?.reason === "limited" && failure.retryAt > now;
 }
 
 async function stored(env, key) {
@@ -41,18 +46,14 @@ async function latest(env, now, includeStandby = false) {
   return backup && (!primary || backup.at > primary.at) ? backup : primary;
 }
 
-function due(batch, now, idlePoll = false) {
-  if (!batch) return true;
-  if (!batch.stats?.fallback) return now - batch.at >= retryInterval;
-  if (idlePoll) return now - batch.at >= ttl;
-  // Cron has minute precision. Refresh a backup on the next half-hour tick
-  // without extending its original lifetime when a scan fails.
-  return Math.floor(now / 60000) - Math.floor(batch.at / 60000) >= 30;
+function coordinate(env, action, at, now, options) {
+  return deskCall(env, "coordinateFeed", { route: env.FAIRGAME_ROUTE, action, at, now, ...options });
 }
 
-async function backupFailed(env, at, reason, reset = 0) {
+async function backupFailed(env, at, grant, now, reason, reset = 0) {
   // One shared cooldown for cron and idle polls. Do not touch either scan.
   const retryAt = Math.max(at + retryInterval, reset);
+  if (!await coordinate(env, "fail", at, now, { grant, retryAt })) return;
   await env.GUILD.put(failureKey, JSON.stringify({ route: env.FAIRGAME_ROUTE, at, reason, retryAt }),
     { expirationTtl: 86400 });
 }
@@ -71,17 +72,21 @@ export async function refreshFairGame(env, { request = fetch, clock = Date.now, 
     // Share the marker across poll and cron attempts. A completed scan already
     // observes the age limits above, including cron's minute precision.
     if (last && (!Number.isSafeInteger(last.at) || (last.at !== batch?.at && at - last.at < retryInterval))) return null;
+    // KV is a cheap hint. Different regions can miss each other's writes.
+    // Only the desk can issue permission, persisted before the first read.
+    const grant = await coordinate(env, "reserve", at, clock(), { idlePoll });
+    if (!grant) return null;
     await env.GUILD.put(retryKey, JSON.stringify({ route, at }), { expirationTtl: 3600 });
-    if (!due(await latest(env, at, true), at, idlePoll)) return null;
+    if (!due(await latest(env, at, true), at, idlePoll) || clock() >= at + retryInterval) return null;
     // Leave time for the model check within the poll's background work.
-    const read = await collectBackupScout(request, at, idlePoll ? 12000 : 20000);
+    const read = await collectBackupScout(request, at, idlePoll ? 12000 : 20000, clock);
     if (!read.ok) {
-      await backupFailed(env, at, read.reason, read.retryAt);
+      await backupFailed(env, at, grant, clock(), read.reason, read.retryAt);
       throw new Error("GitHub backup unavailable.");
     }
-    const result = await saveSnapshot(env, { at, ...read.snapshot }, clock(), true, idlePoll);
+    const result = await saveSnapshot(env, { at, ...read.snapshot }, clock(), true, idlePoll, grant, clock);
     if (result.error && result.error !== "superseded")
-      await backupFailed(env, at, result.error === "review_unavailable" ? result.error : "unavailable");
+      await backupFailed(env, at, grant, clock(), result.error === "review_unavailable" ? result.error : "unavailable");
     return result;
   } finally {
     retrying.delete(route);
@@ -107,7 +112,7 @@ export function acceptSnapshot(env, input, now) {
   return saveSnapshot(env, input, now, false);
 }
 
-async function saveSnapshot(env, input, now, fallback, idlePoll = false) {
+async function saveSnapshot(env, input, now, fallback, idlePoll = false, grant, clock) {
   if (!configured(env)) return { error: "disabled" };
   const { at, scanned, candidates } = input || {};
   if (!Number.isSafeInteger(at) || at > now + 30000 || now - at > 10 * 60000 ||
@@ -144,6 +149,9 @@ async function saveSnapshot(env, input, now, fallback, idlePoll = false) {
   }));
   const stats = { ...(fallback ? { fallback: true } : {}), scanned, dropped, candidates: candidates.length, reviewed: result.reviewed,
     qualified: result.offers.length, rejected: result.rejected, cached: Boolean(reuse && candidates.length) };
+  const authorized = fallback ? await coordinate(env, "complete", at, clock(), { grant })
+    : await coordinate(env, "primary", at, now);
+  if (!authorized) return { error: "superseded" };
   await env.GUILD.put(fallback ? fallbackKey : feedKey, JSON.stringify({
     route: env.FAIRGAME_ROUTE, at, checkedAt: reuse ? prior.checkedAt : now,
     offers, fingerprint, stats,

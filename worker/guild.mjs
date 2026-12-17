@@ -1,7 +1,7 @@
 import { validHolds } from "./guild/hourly-review.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
-import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
+import { acceptSnapshot, authorizedScout, backupCoolingDown, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
 import { probeBackupScout } from "./fairgame/probe.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
@@ -1325,7 +1325,8 @@ async function capacityRequest(request, env, action, ctx) {
         ? await privateFeed(env, member.id, workerId, now).catch(() => null) : null;
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
         railwayWorker: Boolean(feed) || (pairedWorker && await matchesWorkerRoute(env, member.id, workerId)),
-        ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
+        ...(feed?.offers.length ? { fairGameJobs: feed.offers,
+          feedScan: { route: env.FAIRGAME_ROUTE, at: feed.at, fallback: feed.fallback } } : {}),
         feedEnabled: Boolean(feed),
         savedPlan: Boolean(feed) && input.saved_plan === true,
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
@@ -1682,8 +1683,10 @@ async function fairGameScan(request, env) {
   catch { return json({ error: "snapshot_too_large" }, 413); }
   try {
     const report = await acceptSnapshot(env, input, Date.now());
-    if (report.ok && report.verifyOnly && input.checkBackup === true)
-      report.backup = await probeBackupScout(env.FAIRGAME_FETCH || fetch);
+    if (report.ok && report.verifyOnly && input.checkBackup === true) {
+      report.backup = await backupCoolingDown(env, Date.now())
+        ? { ok: false, reason: "limited" } : await probeBackupScout(env.FAIRGAME_FETCH || fetch);
+    }
     return json(report, report.ok ? 200 : report.error === "superseded" ? 409 : 400);
   } catch { return json({ error: "scan_unavailable" }, 503); }
 }
