@@ -1,6 +1,7 @@
 // Standalone workers use the same delivery protocol as Guild Doctor. Keep jobs,
 // drafts, raw server responses and credentials out of hosted logs.
 import { createTick } from "./guild-runner.mjs";
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const endpoint = "https://clanksmith.com/guild/work/";
@@ -79,7 +80,14 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
     else if (result.replayed) log("Delivery already received.");
     else if (action === "finish" && body.author === "sat-trial") log("3-SAT benchmark receipt submitted.");
     else if (action === "finish" && result.receipt.status === "verified") log("Receipt verified.");
-    else log(action === "finish" ? "Private draft submitted." : "Private revision submitted.");
+    else if (action === "finish" && result.receipt.kind === "practice") log("Practice submitted.");
+    else if (action === "finish" && ["submitted", "accepted"].includes(result.receipt.status)
+        && typeof body.result === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.claim_id)) {
+      // Match the exact saved text to the owner's view, including after a rework.
+      // No claim ID or draft text is written to the hosting provider's logs.
+      const ref = createHash("sha256").update("guild-draft:v1:" + body.claim_id + "\n" + body.result.trim()).digest("hex").slice(0, 12);
+      log("Private draft submitted. Receipt " + ref);
+    } else log(action === "finish" ? "Private draft submitted." : "Private revision submitted.");
     return result;
   };
 }

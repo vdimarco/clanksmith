@@ -1,5 +1,5 @@
 import { qualify } from "./qualify.mjs";
-import { scout } from "../../scripts/fairgame-scout.mjs";
+import { collectBackupScout } from "./probe.mjs";
 import { validGuildWorkerId } from "../guild/delivery.mjs";
 import { sameSecret } from "../x/sign.mjs";
 
@@ -7,6 +7,7 @@ const ttl = 45 * 60 * 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
 const feedKey = "guild:fairgame:batch:v1";
 const fallbackKey = "guild:fairgame:fallback:v1";
+const failureKey = "guild:fairgame:backup-failure:v1";
 const retryKey = "guild:fairgame:retry:v1";
 const retryInterval = 30 * 60000;
 const retrying = new Set();
@@ -31,51 +32,68 @@ async function stored(env, key) {
 }
 
 // Separate KV keys keep an in-flight backup from replacing a newer Actions
-// scan. Always use a fresh primary, even if it reported zero candidates.
-async function latest(env, now) {
+// scan. Only refresh checks see a prefetched backup before the primary expires.
+// A fresh primary with zero candidates is still authoritative.
+async function latest(env, now, includeStandby = false) {
   const primary = await stored(env, feedKey);
-  if (primary && primary.at + ttl > now) return primary;
+  if (!includeStandby && primary && primary.at + ttl > now) return primary;
   const backup = await stored(env, fallbackKey);
   return backup && (!primary || backup.at > primary.at) ? backup : primary;
 }
 
-function due(batch, now) {
+function due(batch, now, idlePoll = false) {
   if (!batch) return true;
-  if (!batch.stats?.fallback) return batch.at + ttl <= now;
+  if (!batch.stats?.fallback) return now - batch.at >= retryInterval;
+  if (idlePoll) return now - batch.at >= ttl;
   // Cron has minute precision. Refresh a backup on the next half-hour tick
   // without extending its original lifetime when a scan fails.
   return Math.floor(now / 60000) - Math.floor(batch.at / 60000) >= 30;
 }
 
-export async function refreshFairGame(env, { request = fetch, clock = Date.now, expiredOnly = false } = {}) {
-  if (!configured(env) || typeof env.AI?.run !== "function") return null;
-  const at = clock();
-  const batch = await latest(env, at);
-  if (!due(batch, at) || (expiredOnly && batch && at - batch.at < ttl)) return null;
-  const snapshot = await scout({ request, now: at, fallback: true });
-  return saveSnapshot(env, { at, ...snapshot }, clock(), true);
+async function backupFailed(env, at, reason, reset = 0) {
+  // One shared cooldown for cron and idle polls. Do not touch either scan.
+  const retryAt = Math.max(at + retryInterval, reset);
+  await env.GUILD.put(failureKey, JSON.stringify({ route: env.FAIRGAME_ROUTE, at, reason, retryAt }),
+    { expirationTtl: 86400 });
 }
 
-// Called in the background only for a matched, idle worker. Never refresh a
-// young backup on a poll. The half-hour early refresh is reserved for cron.
-export async function retryExpiredFeed(env, feed, { request = fetch, clock = Date.now } = {}) {
-  if (!configured(env) || typeof env.AI?.run !== "function" || !Number.isSafeInteger(feed?.at) || feed.at < 0) return null;
+export async function refreshFairGame(env, { request = fetch, clock = Date.now, idlePoll = false } = {}) {
+  if (!configured(env) || typeof env.AI?.run !== "function") return null;
   const at = clock();
   const route = env.FAIRGAME_ROUTE;
-  if ((feed.at && at - feed.at < ttl) || retrying.has(route)) return null;
-  // Coalesce simultaneous polls here while the KV marker propagates. Keep
-  // the marker through failures and treat a clock behind it as still cooling.
+  if (retrying.has(route)) return null;
   retrying.add(route);
   try {
-    const last = await stored(env, retryKey);
-    if (last && (!Number.isSafeInteger(last.at) || at - last.at < retryInterval)) return null;
-    const batch = await latest(env, at);
-    if (batch && at - batch.at < ttl) return null;
+    const batch = await latest(env, at, true);
+    if (!due(batch, at, idlePoll)) return null;
+    const [failure, last] = await Promise.all([stored(env, failureKey), stored(env, retryKey)]);
+    if (failure?.retryAt > at) return null;
+    // Share the marker across poll and cron attempts. A completed scan already
+    // observes the age limits above, including cron's minute precision.
+    if (last && (!Number.isSafeInteger(last.at) || (last.at !== batch?.at && at - last.at < retryInterval))) return null;
     await env.GUILD.put(retryKey, JSON.stringify({ route, at }), { expirationTtl: 3600 });
-    return await refreshFairGame(env, { request, clock, expiredOnly: true });
+    if (!due(await latest(env, at, true), at, idlePoll)) return null;
+    // Leave time for the model check within the poll's background work.
+    const read = await collectBackupScout(request, at, idlePoll ? 12000 : 20000);
+    if (!read.ok) {
+      await backupFailed(env, at, read.reason, read.retryAt);
+      throw new Error("GitHub backup unavailable.");
+    }
+    const result = await saveSnapshot(env, { at, ...read.snapshot }, clock(), true, idlePoll);
+    if (result.error && result.error !== "superseded")
+      await backupFailed(env, at, result.error === "review_unavailable" ? result.error : "unavailable");
+    return result;
   } finally {
     retrying.delete(route);
   }
+}
+
+// An idle poll can prepare a standby once a primary reaches 30 minutes, but
+// only cron can refresh a backup that is still within its 45-minute window.
+export async function retryExpiredFeed(env, feed, { request = fetch, clock = Date.now } = {}) {
+  if (!Number.isSafeInteger(feed?.at) || feed.at < 0 ||
+      (feed.at && clock() - feed.at < (feed.fallback ? ttl : retryInterval))) return null;
+  return refreshFairGame(env, { request, clock, idlePoll: true });
 }
 
 function active(batch, now) {
@@ -89,7 +107,7 @@ export function acceptSnapshot(env, input, now) {
   return saveSnapshot(env, input, now, false);
 }
 
-async function saveSnapshot(env, input, now, fallback) {
+async function saveSnapshot(env, input, now, fallback, idlePoll = false) {
   if (!configured(env)) return { error: "disabled" };
   const { at, scanned, candidates } = input || {};
   if (!Number.isSafeInteger(at) || at > now + 30000 || now - at > 10 * 60000 ||
@@ -105,27 +123,30 @@ async function saveSnapshot(env, input, now, fallback) {
     const check = await qualify(env, candidates, now);
     return { ok: true, verifyOnly: true, reviewed: check.reviewed, qualified: check.offers.length, rejected: check.rejected };
   }
-  const prior = await latest(env, now);
-  if (prior?.at >= at || (fallback && !due(prior, at))) return { error: "superseded" };
-  const fingerprint = await digest(JSON.stringify(candidates));
+  const prior = await latest(env, now, fallback);
+  if (prior?.at >= at || (fallback && !due(prior, at, idlePoll))) return { error: "superseded" };
+  const fingerprint = await digest("behavior-brief-v2:" + JSON.stringify(candidates));
   // Unchanged, freshly rechecked public evidence need not incur another model
-  // call every half hour. Transient errors are retried on the next refresh.
+  // call every scan. Transient errors are retried on the next refresh.
   const reuse = prior?.fingerprint === fingerprint && now - prior.checkedAt < 6 * 3600000 &&
     prior.offers.every(offer => offer.evidenceUntil > now) &&
     !prior.stats.rejected.model_unavailable && !prior.stats.rejected.model_invalid;
-  const result = reuse ? {
-    offers: prior.offers.map(offer => ({ ...offer, validUntil: Math.min(offer.evidenceUntil, now + ttl) })),
-    rejected: prior.stats.rejected, reviewed: 0,
-  } : await qualify(env, candidates, now);
-  if (fallback) {
-    if (result.rejected.model_unavailable || result.rejected.model_invalid) return { error: "review_unavailable" };
-    if (!due(await latest(env, now), at)) return { error: "superseded" };
-  }
+  const result = reuse ? { offers: prior.offers, rejected: prior.stats.rejected, reviewed: 0 }
+    : await qualify(env, candidates, now);
+  if (fallback && (result.rejected.model_unavailable || result.rejected.model_invalid))
+    return { error: "review_unavailable" };
+  const current = await latest(env, now, fallback);
+  if (current?.at >= at || (fallback && !due(current, at, idlePoll))) return { error: "superseded" };
+  // The collector starts its clock before reading GitHub. Neither transport
+  // latency nor a cached verdict may make an issue outlive its evidence.
+  const offers = result.offers.map(offer => ({
+    ...offer, validUntil: Math.min(offer.evidenceUntil, at + ttl, reuse ? Infinity : offer.validUntil),
+  }));
   const stats = { ...(fallback ? { fallback: true } : {}), scanned, dropped, candidates: candidates.length, reviewed: result.reviewed,
     qualified: result.offers.length, rejected: result.rejected, cached: Boolean(reuse && candidates.length) };
   await env.GUILD.put(fallback ? fallbackKey : feedKey, JSON.stringify({
     route: env.FAIRGAME_ROUTE, at, checkedAt: reuse ? prior.checkedAt : now,
-    offers: result.offers, fingerprint, stats,
+    offers, fingerprint, stats,
   }), { expirationTtl: 86400 });
   return { ok: true, ...stats };
 }
@@ -139,7 +160,7 @@ export async function matchesWorkerRoute(env, memberId, workerId) {
 export async function privateFeed(env, memberId, workerId, now) {
   if (!configured(env) || !await matchesWorkerRoute(env, memberId, workerId)) return null;
   const batch = await latest(env, now);
-  return { at: batch?.at || 0, offers: active(batch, now) };
+  return { at: batch?.at || 0, offers: active(batch, now), fallback: batch?.stats?.fallback === true };
 }
 
 // Record first contact per scan and any delivery. This is diagnostic only.
@@ -155,9 +176,11 @@ export async function recordPoll(env, feed, result, limit, now) {
 
 export async function feedStatus(env, now) {
   if (!configured(env)) return { enabled: false };
-  const [batch, receipt] = await Promise.all([latest(env, now), stored(env, receiptKey)]);
+  const [batch, receipt, failure] = await Promise.all([latest(env, now), stored(env, receiptKey), stored(env, failureKey)]);
   const { route, ...poll } = receipt || {};
   return { enabled: true, at: batch?.at || null, stats: batch?.stats || null,
+    backupFailure: failure && (!batch || failure.at > batch.at)
+      ? { at: failure.at, reason: failure.reason, retryAt: failure.retryAt } : null,
     expiresAt: batch ? batch.at + ttl : null, poll: receipt ? poll : null,
     offers: active(batch, now).map(({ title, programUrl }) => ({ title, programUrl })) };
 }

@@ -67,6 +67,7 @@ const METHODS = new Set([
   "dashboard",
   "dashboardActivity",
   "workerOverview",
+  "feedPlan",
   "enqueueNexus",
   "nexusStatus",
   "agentView",

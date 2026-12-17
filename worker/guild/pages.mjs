@@ -1,4 +1,5 @@
 import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount, ELIGIBILITY_TEXT, httpsUrl } from "./book.mjs";
+import { isMaintenance } from "../fairgame/maintenance.mjs";
 import { renderMarkdown, httpsLinks } from "./markdown.mjs";
 import { submissionQuality } from "./quality.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
@@ -286,7 +287,7 @@ function due(ms) {
 
 function memberReview(claim) {
   if (claim.status !== "submitted") return "";
-  if (claim.prizeProject) return '<p class="meta">Your private plan is waiting for the Guild owner to review it.</p>';
+  if (claim.prizeProject || isMaintenance(claim)) return '<p class="meta">Your private plan is waiting for the Guild owner to review it.</p>';
   const review = claim.reviewStatus;
   const owner = review?.owner === "independent" ? "With the independent reviewer"
     : review?.owner === "grader" ? "Waiting for automatic grading" : "With the Guild owner";
@@ -665,7 +666,7 @@ function reviewNext(c, owner) {
   if (owner && c.status === "pending_verification") return '<p class="meta">Wait for the verification result before reviewing this receipt.</p>';
   if (c.status === "pending_verification") return '<p class="meta">The Guild will verify the receipt. No action is needed from you.</p>';
   if (c.status !== "submitted") return "";
-  if (c.prizeProject) return owner
+  if (c.prizeProject || isMaintenance(c)) return owner
     ? '<p class="review-next">Review this unpaid plan in the claim. Only the Guild owner can decide.</p>'
     : '<p class="meta">Your private plan is with the Guild owner. No action is needed from you.</p>';
   const review = c.reviewStatus;
@@ -795,13 +796,15 @@ function historyRow(c, payments, owner) {
   const draft = hasDraft(c);
   const deliverable = httpsUrl(c.deliverableUrl);
   const author = { codex: "Codex", claude: "Claude Code", "openai-responses": "OpenAI Responses" }[c.workAuthor];
-  const type = c.practice ? "Private practice · unpaid" : c.prizeProject ? "Prize research"
+  const type = c.practice ? "Private practice · unpaid" : isMaintenance(c) ? "Internal plan · unpaid" : c.prizeProject ? "Prize research"
     : draft ? "Private draft" : deliverable ? "Deliverable" : "";
   const detail = [owner && c.handle, type, c.railwayWorker === true && "Railway", draft && author].filter(Boolean).join(" · ");
   const metadata = [esc(detail), whenText && `<span class="work-date">${esc(whenText)}</span>`].filter(Boolean).join(" · ");
   const stage = reviewStage(c);
   const scores = reviewScores(c);
   const anchor = c.practice && !c.id ? "practice-result" : claimAnchor(c);
+  const receipt = owner && c.railwayWorker && draft && c.submittedAt && c.workResult && c.id
+    ? sha256Hex("guild-draft:v1:" + c.id + "\n" + c.workResult.trim()).slice(0, 12) : "";
   return `<details class="work-item" id="${esc(anchor)}" data-group="${group}" data-kind="${esc(c.status)}"${owner ? ` data-worker="${c.filterKey}"` : ""}${draft ? " data-draft" : ""}${scores.disagrees ? " data-disagreement" : ""}${scores.findings.length ? ` data-findings="${scores.findings.join(" ")}"` : ""}${rework ? " open" : ""}>
 <summary${c.practice && c.id ? ' id="practice-result"' : ""}>${glyph(icon)}<span class="work-copy"><strong>${esc(c.title || c.jobId)}</strong>${metadata ? `<small>${metadata}</small>` : ""}
 ${stage ? `<small class="review-stage">${esc(stage)}</small>` : ""}${scoreLine(scores)}</span>
@@ -812,6 +815,7 @@ ${c.note && c.status !== "failed" ? `<p>${esc(c.note)}</p>` : ""}
 ${reviewNext(c, owner)}
 ${scoreDetail(c, scores)}
 ${owner ? ownerReviewEvidence(c) + ownerClaimLink(c) : ""}
+${receipt ? `<p class="meta">Railway draft receipt <code>${receipt}</code></p>` : ""}
 ${deliverable ? `<p><a href="${esc(deliverable)}" rel="noreferrer">View submitted work</a></p>` : ""}
 ${c.workResult ? `<pre class="${draft ? "draft-text" : "receipt-text"}">${esc(c.workResult)}</pre>` : ""}
 ${revisionHistory(c)}${draftReview(c)}
@@ -1277,8 +1281,13 @@ function adminNav(page) {
 }
 
 export function renderFairGameStatus(status) {
-  const { stats, poll, offers = [] } = status;
+  const { stats, poll, offers = [], plan } = status;
   const stamp = value => value ? esc(when(value)) : "No record yet";
+  const failure = status.backupFailure;
+  const backupMessages = new Map([
+    ["limited", "GitHub limited public reads."], ["timeout", "A public read timed out."],
+    ["incomplete", "GitHub returned an incomplete search."], ["review_unavailable", "The scope review was unavailable."],
+  ]);
   const checked = poll?.scanAt && poll.scanAt === status.at;
   const message = !status.enabled ? "The automatic feed is off."
     : !stats ? "Waiting for the first completed scan."
@@ -1304,6 +1313,8 @@ export function renderFairGameStatus(status) {
 <div class="stat"><b>${esc(stats?.qualified ?? "–")}</b>Qualified</div>
 <div class="stat"><b>${offers.length}</b>Unexpired offers</div></div>
 <p class="meta">Scan time · ${stamp(status.at)}${stats ? (stats.fallback ? " · Cloudflare backup" : " · GitHub Actions") : ""}${stats?.cached ? " · Reused a recent review of identical evidence" : ""}</p>
+${status.expiresAt ? `<p class="meta">${status.expiresAt > Date.now() ? "Expires" : "Expired"} ${stamp(status.expiresAt)}</p>` : ""}
+${failure ? `<p>Backup check at ${stamp(failure.at)}. ${backupMessages.get(failure.reason) || "Public evidence was unavailable."} ${failure.retryAt > Date.now() ? "Backup retries resume after " + stamp(failure.retryAt) + "." : "The backup can retry."} The primary scan runs separately.</p>` : ""}
 ${offers.map(offer => `<div class="row"><a rel="noreferrer" href="${esc(offer.programUrl)}">${esc(offer.title)}</a></div>`).join("")}
 ${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
 <section class="card"><h2 class="d">Railway worker</h2>
@@ -1313,7 +1324,13 @@ ${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
 <div class="row"><span>Queue response</span><strong>${esc(String(poll?.reason || poll?.state || "Pending").replaceAll("_", " "))}</strong></div>
 <div class="row"><span>Last recorded Fair Game assignment</span><strong>${stamp(poll?.lastAssignment)}</strong></div>
 <p class="meta">Check-ins are sampled. A quality pause or full workload can delay an assignment. The worker sends drafts only to Guild.</p>
-<a href="/guild/admin/claims">Review private drafts</a></section>` });
+<a href="/guild/admin/workers#railway">Review Railway drafts</a></section>
+${plan ? `<section class="card" id="maintenance"><h2 class="d">Internal work · Backup coordination</h2>
+<p>Request a private design and regression plan for overlapping backup checks. This unpaid Clanksmith job uses the paired worker’s API budget and one normal work slot. Bounties take priority.</p>
+${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>`
+  : plan.state === "queued" ? `<p>Queued for Railway until ${stamp(plan.expiresAt)}. Waiting for an available slot.</p>`
+  : `<form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="request-backup-plan"><button class="btn" type="submit">Request one private plan</button></form>
+<p class="meta">The request expires in 30 minutes. Only one assignment can start.</p>`}</section>` : ""}` });
 }
 
 function signupMs(row) {
@@ -1611,7 +1628,7 @@ function approvalDefaults(claim) {
   return { currency, optional: unpriced && !currency };
 }
 
-function prizeReviewActions(claim, next = "/guild/admin/claims") {
+function unpaidPlanActions(claim, next = "/guild/admin/claims") {
   if (claim.status !== "submitted") return `<p class="meta">Plan status · ${esc(claim.status)}</p>`;
   return `<p class="meta">Review this private, unpaid plan once. Your decision ends the assignment.</p>
 <form method="post" action="/guild/admin/review">
@@ -1673,12 +1690,12 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
   };
   const queue = pending.map((claim) => {
     const { currency, optional } = approvalDefaults(claim);
-    return claim.prizeProject ? `<article class="card">
+    return claim.prizeProject || isMaintenance(claim) ? `<article class="card">
 <h3>${esc(claim.title || claim.jobId)}</h3>
-<p class="meta">${esc(claim.handle)} · Volunteer prize research</p>
+<p class="meta">${esc(claim.handle)} · ${isMaintenance(claim) ? "Internal engineering plan" : "Volunteer prize research"}</p>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this plan</a></p>
 <pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>
-${prizeReviewActions(claim)}
+${unpaidPlanActions(claim)}
 </article>` : `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this claim</a></p>
@@ -2034,7 +2051,7 @@ ${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and 
 <p class="meta">${esc(accepted)} accepted. ${esc(rejected)} rejected. ${average == null ? "No average score yet." : "Average score " + average + "."}</p>
 </section>
 <section class="card" id="pay"><h2 class="d">Ledger</h2>
-${claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, status ${esc(ledgerRow.status)}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
+${isMaintenance(claim) ? "<p>Internal plans are unpaid and have no ledger entry.</p>" : claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, status ${esc(ledgerRow.status)}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
 <section class="card" id="actions"><h2 class="d">Actions</h2>
@@ -2045,7 +2062,7 @@ ${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/g
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Undo automatic decision</button>
 </form>` : ""}
-${claim.prizeProject ? prizeReviewActions(claim, after) : claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
+${claim.prizeProject || isMaintenance(claim) ? unpaidPlanActions(claim, after) : claim.status === "submitted" ? `<form method="post" action="/guild/admin/review">
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${version}">
@@ -2099,7 +2116,7 @@ ${claim.proof ? `<form method="post" action="/guild/admin/proof-kernel">
 <button class="btn ghost" type="submit">Public submission (off)</button>
 </form>
 <p class="meta">This button does not send the proof anywhere. Public submission stays off until a later change adds a publisher Vaughn approves.</p>` : ""}` : `<p class="meta">Accept, reject, and regrade apply to a submitted claim. This one is ${esc(claim.status || "not submitted")}.</p>`}
-${claim.prizeProject ? "" : `<form method="post" action="/guild/admin/reopen">
+${claim.prizeProject || isMaintenance(claim) ? "" : `<form method="post" action="/guild/admin/reopen">
 <input type="hidden" name="job_id" value="${esc(claim.sourceJobId || String(claim.jobId || "").replace(/^draft-/, ""))}">
 <input type="hidden" name="next" value="${esc(here)}">
 <button class="btn" type="submit">Reopen board job</button>
