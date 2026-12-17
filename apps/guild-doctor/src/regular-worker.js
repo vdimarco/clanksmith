@@ -103,7 +103,8 @@ export async function launchRegularWorker(options) {
         if (!(data.job?.research && data.job.experiment) && !(
           typeof data.job?.workBrief === "string" && data.job.workBrief.trim()
         )) throw new Error("Invalid work brief.");
-        report("drafting", data.job.research && data.job.experiment ? "Running a research task…" : "Preparing a private draft…");
+        if (data.job.research && data.job.experiment) report("benchmark", "Running a 3-SAT benchmark…");
+        else report("drafting", "Preparing a private draft…");
       } else if (data.state === "paused") {
         workLimit = 0;
         report("paused", paused);
@@ -112,7 +113,8 @@ export async function launchRegularWorker(options) {
         report("waiting", waitingMessages.get(reason) || "Waiting for a compatible assignment.", cooldownUntil);
       }
     } else if (data.code === "quality_gate") {
-      report("drafting", "Checking draft quality…");
+      if (input.author === "sat-trial") report("benchmark", "Checking the 3-SAT result…");
+      else report("drafting", "Checking draft quality…");
     } else if (!data.ok || data.obsolete) {
       report("waiting", "The assignment is no longer available. Checking for new work.");
     } else if (action === "failed" || data.released) {
@@ -125,11 +127,19 @@ export async function launchRegularWorker(options) {
           (receipt.attemptId ?? receipt.claimId) !== input.attempt_id ||
           (receipt.status !== undefined && !["submitted", "accepted", "pending_verification", "verified"].includes(receipt.status)))
         throw new Error("Mismatched delivery receipt.");
-      if (data.replayed || input.attempt_id === lastSubmission)
-        return report("waiting", "The Guild already received this draft.");
+      const benchmark = input.author === "sat-trial";
+      const pending = receipt.status === "pending_verification" || data.pendingVerification === true || data.status === "pending_verification";
+      const verified = receipt.status === "verified";
+      if (data.replayed || input.attempt_id === lastSubmission) {
+        const kind = benchmark ? "3-SAT result" : pending || verified ? "receipt" : "draft";
+        return report("waiting", "The Guild already received this " + kind + ".");
+      }
       lastSubmission = input.attempt_id;
       submitted++;
-      report("submitted", receipt.status === "pending_verification" ? "Receipt submitted for verification." : "Private draft submitted for review.");
+      if (pending) report("pendingVerification", "Receipt awaiting verification.");
+      else if (benchmark) report("benchmarkSubmitted", "3-SAT result submitted.");
+      else if (verified) report("receiptVerified", "Receipt verified.");
+      else report("submitted", "Private draft submitted for review.");
     }
   }
   async function api(action, input) {

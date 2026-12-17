@@ -74,8 +74,11 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
     } else if (result.obsolete) log("Delivery obsolete.");
     else if (result.released) log("Assignment released.");
     else if (action === "failed") log("Failure acknowledged: " + body.reason);
-    else if (result.pendingVerification || result.receipt?.status === "pending_verification") log("Delivery pending verification.");
+    else if (result.pendingVerification || result.status === "pending_verification" || result.receipt?.status === "pending_verification")
+      log("Delivery pending verification.");
     else if (result.replayed) log("Delivery already received.");
+    else if (action === "finish" && body.author === "sat-trial") log("3-SAT benchmark receipt submitted.");
+    else if (action === "finish" && result.receipt.status === "verified") log("Receipt verified.");
     else log(action === "finish" ? "Private draft submitted." : "Private revision submitted.");
     return result;
   };

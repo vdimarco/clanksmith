@@ -130,6 +130,8 @@ test("positive allowance runs one draft only, then rechecks the limit before ano
   const run = await start();
   await until(() => states.some(s => /paused/.test(s.message)));
   await run.stop();
+  assert.equal(states.find(s => s.activity === "submitted")?.message, "Private draft submitted for review.");
+  assert.equal(states.at(-1).submitted, 1);
   assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next", "finish", "doctor-status"]);
   for (const { action, init } of calls) {
     assert.equal(init.redirect, "error");
@@ -147,6 +149,52 @@ test("positive allowance runs one draft only, then rechecks the limit before ano
   assert.ok(invocation.brief.startsWith(job.job.workBrief));
   assert.doesNotMatch(JSON.stringify({ states, invocation }), /gwr_|gld_|gwc_/);
   await assert.rejects(stat(invocation.cwd), { code: "ENOENT" });
+});
+
+test("a 3-SAT result counts once without a draft or CLI invocation, including a replay", async t => {
+  const { status, start, respond, calls, states, log, job } = await fixture(t);
+  job.job = { research: true, experiment: { variables: 6, clauses: 18, seed: 1 } };
+  let finishes = 0;
+  respond.finish = () => {
+    const replayed = ++finishes === 2;
+    if (replayed) status.workLimit = 0;
+    return Response.json({ ok: true, replayed, receipt: { claimId: job.claimId, attemptId: job.attemptId, status: "submitted" } });
+  };
+  const run = await start({ sleepImpl: (ms, _, options) => ms === 1000 ? Promise.resolve() : sleep(ms, _, options) });
+  await until(() => states.at(-1)?.activity === "paused");
+  await run.stop();
+  const delivery = calls.find(c => c.action === "finish").body;
+  assert.equal(delivery.author, "sat-trial");
+  assert.equal(JSON.parse(delivery.result).protocol, "clanksmith-3sat-v1");
+  assert.ok(states.some(s => s.activity === "benchmark"));
+  assert.deepEqual(states.filter(s => s.activity === "benchmarkSubmitted").map(s => s.submitted), [1]);
+  assert.equal(states.at(-1).submitted, 1);
+  assert.ok(states.some(s => /already received this 3-SAT result/.test(s.message)));
+  assert.ok(!states.some(s => s.activity === "submitted" || s.activity === "drafting"));
+  assert.doesNotMatch(JSON.stringify(states), /draft|formulaAndModelCountSha256/i);
+  await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+test("verification receipts and ordinary drafts have separate activities and share one run total", async t => {
+  const { status, start, respond, states, job } = await fixture(t);
+  const results = [
+    { receiptStatus: "pending_verification" }, { pendingVerification: true }, { status: "pending_verification" },
+    { receiptStatus: "verified" }, { receiptStatus: "submitted" },
+  ];
+  respond.next = () => Response.json({ ...job, claimId: randomUUID(), attemptId: randomUUID() });
+  respond.finish = ({ body }) => {
+    const { claim_id: claimId, attempt_id: attemptId } = JSON.parse(body);
+    const { receiptStatus, ...response } = results.shift();
+    if (!results.length) status.workLimit = 0;
+    return Response.json({ ok: true, ...response, receipt: { claimId, attemptId, status: receiptStatus } });
+  };
+  const run = await start({ sleepImpl: (ms, _, options) => ms === 1000 ? Promise.resolve() : sleep(ms, _, options) });
+  await until(() => states.at(-1)?.activity === "paused");
+  await run.stop();
+  const counted = states.filter((s, i) => s.submitted > states[i - 1]?.submitted);
+  assert.deepEqual(counted.map(s => s.activity), ["pendingVerification", "pendingVerification", "pendingVerification", "receiptVerified", "submitted"]);
+  assert.ok(counted.slice(0, 4).every(s => !/draft/i.test(s.message)));
+  assert.equal(states.at(-1).submitted, 5);
 });
 
 test("malformed or rejected assignments never reach the local CLI or expose request details", async t => {

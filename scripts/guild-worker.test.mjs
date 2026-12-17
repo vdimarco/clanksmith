@@ -74,6 +74,24 @@ test("only one quality repair, and a stale failure acknowledgement is reported a
   assert.doesNotMatch(logs.join(" "), /submitted|released/);
 });
 
+test("only a confirmed, new SAT trial logs a benchmark receipt instead of a draft", async t => {
+  const { config, restart, logs, drafts, next, job } = await setup(t);
+  Object.assign(job, { research: true, experiment: { variables: 6, clauses: 18, seed: 1 } });
+  const receipt = { claimId: next.claimId, attemptId: next.claimId, status: "submitted" };
+  config.response = () => Response.json({ ok: true, receipt: { ...receipt, attemptId: randomUUID() } });
+  await assert.rejects(restart()(), /mismatched receipt/);
+  assert.doesNotMatch(logs.join(" "), /submitted/);
+  config.response = () => Response.json({ ok: true, receipt });
+  await restart()();
+  assert.equal(logs.at(-1), "3-SAT benchmark receipt submitted.");
+  config.response = () => Response.json({ ok: true, replayed: true, receipt });
+  await restart()();
+  assert.equal(logs.at(-1), "Delivery already received.");
+  assert.equal(drafts.length, 0);
+  assert.equal(logs.filter(line => line.includes("submitted")).length, 1);
+  assert.doesNotMatch(logs.join(" "), /Private draft|hidden-job|private brief|clanksmith-3sat/);
+});
+
 test("deterministic research never falls through to the draft provider", async t => {
   const { config, restart, drafts, calls, job } = await setup(t);
   Object.assign(job, { research: true, experiment: { variables: 6, clauses: 18, seed: 1 } });
@@ -153,6 +171,12 @@ test("a rework needs its own receipt and duplicate or pending receipts are not f
   }
   assert.match(logs.join(" "), /already received/);
   assert.match(logs.join(" "), /pending verification/);
+  config.response = () => Response.json({ ok: true, status: "pending_verification", receipt: { claimId, attemptId } });
+  await restart()();
+  assert.equal(logs.at(-1), "Delivery pending verification.");
+  config.response = () => Response.json({ ok: true, receipt: { claimId, attemptId, status: "verified" } });
+  await restart()();
+  assert.equal(logs.at(-1), "Receipt verified.");
   assert.doesNotMatch(logs.join(" "), /submitted/);
   assert.equal(drafts.length, 1);
 });

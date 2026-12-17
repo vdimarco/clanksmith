@@ -139,6 +139,7 @@ function paint() {
   if (regular) {
     title = phase === "stopping" ? "Stopping worker…" : phase === "starting" ? "Starting " + name
       : activity === "retrying" ? "Reconnecting worker"
+      : activity === "benchmark" ? "Local benchmark"
       : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " is running";
     if (phase === "starting") detail = "Checking the pairing and work limit on this computer.";
     if (phase === "running") hint = [
@@ -207,6 +208,10 @@ function onSetup(next) {
     const event = {
       retrying: ["Worker retrying", "refresh", "warn"], paused: ["New jobs paused", "clock", "warn"],
       submitted: ["Draft submitted", "ok", "ok"], released: ["Assignment released", "layers"],
+      benchmark: ["Started 3-SAT benchmark", "pulse"],
+      benchmarkSubmitted: ["3-SAT result submitted", "ok", "ok"],
+      pendingVerification: ["Receipt awaiting verification", "clock"],
+      receiptVerified: ["Receipt verified", "ok", "ok"],
       drafting: ["Started assignment", "edit"],
     }[next.activity];
     if (event) record(...event);

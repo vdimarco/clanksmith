@@ -280,7 +280,9 @@ function updateTray() {
   const line = state.phase === "error" ? "Worker needs attention"
     : issue ? "Reconnecting"
     : state.phase === "stopping" ? "Stopping worker"
-    : state.regular ? ({ paused: "New jobs paused", drafting: "Writing a draft" }[state.activity] || "Worker running")
+    : state.regular ? ({
+      paused: "New jobs paused", drafting: "Writing a draft", benchmark: "Running a 3-SAT benchmark",
+    }[state.activity] || "Worker running")
     : state.busy ? "Practice setup in progress"
     : state.paired ? "Local worker stopped"
     : lastReport?.capacity?.online ? "Monitoring the Guild" : "Open to check your setup";
@@ -443,6 +445,16 @@ if (selfTest) {
         if (!visible("drafts-link") || !document.getElementById("drafts-account").textContent.includes("Demo")
             || !document.getElementById("worker-location").textContent.includes("Railway")
             || !document.getElementById("setup-hint").textContent.includes("assignment")) return false;
+        const initialSetup = setup;
+        for (const [activity, label] of [
+          ["benchmark", "Started 3-SAT benchmark"], ["benchmarkSubmitted", "3-SAT result submitted"],
+          ["pendingVerification", "Receipt awaiting verification"], ["receiptVerified", "Receipt verified"],
+          ["submitted", "Draft submitted"],
+        ]) {
+          onSetup({ ...initialSetup, phase: "running", busy: true, regular: true, activity });
+          if (!document.querySelector("#events li")?.textContent.includes(label)) return false;
+        }
+        onSetup(initialSetup);
         render(report, true);
         if (visible("drafts-link") || document.getElementById("account-detail").textContent.includes("Demo")) return false;
         await window.guildDoctor.beginSetup("codex");
