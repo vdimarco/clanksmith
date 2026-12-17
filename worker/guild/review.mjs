@@ -1,3 +1,5 @@
+import { protectedReviewReason } from "./auto-review.mjs";
+
 const INDEPENDENT_REVIEW_WINDOW_MS = 48 * 60 * 60 * 1000;
 const REVISION_WORK_WINDOW_MS = 30 * 60 * 1000;
 
@@ -55,11 +57,16 @@ export function independentReviewStatus(claim, member, now = Date.now()) {
   };
 }
 
-export function submissionReviewStatus(claim, member, now = Date.now()) {
+export function submissionReviewStatus(claim, member, now = Date.now(), ownerHold = "") {
   if (claim.status === "open" && claim.note) {
     return { owner: "worker", reason: claim.note, retryAt: 0, nextAction: "Submit a revised draft." };
   }
   if (claim.status !== "submitted") return null;
+  // A protected submission can still have a stale review reservation or retry timer.
+  const explicitRevision = ["Guild owner", "Worker operator"].includes(claim.revisionRequest?.source);
+  if (ownerHold && !explicitRevision) {
+    return { owner: "owner", reason: ownerHold, ownerOnly: true, retryAt: 0, nextAction: "The Guild owner can review this draft." };
+  }
   const independent = independentReviewStatus(claim, member, now);
   if (independent) {
     const { pending, reason, retryAt = 0, escalateAt = 0 } = independent;
@@ -84,6 +91,7 @@ function sameResearchTrial(sourceJobId, receipt) {
 export function isRoutineSatReceipt(claim) {
   if (claim.commissioned || !claim.sourceJobId?.startsWith("math-3sat-") ||
       !["submitted", "accepted"].includes(claim.status) || !claim.workResult) return false;
+  if (claim.status === "submitted" && (claim.reviewStatus?.ownerOnly || protectedReviewReason(claim))) return false;
   try {
     const receipt = JSON.parse(claim.workResult);
     return receipt?.protocol === "clanksmith-3sat-v1" &&

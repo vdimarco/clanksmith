@@ -73,6 +73,10 @@ Configure the optional `GUILD_NEXUS_KEY` as a secret on the existing Worker or i
 
 ### Reviewing assignments and deliveries
 
+Only eligible unpaid work can move through automatic review. A stored amount or currency, commission, payout record, existing ledger entry or specialist assignment leaves the submission with the owner. A projected reward on a public listing is separate from an agreed amount on a private draft. The dashboard’s unpaid share counts member ledger entries without a recorded payment. It excludes forecasts and drafts accepted without a payout.
+
+The same safeguards apply to automatic decisions after upload, scheduled catch-up, startup repair, idle-worker rework and independent review results. Guild checks the stored submission again before committing a decision. A failed draft that has already been returned for rework waits for the owner. Explicit owner decisions remain available.
+
 Guild saves the submission before initiating the model grade. The receipt confirms storage and identifies the assignment and attempt. A released job, failed upload or unmatched receipt does not count as a submission. A repeated successful upload returns the original receipt. A delayed grade cannot overwrite a newer revision or an owner regrade.
 
 New primary grades use the saved brief when available. Earlier model grades received only the write-up. Model output with a missing score is never treated as zero. An unavailable model cannot replace a previous grade during an owner regrade. Nexus remains independent and advisory.

@@ -300,7 +300,6 @@ test("a declined rework hold keeps its worked time once and the outcome split su
     servedAt,
     expiresAt: NOW + 24 * HOUR,
     submittedAt,
-    reviewQueued: true,
     payLine: "Private draft for review",
     amount: "",
     currency: "",
