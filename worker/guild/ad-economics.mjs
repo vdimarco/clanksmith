@@ -41,7 +41,7 @@ function hasExternalRecord(claim) {
 export function adEconomics({ members, ledger, settings }, claims, dates, now) {
   if (dates.invalid) return dates;
   const ads = new Map([...guildAds].map(([id, name]) => [id, {
-    name, requested: 0, verified: 0, connected: 0, developing: 0, submitted: 0, accepted: 0,
+    name, requested: 0, verified: 0, connected: 0, requesting: 0, unknownRequests: 0, developing: 0, submitted: 0, accepted: 0,
     receipts: 0, paid: 0, owed: 0, forecast: 0, linkedForecast: 0, incomplete: 0, unpriced: 0,
   }]));
   const cohorts = new Map(), excluded = new Set();
@@ -60,7 +60,11 @@ export function adEconomics({ members, ledger, settings }, claims, dates, now) {
     const within = t => Number.isFinite(t) && t >= f.requested && t <= now && t < until;
     group.requested++;
     if (now < until) group.developing++;
-    if (within(f.verified)) group.verified++;
+    if (within(f.verified)) {
+      group.verified++;
+      if (f.firstWorkRequest === undefined) group.unknownRequests++;
+      else if (within(f.firstWorkRequest) && f.firstWorkRequest >= f.verified) group.requesting++;
+    }
     if (within(f.agent_added)) group.connected++;
     cohorts.set(member.id, { group, within });
   }

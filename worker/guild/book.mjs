@@ -693,6 +693,17 @@ function recordAgentAdded(member, now, blocked) {
   }
 }
 
+// Owner-only activation signal. A browser approval or status check is not a request
+// for work. Keep this separate from the conversion events sent to Ads Manager.
+function recordWorkRequest(member, workerId, now) {
+  const f = member.funnel;
+  if (!f || f.firstWorkRequest != null || !firstAd(f) || !Number.isFinite(f.verified) ||
+      !Number.isFinite(now) || now < f.verified || !validGuildWorkerId(workerId) || isReportingTest(member)) return;
+  // Do not infer absence of earlier activity for a member who predates tracking.
+  if (f.firstWorkRequest === undefined && now >= f.requested + 30 * 86400000) return;
+  f.firstWorkRequest = now;
+}
+
 function clearSignupAttribution(member) {
   const attribution = member.signupAttribution;
   delete member.signupAttribution;
@@ -4266,6 +4277,7 @@ export class GuildBook {
       const claimId = crypto.randomUUID();
       const expiresAt = now + 30 * 60000;
       setup.usedAt = now;
+      recordWorkRequest(member, workerId, now);
       member.lastWorkPoll = member.lastPairedWorkPoll = now;
       member.onboardingPractice = { status: "open", agent: "local", claimId, workerId, expiresAt, setupId };
       return { ok: true, state: "assigned", job: ONBOARDING_JOB, claimId, attemptId: claimId, workerId, expiresAt };
@@ -4402,6 +4414,7 @@ export class GuildBook {
       closeDeclinedNotOpen(this.state, now);
       applyStaleHoldFix(this.state, now);
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
+      recordWorkRequest(member, workerId, now);
       member.lastWorkPoll = now;
       if (pairedWorker) member.lastPairedWorkPoll = now;
       const practice = member.onboardingPractice;

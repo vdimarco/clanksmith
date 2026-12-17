@@ -9,6 +9,7 @@ export function economicsMetrics(row, spend, cost) {
   return {
     signup: valid(spend) && row.verified ? spend / row.verified : null,
     agent: valid(spend) && row.connected ? spend / row.connected : null,
+    requesting: valid(spend) && row.requesting && !row.unknownRequests ? spend / row.requesting : null,
     ceiling: valid(cost) && !row.incomplete && row.connected ? (row.receipts - row.paid - row.owed + row.forecast - cost) / row.connected : null,
     cash, profit, gap: known ? Math.max(0, -profit) : null,
     ratio: perDollar(profit),
