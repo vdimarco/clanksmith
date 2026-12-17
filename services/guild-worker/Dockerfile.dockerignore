@@ -2,3 +2,4 @@
 !lib/sat-trial.mjs
 !scripts/guild-*.mjs
 !services/guild-worker/*.mjs
+services/guild-worker/review-*.mjs

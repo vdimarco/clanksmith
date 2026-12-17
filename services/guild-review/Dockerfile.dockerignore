@@ -1,0 +1,7 @@
+**
+!lib/sat-trial.mjs
+!worker/guild/proof.mjs
+!worker/guild/proximity.mjs
+!worker/guild/review-input.mjs
+!services/guild-worker/review-*.mjs
+!services/guild-review/*.mjs

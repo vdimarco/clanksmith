@@ -1,3 +1,4 @@
+import { validHolds } from "./guild/hourly-review.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
 import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
@@ -2505,7 +2506,27 @@ async function doctorStatusResponse(request, env) {
   }
 }
 
+// A dedicated Railway credential has no access to admin routes or settlement.
+async function runHourlyReview(request, env) {
+  const holds = String(env?.GUILD_HOURLY_HOLDS || "").split(",");
+  const token = bearer(request);
+  const hash = env?.GUILD_HOURLY_HASH;
+  if (request.method !== "POST" || !validHolds(holds) || !/^[a-f0-9]{64}$/.test(hash || "") ||
+      !/^ghr_[a-f0-9]{64}$/.test(token) || !(await sameSecret(await sha256(token), hash)))
+    return json({ ok: false }, 403);
+  try {
+    const input = await readBody(request, 4096);
+    const fields = { inspect: [], reserve: [], commit: ["id", "lease", "action", "note"], receipt: ["id", "lease"] };
+    if (!input || !Object.hasOwn(fields, input.op) || Object.entries(input).some(([key, value]) =>
+      typeof value !== "string" || (key !== "op" && !fields[input.op].includes(key))))
+      return json({ ok: false }, 400);
+    const result = await deskCall(env, "hourlyReview", { input, holds, now: Date.now() });
+    return json(result, result.ok ? 200 : 409);
+  } catch { return json({ ok: false }, 503); }
+}
+
 export async function handleGuild(request, env, ctx) {
+  if (new URL(request.url).pathname === "/guild/hourly-review") return runHourlyReview(request, env);
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {
