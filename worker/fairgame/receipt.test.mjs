@@ -75,7 +75,7 @@ test("the owner receipt requires a submitted Railway draft, independent of the d
 
 test("backup diagnostics show only the safe owner message and distinguish pending from elapsed backoff", async () => {
   const kv = new Map();
-  const env = { X_REVIEW_TOKEN: "fixture-owner", FAIRGAME_ROUTE: "a".repeat(64), FAIRGAME_SOURCE_HASH: "b".repeat(64),
+  const env = { GUILD_BOOK: new GuildBook(), X_REVIEW_TOKEN: "fixture-owner", FAIRGAME_ROUTE: "a".repeat(64), FAIRGAME_SOURCE_HASH: "b".repeat(64),
     GUILD: { get: async key => kv.get(key), put: async (key, value) => kv.set(key, value) },
     AI: { run: async () => assert.fail("failed reads cannot be reviewed") } };
   const raw = "<private-error>internal response</private-error>";

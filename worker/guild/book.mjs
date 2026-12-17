@@ -13,6 +13,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { canCheckSaved, canShorten, isMaintenance, maintenanceOffer, planRequested, planStatus } from "../fairgame/maintenance.mjs";
+import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -120,6 +121,7 @@ function normalize(state) {
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
       ...(state.settings?.feedPlan ? { feedPlan: state.settings.feedPlan } : {}),
+      ...(state.settings?.feedGate ? { feedGate: state.settings.feedGate } : {}),
     },
   };
 }
@@ -3399,6 +3401,10 @@ export class GuildBook {
     });
   }
 
+  coordinateFeed(args) {
+    return this.run(() => coordinateFeed(this.state.settings, args));
+  }
+
   feedPlan({ route, now, request = false, shorten = false, recheck = false }) {
     if (recheck) return this.run(() => {
       const claim = this.state.claims.find(isMaintenance);
@@ -4398,7 +4404,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, fairGameJobs = [], railwayWorker = false, feedEnabled = false, savedPlan = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -4466,7 +4472,8 @@ export class GuildBook {
       const canServe = claim => (!claim.fairGame || (pairedDraft && claim.workerId === workerId))
         && (!isMaintenance(claim) || (routed && claim.workerId === workerId))
         && (!claim.prizeProject || acceptsPlan(claim.prizeProject));
-      const privateJobs = addFairGameJobs(list, pairedDraft && catalogAvailable ? fairGameJobs : [], this.state);
+      const useFeed = pairedDraft && catalogAvailable && currentFeed(this.state.settings.feedGate, feedScan, now);
+      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state);
       const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));

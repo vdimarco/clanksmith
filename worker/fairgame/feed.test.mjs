@@ -463,6 +463,40 @@ test("a cached verdict cannot extend a listing or payer past its evidence window
   }
 });
 
+test("an older KV listing cannot start a claim after a newer empty primary reaches the desk", async () => {
+  const { env, book, memberId } = await world();
+  await acceptSnapshot(env, snapshot(), now);
+  const old = await privateFeed(env, memberId, id, now);
+  assert.equal(old.offers.length, 1);
+  const args = { jobs: [], memberId, workerId: id, pairedWorker: true, draftOnly: true, now: now + 1,
+    fairGameJobs: old.offers, feedScan: { at: old.at, route: env.FAIRGAME_ROUTE, fallback: old.fallback } };
+  const before = new GuildBook(structuredClone(book.state));
+  assert.equal((await before.nextWork(args)).fairGame, true);
+  await acceptSnapshot(env, { at: now + 1, scanned: 1, dropped, candidates: [] }, now + 1);
+  assert.equal((await book.nextWork(args)).state, "waiting");
+  assert.equal(book.state.claims.length, 0);
+});
+
+test("a crashed backup cannot finish after a replacement grant and desk failure stops public requests", async () => {
+  const { book, env } = await world();
+  const { calls, request } = publicGithub();
+  await assert.rejects(refreshFairGame({ ...env, GUILD_BOOK: undefined }, { request, clock: () => now }), /no desk/);
+  assert.equal(calls.length, 0);
+  const grantArgs = { route: env.FAIRGAME_ROUTE, action: "reserve", at: now, now };
+  const grant = await book.coordinateFeed(grantArgs);
+  assert.ok(grant);
+  const restarted = new GuildBook(structuredClone(book.state));
+  const at = now + 30 * 60000;
+  assert.equal(await restarted.coordinateFeed({ ...grantArgs, at: at - 1, now: at - 1 }), false);
+  const replacement = await restarted.coordinateFeed({ ...grantArgs, at, now: at });
+  assert.ok(replacement && replacement !== grant);
+  for (const action of ["complete", "fail"])
+    assert.equal(await restarted.coordinateFeed({ ...grantArgs, action, grant, now: at, retryAt: at + 3600000 }), false);
+  const finish = { ...grantArgs, action: "complete", at, now: at, grant: replacement };
+  assert.equal(await restarted.coordinateFeed(finish), true);
+  assert.equal(await restarted.coordinateFeed(finish), false);
+});
+
 test("the authenticated worker route identifies the paired poll even with no offers and ignores client labels", async () => {
   const { env, call, book, memberId } = await world();
   await book.setWorkLimit({ memberId, limit: 0, now });
