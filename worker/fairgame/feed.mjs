@@ -7,6 +7,9 @@ const ttl = 45 * 60 * 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
 const feedKey = "guild:fairgame:batch:v1";
 const fallbackKey = "guild:fairgame:fallback:v1";
+const retryKey = "guild:fairgame:retry:v1";
+const retryInterval = 30 * 60000;
+const retrying = new Set();
 const receiptKey = "guild:fairgame:poll:v1";
 const configured = env => digestPattern.test(env.FAIRGAME_ROUTE || "") &&
   digestPattern.test(env.FAIRGAME_SOURCE_HASH || "") && !!env.GUILD;
@@ -44,12 +47,35 @@ function due(batch, now) {
   return Math.floor(now / 60000) - Math.floor(batch.at / 60000) >= 30;
 }
 
-export async function refreshFairGame(env, { request = fetch, clock = Date.now } = {}) {
+export async function refreshFairGame(env, { request = fetch, clock = Date.now, expiredOnly = false } = {}) {
   if (!configured(env) || typeof env.AI?.run !== "function") return null;
   const at = clock();
-  if (!due(await latest(env, at), at)) return null;
+  const batch = await latest(env, at);
+  if (!due(batch, at) || (expiredOnly && batch && at - batch.at < ttl)) return null;
   const snapshot = await scout({ request, now: at, fallback: true });
   return saveSnapshot(env, { at, ...snapshot }, clock(), true);
+}
+
+// Called in the background only for a matched, idle worker. Never refresh a
+// young backup on a poll. The half-hour early refresh is reserved for cron.
+export async function retryExpiredFeed(env, feed, { request = fetch, clock = Date.now } = {}) {
+  if (!configured(env) || typeof env.AI?.run !== "function" || !Number.isSafeInteger(feed?.at) || feed.at < 0) return null;
+  const at = clock();
+  const route = env.FAIRGAME_ROUTE;
+  if ((feed.at && at - feed.at < ttl) || retrying.has(route)) return null;
+  // Coalesce simultaneous polls here while the KV marker propagates. Keep
+  // the marker through failures and treat a clock behind it as still cooling.
+  retrying.add(route);
+  try {
+    const last = await stored(env, retryKey);
+    if (last && (!Number.isSafeInteger(last.at) || at - last.at < retryInterval)) return null;
+    const batch = await latest(env, at);
+    if (batch && at - batch.at < ttl) return null;
+    await env.GUILD.put(retryKey, JSON.stringify({ route, at }), { expirationTtl: 3600 });
+    return await refreshFairGame(env, { request, clock, expiredOnly: true });
+  } finally {
+    retrying.delete(route);
+  }
 }
 
 function active(batch, now) {

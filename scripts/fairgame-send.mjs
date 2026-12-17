@@ -22,7 +22,7 @@ export async function refresh({ source, token, request = fetch, collect = scout 
 
 // A fixture proves that an empty scan is distinguishable from an unavailable
 // model. Only manual dispatch runs this. The server never stores the result.
-export async function verifyReviewer(source, request = fetch) {
+export async function verifyReviewer(source, request = fetch, log = console.log) {
   const at = Date.now();
   const iso = new Date(at - 86400000).toISOString();
   const sample = { repo: "example/calendar", number: 1, title: "Add keyboard navigation to the calendar UI",
@@ -31,15 +31,23 @@ export async function verifyReviewer(source, request = fetch) {
     reward: { amount: 250, currency: "USD" }, crowd: { attempts: 0, claims: 0, openPrs: 0, mergedPrs: 0,
       recent: { attempts: 0, claims: 0, openPrs: 0 } } };
   const response = await request("https://clanksmith.com/guild/fairgame/scan", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(55000),
     headers: { authorization: "Bearer " + source, "content-type": "application/json" },
-    body: JSON.stringify({ verifyOnly: true, at, scanned: 1, candidates: [sample],
+    body: JSON.stringify({ verifyOnly: true, checkBackup: true, at, scanned: 1, candidates: [sample],
       dropped: { listing: 0, payer: 0, competition: 0, changed: 0, budget: 0 } }),
   });
   if (!response.ok) throw new Error("Reviewer check returned HTTP " + response.status);
   const r = await response.json();
   if (!r.ok || !r.verifyOnly || r.reviewed !== 1 || r.rejected?.model_unavailable || r.rejected?.model_invalid)
     throw new Error(r.rejected?.model_unavailable ? "Scope model unavailable." : "No valid scope review.");
+  const probe = r.backup;
+  if (probe?.ok && Number.isInteger(probe.scanned) && probe.scanned >= 0 && probe.scanned <= 50)
+    log("Backup public read passed. Issues scanned=" + probe.scanned + ". No changes saved.");
+  else {
+    const reason = ["limited", "incomplete", "timeout", "unavailable"].includes(probe?.reason)
+      ? probe.reason : "unavailable";
+    log("::warning::Backup public read " + reason + ". Primary scan retained.");
+  }
   return r.qualified === 1;
 }
 
