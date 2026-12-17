@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { draft } from "../../scripts/guild-draft.mjs";
 import { standaloneTick, validatedDraft, WorkerError } from "../../scripts/guild-transport.mjs";
 import { probe, check, model, prefix, checkProject } from "./probe.mjs";
-import { respond } from "./responses.mjs";
+import { draftInstructions, respond } from "./responses.mjs";
 const statusUrl = "https://clanksmith.com/guild/work/doctor-status";
 
 // GET never reserves a job. Existing workers that predate Doctor practice get
@@ -44,7 +44,7 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
   }
   const generateDraft = (brief, abort) => direct
     ? respond({ key, project, signal: abort, request, brief })
-    : generate("codex", brief, { prefix, signal: abort, env: { CODEX_API_KEY: key } });
+    : generate("codex", draftInstructions + "\n\n" + brief, { prefix, signal: abort, env: { CODEX_API_KEY: key } });
   const marker = join(stateDir, "verified");
   const signature = createHmac("sha256", key).update(token + ":" + workerId + ":" + model + (project ? ":" + project : "") + (direct ? ":responses" : "")).digest("hex");
   const verified = await readFile(marker, "utf8").catch(error => {

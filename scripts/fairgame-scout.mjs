@@ -132,21 +132,34 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
   const get = publicReads(token, request, fallback);
   // The scheduled Worker shares an anonymous quota. Two searches, three
   // repo/history pairs and two issue/comments/timeline triples cost at most 14 reads.
-  const pageSize = fallback ? 25 : 50;
+  const pageSize = 25;
   const maxRepos = fallback ? 3 : 15;
   const maxDetails = fallback ? 2 : 8;
   const since = new Date(now - 30 * day).toISOString().slice(0, 10);
   const hits = new Map();
   const dropped = { listing: 0, payer: 0, changed: 0, competition: 0, budget: 0 };
+  const readPage = async (q, page) => {
+    const result = await get("/search/issues?q=" + encodeURIComponent(q) + "&sort=updated&order=desc&per_page=" + pageSize
+      + (page === 1 ? "" : "&page=" + page), "search");
+    if (result?.incomplete_results !== false || !Array.isArray(result.items) || result.items.length > pageSize ||
+        (result.total_count !== undefined && (!Number.isSafeInteger(result.total_count) || result.total_count < 0 ||
+          result.items.length !== Math.min(pageSize, Math.max(0, result.total_count - (page - 1) * pageSize)))))
+      throw new Error("Incomplete GitHub search.");
+    return result;
+  };
   for (const label of [BOUNTY_LABEL, "bounty"]) {
     const q = 'is:public is:open is:issue no:assignee label:"' + label + '" -label:"' + PAID_LABEL +
       '" -repo:limitlessprojects/Go-Hybrid updated:>=' + since;
-    const result = await get("/search/issues?q=" + encodeURIComponent(q) + "&sort=updated&order=desc&per_page=" + pageSize, "search");
-    if (result?.incomplete_results !== false || !Array.isArray(result.items) || result.items.length > pageSize ||
-        (fallback && result.total_count !== undefined && (!Number.isSafeInteger(result.total_count) ||
-          result.items.length !== Math.min(pageSize, result.total_count))))
-      throw new Error("Incomplete GitHub search.");
-    for (const issue of result.items) {
+    const first = await readPage(q, 1);
+    const items = [...first.items];
+    // Always cover new activity, then rotate through older issues inside the
+    // same 30-day window. Construct page numbers locally; do not follow links.
+    if (!fallback && first.total_count > pageSize) {
+      const otherPages = Math.ceil(Math.min(first.total_count, 1000) / pageSize) - 1;
+      const page = 2 + Math.floor(now / 900000) % otherPages;
+      items.push(...(await readPage(q, page)).items);
+    }
+    for (const issue of items) {
       const repo = repository(issue);
       if (!repo) { dropped.listing++; continue; }
       const key = repo + "#" + issue.number;
@@ -157,7 +170,7 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
   }
 
   const scanned = hits.size + dropped.listing;
-  // At most 2 searches, 15 repo + reward reads and 8 issue + discussion
+  // At most 4 searches, 15 repo + reward reads and 8 issue + discussion
   // snapshots. Keep requests sequential to avoid bursts on shared runners.
   const repos = new Map();
   const candidates = [];

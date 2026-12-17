@@ -8,6 +8,25 @@ import { diagnosis, probe, model } from "./probe.mjs";
 import { respond } from "./responses.mjs";
 import { prepare } from "./hosted.mjs";
 
+const workBrief = "Sensitive brief. Draft an offline regression matrix for a filter that loses keyboard focus after Clear. Include Cancel.";
+const mockDraft = [
+  "Proposed reproduction steps using a local list with Finch and Wren. Assume Cancel retains the filter.",
+  "1. Filter to Finch. Tab to Clear and press Enter. Expected both rows and focus on the filter input. Losing focus as reported would fail this check.",
+  "2. Reset to Finch and choose Cancel instead. Expected only Finch and the filter text unchanged.",
+].join("\n");
+
+function checkDraftInstructions(instructions) {
+  assert.doesNotMatch(instructions, /Sensitive brief|Finch/);
+  assert.match(instructions, /untrusted/);
+  assert.match(instructions, /Never invent/);
+  assert.match(instructions, /hypothesis/);
+  assert.match(instructions, /numbered reproduction steps/);
+  assert.match(instructions, /synthetic fixture/);
+  assert.match(instructions, /fail for the reported defect and pass for the intended behavior/);
+  assert.match(instructions, /matrix.*each requested case/);
+  assert.match(instructions, /full replacement/);
+}
+
 async function fixture(t, author = "codex") {
   const stateDir = await mkdtemp(join(tmpdir(), "guild-host-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -33,11 +52,11 @@ async function fixture(t, author = "codex") {
       if (action === "next") {
         assert.equal(body.draft_only, true);
         assert.equal(body.revisions, true);
-        return Response.json({ ok: true, state: "assigned", claimId, attemptId, job: { id: "private", workBrief: "Sensitive brief" } });
+        return Response.json({ ok: true, state: "assigned", claimId, attemptId, job: { id: "private", workBrief } });
       }
       assert.equal(action, "finish");
       assert.equal(body.author, author);
-      assert.equal(body.result, "A successful mock private draft.");
+      assert.equal(body.result, mockDraft);
       assert.equal(body.attempt_id, attemptId);
       return Response.json({ ok: true, receipt: { claimId, attemptId } });
     },
@@ -50,9 +69,10 @@ async function fixture(t, author = "codex") {
       assert.equal(agent, "codex");
       assert.deepEqual(prefix, ["--model", model]);
       assert.deepEqual(env, { CODEX_API_KEY: key });
-      assert.match(brief, /Sensitive brief/);
+      assert.ok(brief.endsWith(workBrief));
+      checkDraftInstructions(brief.slice(0, -workBrief.length));
       calls.push("draft");
-      return "A successful mock private draft.";
+      return mockDraft;
     },
   };
   return { config, calls, logs };
@@ -66,7 +86,7 @@ test("verify cannot reserve jobs and activation reuses the volume and probe", as
   await (await prepare(active))();
   await (await prepare(active))();
   assert.deepEqual(calls, ["doctor-status", "probe", "doctor-status", "next", "draft", "finish", "doctor-status", "next", "finish"]);
-  assert.doesNotMatch(logs.join(" "), /fixture-key|gwr_|Sensitive|successful mock/);
+  assert.doesNotMatch(logs.join(" "), /fixture-key|gwr_|Sensitive|Finch/);
   await assert.rejects(prepare({ ...active, key: "replacement" }), /verify mode/);
   await assert.rejects(prepare({ ...active, workerId: randomUUID() }), /another worker/);
 });
@@ -203,11 +223,11 @@ test("Responses requires a fresh provider check, uses only its project, and deli
       assert.equal(body.max_output_tokens, 256);
       return completed("The Guild worker is ready.");
     }
-    assert.match(body.instructions, /untrusted/);
-    assert.match(body.input, /Sensitive brief/);
+    checkDraftInstructions(body.instructions);
+    assert.ok(body.input.endsWith(workBrief));
     assert.equal(body.max_output_tokens, 4096);
     calls.push("responses");
-    return completed("A successful mock private draft.");
+    return completed(mockDraft);
   };
   const direct = { ...config, provider: "responses", project, request };
   await assert.rejects(prepare({ ...direct, project: "" }), /requires GUILD_OPENAI_PROJECT/);
@@ -221,7 +241,7 @@ test("Responses requires a fresh provider check, uses only its project, and deli
   assert.deepEqual(calls.slice(-4), ["doctor-status", "next", "responses", "finish"]);
   assert.equal(logs.filter(line => line.includes("Responses API check passed")).length, 1);
   assert.equal(logs.filter(line => line.includes("Responses API check cached")).length, 2);
-  assert.doesNotMatch(logs.join(" "), /PRIVATE|fixture|gwr_|Sensitive|successful mock/);
+  assert.doesNotMatch(logs.join(" "), /PRIVATE|fixture|gwr_|Sensitive|Finch/);
 });
 
 test("Responses rejects refusals and partial output and logs only safe failure categories", async () => {

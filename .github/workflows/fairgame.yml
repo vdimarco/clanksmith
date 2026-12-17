@@ -1,7 +1,8 @@
 name: Fair Game scout
 on:
   schedule:
-    - cron: '11,41 * * * *'
+    # Schedule two refresh opportunities before the 45-minute expiry.
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:

@@ -57,6 +57,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       || !["schedule", "workflow_dispatch"].includes(GITHUB_EVENT_NAME)) throw new Error("Production workflow only.");
   const status = await refresh({ source: FAIRGAME_SOURCE, token: GH_TOKEN });
   const counts = ["scanned", "candidates", "reviewed", "qualified"].map(k => k + "=" + Number(status[k]));
+  for (const key of ["listing", "payer", "changed", "competition", "budget"]) {
+    if (Number.isSafeInteger(status.dropped?.[key])) counts.push(key + "=" + status.dropped[key]);
+  }
   console.log("Fair Game scan recorded. " + counts.join(" "));
   if (GITHUB_EVENT_NAME === "workflow_dispatch") {
     const accepted = await verifyReviewer(FAIRGAME_SOURCE);

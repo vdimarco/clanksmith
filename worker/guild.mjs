@@ -1324,6 +1324,7 @@ async function capacityRequest(request, env, action, ctx) {
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
         railwayWorker: Boolean(feed) || (pairedWorker && await matchesWorkerRoute(env, member.id, workerId)),
         ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
+        feedEnabled: Boolean(feed),
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
       if (feed && result.ok && ctx?.waitUntil) {
@@ -1704,12 +1705,31 @@ async function adminWorkers(request, env, activityOnly = false) {
 }
 
 async function adminFairGame(request, env) {
-  if (request.method !== "GET") return json({ error: "method" }, 405);
+  const queue = request.method === "POST";
+  if (!queue && request.method !== "GET") return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
-  if (!auth.ok && auth.login) return html(renderLogin());
+  if (!auth.ok && auth.login && !queue) return html(renderLogin());
   if (!auth.ok) return json({ error: "unauthorized" }, auth.status);
+  if (queue) {
+    let input;
+    try { input = await readBody(request, 256); }
+    catch { return fail(request, "Invalid request.", 400); }
+    if (input?.action !== "request-backup-plan" || Object.keys(input).length !== 1)
+      return fail(request, "Choose the internal backup plan.", 400);
+  }
   try {
-    const status = await feedStatus(env, Date.now());
+    const now = Date.now();
+    const status = await feedStatus(env, now);
+    if (status.enabled) {
+      // Keep scan diagnostics available even when the queue is down.
+      const plan = deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now, request: queue });
+      status.plan = queue ? await plan : await plan.catch(() => null);
+    }
+    if (queue) {
+      if (!status.plan) return fail(request, "The paired feed is disabled.", 409);
+      return wantsJson(request) ? json(status.plan, status.plan.state === "queued" ? 202 : 200)
+        : redirect(new URL("/guild/admin/fairgame#maintenance", request.url).href);
+    }
     return wantsJson(request) ? json(status) : html(renderFairGameStatus(status));
   } catch { return json({ error: "status_unavailable" }, 503); }
 }

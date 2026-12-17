@@ -67,6 +67,40 @@ test("public reads yield a bounded, deduplicated candidate with no raw discussio
   assert.equal(calls[3].searchParams.get("state"), "closed");
 });
 
+test("authenticated scans rotate older results, keep recent listings and validate every page", async () => {
+  const pages = [];
+  const sample = issue(555);
+  let incomplete = false;
+  const request = async url => {
+    const u = new URL(url);
+    if (u.pathname === "/search/issues") {
+      if (!u.searchParams.get("q").includes("💎"))
+        return Response.json({ items: [], total_count: 0, incomplete_results: false });
+      const page = Number(u.searchParams.get("page") || 1);
+      pages.push(page);
+      const items = Array.from({ length: 25 }, (_, i) => ({ ...issue(100 * page + i), locked: true }));
+      if (page !== 1) items[0] = sample;
+      return Response.json({ items, total_count: 100, incomplete_results: incomplete && page !== 1 });
+    }
+    if (u.pathname.endsWith("/editor")) return Response.json({ full_name:"acme/editor", archived:false, private:false, fork:false, pushed_at:ago(1) });
+    if (u.pathname.endsWith("/issues")) return Response.json([paid("acme/editor")]);
+    return Response.json(u.pathname.endsWith("/555") ? sample : []);
+  };
+  for (const offset of [0, 900000]) {
+    const result = await scout({ token: "fixture", request, now: now + offset });
+    assert.equal(result.scanned, 50);
+    assert.equal(result.candidates[0].number, 555);
+  }
+  assert.equal(pages[0], 1);
+  assert.equal(pages[2], 1);
+  assert.notEqual(pages[1], pages[3]);
+  incomplete = true;
+  await assert.rejects(scout({ token: "fixture", request, now }), /Incomplete/);
+  pages.length = 0;
+  await scout({ fallback: true, request, now });
+  assert.deepEqual(pages, [1]);
+});
+
 test("accept only explicit, consistent prices from the issue", async () => {
   for (const [field, amount, currency] of [
     [{ title: "[$250] Fix tabs", body: "Add a test." }, 250, "USD"],

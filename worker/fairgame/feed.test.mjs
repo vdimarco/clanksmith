@@ -164,6 +164,103 @@ test("a private draft survives a disconnected upload and an empty next scan, wit
   assert.equal(network.mock.callCount(), 0);
 });
 
+const requestPlan = { action: "request-backup-plan" };
+
+test("only the owner can request a fixed internal plan, bound to the configured pair and a normal work slot", async () => {
+  const { env, call, memberId, book, kv } = await world();
+  const path = "admin/fairgame";
+  // Isolate the no-work case from the changing public board.
+  for (const job of await guildJobs(env)) book.state.closedJobs[job.id] = { at: now, reason: "closed" };
+  const poll = async (workerId = id) => (await call("work/next", worker, { worker_id: workerId })).json();
+  for (const token of [source, worker, "other"]) assert.equal((await call(path, token, requestPlan)).status, 401);
+  assert.equal((await call(path, "admin", { ...requestPlan, workBrief: "alternate" })).status, 400);
+  assert.equal((await call(path, "admin", {})).status, 400);
+  assert.equal(book.state.settings.feedPlan, undefined);
+  const status = await (await call(path, "admin")).json();
+  assert.deepEqual(status.plan, { state: "available" });
+  assert.match(await (await call(path, "admin", undefined, "text/html")).text(), /Request one private plan/);
+  const queued = await call(path, "admin", requestPlan);
+  assert.equal(queued.status, 202);
+  const plan = await queued.json();
+  assert.equal(plan.state, "queued");
+  assert.deepEqual(await (await call(path, "admin", requestPlan)).json(), plan);
+  assert.ok(!kv.has("guild:leads:v1"));
+  assert.equal(book.state.claims.length, 0);
+  const member = book.member(memberId);
+  await book.setWorkLimit({ memberId, limit: 0, now });
+  assert.equal((await poll()).state, "paused");
+  await book.setWorkLimit({ memberId, limit: 1, now });
+  member.draftCooldown = { [id]: { until: Date.now() + 60000 } };
+  assert.notEqual((await poll()).state, "assigned");
+  delete member.draftCooldown;
+  const original = env.FAIRGAME_ROUTE;
+  const other = crypto.randomUUID();
+  env.FAIRGAME_ROUTE = await digest("fairgame:v1:" + memberId + ":" + other);
+  assert.notEqual((await poll(other)).state, "assigned");
+  env.FAIRGAME_ROUTE = original;
+  const args = { memberId, jobs: [], workerId: id, pairedWorker: true, draftOnly: true,
+    feedEnabled: true, railwayWorker: true, now: Date.now() };
+  for (const patch of [{ pairedWorker: false }, { feedEnabled: false }, { railwayWorker: false },
+    { catalogAvailable: false }, { draftOnly: false }]) {
+    assert.notEqual((await book.nextWork({ ...args, ...patch })).state, "assigned");
+  }
+  assert.equal(book.state.claims.length, 0);
+  const [a, b] = await Promise.all([poll(), poll()]);
+  assert.equal(a.state, "assigned");
+  assert.equal(b.claimId, a.claimId);
+  assert.match(a.job.title, /internal.*unpaid/);
+  assert.match(a.job.workBrief, /delayed KV/);
+  assert.equal(a.fairGame, undefined);
+  assert.notEqual((await poll(other)).claimId, a.claimId);
+  const finish = { memberId, claimId: a.claimId, workerId: id, attemptId: a.attemptId, now: Date.now(),
+    result: "Proposed steps to reproduce: start two readers at minute 30 with delayed KV. Expected: one read. No tests were run." };
+  assert.equal((await book.finishWork(finish)).ok, false);
+  const submitted = await book.finishWork({ ...finish, pairedWorker: true, author: "openai-responses" });
+  assert.equal(submitted.receipt.status, "submitted");
+  assert.equal(submitted.gradeBrief, a.job.workBrief);
+  assert.equal(book.reviewCandidates({ claimId: a.claimId }).length, 0);
+  assert.equal((await book.review({ claimId: a.claimId, decision: "accept", gross: "500", currency: "USD", now })).ok, false);
+  assert.equal((await book.returnToRework({ claimId: a.claimId, submissionRevision: 1, now, note: "Try this again." })).ok, false);
+  assert.equal((await poll()).state, "daily_limit");
+  const saved = await (await call(path, "admin", requestPlan)).json();
+  assert.deepEqual(saved, { state: "submitted", claimId: a.claimId });
+  assert.equal((await feedStatus(env, Date.now())).poll.lastAssignment, null);
+  const page = await (await call(path, "admin", undefined, "text/html")).text();
+  const detail = await (await call("admin/claim?id=" + a.claimId, "admin", undefined, "text/html")).text();
+  assert.match(detail, /Internal plans are unpaid/);
+  assert.match(detail, /Accept plan/);
+  assert.doesNotMatch(detail, /Return for rework|Reopen board job|name="gross"/);
+  assert.match(page, /View plan · submitted/);
+  assert.doesNotMatch(page, /Request one private plan/);
+  const dash = await book.dashboard({ memberId, jobs: [], now: Date.now() });
+  assert.ok(!JSON.stringify(dash).includes(original));
+  assert.equal(dash.claims[0].workResult, finish.result);
+  assert.equal((await book.agentView({ memberId, jobs: [], now })).claims.length, 0);
+  await book.setWorkLimit({ memberId, limit: "continuous", now });
+  book.state.claims[0].grade = { score: 15 };
+  assert.notEqual((await poll()).state, "assigned");
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("requests survive restart, expire after 30 minutes and never displace an eligible offer", async () => {
+  const { book, call, env, memberId } = await world();
+  const plan = await (await call("admin/fairgame", "admin", requestPlan)).json();
+  const restart = new GuildBook(structuredClone(book.state));
+  const args = { memberId, jobs: [], workerId: id, pairedWorker: true, draftOnly: true,
+    feedEnabled: true, railwayWorker: true, now: plan.expiresAt };
+  assert.equal((await restart.feedPlan({ route: env.FAIRGAME_ROUTE, now: plan.expiresAt - 1 })).state, "queued");
+  assert.notEqual((await restart.nextWork(args)).state, "assigned");
+  assert.equal((await restart.feedPlan({ route: env.FAIRGAME_ROUTE, now: args.now })).state, "available");
+  assert.equal((await acceptSnapshot(env, snapshot(), now)).qualified, 1);
+  const assigned = await (await call("work/next", worker, { worker_id: id })).json();
+  assert.equal(assigned.fairGame, true);
+  assert.match(assigned.job.workBrief, /private text proposal/);
+  assert.equal(book.state.claims.length, 1);
+  env.FAIRGAME_ROUTE = "";
+  assert.equal((await call("admin/fairgame", "admin", requestPlan)).status, 409);
+});
+
 test("manual model check never inserts its fixture or clears a real batch", async () => {
   const { env, call, kv, book } = await world();
   await acceptSnapshot(env, snapshot(), now);
@@ -270,30 +367,80 @@ test("the scheduled backup is anonymous, bounded, and routes only fresh qualifie
   const at = now + 31 * 60000;
   assert.ok((await acceptSnapshot(env, { at, scanned: 1, dropped, candidates: [] }, at)).ok);
   assert.equal((await feedStatus(env, at)).offers.length, 0);
-  assert.equal(await scan(75), null);
+  assert.equal(await scan(60), null);
   assert.equal(calls.length, 28);
-  assert.equal((await scan(76)).qualified, 1);
+  assert.equal((await scan(61)).qualified, 1);
+  const edge = at + 45 * 60000;
+  assert.equal((await feedStatus(env, edge - 1)).at, at);
+  assert.equal((await privateFeed(env, memberId, id, edge - 1)).offers.length, 0);
+  assert.equal((await privateFeed(env, memberId, id, edge)).offers.length, 1);
+  assert.equal((await feedStatus(env, edge)).at, now + 61 * 60000);
+  assert.equal(await scan(76), null);
+  assert.equal(calls.length, 42);
+  assert.equal((await feedStatus(env, now + 106 * 60000)).offers.length, 0);
 });
 
 test("private repositories, failed checks and incomplete scans never supply backup work or extend an expired scan", async () => {
-  const { env, kv } = await world();
   const { request } = publicGithub();
   const clock = () => now + 30 * 60000;
-  assert.equal((await refreshFairGame(env, { request: publicGithub(["example/private"]).request, clock: () => now })).qualified, 0);
-  const before = [...kv.entries()];
-  for (const bad of [new Response(null, { status: 302 }), new Response(null, { status: 429 }),
-    Response.json({ incomplete_results: false, total_count: 1, items: [] }),
-    Response.json({ incomplete_results: true, items: [] }), new Response("{")]) {
+  for (const [bad, reason] of [
+    [new Response("private detail", { status: 302 }), "unavailable"],
+    [new Response("private detail", { status: 429 }), "limited"],
+    [Response.json({ incomplete_results: false, total_count: 1, items: [] }), "incomplete"],
+    [Response.json({ incomplete_results: true, items: [] }), "incomplete"],
+    [new Response("{"), "unavailable"],
+  ]) {
+    const { env, kv } = await world();
+    assert.equal((await refreshFairGame(env, { request: publicGithub(["example/private"]).request, clock: () => now })).qualified, 0);
     await assert.rejects(refreshFairGame(env, { clock, request: async () => bad }), /GitHub/);
+    const status = await feedStatus(env, clock());
+    assert.equal(status.at, now);
+    assert.equal(status.expiresAt, now + 45 * 60000);
+    assert.equal(status.backupFailure.reason, reason);
+    assert.equal(status.backupFailure.retryAt, clock() + (bad.status === 302 ? 60 : 30) * 60000);
+    assert.doesNotMatch(JSON.stringify([...kv.values()]), /private detail/);
+    assert.equal(await refreshFairGame(env, { request, clock }), null);
   }
+  const { env } = await world();
   const offline = { ...env, AI: { run: async () => { throw new Error("offline"); } } };
-  assert.deepEqual(await refreshFairGame(offline, { request, clock }), { error: "review_unavailable" });
-  assert.deepEqual([...kv.entries()], before);
+  assert.deepEqual(await refreshFairGame(offline, { request, clock: () => now }), { error: "review_unavailable" });
+  assert.equal((await feedStatus(env, now)).at, null);
+  assert.equal((await feedStatus(env, now)).backupFailure.reason, "review_unavailable");
   assert.equal((await refreshFairGame(env, { request, clock })).qualified, 1);
+  assert.equal((await feedStatus(env, clock())).backupFailure, null);
   await assert.rejects(refreshFairGame(env, { clock: () => now + 60 * 60000,
     request: async () => new Response(null, { status: 503 }) }), /GitHub/);
   assert.equal((await feedStatus(env, now + 74 * 60000)).offers.length, 1);
   assert.equal((await feedStatus(env, now + 75 * 60000)).offers.length, 0);
+});
+
+test("rate-limited cron and paired polls back off together without blocking new authenticated evidence", async () => {
+  const { env, memberId } = await world();
+  await acceptSnapshot(env, { at: now, scanned: 1, dropped, candidates: [] }, now);
+  const prefetched = now + 30 * 60000;
+  const reset = prefetched + 54 * 60000;
+  const { calls, request } = publicGithub();
+  await assert.rejects(refreshFairGame(env, {
+    request: async () => new Response("not for display", { status: 403, headers: {
+      "x-ratelimit-reset": String(Math.floor(reset / 1000)), "retry-after": "120",
+    } }), clock: () => prefetched,
+  }), /GitHub/);
+  const at = now + 60 * 60000;
+  const stale = await privateFeed(env, memberId, id, at);
+  assert.equal(stale.offers.length, 0);
+  assert.deepEqual((await feedStatus(env, at)).backupFailure,
+    { at: prefetched, reason: "limited", retryAt: Math.floor(reset / 1000) * 1000 });
+  assert.equal(await refreshFairGame(env, { request, clock: () => at }), null);
+  assert.equal(await retryExpiredFeed(env, stale, { request, clock: () => at + 1 }), null);
+  assert.equal(calls.length, 0);
+  assert.equal((await acceptSnapshot(env, { ...snapshot(), at }, at + 7 * 60000)).qualified, 1);
+  const recovered = await privateFeed(env, memberId, id, at + 8 * 60000);
+  assert.equal(recovered.offers[0].validUntil, at + 45 * 60000);
+  assert.equal((await feedStatus(env, at + 8 * 60000)).backupFailure, null);
+  const later = at + 30 * 60000;
+  assert.equal((await acceptSnapshot(env, { ...snapshot(), at: later }, later + 5 * 60000)).cached, true);
+  assert.equal((await privateFeed(env, memberId, id, later + 5 * 60000)).offers[0].validUntil, later + 45 * 60000);
+  assert.equal((await privateFeed(env, memberId, id, later + 45 * 60000)).offers.length, 0);
 });
 
 test("a primary scan arriving during scheduled review supersedes the backup, including a successful empty result", async () => {
@@ -369,6 +516,53 @@ test("a missing scan respects a future retry marker and rechecks for an arriving
   assert.equal(calls.length, 0);
   assert.equal((await feedStatus(env, at)).at, at);
   assert.equal((await feedStatus(env, at)).stats.fallback, undefined);
+});
+
+test("a matched idle poll prepares one standby at 30 minutes and shares its budget with cron", async () => {
+  const { env, memberId } = await world();
+  await acceptSnapshot(env, { at: now, scanned: 1, dropped, candidates: [] }, now);
+  const { calls, request } = publicGithub();
+  const primary = await privateFeed(env, memberId, id, now);
+  const at = now + 30 * 60000;
+  const idle = (time, feed = primary) => retryExpiredFeed(env, feed, { request, clock: () => time });
+  const cron = time => refreshFairGame(env, { request, clock: () => time });
+  assert.equal(await idle(at - 1), null);
+  assert.equal(calls.length, 0);
+  const [prepared, skipped] = await Promise.all([idle(at), cron(at)]);
+  assert.equal(prepared.qualified, 1);
+  assert.equal(skipped, null);
+  assert.equal(await cron(at + 1), null);
+  assert.equal(await idle(at + 60000), null);
+  assert.equal((await privateFeed(env, memberId, id, now + 45 * 60000 - 1)).offers.length, 0);
+  const active = await privateFeed(env, memberId, id, now + 45 * 60000);
+  assert.equal(active.at, at);
+  assert.equal(active.offers.length, 1);
+  assert.equal(await idle(at + 30 * 60000, active), null);
+  assert.equal(await idle(at + 45 * 60000 - 1), null);
+  assert.equal(calls.length, 7);
+  assert.equal((await idle(at + 45 * 60000, active)).qualified, 1);
+  assert.equal(calls.length, 14);
+});
+
+test("an authenticated primary arriving during either retry marker write stops the scheduled reads", async () => {
+  for (const idle of [true, false]) {
+    const { env, memberId } = await world();
+    await acceptSnapshot(env, { at: now, scanned: 1, dropped, candidates: [] }, now);
+    const feed = await privateFeed(env, memberId, id, now);
+    const at = now + 30 * 60000;
+    const { calls, request } = publicGithub();
+    const put = env.GUILD.put;
+    env.GUILD.put = async (...args) => {
+      env.GUILD.put = put;
+      await put(...args);
+      await acceptSnapshot(env, { ...snapshot(), at }, at);
+    };
+    const options = { request, clock: () => at };
+    assert.equal(await (idle ? retryExpiredFeed(env, feed, options) : refreshFairGame(env, options)), null);
+    assert.equal(calls.length, 0);
+    assert.equal((await feedStatus(env, at)).at, at);
+    assert.equal((await feedStatus(env, at)).offers.length, 1);
+  }
 });
 
 test("only an idle matched poll refreshes missing evidence and the next poll can take the private draft", async () => {

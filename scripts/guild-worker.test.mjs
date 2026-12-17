@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createClient, runWorker, standaloneTick, validatedDraft } from "./guild-transport.mjs";
 import { createTick } from "./guild-runner.mjs";
 
@@ -148,6 +148,20 @@ test("shutdown during a poll prevents a new model call", async t => {
   } });
   await tick();
   assert.equal(drafts.length, 0);
+});
+
+test("a fresh delivery has a receipt for the exact text without exposing the claim or writing", async t => {
+  const { restart, config, logs, next, calls } = await setup(t);
+  const receipt = { claimId: next.claimId, attemptId: next.claimId, status: "submitted" };
+  config.response = () => Response.json({ ok: true, receipt });
+  await restart()();
+  const result = calls.at(-1).body.result;
+  const ref = createHash("sha256").update("guild-draft:v1:" + next.claimId + "\n" + result).digest("hex").slice(0, 12);
+  assert.equal(logs.at(-1), "Private draft submitted. Receipt " + ref);
+  config.response = () => Response.json({ ok: true, replayed: true, receipt });
+  await restart()();
+  assert.equal(logs.filter(l => l.includes(ref)).length, 1);
+  assert.ok(!logs.join("").includes(next.claimId) && !logs.join("").includes(result));
 });
 
 test("a receipt for a different assignment is never reported as submitted", async t => {
