@@ -1706,6 +1706,7 @@ async function adminWorkers(request, env, activityOnly = false) {
 
 async function adminFairGame(request, env) {
   const queue = request.method === "POST";
+  let shorten = false;
   if (!queue && request.method !== "GET") return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
   if (!auth.ok && auth.login && !queue) return html(renderLogin());
@@ -1714,7 +1715,8 @@ async function adminFairGame(request, env) {
     let input;
     try { input = await readBody(request, 256); }
     catch { return fail(request, "Invalid request.", 400); }
-    if (input?.action !== "request-backup-plan" || Object.keys(input).length !== 1)
+    shorten = input?.action === "shorten-backup-plan";
+    if ((!shorten && input?.action !== "request-backup-plan") || Object.keys(input).length !== 1)
       return fail(request, "Choose the internal backup plan.", 400);
   }
   try {
@@ -1722,11 +1724,11 @@ async function adminFairGame(request, env) {
     const status = await feedStatus(env, now);
     if (status.enabled) {
       // Keep scan diagnostics available even when the queue is down.
-      const plan = deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now, request: queue });
+      const plan = deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now, request: queue, shorten });
       status.plan = queue ? await plan : await plan.catch(() => null);
     }
     if (queue) {
-      if (!status.plan) return fail(request, "The paired feed is disabled.", 409);
+      if (!status.plan) return fail(request, shorten ? "This assignment cannot be retried." : "The paired feed is disabled.", 409);
       return wantsJson(request) ? json(status.plan, status.plan.state === "queued" ? 202 : 200)
         : redirect(new URL("/guild/admin/fairgame#maintenance", request.url).href);
     }

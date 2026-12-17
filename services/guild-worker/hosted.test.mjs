@@ -15,7 +15,16 @@ const mockDraft = [
   "2. Reset to Finch and choose Cancel instead. Expected only Finch and the filter text unchanged.",
 ].join("\n");
 
-function checkDraftInstructions(instructions) {
+function checkDraftInstructions(instructions, compact = false) {
+  if (compact) {
+    assert.match(instructions, /previous draft was too long.*240 words and 2000 characters/);
+    assert.doesNotMatch(instructions, /400 words/);
+  } else {
+    assert.match(instructions, /200 to 330 words.*400 words and 3000 characters/);
+    assert.doesNotMatch(instructions, /previous draft was too long/);
+  }
+  assert.match(instructions, /four compact scenarios/);
+  assert.match(instructions, /required counts or timing/);
   assert.doesNotMatch(instructions, /Sensitive brief|Finch/);
   assert.match(instructions, /untrusted/);
   assert.match(instructions, /Never invent/);
@@ -110,6 +119,30 @@ test("provider failures suspend polling after the bounded retry", async t => {
   assert.ok(await tick() >= 60000);
   await assert.rejects(tick(), /cooldown/);
   assert.equal(calls.filter(c => c === "next").length, 2);
+});
+
+test("the hosted CLI tightens the budget only for a matching oversized brief", async t => {
+  for (const changed of [false, true]) {
+    const { config } = await fixture(t);
+    const prompts = [];
+    await prepare(config);
+    const tick = await prepare({ ...config, mode: "active", generate: async (_, prompt) => {
+      prompts.push(prompt);
+      if (prompts.length === 1) throw Object.assign(new Error("Draft over length"), { detail: "over_length" });
+      return mockDraft;
+    }, request: async (url, opts) => {
+      const response = await config.request(url, opts);
+      if (!changed || !url.endsWith("/next") || !prompts.length) return response;
+      const next = await response.json();
+      next.job.workBrief = "Replacement brief";
+      return Response.json(next);
+    } });
+    await assert.rejects(tick(), { detail: "over_length" });
+    await tick();
+    assert.equal(prompts.length, 2);
+    checkDraftInstructions(prompts[0].slice(0, -workBrief.length));
+    checkDraftInstructions(prompts[1].slice(0, -(changed ? "Replacement brief" : workBrief).length), !changed);
+  }
 });
 
 test("diagnostics expose only fixed categories and distinguish quota from rate limits", () => {
@@ -256,6 +289,43 @@ test("Responses rejects refusals and partial output and logs only safe failure c
   await assert.rejects(attempt(() => Response.json({ error: { code: "PRIVATE" } }, { status: 400 })),
     { message: "Responses API HTTP 400 (cause unconfirmed)" });
   await assert.rejects(attempt(() => { throw new Error("PRIVATE"); }), { ambiguous: true, message: "Responses API connection interrupted" });
+});
+
+test("Responses shortens only the existing retry and never uploads a truncated draft", async t => {
+  for (const tooLongAgain of [false, true]) {
+    const { config, calls, logs } = await fixture(t, "openai-responses");
+    const drafts = [], failures = [];
+    const request = async (url, init) => {
+      if (url.endsWith("/models")) return Response.json({ data: [{ id: model }] });
+      if (url.endsWith("/failed")) {
+        failures.push(JSON.parse(init.body));
+        return Response.json({ ok: true });
+      }
+      if (!url.endsWith("/responses")) return config.request(url, init);
+      const body = JSON.parse(init.body);
+      if (!body.instructions) return completed("The Guild worker is ready.");
+      drafts.push(body);
+      return completed(drafts.length === 1 || tooLongAgain ? "OVERSIZED".repeat(700) : mockDraft);
+    };
+    const direct = { ...config, request, provider: "responses", project: "proj_fixture" };
+    await prepare(direct);
+    const tick = await prepare({ ...direct, mode: "active" });
+    await assert.rejects(tick(), { detail: "over_length" });
+    assert.equal(drafts.length, 1);
+    assert.ok(!calls.includes("finish"));
+    await tick();
+    if (tooLongAgain) await assert.rejects(tick(), /cooldown/);
+    assert.equal(drafts.length, 2);
+    checkDraftInstructions(drafts[0].instructions);
+    checkDraftInstructions(drafts[1].instructions, true);
+    assert.equal(drafts[0].max_output_tokens, 4096);
+    assert.deepEqual(drafts[1], { ...drafts[0], instructions: drafts[1].instructions });
+    assert.equal(calls.filter(x => x === "finish").length, tooLongAgain ? 0 : 1);
+    assert.deepEqual(failures.map(f => [f.reason, f.detail]), tooLongAgain ? [["model_failed", "over_length"]] : []);
+    assert.match(logs.join(" "), /exceeded 6000 characters/);
+    assert.doesNotMatch(JSON.stringify([drafts, failures, logs]), /OVERSIZED/);
+    assert.doesNotMatch(logs.join(" "), /Sensitive|Finch|gwr_|fixture-key/);
+  }
 });
 
 test("only the readiness prompt retries a 503 and respects Retry-After within a bounded window", async () => {

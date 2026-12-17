@@ -1,10 +1,10 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { draft } from "../../scripts/guild-draft.mjs";
 import { standaloneTick, validatedDraft, WorkerError } from "../../scripts/guild-transport.mjs";
 import { probe, check, model, prefix, checkProject } from "./probe.mjs";
-import { draftInstructions, respond } from "./responses.mjs";
+import { compactDraftInstructions, draftInstructions, respond } from "./responses.mjs";
 const statusUrl = "https://clanksmith.com/guild/work/doctor-status";
 
 // GET never reserves a job. Existing workers that predate Doctor practice get
@@ -42,9 +42,10 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
     const listed = await checkProject(key, project, signal, request);
     log("Project catalog accessible. Configured model " + (listed ? "listed." : "absent from catalog."));
   }
-  const generateDraft = (brief, abort) => direct
-    ? respond({ key, project, signal: abort, request, brief })
-    : generate("codex", draftInstructions + "\n\n" + brief, { prefix, signal: abort, env: { CODEX_API_KEY: key } });
+  const generateDraft = (brief, abort, compact) => direct
+    ? respond({ key, project, signal: abort, request, brief, compact })
+    : generate("codex", (compact ? compactDraftInstructions : draftInstructions) + "\n\n" + brief,
+      { prefix, signal: abort, env: { CODEX_API_KEY: key } });
   const marker = join(stateDir, "verified");
   const signature = createHmac("sha256", key).update(token + ":" + workerId + ":" + model + (project ? ":" + project : "") + (direct ? ":responses" : "")).digest("hex");
   const verified = await readFile(marker, "utf8").catch(error => {
@@ -65,14 +66,24 @@ export async function prepare({ token, workerId, key, stateDir, mode, revisions,
 
   let failures = 0;
   let resume = 0;
+  // The runner owns retry counts and timing. Keep only a one-use digest in
+  // memory so its existing retry can request a shorter answer to the same brief.
+  let oversized = "";
   const tick = standaloneTick({
     token, workerId, stateDir, agent: direct ? "openai-responses" : "codex", revisions, signal, request, log,
     draft: async (brief, abort) => {
+      const digest = createHash("sha256").update(brief).digest("hex");
+      const compact = digest === oversized;
+      oversized = "";
       try {
-        const text = validatedDraft(await generateDraft(brief, abort));
+        const text = validatedDraft(await generateDraft(brief, abort, compact));
         failures = 0;
         return text;
       } catch (error) {
+        if (error?.detail === "over_length") {
+          if (!compact) oversized = digest;
+          log("Draft exceeded 6000 characters. No text submitted.");
+        }
         if (++failures >= 2) resume = Date.now() + 30 * 60000;
         throw error;
       }

@@ -15,6 +15,13 @@ before switching over. Use `GUILD_CODEX_MODEL=gpt-6-luna` for Luna or leave the
 model unset for GPT-6.2 Sol. A job can use additional model calls for retries and
 quality repair. Set `GUILD_AUTO_REVISE=1` only for a worker already doing revisions.
 
+The hosted writer targets 200–330 words. An oversized response is discarded in
+full. On a normal retry of that same brief, the running process requests a more
+compact answer. The 6,000-character delivery limit, provider token budget and
+number of automatic attempts are unchanged. Logs record the size failure without
+the text. A successful private draft has a short receipt in the log that matches
+the owner’s Workers page.
+
 Choose a provider before verification. There is no automatic fallback.
 
 - `GUILD_PROVIDER=codex` (default) runs the Codex CLI using the key's default

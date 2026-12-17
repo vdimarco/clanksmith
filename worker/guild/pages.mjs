@@ -1329,7 +1329,10 @@ ${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on coo
 <a href="/guild/admin/workers#railway">Review Railway drafts</a></section>
 ${plan ? `<section class="card" id="maintenance"><h2 class="d">Internal work · Backup coordination</h2>
 <p>Request a private design and regression plan for overlapping backup checks. This unpaid Clanksmith job uses the paired worker’s API budget and one normal work slot. Bounties take priority.</p>
-${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>`
+${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>
+${plan.compact === "available" ? `<p>The response exceeded the draft limit. One shorter attempt can use the existing API budget before ${stamp(plan.expiresAt)}. The assignment and deadline stay the same.</p>
+<form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="shorten-backup-plan"><button class="btn" type="submit">Retry with a shorter draft</button></form>`
+  : plan.compact === "requested" ? `<p>Shorter draft requested. The original deadline is ${stamp(plan.expiresAt)}.</p>` : ""}`
   : plan.state === "queued" ? `<p>Queued for Railway until ${stamp(plan.expiresAt)}. Waiting for an available slot.</p>`
   : `<form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="request-backup-plan"><button class="btn" type="submit">Request one private plan</button></form>
 <p class="meta">The request expires in 30 minutes. Only one assignment can start.</p>`}</section>` : ""}` });
