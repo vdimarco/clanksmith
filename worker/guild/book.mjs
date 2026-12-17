@@ -588,6 +588,17 @@ function addAmounts(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: formatUnits(units) }));
 }
 
+// Prioritize the owner's eligible agreements over speculative listings. Preserve
+// the existing value and skill order within each group. Never infer a booking
+// from a board listing's title, amount or flags.
+function rankOffers(offers, member, context, commissions = []) {
+  if (!offers.length) return [];
+  const ranked = orderJobsByExpectedValue(rankBySkill(offers, member), context);
+  if (!commissions.length) return ranked;
+  const booked = new Set(commissions);
+  return ranked.sort((a, b) => Number(booked.has(b.job)) - Number(booked.has(a.job)));
+}
+
 export function workVolumes(currentLimit = 0, starts = 0, shares = []) {
   const options = [
     { limit: 1, label: "Low", description: "One job start per day." },
@@ -4583,10 +4594,10 @@ export class GuildBook {
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId));
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now);
-      const ranked = orderJobsByExpectedValue(rankBySkill(
+      const ranked = rankOffers(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
-        member,
-      ), { claims: this.state.claims, jobs: catalog });
+        member, { claims: this.state.claims, jobs: catalog }, commissions,
+      );
       const available = ranked.map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
       // No external lead or review is created by an owner request. A private
@@ -5346,9 +5357,10 @@ export class GuildBook {
       delete member.pendingSampleOptIn;
       const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&
         Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000));
-      const shares = this.commissionJobs(memberId, now)
-        .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId))
-        .map(job => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
+      const commissions = this.commissionJobs(memberId, now)
+        .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId));
+      const shares = rankOffers(commissions, member, { claims: this.state.claims })
+        .map(({ job }) => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
       return {
         signupAttribution,
         sampleOptIn,

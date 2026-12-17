@@ -376,6 +376,41 @@ test("restricted sponsor commissions take priority, persist private results and 
   db.close();
 });
 
+test("an eligible agreed fee gets the last slot before a higher advertised proposal", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const other = (await activeMember(target, { email: "other@example.org", handle: "other" })).id;
+  const order = await target.commission({ briefId: "math-quadrature", amount: "50", currency: "CAD",
+    agreement: "https://example.org/order", expiresAt: 500, now: 10, memberId });
+  const proposal = { id: "report", title: "Report formatting proposal", amount: "250", currency: "USD",
+    payLine: "250 USD", workBrief: "Check a CSV export offline", validUntil: 86400000, draftCompatible: true, testMode: "local" };
+  const args = { memberId, jobs: [proposal], now: 11, workerId: "fixtures", draftOnly: true };
+  const [fee, speculative] = jobExpectedValues([...target.commissionJobs(memberId, 11), proposal]);
+  assert.ok(speculative.ev > fee.ev);
+  assert.equal((await target.nextWork(args)).state, "paused");
+  for (const id of [memberId, other]) await target.setWorkLimit({memberId: id, limit: 1});
+  const assigned = await target.nextWork(args);
+  assert.equal(assigned.job.id, order.id);
+  assert.equal(assigned.job.agreement, undefined);
+  assert.equal((await target.nextWork({ ...args, now: 12 })).claimId, assigned.claimId);
+  assert.equal((await target.nextWork({ ...args, memberId: other, workerId: "other" })).job.id, proposal.id);
+  assert.equal(target.state.ledger.length, 0);
+});
+
+test("a restricted or expired agreement never displaces another member’s eligible proposal", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const other = (await activeMember(target, { email: "other@example.org" })).id;
+  await target.setWorkLimit({ memberId, limit: 1 });
+  for (const [id, expiresAt] of [[memberId, 11], [other, 500]]) {
+    const order = await target.commission({ briefId: "math-quadrature", amount: "300", currency: "CAD",
+      agreement: "https://example.org/orders/" + id, expiresAt, now: 10, memberId: id });
+    assert.equal(order.ok, true);
+  }
+  const jobs = [{ ...JOB, workBrief: "Check a CSV export offline", validUntil: 500 }];
+  assert.equal((await target.nextWork({ memberId, jobs, now: 11 })).job.id, JOB.id);
+});
+
 test("work volume estimates use the next eligible commissions, remaining starts and member split", async () => {
   const target = book();
   const memberId = (await activeMember(target)).id;
@@ -393,15 +428,16 @@ test("work volume estimates use the next eligible commissions, remaining starts 
   const snapshot = async () => (await target.dashboard({memberId, jobs: [JOB], now: 20})).volumes;
   const estimates = await snapshot();
   assert.deepEqual(estimates.map(row => row.limit), [1, 3, "continuous", 2]);
-  assert.deepEqual(estimates[0].potential, [{amount: "8", currency: "CAD"}]);
-  assert.deepEqual(estimates[1].potential, [{amount: "24", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  // The eligible fees ranked in USD are CA$30, CA$20, CA$10, then US$5.
+  assert.deepEqual(estimates[0].potential, [{amount: "24", currency: "CAD"}]);
+  assert.deepEqual(estimates[1].potential, [{amount: "48", currency: "CAD"}]);
   assert.deepEqual(estimates[2].potential, [{amount: "48", currency: "CAD"}, {amount: "4", currency: "USD"}]);
-  assert.deepEqual(estimates[3].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(estimates[3].potential, [{amount: "40", currency: "CAD"}]);
   const started = await target.nextWork({memberId, jobs: [], now: 20});
   assert.equal(target.state.claims.find((row) => row.id === started.claimId).amount, "30");
   const afterStart = await snapshot();
   assert.deepEqual(afterStart[0].potential, []);
-  assert.deepEqual(afterStart[1].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(afterStart[1].potential, [{amount: "24", currency: "CAD"}]);
 });
 
 test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
