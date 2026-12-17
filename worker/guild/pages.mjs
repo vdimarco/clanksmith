@@ -1603,6 +1603,14 @@ function ownerReview(claim) {
   return (claim.reviewStatus?.owner || (claim.inAutomaticReview ? "independent" : "owner")) === "owner";
 }
 
+function approvalDefaults(claim) {
+  // A private draft can inherit a currency from the forecast of a program cap.
+  const unpriced = !claim.commissioned && (claim.amount == null || claim.amount === "");
+  const forecastOnly = unpriced && claim.jobId?.startsWith("draft-") && Number.isFinite(claim.maxReward) && claim.maxReward > 0;
+  const currency = forecastOnly ? "" : claim.currency;
+  return { currency, optional: unpriced && !currency };
+}
+
 function prizeReviewActions(claim, next = "/guild/admin/claims") {
   if (claim.status !== "submitted") return `<p class="meta">Plan status · ${esc(claim.status)}</p>`;
   return `<p class="meta">Review this private, unpaid plan once. Your decision ends the assignment.</p>
@@ -1663,7 +1671,9 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     if (!lines.length) return "";
     return `<p class="meta">${lines.map((line) => esc(line)).join("<br>")}</p>`;
   };
-  const queue = pending.map((claim) => claim.prizeProject ? `<article class="card">
+  const queue = pending.map((claim) => {
+    const { currency, optional } = approvalDefaults(claim);
+    return claim.prizeProject ? `<article class="card">
 <h3>${esc(claim.title || claim.jobId)}</h3>
 <p class="meta">${esc(claim.handle)} · Volunteer prize research</p>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this plan</a></p>
@@ -1672,7 +1682,7 @@ ${prizeReviewActions(claim)}
 </article>` : `<article class="card">
 <h3><a href="${esc(claim.url)}">${esc(claim.title || claim.jobId)}</a></h3>
 <p><a href="/guild/admin/claim?id=${esc(claim.id)}">Review this claim</a></p>
-<p class="meta">${esc(claim.handle)} · stated ${esc(claim.amount)} ${esc(claim.currency)}</p>
+<p class="meta">${esc(claim.handle)} · ${optional ? "No stated amount" : "stated " + esc(claim.amount) + " " + esc(currency)}</p>
 <p class="meta">Expected value ${esc(Number.isFinite(Number(claim.ev)) ? claim.ev : 0)} USD (${esc(claim.evBasis || "unpriced")}).${claim.evNote === "test_work" ? " Test or preview work excluded from forecasts." : claim.evNote === "no_deliverable" ? " No deliverable identified by review." : ""}</p>
 <p class="meta">${esc(payoutText(claim.memberId))}</p>
 ${gradeText(claim)}
@@ -1688,12 +1698,9 @@ ${revisionHistory(claim)}${draftReview(claim)}
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${claim.versions?.length || 0}">
 <input type="hidden" name="decision" value="accept">
-${(() => {
-  const optional = !claim.commissioned && !claim.amount && !claim.currency;
-  return `<label>Amount<input name="gross" inputmode="decimal" value="${esc(claim.amount)}"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
-<label>Currency<input name="currency" value="${esc(claim.currency)}" maxlength="12"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
-<p class="meta">${optional ? "Leave amount and currency blank to approve with no payout, or fill both to record an owed earning at the current split." : "Approving records the member share at the current split."} Nothing here moves money.</p>`;
-})()}
+<label>Amount<input name="gross" inputmode="decimal" value="${esc(claim.amount)}"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
+<label>Currency<input name="currency" value="${esc(currency)}" maxlength="12"${optional ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
+<p class="meta">${optional ? "Leave amount and currency blank to approve with no payout, or fill both to record an owed earning at the current split." : "Approving records the member share at the current split."} Nothing here moves money.</p>
 <label>Note<input name="note" maxlength="280"></label>
 <button class="btn hot" type="submit">Approve</button>
 </form>
@@ -1715,7 +1722,8 @@ ${claim.workResult && (!claim.revisionRequest || claim.revisionRequest.failure |
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}"><input type="hidden" name="version" value="${claim.versions?.length || 0}"><input type="hidden" name="decision" value="revise">
 <label>Changes for Codex<textarea name="note" minlength="10" maxlength="3000" required></textarea></label><button class="btn" type="submit">Request revision</button></form>` : ""}
-</article>`).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
+</article>`;
+  }).join("") || `<p class="meta">No submissions waiting for your decision.</p>`;
   const ledger = (state.ledger || []).map((row) => {
     const needsReference = row.status === "paid" && !row.reference;
     const settlementForm = row.status === "owed" || needsReference
@@ -1948,7 +1956,8 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const program = listing?.programUrl || "";
   const source = listing?.sourceUrl || "";
   const repo = listing?.repo || "";
-  const reward = [claim.amount || listing?.amount || "", claim.currency || listing?.currency || ""].filter(Boolean).join(" ");
+  const { currency, optional: optionalPay } = approvalDefaults(claim);
+  const reward = [claim.amount || listing?.amount || "", currency || listing?.currency || ""].filter(Boolean).join(" ");
   const payLine = claim.payLine || listing?.payLine || "";
   const bps = state.settings?.memberBps ?? 8000;
   const gross = String(claim.amount || "").trim();
@@ -1976,7 +1985,6 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   ].filter((row) => row && row.at);
   timeline.sort((a, b) => Number(a.at) - Number(b.at));
   const grade = claim.grade;
-  const optionalPay = !claim.commissioned && !claim.amount && !claim.currency;
   const version = versions.length || 0;
   const message = claimNotice(notice, claim);
   return shell({
@@ -2044,7 +2052,7 @@ ${claim.prizeProject ? prizeReviewActions(claim, after) : claim.status === "subm
 <input type="hidden" name="decision" value="accept">
 <input type="hidden" name="next" value="${esc(after)}">
 <label>Amount<input name="gross" inputmode="decimal" value="${esc(claim.amount)}"${optionalPay ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
-<label>Currency<input name="currency" value="${esc(claim.currency)}" maxlength="12"${optionalPay ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
+<label>Currency<input name="currency" value="${esc(currency)}" maxlength="12"${optionalPay ? "" : " required"}${claim.commissioned ? " readonly" : ""}></label>
 <label>Note to the record<input name="note" maxlength="280"></label>
 <button class="btn hot" type="submit">Accept</button>
 </form>

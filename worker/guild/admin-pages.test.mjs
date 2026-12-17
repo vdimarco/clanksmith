@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
 import { handleGuild } from "../guild.mjs";
-import { renderClaimReview } from "./pages.mjs";
+import { renderAdmin, renderClaimReview } from "./pages.mjs";
 
 import { adEconomics, cohortDates } from "./ad-economics.mjs";
 import { guildAds } from "./attribution.mjs";
@@ -142,6 +142,61 @@ function world() {
   };
   return { book, env };
 }
+
+function approvalPages(claim) {
+  const state = { claims: [claim] };
+  return [renderAdmin({ state, page: "claims" }), renderClaimReview({ state, claim })];
+}
+
+function paymentFields(html) {
+  const form = html.split('name="decision" value="accept">')[1].split("</form>")[0];
+  return ["gross", "currency"].map(name => {
+    const input = form.match(new RegExp('<input name="' + name + '"[^>]*>'))[0];
+    return [input.match(/value="([^"]*)"/)[1], input.includes(" required"), input.includes(" readonly")];
+  });
+}
+
+test("a program cap leaves both private draft approval forms unpriced", async () => {
+  const book = new GuildBook();
+  book.state.claims.push({
+    id: "sample", status: "submitted", submittedAt: 1, handle: "tester",
+    jobId: "draft-lead-sample", sourceJobId: "lead-sample", payLine: "Private draft for review",
+    amount: null, currency: null,
+  });
+  const jobs = [{ id: "lead-sample", payLine: "up to $1,000", amount: "1000", currency: "USD" }];
+  const { claims: [claim] } = await book.adminState({ now: Date.now(), jobs });
+  assert.equal(claim.maxReward, 1000);
+  assert.equal(claim.currency, "USD");
+  const [list, detail] = approvalPages(Object.freeze(claim));
+  for (const page of [list, detail]) {
+    assert.deepEqual(paymentFields(page), [["", false, false], ["", false, false]]);
+  }
+  assert.doesNotMatch(list, /stated\s+USD/);
+  assert.match(list, /Leave amount and currency blank/);
+  assert.match(detail, /No amount is on this claim/);
+  assert.equal(claim.currency, "USD");
+  const [[gross], [currency]] = paymentFields(detail);
+  const result = await book.review({ claimId: claim.id, decision: "accept", gross, currency, now: Date.now() });
+  assert.equal(result.claim.status, "accepted");
+  assert.equal(book.state.ledger.length, 0);
+});
+
+test("both approval forms preserve stated prices, standalone currencies and commissions", () => {
+  const draft = {
+    id: "sample", status: "submitted", jobId: "draft-lead-sample",
+    payLine: "Private draft for review", amount: null, currency: "USD", maxReward: 1000,
+  };
+  for (const extra of [
+    { amount: "250" }, { maxReward: undefined }, { jobId: "lead-sample" },
+    { commissioned: true }, { commissioned: true, amount: "40", currency: "CAD" },
+  ]) {
+    const claim = { ...draft, ...extra };
+    for (const page of approvalPages(claim)) {
+      const locked = Boolean(claim.commissioned);
+      assert.deepEqual(paymentFields(page), [[claim.amount ?? "", true, locked], [claim.currency, true, locked]]);
+    }
+  }
+});
 
 test("owner can authorize only the displayed rework attempt and see its handoff", () => {
   const render = extra => renderClaimReview({ state: {}, notice: "supervised", claim: {
