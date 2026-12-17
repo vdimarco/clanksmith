@@ -45,10 +45,15 @@ jobs:
           OPENAI_ADS_CAPI_KEY: ${{ secrets.OPENAI_ADS_CAPI_KEY }}
           POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
           POSTHOG_REGION: ${{ vars.POSTHOG_REGION }}
+          GUILD_HOURLY_HASH: ${{ vars.GUILD_HOURLY_HASH }}
+          GUILD_HOURLY_HOLDS: ${{ vars.GUILD_HOURLY_HOLDS }}
           FAIRGAME_ROUTE: ${{ vars.FAIRGAME_ROUTE }}
           FAIRGAME_SOURCE_HASH: ${{ vars.FAIRGAME_SOURCE_HASH }}
         run: |
           extra=()
+          if [[ "$GUILD_HOURLY_HASH" =~ ^[a-f0-9]{64}$ && "$GUILD_HOURLY_HOLDS" =~ ^([a-f0-9]{64},){8}[a-f0-9]{64}$ ]]; then
+            extra+=(--var "GUILD_HOURLY_HASH:$GUILD_HOURLY_HASH" --var "GUILD_HOURLY_HOLDS:$GUILD_HOURLY_HOLDS")
+          fi
           if [[ "$FAIRGAME_ROUTE" =~ ^[a-f0-9]{64}$ && "$FAIRGAME_SOURCE_HASH" =~ ^[a-f0-9]{64}$ ]]; then
             extra+=(--var "FAIRGAME_ROUTE:$FAIRGAME_ROUTE" --var "FAIRGAME_SOURCE_HASH:$FAIRGAME_SOURCE_HASH")
           fi

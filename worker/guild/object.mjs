@@ -89,6 +89,7 @@ const METHODS = new Set([
   "recordPublishIntent",
   "recordPalomarLookup",
   "claimsToRegrade",
+  "hourlyReview",
   "autoReviewQueue",
   "applyAutoReview",
   "undoAutoReview",

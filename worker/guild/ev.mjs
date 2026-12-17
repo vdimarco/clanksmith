@@ -257,6 +257,7 @@ function noPayableFinding(claim) {
 // A private draft normally has no external work yet. Require corroborating
 // flags on the current grade, never a substring of the worker's submission.
 function noDeliverable(claim) {
+  if (claim?.reviewScope === "triage") return true;
   const flags = claim?.grade?.flags;
   if (!Array.isArray(flags) || claim.status !== "submitted" || claim.commissioned) return false;
   const set = new Set(flags.filter(f => typeof f === "string").map(f => f.trim().toLowerCase()));

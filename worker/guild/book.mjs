@@ -1,3 +1,4 @@
+import { hourlyReason, hourlyReview } from "./hourly-review.mjs";
 import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
@@ -836,11 +837,11 @@ function automaticReviewHold(state, claim) {
   if (id.startsWith("math-proof-") && !claim.proof) return "Proof needs verification.";
   if (id.startsWith("prize-plan-") || isProximityJobId(id)) return "Specialist review required.";
   if (claim.reworkClosed || claim.reworkDeclined) return "Rework ended without a new submission.";
-  return "";
+  return hourlyReason(claim, Date.now());
 }
 
 function alreadyReturned(claim) {
-  return claim.reworkMeter?.resubmitted > 0 || Boolean(claim.autoReviewHistory?.some(
+  return claim.previousHourlyReturn === true || claim.reworkMeter?.resubmitted > 0 || Boolean(claim.autoReviewHistory?.some(
     review => review.action === "rework" && review.applied && !review.undone && !review.dryRun));
 }
 
@@ -1024,7 +1025,7 @@ function gradeActivity(grade) {
 
 function claimActivity(c, member, now) {
   return [
-    c.id, c.status, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
+    c.id, c.status, c.hourlyReview?.action, c.hourlyReview?.at, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
     c.revisionRequest?.startedAt, c.revisionRequest?.failure, c.reviewRetryAt, c.versions?.length,
     c.nexusReview?.at, c.nexusReview?.state, gradeActivity(c.grade), gradeActivity(c.proof?.writeupGrade),
     c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
@@ -1065,6 +1066,9 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   // Keep leases, fingerprints and metering private to the desk.
+  delete view.hourlyReview;
+  delete view.expiredReworkRevision;
+  delete view.previousHourlyReturn;
   delete view.nexusReview;
   delete view.boardBrief;
   delete view.lastRevisionRequestId;
@@ -1518,6 +1522,9 @@ function retireIndependentHold(claim) {
 }
 
 function startSubmission(claim, now) {
+  if (claim.hourlyReview?.action === "rework") claim.previousHourlyReturn = true;
+  delete claim.hourlyReview;
+  delete claim.expiredReworkRevision;
   delete claim.nexusReview;
   delete claim.lastRevisionRequestId;
   delete claim.supervisedRework;
@@ -2674,6 +2681,8 @@ function restoreSubmittedRework(claim, now) {
   rememberGiveUp(claim, now);
   rememberWorkHold(claim, now, "rework_restored");
   const prior = claim.reworkPrior;
+  if (claim.status === "open" && claim.reworkServedAt && claim.expiresAt <= now && claim.submissionRevision > 0)
+    claim.expiredReworkRevision = claim.submissionRevision;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
   claim.note = typeof prior.note === "string" ? prior.note : "";
@@ -2750,6 +2759,8 @@ function restoreLowGradeRework(claim, now, ending, declineReason = "") {
   rememberGiveUp(claim, now);
   rememberWorkHold(claim, now, "rework_restored");
   const prior = snap.prior;
+  if (reason === "stalled" && claim.status === "open" && claim.reworkServedAt && claim.expiresAt <= now && claim.submissionRevision > 0)
+    claim.expiredReworkRevision = claim.submissionRevision;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
   claim.note = typeof prior.note === "string" ? prior.note : "";
@@ -3091,7 +3102,7 @@ function cleanReason(value) {
 
 // Accepted payer work only. Unpaid proofs and 3-SAT receipts are not delivery tasks.
 function payerDeliveryClaim(claim) {
-  if (!claim || claim.status !== "accepted" || isRoutineSatReceipt(claim)) return false;
+  if (!claim || claim.status !== "accepted" || claim.reviewScope === "triage" || isRoutineSatReceipt(claim)) return false;
   if (claim.researchKind === "proof" || claim.research) return false;
   const id = String(claim.sourceJobId || claim.jobId || "");
   if (id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
@@ -3485,6 +3496,8 @@ export class GuildBook {
         const view = publicClaim(c, m, now, ownerHold);
         // Keep this view independent of contact, agent, attempt and payment fields.
         const row = { handle: m?.handle || "Member" };
+        const review = c.hourlyReview;
+        if (review) row.hourly = { at: review.at, action: review.action, note: review.note };
         if (view.status === "submitted" || view.nexus?.state === "complete") {
           if (view.nexus) row.nexus = view.nexus;
           if (view.nexus && view.nexus.state !== "private" && typeof view.reviewBrief === "string") row.reviewBrief = view.reviewBrief;
@@ -5803,6 +5816,11 @@ export class GuildBook {
     });
   }
 
+  hourlyReview({ input, holds, now }) {
+    const perform = () => hourlyReview(this, input, holds, now, submittedHold);
+    return ["inspect", "receipt"].includes(input.op) ? this.readOnly(perform) : this.run(perform);
+  }
+
   autoReviewQueue(args = {}) {
     return this.run(() => {
       for (const claim of this.state.claims) {
@@ -5832,7 +5850,7 @@ export class GuildBook {
       if (claim.reworkClosed || claim.reworkDeclined) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
-      if (claim.autoReview || claim.autoReviewRetry?.retryAt > now) continue;
+      if (claim.autoReview || claim.hourlyReview || claim.autoReviewRetry?.retryAt > now) continue;
       if (isRoutineSatReceipt(claim) || independentReviewStatus(claim, this.member(claim.memberId), now)) continue;
       const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
       rows.push({
@@ -5994,41 +6012,43 @@ export class GuildBook {
   }
 
   // An admin record of an external Lean check. This does not fetch anything and does not accept the claim.
-  recordKernel({ claimId, verdict, checker, note, now }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
-      if (verdict !== "pass" && verdict !== "fail") return { ok: false, error: "Name a pass or a fail." };
-      const tool = String(checker || "").replace(/\s+/g, " ").trim();
-      if (tool.length < 3 || tool.length > 80 || !/^[A-Za-z0-9 .:_+/-]+$/.test(tool)) {
-        return { ok: false, error: "Name the checker in a short phrase, such as lake build." };
-      }
-      const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
-      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
-      if (Number.isFinite(claim.grade?.score)) {
-        claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
-          score: Math.round(Number(claim.grade.score)),
-          source: gradeSource(claim.grade.source),
-          rationale: String(claim.grade.rationale || "").slice(0, 280),
-          flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).slice(0, 6),
-          at,
-        }].slice(-20);
-      }
-      claim.proof.kernel = verdict === "pass" ? "pass" : "fail";
-      claim.proof.kernelChecker = tool;
-      claim.proof.kernelNote = text;
-      claim.proof.kernelAt = at;
-      const pass = verdict === "pass";
-      claim.grade = {
-        score: pass ? 97 : 25,
-        source: "verified",
-        rationale: pass
-          ? "Admin recorded an external kernel pass (" + tool + "). Nothing was sent to a public registry."
-          : "Admin recorded an external kernel failure (" + tool + "). The claim status is unchanged.",
-        flags: [pass ? "kernel pass" : "kernel fail"],
-      };
-      return { ok: true, sent: false, kernel: claim.proof.kernel };
-    });
+  recordKernel(args) {
+    return this.run(() => this.recordKernelNow(args));
+  }
+
+  recordKernelNow({ claimId, verdict, checker, note, now }) {
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
+    if (verdict !== "pass" && verdict !== "fail") return { ok: false, error: "Name a pass or a fail." };
+    const tool = String(checker || "").replace(/\s+/g, " ").trim();
+    if (tool.length < 3 || tool.length > 80 || !/^[A-Za-z0-9 .:_+/-]+$/.test(tool)) {
+      return { ok: false, error: "Name the checker in a short phrase, such as lake build." };
+    }
+    const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
+    const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    if (Number.isFinite(claim.grade?.score)) {
+      claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
+        score: Math.round(Number(claim.grade.score)),
+        source: gradeSource(claim.grade.source),
+        rationale: String(claim.grade.rationale || "").slice(0, 280),
+        flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).slice(0, 6),
+        at,
+      }].slice(-20);
+    }
+    claim.proof.kernel = verdict === "pass" ? "pass" : "fail";
+    claim.proof.kernelChecker = tool;
+    claim.proof.kernelNote = text;
+    claim.proof.kernelAt = at;
+    const pass = verdict === "pass";
+    claim.grade = {
+      score: pass ? 97 : 25,
+      source: "verified",
+      rationale: pass
+        ? "Admin recorded an external kernel pass (" + tool + "). Nothing was sent to a public registry."
+        : "Admin recorded an external kernel failure (" + tool + "). The claim status is unchanged.",
+      flags: [pass ? "kernel pass" : "kernel fail"],
+    };
+    return { ok: true, sent: false, kernel: claim.proof.kernel };
   }
 
   // Receipts waiting for the owner box. File bytes come from the stored result.

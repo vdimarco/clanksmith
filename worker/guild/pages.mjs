@@ -1030,6 +1030,14 @@ ${wait ? `<p>${esc(wait)}</p>` : ""}
 
 // Worker summaries and claims come from one owner-authorized snapshot. Handles
 // can change or collide, so group by membership and expose an opaque filter key.
+function hourlyDecisions(claims) {
+  const rows = claims.filter(c => c.hourly).sort((a,b) => b.hourly.at - a.hourly.at);
+  if (!rows.length) return "";
+  return `<details class="card"><summary>Hourly review · ${rows.length} records</summary>
+${rows.map(c => `<p><a href="/guild/admin/claim?id=${esc(encodeURIComponent(c.id))}">${esc(c.title || c.jobId)}</a>
+· ${esc(c.hourly.action)} · ${esc(when(c.hourly.at))}<br>${esc(c.hourly.note || c.reviewStatus?.reason || "")}</p>`).join("")}</details>`;
+}
+
 export function adminWorkersPage(data, now = Date.now()) {
   const workers = new Map();
   // Use the same most recent roster match as the owner's summary.
@@ -1084,6 +1092,7 @@ export function adminWorkersPage(data, now = Date.now()) {
 <a href="#drafts"><span>Saved drafts</span><strong>${total("drafts")}</strong></a>
 <a href="#in-review"><span>In review</span><strong>${total("review")}</strong></a>
 </div>
+${hourlyDecisions(claims)}
 ${nexusBatch(claims, data.nexusEnabled === true)}
 <div class="dash-grid"><div class="workspace">${workHistory({}, claims, receipts, roster)}</div>
 <aside id="worker-status" aria-labelledby="workers-heading">
