@@ -764,3 +764,69 @@ test("cumulative paid signup alerts use the same QA exclusions as the owner repo
   assert.equal(qa.counts, undefined);
   assert.deepEqual(await desk.claimDueSignupAlerts({now:121}), []);
 });
+
+test("owner sees a retry receipt without exposing member data, dispatching or modifying the queue", async () => {
+  const { book, env } = world();
+  const now = Date.now();
+  const member = book.member("new");
+  member.status = "active";
+  const event = { state: "queued", at: now - 1000, next: now - 1000, attempts: 0, id: "private-event" };
+  Object.assign(member.funnel, {
+    verified: event.at, allowed: true, oppref: "private-reference", events: { verified: event },
+  });
+  const [lease] = await book.leaseConversions({ now, enabled: true });
+  assert.equal(lease.id, event.id);
+  await book.finishConversion({ ...lease, status: 429, now });
+  const copy = structuredClone(member);
+  copy.id = "second";
+  copy.email = "second@example.com";
+  copy.funnel.events.verified.id = "another-event";
+  book.state.members.push(copy, { ...structuredClone(copy), id: "test", previewOnly: true });
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const before = structuredClone(book.state);
+  const url = "https://clanksmith.com/guild/admin/attribution";
+  const headers = { authorization: "Bearer " + TOKEN };
+  env.OPENAI_ADS_CAPI_KEY = "private-ads-key";
+  env.GUILD_FETCH = () => assert.fail("reading the report must not send events");
+  const owner = await (await handleGuild(new Request(url, {headers}), env)).text();
+  assert.match(owner, /2 × Verified signup · HTTP 429 · retry within an hour/);
+  assert.doesNotMatch(owner, /private-|another-event|@example.com/);
+  const anon = await (await handleGuild(new Request(url), env)).text();
+  assert.doesNotMatch(anon, /HTTP 429|Conversion delivery/);
+  const report = await book.adminState({ now, cohort, attributionOnly: true });
+  assert.doesNotMatch(JSON.stringify(report), /private-|@example.com|another-event/);
+  assert.deepEqual(book.state, before);
+  const full = await book.adminState({ now, jobs: [] });
+  assert.doesNotMatch(JSON.stringify(full.attribution), /delivery|HTTP 429/);
+  const later = now + 2 * 3600000;
+  const withCatalog = await book.adminState({ now: later, cohort, jobs: [], attributionOnly: true });
+  assert.match(JSON.stringify(withCatalog.attribution), /HTTP 429 · over an hour past due/);
+  const [retry] = await book.leaseConversions({ now: later, enabled: true });
+  assert.deepEqual([retry.id, retry.at], [lease.id, lease.at]);
+  await book.finishConversion({ ...retry, status: 204, now: later });
+  const [after] = (await book.adminState({ now: later, cohort, attributionOnly: true })).attribution;
+  assert.deepEqual(after.reporting, { accepted: 1, sending: 1 });
+  assert.deepEqual(after.delivery, { "Verified signup · HTTP 429 · delivery in progress": 1 });
+});
+
+test("delivery labels distinguish eligibility, recorded failures, expiry and suppression", async () => {
+  const { book } = world();
+  const now = Date.now();
+  const member = book.member("new");
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const read = async () => (await book.adminState({ now, cohort, attributionOnly: true })).attribution[0].delivery;
+  const row = { state: "queued", at: now, next: now, attempts: 0 };
+  Object.assign(member.funnel, { allowed: true, events: { lead: row } });
+  assert.deepEqual(await read(), {"Signup request · no attempt yet · waiting for account activation": 1});
+  member.funnel.matching = true;
+  assert.deepEqual(await read(), {"Signup request · no attempt yet · due for dispatch": 1});
+  Object.assign(row, { httpStatus: 0, attempts: 4, next: now + 2 * 3600000 });
+  assert.deepEqual(await read(), {"Signup request · no HTTP response · retry in 1–6 hours": 1});
+  Object.assign(row, { state: "invalid", httpStatus: 422 });
+  assert.deepEqual(await read(), {"Signup request · HTTP 422 · rejected, retries stopped": 1});
+  Object.assign(row, { state: "queued", at: now - 8 * DAY, httpStatus: 503 });
+  member.funnel.events = { agent_added: row };
+  assert.deepEqual(await read(), {"Agent added · HTTP 503 · retry window closed": 1});
+  row.state = "suppressed";
+  assert.equal(await read(), undefined);
+});

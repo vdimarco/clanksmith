@@ -1190,6 +1190,7 @@ function attributionSection(state) {
       pair_failed: "approval failed", doctor_offline: "Doctor offline", doctor_failed: "Doctor error",
       check_failed: "status check failed", token_unavailable: "token unavailable",
     }).filter(([key]) => s[key]).map(([key, label]) => esc(s[key]) + " " + label).join(" · ");
+    const delivery = Object.entries(g.delivery || {}).map(([label, n]) => esc(n) + " × " + esc(label)).join("<br>");
     const reporting = Object.entries(g.reporting).map(([status, n]) => esc(n) + " " + esc(status)).join(" · ");
     return `<article class="row"><div><h3>${esc(g.source)}</h3>
 <p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
@@ -1204,10 +1205,11 @@ ${s.instructions_copied || 0} copied instructions · ${s.token_requested || 0} r
 ${failures ? `<p class="meta"><strong>Setup issues</strong><br>${failures}</p>` : ""}` : ""}
 <p class="meta">${g.claims} claims · ${g.accepted} accepted · ${g.externalPayments} external payments</p>
 <p class="meta">External receipts · ${totals(g.receipts)}<br>Guild ledger share · ${totals(g.guildSplit)}<br>Member payouts · ${totals(g.membersPaid)}</p>
-${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}</div></article>`;
+${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}
+${delivery ? `<p class="meta"><strong>Conversion delivery · all signup dates</strong><br>${delivery}</p>` : ""}</div></article>`;
   }).join("");
   return `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2>
-<p class="meta">First signup source for new members since tracking began. Setup tracking began December 16, 2026. Each step counts distinct members. A member may try more than one agent. API acceptance and ad credit are separate. Ledger shares can include unpaid work.</p>
+<p class="meta">First signup source for new members since tracking began. Setup tracking began December 16, 2026. Each step counts distinct members. A member may try more than one agent. API acceptance and ad credit are separate. HTTP codes show the last recorded response. Retry times show when another attempt becomes eligible. The scheduler checks every 30 minutes. Ledger shares can include unpaid work.</p>
 <p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p>
 ${groups || "<p>Waiting for the first new request.</p>"}</section>`;
 }
