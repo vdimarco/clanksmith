@@ -376,6 +376,41 @@ test("restricted sponsor commissions take priority, persist private results and 
   db.close();
 });
 
+test("an eligible agreed fee gets the last slot before a higher advertised proposal", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const other = (await activeMember(target, { email: "other@example.org", handle: "other" })).id;
+  const order = await target.commission({ briefId: "math-quadrature", amount: "50", currency: "CAD",
+    agreement: "https://example.org/order", expiresAt: 500, now: 10, memberId });
+  const proposal = { id: "report", title: "Report formatting proposal", amount: "250", currency: "USD",
+    payLine: "250 USD", workBrief: "Check a CSV export offline", validUntil: 86400000, draftCompatible: true, testMode: "local" };
+  const args = { memberId, jobs: [proposal], now: 11, workerId: "fixtures", draftOnly: true };
+  const [fee, speculative] = jobExpectedValues([...target.commissionJobs(memberId, 11), proposal]);
+  assert.ok(speculative.ev > fee.ev);
+  assert.equal((await target.nextWork(args)).state, "paused");
+  for (const id of [memberId, other]) await target.setWorkLimit({memberId: id, limit: 1});
+  const assigned = await target.nextWork(args);
+  assert.equal(assigned.job.id, order.id);
+  assert.equal(assigned.job.agreement, undefined);
+  assert.equal((await target.nextWork({ ...args, now: 12 })).claimId, assigned.claimId);
+  assert.equal((await target.nextWork({ ...args, memberId: other, workerId: "other" })).job.id, proposal.id);
+  assert.equal(target.state.ledger.length, 0);
+});
+
+test("a restricted or expired agreement never displaces another member’s eligible proposal", async () => {
+  const target = book();
+  const memberId = (await activeMember(target)).id;
+  const other = (await activeMember(target, { email: "other@example.org" })).id;
+  await target.setWorkLimit({ memberId, limit: 1 });
+  for (const [id, expiresAt] of [[memberId, 11], [other, 500]]) {
+    const order = await target.commission({ briefId: "math-quadrature", amount: "300", currency: "CAD",
+      agreement: "https://example.org/orders/" + id, expiresAt, now: 10, memberId: id });
+    assert.equal(order.ok, true);
+  }
+  const jobs = [{ ...JOB, workBrief: "Check a CSV export offline", validUntil: 500 }];
+  assert.equal((await target.nextWork({ memberId, jobs, now: 11 })).job.id, JOB.id);
+});
+
 test("work volume estimates use the next eligible commissions, remaining starts and member split", async () => {
   const target = book();
   const memberId = (await activeMember(target)).id;
@@ -393,15 +428,16 @@ test("work volume estimates use the next eligible commissions, remaining starts 
   const snapshot = async () => (await target.dashboard({memberId, jobs: [JOB], now: 20})).volumes;
   const estimates = await snapshot();
   assert.deepEqual(estimates.map(row => row.limit), [1, 3, "continuous", 2]);
-  assert.deepEqual(estimates[0].potential, [{amount: "8", currency: "CAD"}]);
-  assert.deepEqual(estimates[1].potential, [{amount: "24", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  // The eligible fees ranked in USD are CA$30, CA$20, CA$10, then US$5.
+  assert.deepEqual(estimates[0].potential, [{amount: "24", currency: "CAD"}]);
+  assert.deepEqual(estimates[1].potential, [{amount: "48", currency: "CAD"}]);
   assert.deepEqual(estimates[2].potential, [{amount: "48", currency: "CAD"}, {amount: "4", currency: "USD"}]);
-  assert.deepEqual(estimates[3].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(estimates[3].potential, [{amount: "40", currency: "CAD"}]);
   const started = await target.nextWork({memberId, jobs: [], now: 20});
   assert.equal(target.state.claims.find((row) => row.id === started.claimId).amount, "30");
   const afterStart = await snapshot();
   assert.deepEqual(afterStart[0].potential, []);
-  assert.deepEqual(afterStart[1].potential, [{amount: "8", currency: "CAD"}, {amount: "4", currency: "USD"}]);
+  assert.deepEqual(afterStart[1].potential, [{amount: "24", currency: "CAD"}]);
 });
 
 test("idle P versus NP batches have stable receipts and independently check SAT witnesses", async () => {
@@ -6143,6 +6179,59 @@ test("next_guild_work serves a new job after the held assignment ends", async ()
   assert.notEqual(next.claimId, proofHeld.claimId);
   assert.equal(expired.state.ledger.length, 0);
   assert.equal(expired.state.settings.memberBps, 8000);
+});
+
+test("a three-plan sponsor agreement reconciles gross receipts, obligations and paid acquisition margin", async () => {
+  const { guildAds } = await import("./attribution.mjs");
+  const { economicsMetrics } = await import("../../site/guild-ad-economics.js");
+  const { cohortDates } = await import("./ad-economics.mjs");
+  const target = book();
+  const DAY = 86400000;
+  const memberId = (await activeMember(target)).id;
+  const [ad] = guildAds.keys();
+  target.member(memberId).funnel = { paid: true, ad, requested: 1, verified: 2, events: {} };
+  const agreement = "https://example.org/test-agreement";
+  const briefs = ["ui-91935", "ui-70080", "ui-106264"];
+  const ordered = new Set();
+  for (const briefId of briefs) {
+    const order = await target.commission({ memberId, briefId, agreement, amount: "150", currency: "CAD", now: 10, expiresAt: DAY });
+    assert.equal(order.ok, true);
+    ordered.add(order.id);
+  }
+  await target.setWorkLimit({ memberId, limit: 3, now: 11 });
+  const cohort = cohortDates(new URLSearchParams(), DAY);
+  const current = async () => (await target.adminState({ now: DAY, cohort, jobs: [] })).economics.rows[0];
+  const entries = [];
+  for (let i = 0; i < briefs.length; i++) {
+    const now = 12 + i * 5;
+    const work = await target.nextWork({ memberId, jobs: [], now });
+    assert.ok(ordered.delete(work.job.id));
+    assert.doesNotMatch(JSON.stringify(work), /test-agreement/);
+    const result = "Offline test plan for " + work.job.title + ". Use a sample report R-042 in fixtures/reports.json at commit abc1234. Compare initial and returned views with fixed test data.";
+    await target.finishWork({ memberId, claimId: work.claimId, result, now: now+1 });
+    const review = await target.review({ claimId: work.claimId, decision: "accept", now: now+2 });
+    assert.equal(review.ledger.memberAmount, "120");
+    entries.push({ claimId: work.claimId, ledgerId: review.ledger.id });
+  }
+  const pending = await current();
+  assert.equal(pending.owed, 360);
+  assert.equal(pending.receipts, 0);
+  for (const {claimId} of entries) {
+    const paid = await target.recordPayoutOutcome({ claimId, outcome: "paid", paidAmount: "150", paidCurrency: "CAD" });
+    assert.ok(paid.ok);
+  }
+  const collected = await current();
+  assert.equal(collected.receipts, 450);
+  assert.equal(collected.forecast, 0);
+  assert.equal(economicsMetrics(collected, 25, 0).profit, 65);
+  for (const {ledgerId} of entries) {
+    assert.ok((await target.markPaid({ ledgerId, reference: "simulated transfer", now: 100 })).ok);
+  }
+  const settled = await current();
+  assert.equal(settled.owed, 0);
+  assert.equal(settled.paid, 360);
+  assert.equal(economicsMetrics(settled, 25, 0).cash, 65);
+  assert.equal(economicsMetrics(settled, 25, 0).profit, 65);
 });
 
 test("idle workers skip protected and independent holds, including old automatic returns", async () => {

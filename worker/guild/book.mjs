@@ -588,6 +588,17 @@ function addAmounts(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: formatUnits(units) }));
 }
 
+// Prioritize the owner's eligible agreements over speculative listings. Preserve
+// the existing value and skill order within each group. Never infer a booking
+// from a board listing's title, amount or flags.
+function rankOffers(offers, member, context, commissions = []) {
+  if (!offers.length) return [];
+  const ranked = orderJobsByExpectedValue(rankBySkill(offers, member), context);
+  if (!commissions.length) return ranked;
+  const booked = new Set(commissions);
+  return ranked.sort((a, b) => Number(booked.has(b.job)) - Number(booked.has(a.job)));
+}
+
 export function workVolumes(currentLimit = 0, starts = 0, shares = []) {
   const options = [
     { limit: 1, label: "Low", description: "One job start per day." },
@@ -691,6 +702,17 @@ function recordAgentAdded(member, now, blocked) {
     member.signupAlerts ??= {};
     member.signupAlerts.agent_added ??= openSignupAlert(new Date(now).toISOString(), "https://clanksmith.com");
   }
+}
+
+// Owner-only activation signal. A browser approval or status check is not a request
+// for work. Keep this separate from the conversion events sent to Ads Manager.
+function recordWorkRequest(member, workerId, now) {
+  const f = member.funnel;
+  if (!f || f.firstWorkRequest != null || !firstAd(f) || !Number.isFinite(f.verified) ||
+      !Number.isFinite(now) || now < f.verified || !validGuildWorkerId(workerId) || isReportingTest(member)) return;
+  // Do not infer absence of earlier activity for a member who predates tracking.
+  if (f.firstWorkRequest === undefined && now >= f.requested + 30 * 86400000) return;
+  f.firstWorkRequest = now;
 }
 
 function clearSignupAttribution(member) {
@@ -4299,6 +4321,7 @@ export class GuildBook {
       const claimId = crypto.randomUUID();
       const expiresAt = now + 30 * 60000;
       setup.usedAt = now;
+      recordWorkRequest(member, workerId, now);
       member.lastWorkPoll = member.lastPairedWorkPoll = now;
       member.onboardingPractice = { status: "open", agent: "local", claimId, workerId, expiresAt, setupId };
       return { ok: true, state: "assigned", job: ONBOARDING_JOB, claimId, attemptId: claimId, workerId, expiresAt };
@@ -4435,6 +4458,7 @@ export class GuildBook {
       closeDeclinedNotOpen(this.state, now);
       applyStaleHoldFix(this.state, now);
       if (!member.lastWorkPoll && member.checkinMeasurement) member.checkinMeasurement.timestamp = new Date(now).toISOString();
+      recordWorkRequest(member, workerId, now);
       member.lastWorkPoll = now;
       if (pairedWorker) member.lastPairedWorkPoll = now;
       const practice = member.onboardingPractice;
@@ -4604,10 +4628,10 @@ export class GuildBook {
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId));
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now);
-      const ranked = orderJobsByExpectedValue(rankBySkill(
+      const ranked = rankOffers(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
-        member,
-      ), { claims: this.state.claims, jobs: catalog });
+        member, { claims: this.state.claims, jobs: catalog }, commissions,
+      );
       const available = ranked.map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
       // No external lead or review is created by an owner request. A private
@@ -5376,9 +5400,10 @@ export class GuildBook {
       delete member.pendingSampleOptIn;
       const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&
         Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000));
-      const shares = this.commissionJobs(memberId, now)
-        .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId))
-        .map(job => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
+      const commissions = this.commissionJobs(memberId, now)
+        .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId));
+      const shares = rankOffers(commissions, member, { claims: this.state.claims })
+        .map(({ job }) => ({ currency: job.currency, amount: splitAmount(job.amount, this.state.settings.memberBps).memberAmount }));
       return {
         signupAttribution,
         sampleOptIn,
@@ -5697,7 +5722,10 @@ export class GuildBook {
     });
   }
 
-  takeAnalytics() {
+  async takeAnalytics() {
+    // Every Guild route drains analytics. An empty queue needs no snapshot or save.
+    const pending = await this.readOnly(() => this.state.members.some(m => m.analytics?.queue?.length));
+    if (!pending) return [];
     return this.run(() => {
       const events = [];
       for (const member of this.state.members) {
@@ -6306,7 +6334,17 @@ export class GuildBook {
     return this.state.members.map(memberSignupRow);
   }
 
-  adminState({ now, jobs, cohort }) {
+  adminState({ now, jobs, cohort, attributionOnly = false }) {
+    // Most acquisition reads have no work to price. Avoid a full state clone,
+    // write and catalog load unless an attributed member actually has claims.
+    if (attributionOnly && cohort && jobs === undefined) return this.readOnly(() => {
+      const paid = new Set(this.state.members.filter(m => firstAd(m.funnel) && !isReportingTest(m)).map(m => m.id));
+      if (!cohort.invalid && this.state.claims.some(c => paid.has(c.memberId))) return { needsCatalog: true };
+      return {
+        attribution: attributionReport(this.state, addAmounts),
+        economics: adEconomics(this.state, [], cohort, now),
+      };
+    });
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       this.expire(now);
@@ -6353,6 +6391,12 @@ export class GuildBook {
         delete row.offerMark;
         return row;
       });
+      // Keep every competing claim in the standard pricing pass. Only the
+      // aggregate report crosses the Durable Object boundary for this page.
+      if (attributionOnly && cohort) return {
+        economics: adEconomics(this.state, claims, cohort, now),
+        attribution: attributionReport(this.state, addAmounts),
+      };
       const overview = buildGuildOverview({
         members: this.state.members,
         claims,

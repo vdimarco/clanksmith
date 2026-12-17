@@ -1142,7 +1142,8 @@ function economicsSection(data) {
   if (data.invalid) return `<section class="card"><h2 class="d">Ad economics</h2>${controls}<p role="alert">Choose a valid range ending before today in Toronto.</p></section>`;
   const panels = data.rows.map(row => `<article class="ad-profit" data-report="${esc(JSON.stringify(row))}">
     <h3>${esc(row.name)}</h3>
-    <p class="meta">${row.requested} requested · ${row.verified} verified · ${row.connected} connected<br>${row.submitted} submitted · ${row.accepted} accepted</p>
+    <p class="meta">${row.requested} requested · ${row.verified} verified · ${row.connected} agents added<br>Members whose agents requested work · ${row.unknownRequests ? (row.requesting ? "at least " + row.requesting : "unknown") : row.requesting}<br>${row.submitted} submitted · ${row.accepted} accepted</p>
+    ${row.unknownRequests ? `<p class="meta">Work request history is incomplete for ${row.unknownRequests} verified ${row.unknownRequests === 1 ? "member" : "members"}. Cost per requesting member is unavailable.</p>` : ""}
     <p class="meta">${row.developing ? row.developing + " still within 30 days" : row.requested ? "30-day follow-up complete" : "No matching first requests"}</p>
     <div class="row"><span>Sponsor receipts</span><strong>${money(row.receipts)}</strong></div>
     <div class="row"><span>Member payouts</span><strong>${money(row.paid)}</strong></div>
@@ -1155,7 +1156,8 @@ function economicsSection(data) {
     <label>Operating costs (CAD)<input type="number" inputmode="decimal" autocomplete="off" min="0" step="0.01" data-cost placeholder="Review, compute and fees"></label>
     <div aria-live="polite">
       <div class="row"><span>Cost per verified signup</span><strong data-metric="signup">N/A</strong></div>
-      <div class="row"><span>Cost per connected agent</span><strong data-metric="agent">N/A</strong></div>
+      <div class="row"><span>Cost per agent added</span><strong data-metric="agent">N/A</strong></div>
+      <div class="row"><span>Cost per member whose agent requested work</span><strong data-metric="requesting">N/A</strong></div>
       <div class="row"><span>Net cash after costs</span><strong data-metric="cash">N/A</strong></div>
       <div class="row"><span>Break-even cost per agent</span><strong data-metric="ceiling">N/A</strong></div>
       <div class="row"><span>Expected net profit</span><strong data-metric="profit">N/A</strong></div>
@@ -1171,10 +1173,11 @@ function economicsSection(data) {
     ${controls}
     <div class="ad-pair">${panels}</div>
     <details><summary>How the estimates work</summary>
+    <p class="meta">Adding an agent records pairing or a connector check. A work request means a worker asked for a task, including private practice or a request when no work was available. Each member counts once. A request does not imply a paid assignment.</p>
     <p class="meta">We follow each member for 30 days and include later payments for work claimed in that window. These are first-touch estimates for work already claimed. They do not establish how much work the ads caused. Tests and organic visits are excluded. Tracking began December 14, 2026 and December 17 is the first complete day after the measurement update.</p>
     <p class="meta">The second scenario counts forecasts only for accepted work with a recorded upstream submission or payer outcome link. A link does not guarantee payment. The receipts scenario counts no forecasts. Both deduct member payments, unpaid member shares, operating costs and ad spend. Each reward stays with the original forecast winner in every scenario.</p>
-    <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts unpaid member shares and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all connected members, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
-    <script type="module" src="/guild-ad-economics.js?v=2"></script></section>`;
+    <p class="meta">Net cash subtracts paid members, operating costs and ads from recorded sponsor receipts. Expected profit also deducts unpaid member shares and adds the estimated value of unresolved claims. We use one forecast per reward and reserve ${data.memberPercent}% for members unless a payout is already recorded. The estimates use the board rate of CA$1 = US$${data.cadToUsd} and treat supported stablecoins at face value. Break-even cost per agent is estimated value after operating costs divided by all members who added an agent, including those who earned nothing. The remaining gap is extra Guild margin needed after expected collections. Blank costs stay unknown. N/A means a value is unavailable.</p></details>
+    <script type="module" src="/guild-ad-economics.js?v=3"></script></section>`;
 }
 
 function attributionSection(state) {
@@ -1652,7 +1655,39 @@ function renderReviewStatus(claim) {
   return `<p class="meta">${esc(review.reason + retry + cutoff)}</p>`;
 }
 
+function adminShell(current, note, content) {
+  const [heading, lede] = ADMIN_COPY[current];
+  return shell({
+    title: heading + " · Clanksmith guild",
+    heading,
+    lede,
+    current: "admin",
+    admin: current,
+    main: `
+${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
+${content}`,
+  });
+}
+
 export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
+  const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
+    : notice === "rejected" ? "Rejected. The job can be claimed again."
+    : notice === "rework" ? "Returned for rework. The claim stays with the member."
+    : notice === "reopened" ? "Board job reopened. It can be claimed again."
+    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
+    : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
+    : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
+    : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
+    : notice === "removed" ? "Member removed. Open claims went back to the pool."
+    : notice === "resent" ? "Sign-in email sent again."
+    : notice === "paid" ? "Payment recorded."
+    : notice === "payment-reference" ? "Payment reference saved."
+    : notice === "split" ? "The cut is saved for the next acceptance."
+    : noticeText(notice);
+  if (page === "attribution") {
+    const content = economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
+    return adminShell(page, note, content);
+  }
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
@@ -1770,20 +1805,6 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
   const testIds = new Set();
   for (const row of roster) if (isTestSignup(row)) testIds.add(row.id);
   for (const row of state.members || []) if (isTestSignup(row)) testIds.add(row.id);
-  const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
-    : notice === "rejected" ? "Rejected. The job can be claimed again."
-    : notice === "rework" ? "Returned for rework. The claim stays with the member."
-    : notice === "reopened" ? "Board job reopened. It can be claimed again."
-    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
-    : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
-    : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
-    : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
-    : notice === "removed" ? "Member removed. Open claims went back to the pool."
-    : notice === "resent" ? "Sign-in email sent again."
-    : notice === "paid" ? "Payment recorded."
-    : notice === "payment-reference" ? "Payment reference saved."
-    : notice === "split" ? "The cut is saved for the next acceptance."
-    : noticeText(notice);
   const filtered = (() => {
     const allowed = new Set(["progress", "submitted", "accepted", "rejected", "rework"]);
     if (!allowed.has(view)) return "";
@@ -1833,22 +1854,11 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
     ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
-    attribution: economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`),
     outcomes: `${deliveryLine(state.overview?.delivery)}${ownerDeliverySection(state)}${closed}`,
     settings,
   };
   const current = Object.hasOwn(sections, page) ? page : "overview";
-  const [heading, lede] = ADMIN_COPY[current];
-  return shell({
-    title: heading + " · Clanksmith guild",
-    heading,
-    lede,
-    current: "admin",
-    admin: current,
-    main: `
-${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-${sections[current]}`,
-  });
+  return adminShell(current, note, sections[current]);
 }
 
 function reviewOrder(claims) {

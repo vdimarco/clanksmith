@@ -41,6 +41,8 @@ export function firstTouch(utm, onboarding, measurement, now) {
   const ref = measurement?.oppref;
   return {
     requested: now, utm: { ...utm }, ad, paid, allowed, test, paidForm: Boolean(onboarding.onboardingPaid),
+    // Missing on older cohorts. Null means tracking began before the first request.
+    ...(ad ? { firstWorkRequest: null } : {}),
     ...(measurement?.desktopInvite ? { desktopInvite: true } : {}),
     ...(allowed && measurement.matching ? { matching: true } : {}),
     ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),

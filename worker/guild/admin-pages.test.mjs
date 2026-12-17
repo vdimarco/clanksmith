@@ -495,6 +495,70 @@ test("owner economics follows first paid requests on Toronto dates and excludes 
   assert.doesNotMatch(JSON.stringify(data), /guild\.localhost|ad_12c9|v\+qa/);
 });
 
+test("paired, connector and Doctor members count once only when a worker asks for work", async () => {
+  const now = Date.parse("2026-12-15T17:00Z");
+  const [ad] = guildAds.keys();
+  const book = new GuildBook(undefined, { clock: () => now+2 });
+  const join = async id => {
+    const { member } = await book.upsertJoin({ email: id+"@guild.localhost", now, onboardingPaid: true,
+      utm: { source: "chatgpt", medium: "paid", campaign: "guild_d", content: ad } });
+    await book.saveLink({ memberId: member.id, tokenHash: id, expiresAt: now+60000, onboardingPaid: true, now });
+    await book.consumeLink({ tokenHash: id, sessionHash: id+"-session", sessionExpires: now+60000,
+      agentTokenHash: id+"-agent", agentToken: id+"-token", now: now+1 });
+    return book.member(member.id);
+  };
+  const local = await join("local"), connector = await join("connector"), doctor = await join("doctor");
+  const range = cohortDates(new URLSearchParams(), now+DAY);
+  const read = () => adEconomics(book.state, [], range, now+40*DAY).rows[0];
+  await book.setWorkLimit({ memberId: local.id, connection: "gwc_"+"a".repeat(64), previewPair: true, limit: 0, now: now+2 });
+  await book.findMemberByTokenHash({ tokenHash: "connector-agent", mcpRequest: true });
+  const setup = { memberId: doctor.id, workerKey: "b".repeat(64), setupId: crypto.randomUUID(), agent: "codex" };
+  assert.equal((await book.approveDoctorPractice({ ...setup, now: now+2 })).ok, true);
+  const events = structuredClone(book.state.members.map(m => m.funnel.events));
+  assert.equal(read().connected, 3);
+  assert.equal(read().requesting, 0);
+  assert.equal(economicsMetrics(read(), 30, 0).requesting, null);
+  const poll = { memberId: connector.id, requireWorkerId: true, jobs: [], now: now+3 };
+  await book.nextWork(poll);
+  assert.equal(read().requesting, 0);
+  const workerId = crypto.randomUUID();
+  await book.nextWork({ ...poll, workerId });
+  await book.nextWork({ ...poll, workerId, now: now+31*DAY });
+  assert.equal(connector.funnel.firstWorkRequest, now+3);
+  assert.equal(read().requesting, 1);
+  assert.equal(economicsMetrics(read(), 30, 0).requesting, 30);
+  await book.nextWork({ ...poll, memberId: local.id, pairedWorker: true, workerId });
+  assert.equal(read().requesting, 2);
+  assert.equal((await book.startDoctorPractice({ ...setup, workerId, now: now+4 })).state, "assigned");
+  const row = read();
+  assert.equal(row.requesting, 3);
+  assert.equal(row.unknownRequests, 0);
+  const restored = new GuildBook(structuredClone(book.state));
+  const report = await restored.adminState({ now: now+40*DAY, jobs: [], cohort: range });
+  assert.equal(report.economics.rows[0].requesting, 3);
+  assert.equal(economicsMetrics(row, 30, 0).requesting, 10);
+  assert.equal(economicsMetrics(row, undefined, 0).requesting, null);
+  assert.equal(economicsMetrics(row, 30, 0).ratio, -1);
+  assert.equal(row.receipts + row.forecast + row.paid + row.owed, 0);
+  assert.deepEqual(book.state.members.map(m => m.funnel.events), events);
+  assert.doesNotMatch(JSON.stringify(row), /guild\.localhost|firstWorkRequest|workerId/);
+});
+
+test("work requests respect verification, paid cohort coverage and the 30-day boundary", () => {
+  const at = Date.parse("2026-12-15T17:00Z");
+  const [ad] = guildAds.keys();
+  const range = cohortDates(new URLSearchParams(), at+DAY);
+  const sample = (id, extra) => ({ id, funnel: { paid:true, ad, requested:at, verified:at+2, firstWorkRequest:at+5, ...extra } });
+  const members = [sample("valid"), sample("early",{firstWorkRequest:at+1}), sample("late",{firstWorkRequest:at+30*DAY}),
+    sample("organic",{paid:false}), sample("internal",{test:true}), sample("pending",{verified:undefined})];
+  const read = () => adEconomics({members,ledger:[],settings:{memberBps:8000}},[],range,at+40*DAY).rows[0];
+  assert.equal(read().requesting, 1);
+  assert.equal(read().unknownRequests, 0);
+  members.push(sample("legacy",{firstWorkRequest:undefined}));
+  assert.equal(read().unknownRequests, 1);
+  assert.equal(economicsMetrics(read(), 25, 0).requesting, null);
+});
+
 test("paid receipts replace estimates, obligations survive rejection, overlapping offers count once", () => {
   const at = Date.parse("2026-12-15T05:17Z");
   const range = cohortDates(new URLSearchParams(), at+DAY);
@@ -511,7 +575,7 @@ test("paid receipts replace estimates, obligations survive rejection, overlappin
   const row = get();
   assert.deepEqual([row.receipts,row.paid,row.owed,row.unpriced,row.incomplete],[100,64,20,1,0]);
   assert.equal(Math.round(row.forecast),70);
-  assert.deepEqual(economicsMetrics(row,20,6),{signup:10,agent:10,ceiling:40,cash:10,profit:60,gap:0,ratio:3,receiptsRatio:-0.5,linkedRatio:-0.5});
+  assert.deepEqual(economicsMetrics(row,20,6),{signup:10,agent:10,requesting:null,ceiling:40,cash:10,profit:60,gap:0,ratio:3,receiptsRatio:-0.5,linkedRatio:-0.5});
   assert.equal(economicsMetrics(row,100,6).gap,20);
   assert.equal(economicsMetrics(row,0,6).ratio,null);
   assert.equal(economicsMetrics(row,20,null).profit,null);
@@ -579,6 +643,52 @@ test("shared forecasts stay with one ad and test records cannot displace real wo
   assert.deepEqual(read(), [[0, 0], [0, 0], [0, 0], [0, 0]]);
 });
 
+test("ads without attributed claims bypass catalog, overview and writes even with unrelated work", async () => {
+  const { book, env } = world();
+  const now = Date.now();
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const baseline = await new GuildBook(structuredClone(book.state)).adminState({ now, cohort, jobs: [] });
+  const before = structuredClone(book.state);
+  let writes = 0, catalogReads = 0;
+  book.persist = () => { writes++; };
+  book.buildEligibility = () => { throw new Error("unexpected overview"); };
+  env.jobsInbox = { listBoardJobs: async () => { catalogReads++; return []; } };
+  const report = await book.adminState({ now, cohort, attributionOnly: true });
+  assert.deepEqual(report, { attribution: baseline.attribution, economics: baseline.economics });
+  const response = await handleGuild(new Request("https://clanksmith.com/guild/admin/attribution", {
+    headers: { authorization: "Bearer " + TOKEN },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Guild acquisition/);
+  assert.deepEqual(book.state, before);
+  assert.equal(writes, 0);
+  assert.equal(catalogReads, 0);
+});
+
+test("ads with attributed work use the same pricing, ledger and competing claims as the full report", async () => {
+  const { book } = world();
+  const now = Date.now();
+  const cohort = cohortDates(new URLSearchParams(), now);
+  const at = now - DAY;
+  const f = book.member("new").funnel;
+  Object.assign(f, { requested: at, verified: at + 1, agent_added: at + 2 });
+  const claim = { memberId: "new", claimedAt: at + 3, status: "accepted", amount: "100", currency: "USD" };
+  book.state.claims.push({ ...claim, id: "paid", jobId: "job-paid", outcome: "paid", paidAmount: 100, paidCurrency: "USD" },
+    { ...claim, id: "unpaid", jobId: "job-open" },
+    { ...claim, id: "other", memberId: "old", jobId: "job-open" });
+  book.state.ledger.push({ id: "row", memberId: "new", claimId: "paid", status: "owed",
+    currency: "USD", memberAmount: "80", guildAmount: "20" });
+  const jobs = [{ id: "job-open", amount: "100", currency: "USD", payLine: "100 USD" }];
+  const baseline = await new GuildBook(structuredClone(book.state)).adminState({ now, cohort, jobs });
+  assert.ok(baseline.economics.rows[0].receipts > 0);
+  assert.ok(baseline.economics.rows[0].owed > 0);
+  book.buildEligibility = () => { throw new Error("unexpected overview"); };
+  assert.deepEqual(await book.adminState({ now, cohort, attributionOnly: true }), { needsCatalog: true });
+  const report = await book.adminState({ now, cohort, jobs, attributionOnly: true });
+  assert.deepEqual(report, { attribution: baseline.attribution, economics: baseline.economics });
+  assert.doesNotMatch(JSON.stringify(report), /@example|workerKey|memberId|claimId/);
+});
+
 test("economics panel is restricted to the authenticated ads page and rejects invalid date ranges", async () => {
   const { env } = world();
   const url = "https://clanksmith.com/guild/admin/attribution";
@@ -589,6 +699,7 @@ test("economics panel is restricted to the authenticated ads page and rejects in
   assert.equal(page.match(/class="ad-profit"/g).length, 4);
   for (const title of guildAds.values()) assert.ok(page.includes(title));
   assert.match(page, /Expected profit per \$1 spent/);
+  assert.equal(page.match(/data-metric="requesting"/g).length, 4);
   assert.match(page, /data-metric="linkedRatio"/);
   assert.match(page, /data-metric="receiptsRatio"/);
   assert.match(page, /hidden data-collection-risk/);
