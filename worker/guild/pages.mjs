@@ -182,7 +182,7 @@ ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""
 <div class="w">
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 ${home ? `<nav aria-label="Primary">
-<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a>
+<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a>
 </nav>
 <a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>${glyph("download")} Guild Doctor</a>
 <a class="initials" href="/guild#profile" aria-label="Profile for ${esc(account)}" title="${esc(account)}">${esc(initials)}</a>` : `${current === "desk" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
@@ -541,6 +541,7 @@ ${walletBlock(wallet)}
 <h2 class="d">Browse and claim manually</h2>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
+<p class="meta"><a href="/jobs/markets">Browse external markets</a> to find work you can apply for directly on other sites.</p>
 </section>
 </details>
 <details class="card"><summary>Unpaid inventory samples</summary>

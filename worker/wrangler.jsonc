@@ -52,7 +52,8 @@
     { "pattern": "www.clanksmith.com", "custom_domain": true }
   ],
   "triggers": {
-    "crons": ["*/30 * * * *"]
+    // Separate public market discovery from Guild operations and owner reviews.
+    "crons": ["*/30 * * * *", "7,17,27,37,47,57 * * * *"]
   },
   "vars": {
     "AGENT_MARKET_BASE": "https://market.near.ai",

@@ -1,3 +1,4 @@
+import { marketCron, refreshMarkets } from "./markets/feed.mjs";
 import { refreshPipeline } from "./guild/pipeline.mjs";
 import { refreshFairGame } from "./fairgame/feed.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
@@ -19,7 +20,13 @@ export default {
       ctx,
     });
   },
-  async scheduled(_event, env, ctx) {
+  async scheduled(event, env, ctx) {
+    if (event.cron === marketCron) {
+      ctx.waitUntil(refreshMarkets(env).then(feeds => {
+        console.log(JSON.stringify({ event: "markets.refresh", feeds }));
+      }));
+      return;
+    }
     ctx.waitUntil(warmScheduled(env));
     ctx.waitUntil(refreshFairGame(env).then(result => {
       if (result?.ok) console.log(JSON.stringify({ event: "guild.fairgame_backup", result: "ok",
