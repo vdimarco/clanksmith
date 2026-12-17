@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GuildBook } from "../guild/book.mjs";
@@ -337,6 +337,78 @@ test("one owner-requested compact delivery retains the original claim, brief, de
   assert.equal(book.state.claims.length, 3);
   assert.equal(book.state.ledger.length, 0);
   assert.equal((await poll()).state, "waiting");
+});
+
+test("an owner can check the existing failed plan from the Railway volume with no new generation or extra claim", async t => {
+  for (const accepted of [true, false]) {
+    const stateDir = await mkdtemp(join(tmpdir(), "guild-saved-"));
+    t.after(() => rm(stateDir, { recursive: true, force: true }));
+    const { book, env, call, memberId } = await world();
+    await book.setWorkLimit({ memberId, limit: "continuous", research: false, now });
+    for (const job of await guildJobs(env)) book.state.closedJobs[job.id] = { at: now, reason: "closed" };
+    const path = "admin/fairgame";
+    const action = { action: "recheck-saved-plan" };
+    const request = () => call(path, "admin", action);
+    assert.equal((await request()).status, 409);
+    await call(path, "admin", requestPlan);
+    const poll = async (workerId = id, supports = true) =>
+      (await call("work/next", worker, { worker_id: workerId, saved_plan: supports })).json();
+    const a = await poll();
+    const fail = async (assignment, reason, detail) => call("work/failed", worker, {
+      worker_id: id, claim_id: assignment.claimId, attempt_id: assignment.attemptId, reason, detail });
+    await fail(a, "model_failed", "over_length");
+    await call(path, "admin", { action: "shorten-backup-plan" });
+    const b = await poll();
+    await fail(b, "quality_failed", "no_evidence");
+    const plan = "Proposed tests with a fake clock and delayed KV. No tests were run.\n1. At 30 min, poll and cron race. One fetch, primary visible.\n2. At 45 min, poll again. Standby visible and no new calls.";
+    const vague = "A generic plan with <untrusted> notes and absolutely no specific checks for the reader.";
+    await writeFile(join(stateDir, b.attemptId + ".quality.txt"), vague);
+    if (accepted) await writeFile(join(stateDir, b.attemptId + ".txt"), plan);
+    const body = { worker_id: id, claim_id: b.claimId, attempt_id: b.attemptId, result: plan, saved_plan: true };
+    assert.equal((await call("work/finish", worker, body)).status, 400);
+    assert.equal((await call(path, worker, action)).status, 401);
+    assert.equal((await request()).status, 200);
+    assert.equal((await poll(id, false)).state, "waiting");
+    assert.equal((await poll(crypto.randomUUID())).state, "waiting");
+    assert.equal((await call("work/finish", worker, { ...body, attempt_id: a.attemptId })).status, 400);
+    const logs = [];
+    const calls = [];
+    let generated = 0;
+    env.AI.run = async () => ({ response: JSON.stringify({ score: 81, rationale: "Covers clock controls.", flags: [] }) });
+    const run = standaloneTick({ token: worker, workerId: id, stateDir, agent: "openai-responses",
+      draft: () => { generated++; throw new Error("Unexpected draft request."); },
+      request: (url, init) => {
+        const path = new URL(url).pathname.slice("/guild/".length);
+        calls.push(path);
+        return call(path, worker, JSON.parse(init.body));
+      }, log: line => logs.push(line) });
+    await run();
+    assert.equal(generated, 0);
+    assert.deepEqual(calls, ["work/next", "work/finish", accepted ? "work/finish" : "work/failed"]);
+    assert.equal(book.state.claims.length, 1);
+    assert.equal(book.state.ledger.length, 0);
+    const claim = book.state.claims[0];
+    assert.equal(claim.id, a.claimId);
+    assert.equal(claim.attemptId, b.attemptId);
+    assert.equal(claim.status, accepted ? "submitted" : "failed");
+    assert.equal(claim.workResult, accepted ? plan : undefined);
+    assert.equal(claim.failReason, "quality:no_evidence");
+    assert.equal((await request()).status, 409);
+    assert.equal((await poll()).state, "waiting");
+    const page = await (await call(path, "admin", undefined, "text/html")).text();
+    if (accepted) {
+      assert.match(logs.join(" "), /Private draft submitted. Receipt [a-f0-9]{12}/);
+      assert.match(page, /View plan · submitted/);
+      assert.doesNotMatch(page, /untrusted/);
+      assert.equal((await (await call("work/finish", worker, body)).json()).replayed, true);
+    } else {
+      assert.match(page, /&lt;untrusted&gt;/);
+      assert.doesNotMatch(logs.join(" "), /draft submitted/);
+    }
+    assert.doesNotMatch(logs.join(" "), /untrusted|delayed KV/);
+    const dash = await book.dashboard({ memberId, jobs: [], now: Date.now() });
+    assert.ok(!JSON.stringify(dash).includes("untrusted"));
+  }
 });
 
 test("requests survive restart, expire after 30 minutes and never displace an eligible offer", async () => {

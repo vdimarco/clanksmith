@@ -65,6 +65,13 @@ saved, the owner can request one shorter delivery before the original deadline.
 It uses the existing claim, worker and API budget. Guild keeps the failure in
 the paid-work pause history and rejects late uploads from the previous attempt.
 
+For text proposals, Guild can recognize a regression plan with a specific test
+fixture and at least two distinct actions with observable outcomes. The owner
+can ask Railway to recheck an unexpired internal plan refused for missing
+evidence after a length retry. Railway resends the saved repair first, then a
+distinct saved original if needed. This cannot start another generation.
+Unaccepted text stays out of the submission history and the payout ledger.
+
 ### Nexus second review
 
 In **Review → Workers**, an owner can choose **Review pending with Nexus**. This queues the current submitted drafts across the Guild, regardless of the worker filter. Use **Score gaps** to find differences of 15 points or more. **Feedback** highlights missing context and revision suggestions. A score gap can occur even when both reviewers describe the same omission. The gap is Nexus minus Guild. A machine check on a proof and an assessment of the writing measure different things.
