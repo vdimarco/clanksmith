@@ -562,7 +562,7 @@ test("submit, accept, and mark paid record an 80/20 ledger row and do not move m
   assert.ok(markers.events.every(row => row.jobId === JOB && Number.isFinite(Date.parse(row.timestamp))));
   const next = await book.dashboard({ memberId: book.state.members[0].id, jobs: [], now: Date.now() });
   assert.equal(next.taskMilestones, null);
-  assert.match(html, /Owed: Nothing yet/);
+  assert.match(html, /Unpaid share · Nothing yet/);
   assert.match(html, /Nothing on this page moves money/);
   const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
     method: "POST",
@@ -1949,7 +1949,7 @@ test("check_guild_work reports a draft and the dashboard pauses work", async () 
   assert.match(page, /No accepted work yet/);
   assert.match(page, /Pause work/);
   assert.match(page, /Email a work reminder/);
-  assert.match(page, /Owed:/);
+  assert.match(page, /Unpaid share ·/);
   assert.match(page, /Paid:/);
   assert.equal(page.includes("\u2014") || page.includes("\u2013"), false);
   assert.equal(page.includes(token), false);
@@ -2056,7 +2056,7 @@ test("approving a submission records the 80/20 split and emails owed and paid", 
     headers: { cookie: "guild_session=" + ada.cookie },
   }), env);
   const page = await home.text();
-  assert.match(page, /Owed: Nothing yet/);
+  assert.match(page, /Unpaid share · Nothing yet/);
   assert.match(page, /Paid: 80 USDC/);
   assert.match(page, /wire-42/);
   const status = await book.agentView({ memberId: book.state.members[0].id, jobs: [], now: Date.now() });
@@ -2200,13 +2200,16 @@ test("the member dashboard shows rework, accepted pay, and ET due times", () => 
     },
   });
   assert.match(desk, /Work history/);
+  assert.match(html, /<span>Unpaid share<\/span>/);
+  assert.match(html, /It does not confirm that a sponsor has paid/);
+  assert.doesNotMatch(desk, />Owed</i);
   assert.match(desk, /2026-06-01 12:00 ET/);
   assert.doesNotMatch(desk, /16:00 UTC/);
   assert.doesNotMatch(desk, /2026-06-01 16:00 UTC/);
   assert.match(html, /id="accepted"/);
   assert.match(html, /Paid review/);
   assert.match(html, /1\.6 ETH · Payment recorded/);
-  assert.match(html, /Accepted · unpaid/);
+  assert.match(html, /Accepted · no payout/);
   assert.match(html, /Provider unavailable\. Automatic grading will retry\. Next attempt 2026-06-01 14:00 ET/);
   assert.doesNotMatch(html, /due 2026-06-01 13:00 ET/);
   assert.match(html, /30 minutes/);

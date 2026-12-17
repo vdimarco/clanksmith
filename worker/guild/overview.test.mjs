@@ -142,7 +142,9 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.match(claims, /id="queue"/);
   assert.match(claims, /Open the review queue/);
   const ledger = renderAdmin({ ...shared, page: "ledger" });
-  assert.match(ledger, /Owed: 2 ETH/);
+  assert.match(ledger, /Unpaid member shares · 2 ETH/);
+  assert.match(ledger, /Sponsor receipts and forecasts are separate/);
+  assert.doesNotMatch(ledger, /\bOwed\b/i);
   const members = renderAdmin({ ...shared, page: "members" });
   assert.match(members, /Research 1 of 8/);
   assert.match(members, /frees 2026-12-11 00:00 UTC/);
