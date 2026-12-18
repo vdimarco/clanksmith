@@ -166,7 +166,10 @@ function retry(lead) {
   return lead + " " + ADD + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.";
 }
 
-export function submissionQuality(result, { practice = false, jobId = "", planRequested = false } = {}) {
+export function submissionQuality(result, { practice = false, jobId = "", planRequested = false, marketTask } = {}) {
+  const market = !practice && /^market-[a-f0-9]{32}$/.test(jobId) && typeof marketTask === "string";
+  if (market && (looksLikeProximityReceipt(result) || looksLikeProofReceipt(result) || satReceipt(result) || isLiveScopeReview(result)))
+    return reject("A private market draft must contain the requested text.", retry("Only a text draft can be reviewed."));
   if (!practice && (isProximityJobId(jobId) || looksLikeProximityReceipt(result))) {
     const proximity = verifyProximityReceipt(result, jobId);
     if (!proximity.ok) return { ok: false, reason: proximity.reason, directive: proximity.directive, add: proximity.add };
@@ -220,8 +223,17 @@ export function submissionQuality(result, { practice = false, jobId = "", planRe
       "Replace the placeholder with the findings.",
     );
   }
+  if (market && marketTask.startsWith("article-")) {
+    const words = text.split(/\s+/);
+    const topic = marketTask.slice(8).replaceAll("-", " ");
+    if (words.length < 150 || words.length > 230 || !text.toLowerCase().includes(topic) ||
+        text.split(/\n+/).filter(line => line.trim()).length < 3 || new Set(words).size < 40)
+      return reject("The private article needs a headline, two paragraphs and the requested topic.",
+        retry("Provide the original article in the requested word range."), "Include a headline and two paragraphs.");
+    return { ok: true };
+  }
   if (!practice && !hasEvidence(text)) {
-    if (planRequested === true && !/^(?:draft-)?math-/.test(jobId)) {
+    if ((market || planRequested === true) && !/^(?:draft-)?math-/.test(jobId)) {
       if (hasPlanEvidence(text)) return { ok: true };
       const add = PLAN_EVIDENCE_REASON + " Label proposed checks as unexecuted. No test run is required.";
       return reject(PLAN_EVIDENCE_REASON, add + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.", add);

@@ -1,3 +1,5 @@
+import { readMarketQueue } from "./markets/feed.mjs";
+import { ownerMarketQueue } from "./markets/triage.mjs";
 import { validHolds } from "./guild/hourly-review.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
@@ -1278,7 +1280,12 @@ async function capacityRequest(request, env, action, ctx) {
     return json({ error: "Invalid result." }, 400);
   }
   const workerId = validGuildWorkerId(input.worker_id) ? input.worker_id : undefined;
-  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true };
+  // This route is derived from the authenticated pair. Client flags, public
+  // claims and MCP calls cannot request a ticket or override a verdict.
+  const routed = pairedWorker && ["next", "check", "finish"].includes(action)
+    && await matchesWorkerRoute(env, member.id, workerId);
+  const tickets = routed ? await readMarketQueue(env.GUILD).then(queue => queue.items.map(i => i.ticket)).catch(() => []) : [];
+  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true, marketTickets: tickets };
   if (action === "check") {
     const checked = ensureDirective(await deskCall(env, "checkWork", {
       memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(), pairedWorker, ...delivery,
@@ -1324,7 +1331,7 @@ async function capacityRequest(request, env, action, ctx) {
       const feed = pairedWorker && jobs && workerId
         ? await privateFeed(env, member.id, workerId, now).catch(() => null) : null;
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
-        railwayWorker: Boolean(feed) || (pairedWorker && await matchesWorkerRoute(env, member.id, workerId)),
+        railwayWorker: routed, marketTickets: tickets,
         ...(feed?.offers.length ? { fairGameJobs: feed.offers,
           feedScan: { route: env.FAIRGAME_ROUTE, at: feed.at, fallback: feed.fallback } } : {}),
         feedEnabled: Boolean(feed),
@@ -1717,7 +1724,10 @@ async function adminWorkers(request, env, activityOnly = false) {
   try {
     const now = Date.now();
     const data = await deskCall(env, "workerOverview", { now, activityOnly, route: env.FAIRGAME_ROUTE || "" });
-    return activityOnly ? json(data) : html(adminWorkersPage({ ...data, nexusEnabled: Boolean(env.GUILD_NEXUS_KEY?.trim()) }, now));
+    if (activityOnly) return json(data);
+    const queue = await readMarketQueue(env.GUILD, now).catch(() => null);
+    const marketQueue = queue && ownerMarketQueue(queue, data.claims || [], /^[a-f0-9]{64}$/.test(env.FAIRGAME_ROUTE || ""), now);
+    return html(adminWorkersPage({ ...data, marketQueue, nexusEnabled: Boolean(env.GUILD_NEXUS_KEY?.trim()) }, now));
   } catch (error) { return deskDown(request, error); }
 }
 

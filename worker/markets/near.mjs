@@ -46,7 +46,7 @@ function listing(job, id, now) {
   };
 }
 
-export async function scanNear({ token, request, now }) {
+export async function scanNear({ token, request, now, screen }) {
   if (typeof token !== "string" || !/^aat_[a-zA-Z0-9._~-]{1,512}={0,2}$/.test(token))
     throw Object.assign(new Error("NEAR AI requires an agent token."), { status: 401 });
   if (!Number.isFinite(now)) throw new Error("Invalid NEAR AI scan time.");
@@ -72,7 +72,14 @@ export async function scanNear({ token, request, now }) {
       if (typeof job.jobId !== "string" || !uuid.test(job.jobId)) continue;
       const id = job.jobId.toLowerCase();
       // If pages overlap during a board change, any non-public observation wins.
-      if (rows.get(id) !== null) rows.set(id, listing(job, id, now));
+      if (rows.get(id) !== null) {
+        const row = listing(job, id, now);
+        if (row) {
+          const zero = typeof job.budgetAmount === "string" && /^0+(?:\.0+)?$/.test(job.budgetAmount);
+          screen?.(row, job.description, job.budgetAmount != null && !zero);
+        }
+        rows.set(id, row);
+      }
     }
     if (consumed > limit || offset + consumed > maxRows) break;
     if (jobs.length < limit) return [...rows.values()].filter(Boolean);

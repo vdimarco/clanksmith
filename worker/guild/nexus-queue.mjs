@@ -4,6 +4,7 @@ import { sha256Hex } from "./proof.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { assessNexus } from "./nexus.mjs";
+import { isMarketDraft } from "../markets/identity.mjs";
 
 const LEASE_MS = 90000;
 const BATCH_SIZE = 3;
@@ -20,7 +21,7 @@ export function nexusBrief(c) {
 
 // Practice has been stored under two shapes. Neither can enter a model queue.
 export function allowsModelReview(c) {
-  return !c.prizeProject && !c.practice && c.kind !== "practice" && c.researchKind !== "proximity";
+  return !isMarketDraft(c) && !c.prizeProject && !c.practice && c.kind !== "practice" && c.researchKind !== "proximity";
 }
 
 function excluded(c) {

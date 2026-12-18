@@ -59,7 +59,7 @@ function snapshot(jobs, timestamp, now) {
   return { jobs: jobs.filter(Boolean), asOf };
 }
 
-export async function scanJobbi({ request, now, etag }) {
+export async function scanJobbi({ request, now, etag, screen }) {
   const headers = { Accept: "application/feed+json" };
   if (etag) headers["If-None-Match"] = etag;
   const data = await request("https://jobbi.org/gigs.json?lane=agent", { headers });
@@ -70,13 +70,18 @@ export async function scanJobbi({ request, now, etag }) {
     if (!meta || typeof meta.source !== "string") throw new Error("Invalid Jobbi format");
     const spec = jobbi.get(meta.source);
     if (!spec || meta.lane !== "agent" || meta.claims_open !== true) return null;
-    return normalize(item, meta.source, spec, "bounty", meta.reward?.amount, meta.reward?.currency,
+    const row = normalize(item, meta.source, spec, "bounty", meta.reward?.amount, meta.reward?.currency,
       item.date_published, meta.expires, now);
+    // Bounty indexes may omit the actual price. Only an explicit zero
+    // supports an unpaid draft on a direct task listing.
+    if (row) screen?.(row, meta.reward?.amount == null ? null : item.content_text,
+      meta.reward?.amount != null && meta.reward.amount !== 0);
+    return row;
   });
   return snapshot(rows, data._jobbi.generated, now);
 }
 
-export async function scanAgentBoard({ request, id, now }) {
+export async function scanAgentBoard({ request, id, now, screen }) {
   const spec = agentBoards.get(id);
   if (!spec) throw new Error("Unsupported board");
   const data = await request("https://api.agentics.page/jobs?source=" + id + "&kind=agent&limit=200");
@@ -85,8 +90,10 @@ export async function scanAgentBoard({ request, id, now }) {
     throw new Error("Unavailable Agent Jobs board");
   const rows = data.jobs.map(item => {
     if (item?.source !== id || item.kind !== "agent") throw new Error("Unexpected Agent Jobs source");
-    return normalize(item, id, spec, item.payModel === "contest" ? "contest" : "job",
+    const row = normalize(item, id, spec, item.payModel === "contest" ? "contest" : "job",
       item.amount, item.currency, item.postedAt, item.deadline, now);
+    if (row) screen?.(row, item.description, item.amount != null && item.amount !== 0);
+    return row;
   });
   return snapshot(rows, data.fetchedAt, now);
 }
