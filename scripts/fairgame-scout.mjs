@@ -141,9 +141,15 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
   const readPage = async (q, page) => {
     const result = await get("/search/issues?q=" + encodeURIComponent(q) + "&sort=updated&order=desc&per_page=" + pageSize
       + (page === 1 ? "" : "&page=" + page), "search");
+    // GitHub search can return fewer items than total_count implies: it drops
+    // issues it hides from search (for example from flagged accounts) after
+    // counting them. A short page is normal. More items than the page can hold,
+    // or an empty first page when matches exist, is not.
+    const expected = result?.total_count === undefined ? pageSize
+      : Math.min(pageSize, Math.max(0, result.total_count - (page - 1) * pageSize));
     if (result?.incomplete_results !== false || !Array.isArray(result.items) || result.items.length > pageSize ||
         (result.total_count !== undefined && (!Number.isSafeInteger(result.total_count) || result.total_count < 0 ||
-          result.items.length !== Math.min(pageSize, Math.max(0, result.total_count - (page - 1) * pageSize)))))
+          result.items.length > expected || (page === 1 && expected > 0 && result.items.length === 0))))
       throw new Error("Incomplete GitHub search.");
     return result;
   };
