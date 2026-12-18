@@ -87,13 +87,14 @@ function paint() {
   const work = report?.work;
   const limit = setup.workLimit ?? work?.workLimit;
   const interrupted = report?.connectionInterrupted || failedCheck;
+  const rejected = report?.signInRejected === true;
   const ready = paired && connected && !busy && !interrupted && pairingStatus !== "unavailable";
   const separate = work?.workerPaired && !paired && !busy && pairingStatus === "none";
   const managed = separate && !reviewingSetup;
   $("local-setup").hidden = !connected || !separate || !agents.length;
   $("back").hidden = !separate || !reviewingSetup;
   const waiting = phase === "detecting" || pairingStatus === "checking" || !report;
-  const canPair = !busy && !paired && !managed && !waiting && !interrupted && pairingStatus !== "unavailable";
+  const canPair = !busy && !paired && !managed && !waiting && !interrupted && !rejected && pairingStatus !== "unavailable";
   const name = (agent || paired) === "codex" ? "Codex" : "Claude Code";
   const presence = $("presence");
   const signedIn = report?.checks.some(c => c.id === "sign-in" && c.status === "ok");
@@ -103,8 +104,8 @@ function paint() {
   presence.dataset.tone = interrupted || offline ? "warn" : connected ? "ok" : "idle";
   updateClock();
   $("welcome").hidden = busy || !report || (connected && !changingAccount) || Boolean(interrupted);
-  $("welcome-title").textContent = changingAccount || signedIn ? "Reconnect Guild Doctor" : "Already a Guild member?";
-  $("signin").textContent = changingAccount || !agents.length ? "Sign in" : "Sign in without practice";
+  $("welcome-title").textContent = changingAccount || signedIn || rejected ? "Reconnect Guild Doctor" : "Already a Guild member?";
+  $("signin").textContent = changingAccount || rejected || !agents.length ? "Sign in" : "Sign in without practice";
   $("reconnect").hidden = busy || !connected;
   $("reconnect").textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
   $("desk").hidden = !connected;
@@ -139,6 +140,7 @@ function paint() {
   if (regular) {
     title = phase === "stopping" ? "Stopping worker…" : phase === "starting" ? "Starting " + name
       : activity === "retrying" ? "Reconnecting worker"
+      : activity === "limited" ? name + " is out of usage"
       : activity === "benchmark" ? "Local benchmark"
       : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " is running";
     if (phase === "starting") detail = "Checking the pairing and work limit on this computer.";
@@ -154,6 +156,10 @@ function paint() {
     detail = "Doctor will retry automatically. You can keep this window closed.";
   } else if (waiting) {
     detail = "Looking for your agent and Guild connection.";
+  } else if (rejected) {
+    title = "Sign in again";
+    detail = "The Guild no longer accepts the sign-in saved on this computer.";
+    hint = "Use Sign in below to reconnect.";
   } else if (ready) {
     title = phase === "submitted" ? "Practice complete" : name + " is ready to start";
     hint = limit === "continuous" ? "Starting allows continuous work using your signed-in CLI."
@@ -206,7 +212,7 @@ function onSetup(next) {
   if (previous.regular && !next.regular && next.phase !== "error") record("Local worker stopped", "monitor");
   if (next.activity && next.activity !== previous.activity) {
     const event = {
-      retrying: ["Worker retrying", "refresh", "warn"], paused: ["New jobs paused", "clock", "warn"],
+      retrying: ["Worker retrying", "refresh", "warn"], limited: ["Agent usage limit reached", "clock", "warn"], paused: ["New jobs paused", "clock", "warn"],
       submitted: ["Draft submitted", "ok", "ok"], released: ["Assignment released", "layers"],
       benchmark: ["Started 3-SAT benchmark", "pulse"],
       benchmarkSubmitted: ["3-SAT result submitted", "ok", "ok"],
@@ -246,12 +252,15 @@ function renderHealth() {
   const good = checks.length - issues.length;
   const summary = good + " of " + checks.length + " checks passed";
   const signedOut = !verified(report) && !report.connectionInterrupted && !report.accountId;
-  $("summary").textContent = signedOut ? "Connect to run all checks" : summary;
-  $("health-icon").dataset.tone = signedOut ? "warn" : report.worst;
-  $("issue-count").hidden = !issues.length || signedOut;
+  // During an outage nothing was checked, so a count of failures would mislead.
+  const interrupted = Boolean(report.connectionInterrupted);
+  $("summary").textContent = signedOut ? "Connect to run all checks" : interrupted ? "Waiting for the Guild to respond" : summary;
+  $("health-icon").dataset.tone = signedOut || interrupted ? "warn" : report.worst;
+  $("issue-count").hidden = !issues.length || signedOut || interrupted;
   $("issue-count").textContent = issues.length;
   $("segments").replaceChildren();
   $("health-detail").textContent = signedOut ? "Connect your account from Overview to run all checks." :
+    interrupted ? "The Guild is not responding, so these checks could not finish. Doctor will retry in one minute." :
     summary + (issues.length ? ". Items needing attention are listed first." : ".");
   $("fix").hidden = !verified(report) || !checks.some(c => c.fixable);
   const list = $("checks");
@@ -259,7 +268,7 @@ function renderHealth() {
   for (const row of [...issues, ...checks.filter(c => c.status === "ok")]) {
     const segment = document.createElement("span");
     segment.dataset.status = row.status;
-    if (!signedOut) $("segments").append(segment);
+    if (!signedOut && !interrupted) $("segments").append(segment);
     const item = document.createElement("li");
     item.dataset.status = row.status;
     const body = document.createElement("div");

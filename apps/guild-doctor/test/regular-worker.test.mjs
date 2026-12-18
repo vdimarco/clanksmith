@@ -376,3 +376,21 @@ test("a sign-in changed outside the app during polling stops work before the loc
   assert.deepEqual(calls.map(c => c.action), ["doctor-status", "next"]);
   await assert.rejects(readFile(log), { code: "ENOENT" });
 });
+
+test("an agent at its usage limit waits and says so instead of stopping", async t => {
+  const { home, start, calls, states } = await fixture(t);
+  const cli = join(home, process.platform === "win32" ? "node_modules/@openai/codex/bin/codex.js" : "agent.js");
+  await writeFile(cli, `process.stdin.resume();process.stdin.on("end", () => {
+    console.error("ERROR: You\u2019ve hit your usage limit. Try again later."); process.exit(1);
+  });`, { mode: 0o700 });
+  const delays = [];
+  const run = await start({ sleepImpl: async delay => { if (delays.push(delay) === 2) run.stop(); } });
+  await run.done;
+  assert.deepEqual(delays, [300000, 3600000]);
+  assert.deepEqual(calls.map(call => call.action), ["doctor-status", "next", "doctor-status", "next", "failed"]);
+  const limited = states.filter(state => state.activity === "limited");
+  assert.equal(limited.length, 2);
+  assert.match(limited[0].message, /Codex has reached its usage limit/);
+  assert.ok(limited[0].retryAt > Date.now());
+  assert.equal(states.some(state => state.phase === "error"), false);
+});

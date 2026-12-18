@@ -35,6 +35,7 @@ const login = createLoginStart(app, { packaged: app.isPackaged && !windowTest })
 const preferences = createPreferences(windowTest ? home : app.getPath("userData"));
 let rendererLoaded = false;
 let lastReport;
+let alertBaseline;
 let lastPhase;
 let traySummary;
 let scheduled;
@@ -77,14 +78,20 @@ function trayImage(status) {
 const session = createSession({
   home, message,
   doctor: { ...doctor, runChecks: options => doctor.runChecks({ ...options, version: app.getVersion() }) },
-  publish(report, previous, changed) {
+  publish(report, _previous, changed) {
     if (changed) clearResume();
     lastReport = report;
     setup.checkAccount(changed);
     updateTray();
     scheduleCheck(report.connectionInterrupted ? 60000 : INTERVAL_MS);
     send("report", report, changed);
-    if (!windowTest) notify(previous, report);
+    // An outage makes every check look worse. The tray shows it, and the next
+    // completed check is compared with the last one before the outage.
+    if (changed) alertBaseline = undefined;
+    if (!windowTest && !report.connectionInterrupted) {
+      notify(alertBaseline, report);
+      alertBaseline = report;
+    }
   },
 });
 
@@ -282,7 +289,7 @@ function updateTray() {
     : issue ? "Reconnecting"
     : state.phase === "stopping" ? "Stopping worker"
     : state.regular ? ({
-      paused: "New jobs paused", drafting: "Writing a draft", benchmark: "Running a 3-SAT benchmark",
+      limited: "Agent usage limit reached", paused: "New jobs paused", drafting: "Writing a draft", benchmark: "Running a 3-SAT benchmark",
     }[state.activity] || "Worker running")
     : state.busy ? "Practice setup in progress"
     : state.paired ? "Local worker stopped"

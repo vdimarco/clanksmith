@@ -453,7 +453,26 @@ test("a failing Guild server does not send the member to replace a working sign-
     assert.match(row.fix, /Guild server is failing/);
     assert.doesNotMatch(row.fix, /sign in again|Authorization header/);
   }
+  for (const row of down.checks.slice(2)) assert.match(row.fix, /do not need to change your setup/);
   const missing = await run(404);
   assert.match(missing.checks.find(c => c.id === "sign-in")!.fix, /sign in again/);
   assert.match(missing.checks.find(c => c.id === "mcp")!.fix, /Authorization header/);
+});
+
+test("a job's reason is never offered as the member's next step", async () => {
+  const body = doctorBody();
+  const work = { ...body.work, hold: "", workLimit: 2, wait: null, eligible: 0, reasons: { closed: 4 },
+    reasonLines: [{ reason: "closed", count: 4, text: "That job is closed." }] };
+  const report = await runChecks(connectedOptions(homeWith({}), { work }));
+  const row = report.checks.find(c => c.id === "worker")!;
+  assert.match(row.detail, /4 jobs: That job is closed/);
+  assert.match(row.fix, /No action needed/);
+});
+
+test("only a rejected sign-in is reported as rejected to the desktop", async () => {
+  const run = (status: number) => runChecks({ home: homeWith({}), token: TOKEN, desktop: true, fetch: fetchRoutes({
+    "/guild/doctor": { status, body: {} }, "/guild/mcp": { status, body: {} },
+  }, []) });
+  assert.equal((await run(401)).signInRejected, true);
+  assert.equal((await run(503)).signInRejected, undefined);
 });

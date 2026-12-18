@@ -68,7 +68,7 @@ async function promptToken(origin: string) {
 
 function output(report: DoctorReport, fixes: FixResult[], json: boolean) {
   if (json) {
-    const { accountId, accountLabel, ...diagnostics } = report;
+    const { accountId, accountLabel, connectionInterrupted, ...diagnostics } = report;
     console.log(JSON.stringify({ ...diagnostics, fixes }, null, 2));
     return;
   }
@@ -186,10 +186,10 @@ export async function main(argv: string[]) {
   if (!args.json && !args.fix && report.checks.some(row => row.fixable)) {
     console.log("To configure just one installed agent, run npx clanksmith-guild-doctor --fix --target codex (replace codex with your agent ID).");
   }
-  if (args.watch && verified) {
-    if (!args.json) console.log("Checking every 15 minutes. Press Ctrl+C to stop.");
+  if (args.watch && (verified || report.connectionInterrupted)) {
+    if (!args.json) console.log("Checking every 15 minutes, or every minute while the Guild is not responding. Press Ctrl+C to stop.");
     for (;;) {
-      await sleep(15 * 60 * 1000);
+      await sleep(report.connectionInterrupted ? 60 * 1000 : 15 * 60 * 1000);
       report = await runChecks(opts);
       output(report, [], Boolean(args.json));
     }
