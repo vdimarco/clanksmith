@@ -224,7 +224,10 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
     return check("worker", "Worker picking up work", "warn", detail, "Wait until midnight UTC for the next research starts, or turn on paid work if that is what you want.");
   }
   if (work.eligible === 0) {
-    const fix = work.reasonLines?.[0]?.text || "Leave the worker running to check for new eligible work on its next poll.";
+    // The reasons explain the wait. Most are not something a member can fix.
+    const fix = work.reasons?.research_opt_out
+      ? "Turn on unpaid research on the Guild desk if you want those jobs. Otherwise leave the worker running."
+      : "No action needed. Leave the worker running and it will check again.";
     return check("worker", "Worker picking up work", "warn", detail, fix);
   }
   return check("worker", "Worker picking up work", "ok", detail, NONE);
@@ -386,13 +389,17 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   let signIn: Check;
   let statusInterrupted = false;
   let mcpInterrupted = false;
+  let rejected = false;
   try {
     const response = await getStatus(origin, options.token, fetchImpl);
     if (response.status === 401) {
+      rejected = true;
       signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", signInHelp(origin) + " Rotating your token requires updating existing MCP connections.");
     } else if (!response.ok) {
       statusInterrupted = retryable(response.status);
-      signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
+      signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", response.status >= 500
+        ? "The Guild server is failing. It did not reject your saved sign-in. Try again in a minute."
+        : "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
     } else {
       snapshot = await readJson(response) as DoctorSnapshot;
       if (!snapshot?.ok || !snapshot.agent || !snapshot.work?.research || !Number.isInteger(snapshot.work.eligible)) {
@@ -417,7 +424,9 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
         mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp rejected this credential.", "Use the current Guild agent token in the connector. A bad token is rejected with 401.");
       } else if (probed.status !== 200 || !probed.name) {
         mcpInterrupted = retryable(probed.status);
-        mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp did not accept the initialize call (HTTP " + probed.status + ").", "Confirm the connector URL is " + origin + "/guild/mcp and the Authorization header is Bearer plus the Guild token.");
+        mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp did not accept the initialize call (HTTP " + probed.status + ").", probed.status >= 500
+          ? "The Guild server is failing. It did not reject your connector settings. Try again in a minute."
+          : "Confirm the connector URL is " + origin + "/guild/mcp and the Authorization header is Bearer plus the Guild token.");
       } else {
         mcp = check("mcp", "Guild MCP", "ok", origin + "/guild/mcp accepted this credential (" + probed.name + ").", NONE);
       }
@@ -448,23 +457,28 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   const checkedAt = snapshot?.now || now;
   const pairedAt = snapshot?.agent.lastPairedWorkPoll || 0;
   const paired = snapshot?.agent.workerPaired && pairedAt > 0 && checkedAt - pairedAt <= RECENT_MS;
-  const localCheck = localConfigCheck(options, signIn.status === "ok" && mcp.status === "ok", paired);
+  let localCheck = localConfigCheck(options, signIn.status === "ok" && mcp.status === "ok", paired);
+  // A rejected credential or malformed response always outweighs an outage
+  // on the other endpoint. Never treat a rejected login as merely offline.
+  const interrupted = (statusInterrupted || mcpInterrupted) && (statusInterrupted || signIn.status === "ok") &&
+    (mcpInterrupted || mcp.status === "ok");
+  const wait = "Wait for the Guild to respond. You do not need to change your setup.";
+  if (interrupted) localCheck = { ...localCheck, fix: wait };
+  const next = interrupted ? wait : "Resolve the sign-in check first.";
   const rest = snapshot
     ? [agentCheck(snapshot, checkedAt), workerCheck(snapshot, checkedAt), walletCheck(snapshot), capacityCheck(capacity, heartbeatStatus, checkedAt)]
     : [
-      check("agent", "Agent connected", "warn", "Guild Doctor could not read the agent check-in time.", "Resolve the sign-in check first."),
-      check("worker", "Worker picking up work", "warn", "Guild Doctor could not read the last next_guild_work call.", "Resolve the sign-in check first."),
-      check("wallet", "Payout wallet", "warn", "Guild Doctor could not read the payout wallet.", "Resolve the sign-in check first."),
-      check("capacity", "Spare capacity", "warn", "Guild Doctor could not read capacity settings.", "Resolve the sign-in check first."),
+      check("agent", "Agent connected", "warn", "Guild Doctor could not read the agent check-in time.", next),
+      check("worker", "Worker picking up work", "warn", "Guild Doctor could not read the last next_guild_work call.", next),
+      check("wallet", "Payout wallet", "warn", "Guild Doctor could not read the payout wallet.", next),
+      check("capacity", "Spare capacity", "warn", "Guild Doctor could not read capacity settings.", next),
     ];
   const checks = [signIn, mcp, ...rest, localCheck];
   const worst = worstStatus(checks);
   const report: DoctorReport = { ok: worst === "ok", worst, checks, capacity, ...(snapshot?.accountId ? { accountId: snapshot.accountId } : {}) };
+  if (interrupted) report.connectionInterrupted = true;
   if (options.desktop) {
-    // A rejected credential or malformed response always outweighs an outage
-    // on the other endpoint. Never treat a rejected login as merely offline.
-    if ((statusInterrupted || mcpInterrupted) && (statusInterrupted || signIn.status === "ok") &&
-        (mcpInterrupted || mcp.status === "ok")) report.connectionInterrupted = true;
+    if (rejected) report.signInRejected = true;
     if (snapshot && mcp.status === "ok") {
       report.work = desktopWork(snapshot);
       const label = snapshot.accountLabel;

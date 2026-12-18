@@ -210,3 +210,23 @@ test("invalid flags, missing values and malformed input fail before writing file
   }
   assert.deepEqual(readdirSync(home), []);
 });
+
+test("watch mode keeps running when the Guild is down at startup", { timeout: 15000 }, async t => {
+  const server = createServer((_req, res) => { res.writeHead(503); res.end(); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+  const home = mkdtempSync(join(tmpdir(), "doctor-watch-"));
+  const address = server.address();
+  const origin = "http://127.0.0.1:" + (typeof address === "object" && address ? address.port : 0);
+  const child = spawn(process.execPath, [bin, "--watch", "--origin", origin, "--home", home], {
+    env: { ...process.env, GUILD_DOCTOR_TOKEN: TOKEN }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => { child.kill(); server.close(); rmSync(home, { recursive: true, force: true }); });
+  let output = "";
+  const exited = new Promise(resolve => child.once("close", () => resolve("exited")));
+  const watching = new Promise(resolve => child.stdout.on("data", chunk => {
+    output += chunk;
+    if (/Press Ctrl\+C to stop/.test(output)) resolve("watching");
+  }));
+  assert.equal(await Promise.race([exited, watching]), "watching", output);
+  assert.equal(child.exitCode, null);
+});

@@ -15,9 +15,11 @@ export type DoctorReport = {
   worst: CheckStatus;
   checks: Check[];
   capacity?: CapacitySnapshot | null;
+  // The Guild did not respond. The CLI uses this to keep watching and omits it from JSON.
+  connectionInterrupted?: boolean;
   // The desktop requests these separately from the public CLI report.
   accountLabel?: string;
-  connectionInterrupted?: boolean;
+  signInRejected?: boolean;
   work?: {
     workerPaired: boolean;
     railwayWorker?: boolean;

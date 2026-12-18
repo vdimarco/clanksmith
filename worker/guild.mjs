@@ -569,7 +569,14 @@ function withRepoBrief(job) {
   };
 }
 
+// Building the catalog runs several text passes over every job. A cold public
+// Worker can exceed its CPU limit doing that (error 1102), so the desk builds it.
 export async function guildJobs(env) {
+  if (env?.GUILD_BOOK || !env?.GUILD_DESK?.getByName) return buildGuildJobs(env);
+  return env.GUILD_DESK.getByName("guild").catalog();
+}
+
+export async function buildGuildJobs(env) {
   let inbox = env.jobsInbox || null;
   if (!inbox && env?.X_INBOX) {
     const { durableInbox } = await import("./x/object.mjs");
