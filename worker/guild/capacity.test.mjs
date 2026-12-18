@@ -397,3 +397,19 @@ test("the members page summary follows the real-signup filter and show=all keeps
   assert.match(shownSummary, /<b>2<\/b>Online members/);
   assert.match(shown, /trial@example.com/);
 });
+
+test("Doctor does not tell a member that a job failed when it is in cooldown", async () => {
+  const { book, poll } = await automaticWork();
+  const { now } = poll;
+  for (const id of ["gone-1", "gone-2"]) {
+    book.state.claims.push({
+      id, memberId: "someone-else", sourceJobId: "job-1", jobId: "draft-job-1", status: "released",
+      claimedAt: now - 3600000, releasedAt: now - 60000, submittedAt: 0,
+    });
+  }
+  const status = await book.doctorStatus(poll);
+  assert.equal(status.work.reasons.death_cooldown, 1);
+  const line = status.work.reasonLines.find(row => row.reason === "death_cooldown");
+  assert.match(line.text, /earlier attempt on this job did not finish/);
+  assert.doesNotMatch(line.text, /fail/i);
+});
