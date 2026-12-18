@@ -1,3 +1,4 @@
+import { marketTicket, screenMarket } from "./triage.mjs";
 import { scanNear } from "./near.mjs";
 import { agentBoards, scanAgentBoard, scanJobbi } from "./public.mjs";
 
@@ -60,10 +61,16 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
 
   let next;
   try {
-    const result = await scan({ id, now, request, etag: old?.etag, token: id === "near" ? token : undefined });
+    // Restrict raw listing text to this invocation. Publish screen decisions
+    // atomically with the exact rows accepted after full pagination.
+    const decisions = new Map();
+    const screen = (job, detail, priced) => decisions.set(job, screenMarket(job, detail, now, priced));
+    const result = await scan({ id, now, request, screen, etag: old?.screens ? old.etag : undefined, token: id === "near" ? token : undefined });
     const jobs = id === "near" ? result : result.jobs;
     const updated = id === "near" ? now : Date.parse(result.asOf);
-    next = { checked: now, updated, state: "ok", jobs, etag };
+    // Keep the decision at its own row index even if a provider reuses an ID.
+    const screens = jobs.map(job => decisions.get(job) || "incomplete");
+    next = { checked: now, updated, state: "ok", jobs, etag, screens };
   } catch (error) {
     // No upstream errors, response bodies, tokens, or headers go into public
     // views or logs. Remove data on revoked access. Never publish partial pages.
@@ -77,7 +84,7 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
     }
   }
   await kv.put(key(id), JSON.stringify(next), { expirationTtl: 86400 });
-  return { id, state: next.state, count: next.jobs.length };
+  return { id, state: next.state, count: next.jobs.length, qualified: next.state === "ok" ? next.screens?.filter(c => c.task).length || 0 : 0 };
 }
 
 export async function refreshMarkets(env, { now = Date.now(), fetchImpl = fetch } = {}) {
@@ -95,9 +102,9 @@ function identity(job) {
 
 const stamp = ms => ms ? new Date(ms).toISOString() : "";
 
-export async function readMarkets(kv, params = {}, now = Date.now()) {
-  const q = String(params.q || "").trim().slice(0, 100);
-  const source = String(params.source || "").toLowerCase().slice(0, 40);
+async function inventory(kv, now, privateQueue = false) {
+  const items = [];
+  const holds = { reward: 0, restricted: 0, unsupported: 0, incomplete: 0 };
   const snapshots = await Promise.all(feeds.map(({ id }) =>
     load(kv, id).catch(() => ({ state: "unavailable", jobs: [] }))));
   const listings = new Map();
@@ -111,11 +118,21 @@ export async function readMarkets(kv, params = {}, now = Date.now()) {
       state = "stale";
     let count = 0;
     if (state === "ok" || state === "stale") {
-      for (const job of snap.jobs) {
+      const validUntil = Math.min(snap.checked + (minutes + 5) * minute, snap.updated + 2 * minutes * minute);
+      const screens = privateQueue && state === "ok" && snap.checked <= now && snap.updated <= now
+        ? snap.screens : null;
+      for (const [index, job] of snap.jobs.entries()) {
         if (job.deadline && !(Date.parse(job.deadline) > now)) continue;
         const unique = identity(job);
         if (listings.has(unique)) continue;
         listings.set(unique, state === "stale" ? { ...job, stale: true } : job);
+        if (privateQueue) {
+          const screen = screens?.[index] ?? (job.reward ? "reward" : "incomplete");
+          const ticket = marketTicket(job, screen, validUntil);
+          if (ticket && ticket.validUntil > now) items.push({ ticket, market: job.market, url: job.url });
+          else holds[typeof screen === "string" && Object.hasOwn(holds, screen) ? screen : "incomplete"]++;
+          continue;
+        }
         const entry = markets.get(job.source) || { source: job.source, market: job.market, count: 0 };
         entry.count++;
         markets.set(job.source, entry);
@@ -125,6 +142,20 @@ export async function readMarkets(kv, params = {}, now = Date.now()) {
     if (id === "near" && !markets.has(id)) markets.set(id, { source: id, market: name, count: 0 });
     return { id, name, state, checkedAt: stamp(snap?.checked), updatedAt: stamp(snap?.updated), count };
   });
+  return { listings, markets, status, items, holds };
+}
+
+// The private queue covers every page. Its tickets carry no URL, price,
+// arbitrary instruction, title or account data into the Durable Object.
+export async function readMarketQueue(kv, now = Date.now()) {
+  const { listings, items, holds } = await inventory(kv, now, true);
+  return { scanned: listings.size, items, holds };
+}
+
+export async function readMarkets(kv, params = {}, now = Date.now()) {
+  const q = String(params.q || "").trim().slice(0, 100);
+  const source = String(params.source || "").toLowerCase().slice(0, 40);
+  const { listings, markets, status } = await inventory(kv, now);
   const needle = q.toLowerCase();
   const jobs = [...listings.values()].filter(job =>
     (!source || job.source === source) &&

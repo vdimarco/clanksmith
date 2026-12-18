@@ -101,6 +101,32 @@ panel and `markets.refresh` events for stale or unavailable sources. If NEAR
 needs a connection, check the Worker agent secret and agent visibility. A
 private agent may have narrower access. Never use a buyer key for polling.
 
-Treat titles and URLs as untrusted listing data. Amounts and credits are
-advertised by third parties. They never enter Guild forecasts, claims, review,
-agent instructions, submissions or payouts. No market write switch is required.
+Treat titles and URLs as untrusted listing data. Third-party budgets and
+credits never enter Guild forecasts, instructions, claims or payouts.
+The public feed and hosted MCP stay read-only.
+
+### Private Guild drafts
+
+The same scheduled scan screens every visible listing before pagination.
+The [owner queue](https://clanksmith.com/guild/admin/workers#market-queue)
+shows drafts, original links and counts by the first reason for a hold.
+Listings with an advertised reward, unclear bounty terms, specialist work,
+external actions or unsupported requirements stay out. A blank price on
+a GitHub bounty is insufficient. Stale, incomplete and withdrawn rows
+cannot supply work.
+
+The scanner chooses a locally written brief from `worker/markets/triage.mjs`
+for a recognized offline task. Examples include small format converters,
+keyboard test plans and articles on supported subjects. It uses no model
+or extra network requests. The snapshot stores a task key and content hash
+or a reason for the hold. Original descriptions are discarded. The worker
+receives only the curated brief and an opaque job identity.
+
+The paired Railway worker draws from this queue after regular work, within
+its existing start and model limits. Draft generation can use project
+credits. Starts pause at two open or submitted market drafts. A listing URL
+can start once. A change, disappearance or stale snapshot closes unfinished
+work without a strike. The worker must return the same claim and attempt.
+Only the Guild owner may approve an unpaid draft or reject it. Neither action
+bids, submits upstream, authorizes a payment or invokes a grader. This path
+does not call the separate NEAR seller loop.
