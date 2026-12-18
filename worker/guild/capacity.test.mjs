@@ -411,5 +411,6 @@ test("Doctor does not tell a member that a job failed when it is in cooldown", a
   assert.equal(status.work.reasons.death_cooldown, 1);
   const line = status.work.reasonLines.find(row => row.reason === "death_cooldown");
   assert.match(line.text, /earlier attempt on this job did not finish/);
+  assert.match(line.text, /your worker does not get stuck on it/);
   assert.doesNotMatch(line.text, /fail/i);
 });
