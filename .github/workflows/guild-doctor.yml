@@ -95,7 +95,7 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: "Guild Doctor 0.5.3 distinguishes private drafts, 3-SAT benchmark receipts and results awaiting verification in Recent activity. You can still check the connected account and worker status while monitoring only. This update leaves your work settings unchanged.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
+          RELEASE_NOTES: "Guild Doctor 0.5.4 explains problems more clearly. When the Guild is not responding, Doctor says so and retries without asking you to change your setup. If your saved sign-in is rejected, it asks you to sign in again. If Codex or Claude Code reaches its usage limit, the worker says so and tries again later. On Linux, hardware acceleration is off to prevent a graphics crash at launch. This update leaves your work settings unchanged.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_REF}" != "refs/heads/main" ]]; then
