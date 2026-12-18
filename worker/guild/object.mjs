@@ -2,7 +2,7 @@
 // A claim has to win or lose against every other member, so the queue is one coordination point.
 // GuildBook serializes mutations and commits the changed SQLite rows together.
 import { DurableObject } from "cloudflare:workers";
-import { sweepAutoReview } from "../guild.mjs";
+import { buildGuildJobs, sweepAutoReview } from "../guild.mjs";
 import { runNexusBatch } from "./nexus-queue.mjs";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook } from "./book.mjs";
@@ -125,6 +125,11 @@ export class GuildDesk extends DurableObject {
   async alarm() {
     await this.ready;
     await runNexusBatch(this.book, this.env, at => this.ctx.storage.setAlarm(at));
+  }
+
+  // The catalog comes from KV and the job inbox. It does not read or change the book.
+  catalog() {
+    return buildGuildJobs(this.env);
   }
 
   async run(method, args) {

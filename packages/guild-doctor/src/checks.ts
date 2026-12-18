@@ -392,7 +392,9 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
       signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", signInHelp(origin) + " Rotating your token requires updating existing MCP connections.");
     } else if (!response.ok) {
       statusInterrupted = retryable(response.status);
-      signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
+      signIn = check("sign-in", "Sign-in", "fail", "The Guild status check returned " + response.status + ".", response.status >= 500
+        ? "The Guild server is failing. It did not reject your saved sign-in. Try again in a minute."
+        : "Try again in a minute. If it keeps failing, open " + origin + "/guild and sign in again.");
     } else {
       snapshot = await readJson(response) as DoctorSnapshot;
       if (!snapshot?.ok || !snapshot.agent || !snapshot.work?.research || !Number.isInteger(snapshot.work.eligible)) {
@@ -417,7 +419,9 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
         mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp rejected this credential.", "Use the current Guild agent token in the connector. A bad token is rejected with 401.");
       } else if (probed.status !== 200 || !probed.name) {
         mcpInterrupted = retryable(probed.status);
-        mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp did not accept the initialize call (HTTP " + probed.status + ").", "Confirm the connector URL is " + origin + "/guild/mcp and the Authorization header is Bearer plus the Guild token.");
+        mcp = check("mcp", "Guild MCP", "fail", origin + "/guild/mcp did not accept the initialize call (HTTP " + probed.status + ").", probed.status >= 500
+          ? "The Guild server is failing. It did not reject your connector settings. Try again in a minute."
+          : "Confirm the connector URL is " + origin + "/guild/mcp and the Authorization header is Bearer plus the Guild token.");
       } else {
         mcp = check("mcp", "Guild MCP", "ok", origin + "/guild/mcp accepted this credential (" + probed.name + ").", NONE);
       }

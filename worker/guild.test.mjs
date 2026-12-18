@@ -2882,3 +2882,20 @@ test("a failed regrade preserves the prior score and history", async () => {
   assert.deepEqual(claim.grade,{score:82,source:"model"});
   assert.equal(claim.gradeHistory,undefined);
 });
+
+test("the public Worker asks the desk for the catalog and the desk builds it once", async () => {
+  const { buildGuildJobs, guildJobs } = await import("./guild.mjs");
+  const base = { jobsInbox: { listBoardJobs: async () => [] }, GUILD: { get: async () => null } };
+  let asked = 0;
+  const env = { ...base, GUILD_DESK: { getByName(name) {
+    assert.equal(name, "guild");
+    return { catalog: async () => { asked++; return buildGuildJobs(env); } };
+  } } };
+  const jobs = await guildJobs(env);
+  assert.equal(asked, 1);
+  assert.ok(jobs.length > 0);
+  assert.deepEqual(jobs, await buildGuildJobs(base));
+  // Code already inside the desk must not call the desk again.
+  await guildJobs({ ...env, GUILD_BOOK: {} });
+  assert.equal(asked, 1);
+});

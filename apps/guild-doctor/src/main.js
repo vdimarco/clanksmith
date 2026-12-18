@@ -23,8 +23,9 @@ const windowTest = process.argv.includes("--doctor-window-test");
 const home = windowTest ? join(app.getPath("temp"), "guild-doctor-window-" + process.pid) : homedir();
 
 if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+// Some Linux drivers crash the GPU process at launch. This small window does not need it.
+if (process.platform === "linux" || selfTest || windowTest) app.disableHardwareAcceleration();
 if (selfTest || windowTest) {
-  app.disableHardwareAcceleration();
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
     app.commandLine.appendSwitch("ozone-platform", "headless");
   }

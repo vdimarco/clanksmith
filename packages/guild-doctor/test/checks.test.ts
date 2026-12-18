@@ -441,3 +441,19 @@ test("desktop distinguishes transient connectivity issues from rejected or malfo
   const malformed = await runChecks({ home, token: TOKEN, desktop: true, fetch: async () => Response.json({}) });
   assert.equal(malformed.connectionInterrupted, undefined);
 });
+
+test("a failing Guild server does not send the member to replace a working sign-in", async () => {
+  const run = (status: number) => runChecks({ home: homeWith({}), token: TOKEN, fetch: fetchRoutes({
+    "/guild/doctor": { status, body: {} }, "/guild/mcp": { status, body: {} },
+  }, []) });
+  const down = await run(503);
+  for (const id of ["sign-in", "mcp"]) {
+    const row = down.checks.find(c => c.id === id)!;
+    assert.equal(row.status, "fail");
+    assert.match(row.fix, /Guild server is failing/);
+    assert.doesNotMatch(row.fix, /sign in again|Authorization header/);
+  }
+  const missing = await run(404);
+  assert.match(missing.checks.find(c => c.id === "sign-in")!.fix, /sign in again/);
+  assert.match(missing.checks.find(c => c.id === "mcp")!.fix, /Authorization header/);
+});

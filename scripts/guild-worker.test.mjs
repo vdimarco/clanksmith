@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { createClient, runWorker, standaloneTick, validatedDraft } from "./guild-transport.mjs";
 import { createTick } from "./guild-runner.mjs";
+import { draft } from "./guild-draft.mjs";
 
 async function setup(t) {
   const stateDir = await mkdtemp(join(tmpdir(), "guild-worker-"));
@@ -360,4 +361,26 @@ test("revisions require a receipt for the matching review request and round", as
   await restart()();
   assert.equal(logs.filter(l=>l==="Private revision submitted.").length,1);
   assert.equal(drafts.length,1);
+});
+
+test("a provider usage limit is recognized only from the CLI's own final line", async () => {
+  const run = text => draft("codex", "brief", { executable: process.execPath,
+    prefix: ["-e", "console.error(" + JSON.stringify(text) + ");process.exit(1)", "--"] }).catch(error => error);
+  const limit = "ERROR: You’ve hit your usage limit. Try again at Dec 23rd.";
+  assert.equal((await run("user\nbrief\n" + limit)).limited, true);
+  // Codex echoes the brief, so a limit mentioned before an unrelated failure does not count.
+  assert.equal((await run(limit + "\nERROR: network")).limited, false);
+});
+
+test("a worker at its usage limit retries once, releases the job and then waits an hour", async t => {
+  const { restart, config, calls, logs } = await setup(t);
+  config.response = () => Response.json({ ok: true });
+  const tick = restart({ draft: async () => {
+    throw Object.assign(new Error("codex failed to finish the draft"), { limited: true });
+  } });
+  await assert.rejects(tick(), error => /usage limit reached/.test(error.message) && error.retryMs === 300000);
+  assert.equal(await tick(), 3600000);
+  assert.deepEqual(calls.map(c => c.action), ["next", "next", "failed"]);
+  assert.equal(calls[2].body.reason, "model_failed");
+  assert.match(logs.join(" "), /usage limit reached\. Next job in an hour/);
 });
