@@ -2,11 +2,11 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, she
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as doctor from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
-import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
+import { appImageService, hasLinuxDisplay, linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
 import { createSetup } from "./setup.js";
 import * as worker from "./auto-worker.js";
 import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
@@ -22,14 +22,19 @@ const selfTest = process.argv.includes("--doctor-self-test");
 const windowTest = process.argv.includes("--doctor-window-test");
 const home = windowTest ? join(app.getPath("temp"), "guild-doctor-window-" + process.pid) : homedir();
 
+// Without a screen, Chromium hangs and then crashes. Exit before it starts.
+if (process.platform === "linux" && !hasLinuxDisplay(process.env)) {
+  console.error("Guild Doctor needs a graphical desktop session. In a terminal, run npx clanksmith-guild-doctor instead.");
+  process.exit(1);
+}
+if (process.platform === "linux" && !selfTest && !windowTest) {
+  const service = appImageService(process.env, process.argv.slice(1), process.pid);
+  // Without systemd this fails, and the app carries on in this process.
+  if (service && spawnSync(service.command, service.args, { env: service.env, stdio: "ignore", timeout: 5000 }).status === 0) process.exit(0);
+}
 if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform-hint", "auto");
 // Some Linux drivers crash the GPU process at launch. This small window does not need it.
 if (process.platform === "linux" || selfTest || windowTest) app.disableHardwareAcceleration();
-if (selfTest || windowTest) {
-  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    app.commandLine.appendSwitch("ozone-platform", "headless");
-  }
-}
 
 const login = createLoginStart(app, { packaged: app.isPackaged && !windowTest });
 const preferences = createPreferences(windowTest ? home : app.getPath("userData"));

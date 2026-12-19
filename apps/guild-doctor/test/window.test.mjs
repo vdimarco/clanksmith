@@ -6,12 +6,13 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { hasLinuxDisplay } from "../src/linux-desktop.js";
 
 const require = createRequire(import.meta.url);
 let electronPath = "";
 try { electronPath = require("electron"); } catch { electronPath = ""; }
 
-test("the actual Guild Doctor window loads its bridge and renders the signed-out checks", { timeout: 20000, skip: electronPath ? false : "electron is not installed" }, async t => {
+test("the actual Guild Doctor window loads its bridge and renders the signed-out checks", { timeout: 20000, skip: !electronPath ? "electron is not installed" : process.platform === "linux" && !hasLinuxDisplay(process.env) ? "no graphical session" : false }, async t => {
   const app = fileURLToPath(new URL("..", import.meta.url));
   const profile = mkdtempSync(join(tmpdir(), "guild-doctor-window-"));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
