@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { hasLinuxDisplay, linuxDesktopFile, stripAppImageLibraryPath } from "../src/linux-desktop.js";
+import { appImageService, hasLinuxDisplay, linuxDesktopFile, stripAppImageLibraryPath } from "../src/linux-desktop.js";
 
 test("the AppImage desktop entry claims the Guild Doctor scheme", () => {
   const text = linuxDesktopFile("/home/ada/Guild-Doctor.AppImage");
@@ -79,4 +79,22 @@ test("a Linux session without a screen is recognized before Chromium starts", ()
   assert.equal(hasLinuxDisplay({ DISPLAY: ":0" }, none), true);
   assert.equal(hasLinuxDisplay({ WAYLAND_DISPLAY: "wayland-1" }, none), true);
   assert.equal(hasLinuxDisplay({ XDG_RUNTIME_DIR: "/run/user/1" }, path => path === "/run/user/1/wayland-0"), true);
+});
+
+test("an AppImage starts again as a service that stops the app before its mount", () => {
+  const env = {
+    APPIMAGE: "/home/ada/Guild Doctor.AppImage", APPDIR: "/tmp/.mount_x", HOME: "/home/ada", INVOCATION_ID: "a",
+    PATH: "/tmp/.mount_x:/tmp/.mount_x/usr/sbin:/usr/bin", LD_LIBRARY_PATH: "/tmp/.mount_x/usr/lib",
+    GUILD_DOCTOR_TOKEN: "gld_secret", "BASH_FUNC_x%%": "() { :; }", WAYLAND_DISPLAY: "wayland-1",
+  };
+  const service = appImageService(env, ["--background"], 7);
+  assert.deepEqual(service.env, { GUILD_DOCTOR_SERVICE: "1", HOME: "/home/ada", PATH: "/usr/bin",
+    GUILD_DOCTOR_TOKEN: "gld_secret", WAYLAND_DISPLAY: "wayland-1" });
+  assert.ok(service.args.includes("--property=KillMode=mixed"));
+  assert.ok(service.args.includes("--property=ExitType=cgroup"));
+  assert.ok(service.args.includes("--setenv=GUILD_DOCTOR_TOKEN"));
+  assert.doesNotMatch(service.args.join(" "), /gld_secret/);
+  assert.deepEqual(service.args.slice(-3), ["--", "/home/ada/Guild Doctor.AppImage", "--background"]);
+  assert.equal(appImageService({ ...env, ...service.env }, [], 7), null);
+  assert.equal(appImageService({ HOME: "/home/ada" }, [], 7), null);
 });

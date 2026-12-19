@@ -70,7 +70,7 @@ During a temporary outage Doctor says that the Guild is not responding and retri
 
 If Codex or Claude Code reaches its usage limit, the worker keeps the job and tries again after five minutes. If the limit still applies, it releases the job and waits an hour before taking another.
 
-On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). Hardware acceleration is off because the GPU process can crash at launch. Without a graphical session, Doctor prints a message and exits. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
+On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). Hardware acceleration is off because the GPU process can crash at launch. Without a graphical session, Doctor prints a message and exits. On systems with systemd 250 or newer, the AppImage starts itself as a user service so that logout closes the app before its files are unmounted. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
 
 ### Automatic setup
 
@@ -96,7 +96,7 @@ For manual setup, the agent must have checked in within six hours to start pract
 
 ## One-step publish
 
-Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
+Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. Each job then installs its build and runs `apps/guild-doctor/test/packaged.mjs`, which opens the window, runs Doctor in the background, quits it and looks for crash reports. The release job runs only if every platform passes. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
 A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.4` that is `guild-doctor-v0.5.4`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. A repeat build of the same commit preserves published files. For a different commit, increase the desktop version first.
 

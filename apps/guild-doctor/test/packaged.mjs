@@ -1,0 +1,151 @@
+// Launches an installed Guild Doctor the way a member would, then quits it.
+// Usage: node test/packaged.mjs <executable> <screenshot.png>
+// It uses a temporary profile and is never signed in. Close Guild Doctor first.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const [file, shot] = process.argv.slice(2);
+const executable = resolve(file);
+const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const LISTENER = "http://127.0.0.1:47321/";
+let debug = 47399;
+const profile = mkdtempSync(join(tmpdir(), "guild-doctor-packaged-"));
+const env = {
+  ...process.env, HOME: profile, USERPROFILE: profile, APPDATA: profile, LOCALAPPDATA: profile,
+  XDG_CONFIG_HOME: profile, XDG_DATA_HOME: profile, GUILD_DOCTOR_TOKEN: "",
+};
+const started = Date.now();
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const log = message => console.log(((Date.now() - started) / 1000).toFixed(1) + "s  " + message);
+
+async function until(label, check, ms = 30000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await Promise.resolve().then(check).catch(() => false);
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error("Timed out waiting for " + label);
+    await pause(200);
+  }
+}
+const up = url => fetch(url, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
+
+function launch(...args) {
+  const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const run = { child, output: "" };
+  child.stdout.on("data", chunk => { run.output += chunk; });
+  child.stderr.on("data", chunk => { run.output += chunk; });
+  run.exit = new Promise((done, fail) => { child.on("error", fail); child.on("exit", (code, signal) => done(signal || code)); });
+  return run;
+}
+const within = (promise, label, ms = 30000) => Promise.race([promise, pause(ms).then(() => { throw new Error("Timed out: " + label); })]);
+
+async function page() {
+  const target = await until("the window", async () =>
+    (await (await fetch("http://127.0.0.1:" + debug + "/json")).json()).find(item => item.type === "page"));
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
+  let id = 0;
+  const waiting = new Map();
+  socket.onmessage = event => { const reply = JSON.parse(event.data); waiting.get(reply.id)?.(reply); };
+  const send = (method, params = {}) => within(new Promise(done => {
+    waiting.set(++id, done);
+    socket.send(JSON.stringify({ id, method, params }));
+  }), method);
+  return {
+    send, close: () => socket.close(),
+    async run(expression) {
+      const { result } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    },
+  };
+}
+
+function crashes() {
+  try {
+    if (process.platform === "darwin") {
+      const folder = join(homedir(), "Library/Logs/DiagnosticReports");
+      return readdirSync(folder).filter(name => /guild/i.test(name));
+    }
+    if (process.platform === "win32") {
+      const found = execFileSync("powershell", ["-NoProfile", "-Command",
+        "Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1001,1002;StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Guild' } | ForEach-Object { $_.Message.Split([char]10)[0] }; exit 0"], { encoding: "utf8" });
+      return found.trim() ? found.trim().split(/\r?\n/) : [];
+    }
+    return [];
+  } catch (error) { return error.code === "ENOENT" ? [] : ["Could not read crash reports: " + error.message]; }
+}
+
+async function quit(view, run) {
+  await view.run("window.guildDoctor.quit()").catch(() => {});
+  view.close();
+  await within(run.exit, "the app to quit");
+  await until("the sign-in listener to close", async () => !await up(LISTENER));
+}
+
+const runs = [];
+let failed;
+try {
+  assert.equal(await up(LISTENER), false, "Close the running Guild Doctor first.");
+
+  const check = launch("--doctor-window-test");
+  runs.push(check);
+  assert.equal(await within(check.exit, "the window test", 60000), 0, check.output);
+  log("window test passed");
+
+  const first = launch("--remote-debugging-port=" + debug);
+  runs.push(first);
+  await until("the sign-in listener", () => up(LISTENER));
+  let view = await page();
+  const text = await until("the first check", async () => {
+    const shown = await view.run("document.body.innerText");
+    return /Already a Guild member|Sign in/i.test(shown) && shown;
+  });
+  assert.match(await until("the version", () => view.run("document.body.textContent.match(/\\d+\\.\\d+\\.\\d+/)?.[0]")), new RegExp(version.replaceAll(".", "\\.")));
+  assert.ok(text.length > 100, text);
+  log("window opened and shows " + version);
+  if (shot) {
+    const { result } = await view.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(shot, Buffer.from(result.data, "base64"));
+    log("screenshot saved");
+  }
+
+  await view.run("window.guildDoctor.hide()");
+  await pause(3000);
+  assert.equal(await up(LISTENER), true, "Doctor stopped when its window was hidden.");
+  const second = launch();
+  runs.push(second);
+  await within(second.exit, "the second copy to exit");
+  // An AppImage hands over to a service, which can still be starting here.
+  await pause(3000);
+  assert.equal(await up(LISTENER), true, "A second copy closed the first one.");
+  log("kept running in the background, and a second copy exited");
+  await quit(view, first);
+  log("quit");
+
+  debug++; // The first copy can hold its port for a moment after it quits.
+  const background = launch("--background", "--remote-debugging-port=" + debug);
+  runs.push(background);
+  await until("the background listener", () => up(LISTENER));
+  view = await page();
+  await pause(5000);
+  assert.equal(await up(LISTENER), true, "Doctor stopped in the background.");
+  await quit(view, background);
+  log("background launch ran and quit");
+
+  await pause(3000);
+  assert.deepEqual(crashes(), []);
+  const output = runs.map(run => run.output).join("\n");
+  assert.doesNotMatch(output, /GPU process (exited|launch failed)|Segmentation|Uncaught Exception|UnhandledPromise/i);
+  log("no crashes");
+} catch (error) { failed = error; }
+if (failed) {
+  console.error(failed);
+  console.error("Crash reports:", crashes());
+  for (const run of runs) console.error("--- output\n" + run.output.split("\n").filter(line => !/Fontconfig/.test(line)).slice(-25).join("\n"));
+  for (const run of runs) run.child.kill("SIGKILL");
+}
+process.exit(failed ? 1 : 0);
