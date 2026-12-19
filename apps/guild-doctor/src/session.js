@@ -107,18 +107,18 @@ export function createSession({ home, doctor, publish, message }) {
     return true;
   }
 
-  async function fix() {
-    if (!signedIn()) return { ok: false, error: "Check sign-in and Guild MCP before fixing local configs." };
+  // Only the agents the member confirmed are changed.
+  async function connectAgents(selected) {
+    if (!Array.isArray(selected) || !selected.length || !selected.every(id => typeof id === "string"))
+      return { ok: false, error: "Select at least one agent." };
+    if (!signedIn()) return { ok: false, error: "Check sign-in and Guild MCP before connecting an agent." };
     const saved = current.saved;
     const report = await check();
     if (!same(saved, current.saved) || !signedIn()) {
       return { ok: false, error: "Sign-in changed or verification failed. No files were changed." };
     }
-    if (!report.checks.some(row => row.id === "local-config" && row.fixable)) {
-      return { ok: false, error: "No automatic fix is available. Review the local agent config check." };
-    }
     const options = { home, ...saved };
-    const fixes = doctor.applyLocalFixes(options);
+    const fixes = doctor.applyLocalFixes({ ...options, selected });
     const updated = commit(saved, doctor.refreshLocalCheck(report, options));
     return { ok: !fixes.some(row => row.error || row.action === "failed"), fixes, report: updated };
   }
@@ -140,5 +140,5 @@ export function createSession({ home, doctor, publish, message }) {
     return { ok: true };
   }
 
-  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, fix, saveCapacity };
+  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, connectAgents, saveCapacity };
 }

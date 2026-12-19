@@ -10,7 +10,6 @@ let checkedAt = 0;
 let accountRevision = 0;
 let changingAccount = false;
 let reviewingSetup = false;
-let fixing = false;
 let preferences;
 let events = [];
 let failedCheck = false;
@@ -292,9 +291,8 @@ function renderHealth() {
     if (verified(report) && row.fixable) {
       const button = document.createElement("button");
       button.className = "outline";
-      button.textContent = "Fix";
-      button.disabled = fixing;
-      button.addEventListener("click", runFix);
+      button.textContent = "Choose agents";
+      button.addEventListener("click", openAgents);
       item.append(button);
     }
     list.append(item);
@@ -314,7 +312,8 @@ function render(next, changed = false) {
     $("history").close();
     $("capacity-form").reset();
     $("token-entry").open = false;
-    $("token").value = $("fix-feedback").textContent = $("message").textContent = "";
+    $("agents-dialog").close();
+    $("token").value = $("message").textContent = "";
     events = [];
   }
   const connected = verified(report);
@@ -338,6 +337,7 @@ function render(next, changed = false) {
   renderCapacity(connected ? report.capacity : null);
   renderHealth();
   paint();
+  loadAgents();
   if (!$("settings").hidden) readPreferences();
 }
 
@@ -471,36 +471,98 @@ $("capacity-form").addEventListener("submit", async event => {
   }
 });
 
-const fixFeedback = $("fix-feedback");
-const list = $("checks");
-const fix = $("fix");
-fix.addEventListener("click", runFix);
-async function runFix() {
-  if (fixing) return;
-  fixing = true;
-  fix.disabled = true;
-  for (const button of list.querySelectorAll("button")) button.disabled = true;
-  fixFeedback.textContent = "Checking your sign-in before changing files…";
-  try {
-    const result = await bridge.fix();
-    const lines = [];
-    for (const row of result.fixes || []) {
-      if (row.action === "updated" || row.action === "created") {
-        lines.push((row.action === "created" ? "Created " : "Updated ") + row.path + (row.backup ? "\nBackup saved at " + row.backup : ""));
-      } else if (row.action === "failed" || row.error) {
-        lines.push("Left unchanged — " + row.path + "\n" + (row.error || "Could not update this file."));
-      }
-    }
-    fixFeedback.textContent = result.error || lines.join("\n") || "No changes were needed.";
-  } catch {
-    fixFeedback.textContent = "The fix did not finish. Check your files and try again.";
-  } finally {
-    fixing = false;
-    fix.disabled = false;
-    for (const button of list.querySelectorAll("button")) button.disabled = false;
-    fixFeedback.scrollIntoView({ block: "nearest" });
-  }
+// The scan lists agents. Nothing is selected or changed until the member confirms.
+const agentState = {
+  correct: "Connected", missing: "Not connected", wrong: "Guild connection needs an update",
+  "in-app": "Add the Guild inside the app",
+};
+let agentScan = { agents: [], isNew: false };
+function agentDetail(agent) {
+  const account = agent.plan ? agent.plan + " plan" : agent.signedIn ? "Signed in" : agent.signedIn === false ? "Not signed in" : "";
+  return [account, agent.reason || agentState[agent.state], agent.drafts ? "Can also draft through Doctor" : ""].filter(Boolean).join(" · ");
 }
+function renderAgents() {
+  const { agents, isNew } = agentScan;
+  const open = agents.filter(agent => agent.state !== "correct");
+  $("agents-panel").hidden = !verified(report) || !isNew || !open.length;
+  $("agents-title").textContent = open.length + (open.length === 1 ? " agent" : " agents") + " on this computer can join the Guild";
+  $("agents-names").textContent = open.map(agent => agent.label).join(", ") + ". None can use your Guild account until you choose.";
+  $("agent-list").replaceChildren(...agents.map(agent => {
+    const li = document.createElement("li");
+    const row = document.createElement("label");
+    row.className = "line";
+    const text = document.createElement("span");
+    const detail = document.createElement("small");
+    detail.textContent = agentDetail(agent);
+    text.append(agent.label, detail);
+    row.append(text);
+    if (agent.state === "in-app") {
+      const steps = document.createElement("button");
+      steps.type = "button";
+      steps.className = "outline";
+      steps.textContent = "Show steps";
+      steps.addEventListener("click", () => bridge.agentSteps().catch(() => { $("agents-feedback").textContent = "Could not open your browser."; }));
+      row.append(steps);
+    } else {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = agent.id;
+      box.checked = agent.state === "correct";
+      box.disabled = !["missing", "wrong"].includes(agent.state) || !verified(report);
+      row.append(box);
+    }
+    li.append(row);
+    return li;
+  }));
+  $("agents-feedback").textContent = "";
+  if (!agents.length) $("agents-feedback").textContent = "No supported agents were found. Install one, then check again.";
+  else if (!verified(report)) $("agents-feedback").textContent = "Sign in to the Guild before connecting an agent.";
+  selectedAgents();
+}
+function selectedAgents() {
+  const ids = [...$("agent-list").querySelectorAll("input:checked:not(:disabled)")].map(box => box.value);
+  $("agents-connect").disabled = !ids.length;
+  return ids;
+}
+async function loadAgents() {
+  // Keep the member's choices while the list is open.
+  if (!bridge || $("agents-dialog").open) return;
+  try { agentScan = await bridge.agents(); renderAgents(); }
+  catch { /* The next check scans again. */ }
+}
+async function openAgents() {
+  $("agents-feedback").textContent = "";
+  await loadAgents();
+  $("agents-dialog").showModal();
+}
+for (const id of ["agents-choose", "agents-manage", "fix"]) action(id, openAgents);
+action("agents-later", async () => { agentScan = await bridge.reviewAgents(); renderAgents(); });
+$("agent-list").addEventListener("change", selectedAgents);
+$("agents-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const ids = selectedAgents();
+  if (!ids.length) return;
+  const revision = accountRevision;
+  const controls = Array.from(event.target.elements);
+  for (const control of controls) control.disabled = true;
+  $("agents-feedback").textContent = "Checking your sign-in before changing files…";
+  let feedback;
+  try {
+    const result = await bridge.connectAgents(ids);
+    const problems = (result.fixes || []).filter(row => row.action === "failed" || row.error);
+    feedback = result.error || (problems.length
+      ? problems.map(row => "Left unchanged: " + row.path + ". " + (row.error || "Could not update this file.")).join("\n")
+      : "Connected. Restart each agent to load the Guild.");
+    agentScan = result.error ? await bridge.agents() : await bridge.reviewAgents();
+    if (!result.error && !problems.length) record(ids.length === 1 ? "Agent connected" : ids.length + " agents connected", "ok", "ok");
+  } catch {
+    feedback = "Could not finish. Check the agent list before trying again.";
+  }
+  for (const control of controls) control.disabled = false;
+  if (revision !== accountRevision) feedback = "Your Guild account changed. Review the list again.";
+  renderAgents();
+  $("agents-feedback").textContent = feedback;
+});
 
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture && !bridge) {

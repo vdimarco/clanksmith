@@ -5,7 +5,7 @@ import { parse, type TomlTable } from "smol-toml";
 import { dirname, join } from "node:path";
 import { DEFAULT_ORIGIN, GUILD_MCP_NAME } from "./types.ts";
 
-export type ConfigFormat = "mcpServers" | "vscode-servers" | "codex-toml";
+export type ConfigFormat = "mcpServers" | "vscode-servers" | "codex-toml" | "grok-toml" | "antigravity" | "opencode" | "muse";
 
 export type ConfigTarget = {
   id: string;
@@ -14,6 +14,13 @@ export type ConfigTarget = {
   format: ConfigFormat;
   installed: boolean;
   exists: boolean;
+  // Doctor only adds the Guild to these agents when the member selects them.
+  optIn?: boolean;
+};
+
+export type AgentConnection = Pick<ConfigTarget, "id" | "label" | "path" | "installed"> & {
+  state: "correct" | "missing" | "wrong" | "unreadable";
+  reason: string;
 };
 
 export type LocalAssessment = {
@@ -54,6 +61,7 @@ export function configTargets(home: string, platform: NodeJS.Platform = process.
     : platform === "win32"
       ? join(roaming, "Code", "User", "mcp.json")
       : join(home, ".config", "Code", "User", "mcp.json");
+  const config = env.XDG_CONFIG_HOME || join(home, ".config");
   const specs: Array<Omit<ConfigTarget, "installed" | "exists">> = [
     { id: "cursor", label: "Cursor", path: join(home, ".cursor", "mcp.json"), format: "mcpServers" },
     { id: "claude-desktop", label: "Claude Desktop", path: claudeDesktop, format: "mcpServers" },
@@ -61,6 +69,10 @@ export function configTargets(home: string, platform: NodeJS.Platform = process.
     { id: "codex", label: "Codex", path: join(home, ".codex", "config.toml"), format: "codex-toml" },
     { id: "vscode", label: "VS Code", path: vscode, format: "vscode-servers" },
     { id: "windsurf", label: "Windsurf", path: join(home, ".codeium", "windsurf", "mcp_config.json"), format: "mcpServers" },
+    { id: "grok", label: "Grok", path: join(home, ".grok", "config.toml"), format: "grok-toml", optIn: true },
+    { id: "antigravity", label: "Antigravity", path: join(home, ".gemini", "config", "mcp_config.json"), format: "antigravity", optIn: true },
+    { id: "opencode", label: "OpenCode", path: join(config, "opencode", "opencode.json"), format: "opencode", optIn: true },
+    { id: "muse", label: "Muse Code", path: join(config, "muse", "settings.json"), format: "muse", optIn: true },
   ];
   return specs.map((spec) => {
     const exists = existsSync(spec.path);
@@ -133,16 +145,18 @@ function setTomlString(source: string, path: string[], key: string, value: strin
   return null;
 }
 
-function codexPlan(source: string, origin: string, token: string): Plan {
+function tomlPlan(source: string, target: ConfigTarget, origin: string, token: string): Plan {
+  const { label } = target;
+  const headerTable = target.format === "grok-toml" ? "headers" : "http_headers";
   const parseOptions = { integersAsBigInt: true } as const;
   const config = parse(source, parseOptions);
   const servers = config.mcp_servers ?? Object.create(null) as TomlTable;
-  const unsafe = () => manual("Codex has a custom Guild configuration. Update that entry manually to preserve its settings.");
+  const unsafe = () => manual(label + " has a custom Guild configuration. Update that entry manually to preserve its settings.");
   if (!isTable(servers)) return unsafe();
   const server = servers[GUILD_MCP_NAME] ?? Object.create(null) as TomlTable;
   if (!isTable(server)) return unsafe();
-  if (server.enabled === false) return manual("The Guild connector is disabled in Codex. Enable it in Codex if you want to use it.");
-  const headers = server.http_headers ?? Object.create(null) as TomlTable;
+  if (server.enabled === false) return manual("The Guild connector is disabled in " + label + ". Enable it in " + label + " if you want to use it.");
+  const headers = server[headerTable] ?? Object.create(null) as TomlTable;
   const envHeaders = server.env_http_headers ?? Object.create(null) as TomlTable;
   if (!isTable(headers) || !isTable(envHeaders) || authorizationKeys(envHeaders).length ||
       "command" in server || "args" in server || "bearer_token_env_var" in server ||
@@ -159,7 +173,7 @@ function codexPlan(source: string, origin: string, token: string): Plan {
 
   let next: string | null = source;
   if (!urlOk) next = setTomlString(next, path, "url", url, "url" in server);
-  if (next !== null && !authOk) next = setTomlString(next, [...path, "http_headers"], authKey, bearer(token), keys.length > 0);
+  if (next !== null && !authOk) next = setTomlString(next, [...path, headerTable], authKey, bearer(token), keys.length > 0);
   if (next === null) return unsafe();
 
   // Never serialize the whole document. Preserve comments, user-selected
@@ -167,7 +181,7 @@ function codexPlan(source: string, origin: string, token: string): Plan {
   config.mcp_servers = servers;
   servers[GUILD_MCP_NAME] = server;
   server.url = url;
-  server.http_headers = headers;
+  server[headerTable] = headers;
   if (!authOk) headers[authKey] = bearer(token);
   try {
     if (!isDeepStrictEqual(parse(next, parseOptions), config)) return unsafe();
@@ -178,10 +192,25 @@ function codexPlan(source: string, origin: string, token: string): Plan {
 }
 
 function jsonPlan(source: string, target: ConfigTarget, origin: string, token: string): Plan {
-  const root = target.exists ? JSON.parse(source) : {};
-  const key = target.format === "vscode-servers" ? "servers" : "mcpServers";
-  if (!isTable(root) || (key in root && !isTable(root[key]))) return manual(target.label + " has an unsupported config format.");
-  const servers = root[key] ?? {};
+  const { format } = target;
+  // Antigravity creates an empty file before the first server is added.
+  const root = target.exists && source.trim() ? JSON.parse(source) : format === "muse" ? { schema_version: 1 } : {};
+  if (!isTable(root)) return manual(target.label + " has an unsupported config format.");
+  let parent: TomlTable = root;
+  if (format === "opencode") {
+    const mcp = root.mcp ?? {};
+    // OpenCode 1 rejects the nested list that OpenCode 2 uses. Only version 2 writes these files.
+    const current = isTable(mcp) && ("servers" in mcp || (!Object.keys(mcp).length &&
+      ["service.json", "cli.json"].some((name) => existsSync(join(dirname(target.path), name)))));
+    if (!isTable(mcp) || !current) return manual("Update OpenCode to version 2 and open it once, or add the Guild connector in OpenCode.");
+    root.mcp = mcp;
+    parent = mcp;
+  }
+  const key = format === "vscode-servers" || format === "opencode" ? "servers" : "mcpServers";
+  const urlKey = format === "antigravity" ? "serverUrl" : "url";
+  const type = format === "antigravity" ? "" : format === "opencode" ? "remote" : format === "muse" ? "streamable-http" : "http";
+  if (key in parent && !isTable(parent[key])) return manual(target.label + " has an unsupported config format.");
+  const servers = parent[key] ?? {};
   if (!isTable(servers)) return manual(target.label + " has an unsupported server list.");
   const entry = servers[GUILD_MCP_NAME] ?? {};
   if (!isTable(entry) || "command" in entry || entry.disabled === true || entry.enabled === false) {
@@ -192,17 +221,17 @@ function jsonPlan(source: string, target: ConfigTarget, origin: string, token: s
     return manual(target.label + " has custom Guild headers. Review them in the agent.");
   }
   const authKey = authorizationKeys(headers)[0] ?? "Authorization";
-  if (entry.url === mcpUrl(origin) && matchesAuth(headers[authKey], token)) return { state: "correct" };
+  if (entry[urlKey] === mcpUrl(origin) && matchesAuth(headers[authKey], token)) return { state: "correct" };
   const state = GUILD_MCP_NAME in servers ? "wrong" : "missing";
-  servers[GUILD_MCP_NAME] = { ...entry, type: "http", url: mcpUrl(origin), headers: { ...headers, [authKey]: bearer(token) } };
-  root[key] = servers;
+  servers[GUILD_MCP_NAME] = { ...entry, ...(type ? { type } : {}), [urlKey]: mcpUrl(origin), headers: { ...headers, [authKey]: bearer(token) } };
+  parent[key] = servers;
   return { state, next: JSON.stringify(root, null, 2) + "\n" };
 }
 
 function inspect(target: ConfigTarget, origin: string, token: string): { source: string; plan: Plan } {
   try {
     const source = target.exists ? readFileSync(target.path, "utf8") : "";
-    const plan = target.format === "codex-toml" ? codexPlan(source, origin, token) : jsonPlan(source, target, origin, token);
+    const plan = target.format.endsWith("-toml") ? tomlPlan(source, target, origin, token) : jsonPlan(source, target, origin, token);
     return { source, plan };
   } catch {
     // Parse errors can contain excerpts from a config. Keep those local.
@@ -217,11 +246,29 @@ type LocalOptions = {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   target?: string;
+  // Agents the member selected. Nothing else is read or changed.
+  selected?: string[];
 };
 
 function installedTargets(options: LocalOptions) {
-  return configTargets(options.home, options.platform, options.env)
-    .filter((item) => item.installed && (options.target === undefined || item.id === options.target));
+  const { selected, target } = options;
+  return configTargets(options.home, options.platform, options.env).filter((item) => {
+    if (selected) return selected.includes(item.id);
+    if (!item.installed || (target !== undefined && item.id !== target)) return false;
+    if (!item.optIn || target !== undefined) return true;
+    // Check an opt-in agent only after it has been connected.
+    const { plan } = inspect(item, (options.origin || DEFAULT_ORIGIN).replace(/\/$/, ""), options.token || "");
+    return plan.state === "correct" || plan.state === "wrong";
+  });
+}
+
+export function agentConnections(options: LocalOptions): AgentConnection[] {
+  const origin = (options.origin || DEFAULT_ORIGIN).replace(/\/$/, "");
+  return configTargets(options.home, options.platform, options.env).map((target) => {
+    const { plan } = inspect(target, origin, options.token || "");
+    const { id, label, path, installed } = target;
+    return { id, label, path, installed, state: plan.state, reason: plan.state === "unreadable" ? plan.reason : "" };
+  });
 }
 
 export function assessLocal(options: LocalOptions): LocalAssessment {

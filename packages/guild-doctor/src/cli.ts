@@ -18,7 +18,8 @@ Usage: clanksmith-guild-doctor [connect] [options]
   --token-stdin            Read one token from a pipe instead of the keyboard
   --fix                    Back up and repair installed Guild MCP connectors
   --target ID              Limit inspection and repair to one installed client
-                           codex, cursor, claude-code, claude-desktop, vscode, windsurf
+                           codex, cursor, claude-code, claude-desktop, vscode, windsurf,
+                           grok, antigravity, opencode, muse
   --max-concurrent N       Offer 0–24 concurrent jobs (requires --hours-per-week)
   --hours-per-week N       Offer 0–168 hours (requires --max-concurrent)
   --watch                  Recheck every 15 minutes until you press Ctrl+C

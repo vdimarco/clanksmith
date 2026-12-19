@@ -14,6 +14,7 @@ import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
 import { createSession } from "./session.js";
+import { scanAgents } from "./agents.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
 const PROTOCOL = "clanksmith-guild-doctor";
@@ -371,7 +372,33 @@ ipcMain.handle("guild-doctor:check", () => session.check().catch(error => {
   scheduleCheck(60000);
   throw error;
 }));
-ipcMain.handle("guild-doctor:fix", () => session.fix());
+// Scan only. Nothing is connected until the member selects an agent and confirms.
+async function localAgents() {
+  const connections = doctor.agentConnections({ home, ...session.credential() });
+  const agents = windowTest ? [
+    { id: "cursor", label: "Cursor", signedIn: null, plan: "", state: "missing", reason: "", drafts: false },
+    { id: "grok-bot", label: "Grok Bot", signedIn: null, plan: "", state: "in-app", reason: "", drafts: false },
+  ] : await scanAgents({ home, connections });
+  const reviewed = preferences.reviewedAgents();
+  return { agents, isNew: agents.some(agent => agent.state !== "correct" && !reviewed.includes(agent.id)) };
+}
+ipcMain.handle("guild-doctor:agents", localAgents);
+ipcMain.handle("guild-doctor:review-agents", async () => {
+  preferences.reviewAgents((await localAgents()).agents.map(agent => agent.id));
+  return localAgents();
+});
+ipcMain.handle("guild-doctor:connect-agents", async (_event, ids) => {
+  const { agents } = await localAgents();
+  const allowed = agents.filter(agent => ["missing", "wrong"].includes(agent.state)).map(agent => agent.id);
+  if (!Array.isArray(ids) || !ids.every(id => allowed.includes(id))) return { ok: false, error: "Check the agent list and try again." };
+  return session.connectAgents(ids);
+});
+ipcMain.handle("guild-doctor:agent-steps", async () => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
+  if (!windowTest) await openGuild(origin + "/guild#agent-tools");
+  return true;
+});
 ipcMain.handle("guild-doctor:capacity", (_event, value) => session.saveCapacity(value));
 ipcMain.handle("guild-doctor:token", (_event, token) => session.connect(token, doctor.originOf(session.credential().origin)));
 ipcMain.handle("guild-doctor:sign-in", async () => {
@@ -450,6 +477,12 @@ if (selfTest) {
         document.querySelector("nav [data-view=settings]").click();
         if (!visible("settings") || !document.getElementById("resume").disabled) return false;
         if (!visible("release") || !await window.guildDoctor.latestRelease()) return false;
+        await openAgents();
+        const choice = document.querySelector("#agent-list input");
+        if (!document.getElementById("agents-dialog").open || document.querySelectorAll("#agent-list li").length !== 2 ||
+            choice.checked || !document.getElementById("agents-connect").disabled) return false;
+        if ((await window.guildDoctor.connectAgents(["other"])).ok || (await window.guildDoctor.connectAgents(["cursor"])).ok) return false;
+        document.getElementById("agents-dialog").close();
         document.querySelector("nav [data-view=overview]").click();
         const pairedReport = { ...report, accountLabel: "Demo", work: {
           workerPaired: true, railwayWorker: true, pairedState: "assigned", lastPairedWorkPoll: Date.now(), workLimit: 2,
