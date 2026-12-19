@@ -3,7 +3,7 @@
 // It uses a temporary profile and is never signed in. Close Guild Doctor first.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -13,8 +13,12 @@ const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.u
 const LISTENER = "http://127.0.0.1:47321/";
 let debug = 47399;
 const profile = mkdtempSync(join(tmpdir(), "guild-doctor-packaged-"));
+// Electron stops at launch on Windows if the user folder has no AppData.
+const roaming = join(profile, "AppData", "Roaming");
+const local = join(profile, "AppData", "Local");
+for (const folder of [roaming, local]) mkdirSync(folder, { recursive: true });
 const env = {
-  ...process.env, HOME: profile, USERPROFILE: profile, APPDATA: profile, LOCALAPPDATA: profile,
+  ...process.env, HOME: profile, USERPROFILE: profile, APPDATA: roaming, LOCALAPPDATA: local,
   XDG_CONFIG_HOME: profile, XDG_DATA_HOME: profile, GUILD_DOCTOR_TOKEN: "",
 };
 const started = Date.now();
