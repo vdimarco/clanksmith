@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 const SCHEME = "x-scheme-handler/clanksmith-guild-doctor";
 
 export function linuxDesktopFile(appimage, previous = "", version = "") {
@@ -40,4 +43,11 @@ export function stripAppImageLibraryPath(value, appdir) {
   if (!value || !appdir) return value || "";
   const drop = String(appdir).replace(/\/$/, "") + "/usr/lib";
   return String(value).split(":").filter((part) => part && part !== drop).join(":");
+}
+
+// A Wayland client falls back to the wayland-0 socket when WAYLAND_DISPLAY is
+// unset, which can happen for apps started at login.
+export function hasLinuxDisplay(env, exists = existsSync) {
+  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY ||
+    (env.XDG_RUNTIME_DIR && exists(join(env.XDG_RUNTIME_DIR, "wayland-0"))));
 }

@@ -70,7 +70,7 @@ During a temporary outage Doctor says that the Guild is not responding and retri
 
 If Codex or Claude Code reaches its usage limit, the worker keeps the job and tries again after five minutes. If the limit still applies, it releases the job and waits an hour before taking another.
 
-On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). Hardware acceleration is off because the GPU process can crash at launch. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
+On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). Hardware acceleration is off because the GPU process can crash at launch. Without a graphical session, Doctor prints a message and exits. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
 
 ### Automatic setup
 
