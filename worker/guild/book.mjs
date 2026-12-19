@@ -15,6 +15,7 @@ import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
 import { canCheckSaved, canShorten, isMaintenance, maintenanceOffer, planRequested, planStatus } from "../fairgame/maintenance.mjs";
+import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
@@ -3459,6 +3460,10 @@ export class GuildBook {
 
   enqueueNexus({ now }) {
     return this.run(() => enqueueNexus(this.state.claims, now));
+  }
+
+  pastCalls({ now }) {
+    return this.readOnly(() => pastCalls(this.state.claims, now));
   }
 
   nexusStatus() {

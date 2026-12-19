@@ -72,6 +72,7 @@ const METHODS = new Set([
   "coordinateFeed",
   "enqueueNexus",
   "nexusStatus",
+  "pastCalls",
   "agentView",
   "adminState",
   "signupRoster",

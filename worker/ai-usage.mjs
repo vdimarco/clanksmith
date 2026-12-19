@@ -65,8 +65,8 @@ export async function recordAi(env, call) {
     const target = store(env);
     if (typeof target?.recordAiUsage !== "function") return;
     await target.recordAiUsage(usageRow(call));
-  } catch {
-    console.log(JSON.stringify({ event: "ai.usage", result: "error" }));
+  } catch (error) {
+    console.log(JSON.stringify({ event: "ai.usage", result: "error", detail: String(error?.message || "").slice(0, 160) }));
   }
 }
 
@@ -100,6 +100,27 @@ input = input + excluded.input, output = output + excluded.output, usd = usd + e
   }
 }
 
+// Model calls the Guild's saved work shows for the last 30 days. Used until a day has been
+// tracked. A claim keeps only some of its grades, so this is a floor, not a full count.
+export function pastCalls(claims, now = Date.now()) {
+  const start = now - 30 * DAY;
+  const inside = (at) => Number.isFinite(at) && at >= start && at <= now;
+  let grades = 0;
+  let seconds = 0;
+  let reportedUSD = 0;
+  let first = now;
+  for (const claim of claims) {
+    const at = claim.submittedAt || claim.reviewedAt || 0;
+    if (at > 0) first = Math.min(first, at);
+    if (inside(at) && [claim.grade, claim.proof?.writeupGrade].some((grade) => grade?.source === "model")) grades += 1;
+    grades += (claim.gradeHistory || []).filter((grade) => grade?.source === "model" && inside(grade.at)).length;
+    if (claim.autoReview?.second && inside(claim.autoReview.at)) seconds += 1;
+    const nexus = claim.nexusReview;
+    if (nexus?.state === "complete" && inside(nexus.at) && Number.isFinite(nexus.costUSD)) reportedUSD += nexus.costUSD;
+  }
+  return { calls: grades + seconds, reportedUSD, days: Math.min(30, Math.max(1, (now - first) / DAY)) };
+}
+
 const FIELDS = ["calls", "refused", "uncosted", "input", "output", "usd"];
 function total(rows) {
   const sum = Object.fromEntries(FIELDS.map((key) => [key, 0]));
@@ -108,7 +129,7 @@ function total(rows) {
 }
 
 // Projections carry the recent daily average forward. They need one full day of tracking.
-export function costReport({ startedAt, rows }, now = Date.now()) {
+export function costReport({ startedAt, rows }, now = Date.now(), past = null) {
   const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
   const today = Date.parse(dayOf(now));
   const month = dayOf(now).slice(0, 7);
@@ -122,7 +143,6 @@ export function costReport({ startedAt, rows }, now = Date.now()) {
   const ready = now - startedAt >= DAY;
   const recent = rows.filter((row) => row.day >= since(RATE_DAYS));
   const perDay = (list, key = "usd") => (ready ? total(list)[key] / rateDays : null);
-  const daily = perDay(recent);
   const last30 = rows.filter((row) => row.day >= since(30));
   const thisMonth = total(rows.filter((row) => row.day.startsWith(month)));
 
@@ -147,15 +167,20 @@ export function costReport({ startedAt, rows }, now = Date.now()) {
   const costed = totals30.calls - totals30.refused - totals30.uncosted;
   const measured = costed >= CALLS_FOR_AVERAGE;
   const perCall = measured ? totals30.usd / costed : listCost(ASSUMED.model, ASSUMED.input, ASSUMED.output);
+  // Before a full day is tracked, price the past volume instead.
+  const early = !ready && past ? (past.calls * perCall + past.reportedUSD) / past.days : null;
+  const daily = ready ? perDay(recent) : early;
+  const known = daily !== null;
   return {
     startedAt, ready, rateDays, month,
+    early: early === null ? null : { calls: past.calls, days: past.days, perCall },
     monthComplete: startedAt <= monthStart,
     monthToDate: thisMonth.usd,
     last30: totals30,
     projected: {
-      month: ready ? thisMonth.usd + daily * ((monthEnd - now) / DAY) : null,
-      next30: ready ? daily * 30 : null,
-      year: ready ? daily * 365 : null,
+      month: known ? thisMonth.usd + daily * ((monthEnd - now) / DAY) : null,
+      next30: known ? daily * 30 : null,
+      year: known ? daily * 365 : null,
       calls30: ready ? perDay(recent, "calls") * 30 : null,
     },
     features, days,

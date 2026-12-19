@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { AiUsage, costReport, recordAi, usageRow } from "./ai-usage.mjs";
+import { AiUsage, costReport, pastCalls, recordAi, usageRow } from "./ai-usage.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { assessNexus } from "./guild/nexus.mjs";
 import { usd } from "./guild/costs-page.mjs";
+import { GuildBook } from "./guild/book.mjs";
 import { handleGuild } from "./guild.mjs";
 import { composeReply } from "./x/compose.mjs";
 
@@ -97,6 +98,45 @@ test("projections use the recent daily average and wait for a full day", () => {
   assert.equal(old.monthComplete, true);
   near(old.monthToDate, 6.5);
   near(old.last30.usd, 906.5);
+});
+
+test("the first day shows an estimate from saved Guild work", async () => {
+  const now = Date.parse("2026-12-19T12:00:00Z");
+  const model = { source: "model", score: 80 };
+  const claims = [
+    { submittedAt: now - 10 * DAY, grade: model, gradeHistory: [{ ...model, at: now - 9 * DAY }, { source: "heuristic", at: now - 9 * DAY }] },
+    { submittedAt: now - 2 * DAY, grade: model, autoReview: { at: now - 2 * DAY, second: { score: 70 } },
+      nexusReview: { state: "complete", at: now - DAY, costUSD: 0.0078 } },
+    { submittedAt: now - DAY, grade: { source: "heuristic", score: 50 } },
+    { status: "open" },
+  ];
+  const past = pastCalls(claims, now);
+  assert.deepEqual(past, { calls: 4, reportedUSD: 0.0078, days: 10 });
+  assert.deepEqual(pastCalls([{ submittedAt: now - 60 * DAY, grade: model }], now), { calls: 0, reportedUSD: 0, days: 30 });
+  assert.deepEqual(pastCalls([], now), { calls: 0, reportedUSD: 0, days: 1 });
+
+  // Four calls at $0.00055 and $0.0078 reported make $0.01 over ten days.
+  const report = costReport({ startedAt: now - 3600000, rows: [] }, now, past);
+  near(report.projected.next30, 0.03);
+  near(report.projected.year, 0.365);
+  assert.equal(report.early.calls, 4);
+  // Tracked figures take over after a day.
+  assert.equal(costReport({ startedAt: now - 2 * DAY, rows: [] }, now, past).early, null);
+
+  const book = new GuildBook();
+  book.state.claims.push({ submittedAt: Date.now() - DAY, grade: model });
+  const env = { AI_USAGE: usage(Date.now()), GUILD_BOOK: book, X_REVIEW_TOKEN: "review-secret" };
+  const page = await (await handleGuild(new Request("https://clanksmith.com/guild/admin/costs", { headers: { authorization: "Bearer review-secret" } }), env)).text();
+  assert.match(page, /Early estimate from the 1 model grade saved/);
+  assert.doesNotMatch(page, /Not yet<\/b>/);
+});
+
+test("the grade check says whether its call was counted", async () => {
+  const graded = reply(JSON.stringify({ score: 80, rationale: "Covers the request.", flags: [] }), { prompt_tokens: 900, completion_tokens: 60 });
+  const check = async (AI_USAGE) => (await handleGuild(new Request("https://clanksmith.com/guild/admin/grade-check", { method: "POST",
+    headers: { authorization: "Bearer review-secret" } }), { AI_USAGE, HERMES_API_KEY: "test-key", X_REVIEW_TOKEN: "review-secret", GUILD_FETCH: graded })).headers.get("location");
+  assert.match(await check(usage()), /notice=grade-ok$/);
+  assert.match(await check({ recordAiUsage() { throw new Error("down"); }, aiUsage: () => ({ startedAt: 1, rows: [] }) }), /notice=grade-uncounted$/);
 });
 
 test("the plan falls back to stated assumptions before there is enough data", () => {
