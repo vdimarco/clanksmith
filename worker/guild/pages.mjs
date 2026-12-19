@@ -2235,7 +2235,8 @@ export function renderLogin(error) {
     title: "Clanksmith guild review",
     heading: "Guild review",
     lede: "Paste the review token. It is the same bearer used for job review.",
-    current: "admin",
+    // Signed out, so no admin navigation.
+    current: "signin",
     main: `<form class="card" method="post" action="/guild/admin/login">
 ${error ? `<p class="notice">${esc(error)}</p>` : ""}
 <label>Review token<input name="token" type="password" autocomplete="current-password" required></label>
