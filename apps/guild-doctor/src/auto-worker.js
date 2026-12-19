@@ -16,7 +16,7 @@ export function scriptsUrl(name) {
   return existsSync(packaged) ? packaged : new URL("../../../scripts/" + name, import.meta.url);
 }
 
-function searchPaths() {
+export function searchPaths() {
   const home = homedir();
   const dirs = (process.env.PATH || "").split(delimiter);
   dirs.push(join(home, ".local", "bin"), join(home, ".npm-global", "bin"), join(home, ".volta", "bin"));

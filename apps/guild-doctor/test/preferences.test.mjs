@@ -27,3 +27,16 @@ test("resume requires an active verified worker and stays scoped across launches
   writeFileSync(join(dir, "preferences.json"), "incomplete");
   assert.equal(createPreferences(dir).shouldResume(id), false);
 });
+
+test("reviewed agents persist so the member is asked once, and a new agent is asked about", t => {
+  const dir = mkdtempSync(join(tmpdir(), "doctor-prefs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prefs = createPreferences(dir);
+  prefs.reviewAgents(["cursor", "grok"]);
+  prefs.setAlerts(false);
+  const restarted = createPreferences(dir);
+  assert.deepEqual(restarted.reviewedAgents(), ["cursor", "grok"]);
+  restarted.reviewAgents(["grok", "muse"]);
+  assert.deepEqual(createPreferences(dir).reviewedAgents(), ["cursor", "grok", "muse"]);
+  assert.equal(createPreferences(dir).alerts(), false);
+});

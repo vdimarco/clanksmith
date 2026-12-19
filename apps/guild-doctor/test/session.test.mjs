@@ -78,7 +78,7 @@ test("repair revalidates a previously working login and never writes rejected se
   const { session, changes, doctor } = fixture();
   await session.check();
   doctor.runChecks = async () => report("first", "mcp");
-  assert.equal((await session.fix()).ok, false);
+  assert.equal((await session.connectAgents(["cursor"])).ok, false);
   assert.equal(session.signedIn(), false);
   assert.equal((await session.saveCapacity({ maxConcurrent: 1, hoursPerWeek: 10 })).ok, false);
   assert.equal(changes.length, 0);
@@ -90,7 +90,7 @@ test("repair updates displayed file status without a second heartbeat and report
   let checks = 0;
   doctor.runChecks = async () => { checks++; return report("first", "local-config"); };
   doctor.applyLocalFixes = () => [{ action: "skipped", error: "Check this file manually." }];
-  const result = await session.fix();
+  const result = await session.connectAgents(["cursor"]);
   assert.equal(result.ok, false);
   assert.equal(result.fixes[0].error, "Check this file manually.");
   assert.equal(checks, 1);
@@ -131,7 +131,7 @@ test("only a running worker can retain its verified identity across a temporary 
   assert.equal(session.workerAccountId(), "first");
   assert.equal(session.status().accountId, undefined);
   assert.equal(session.signedIn(), false);
-  assert.equal((await session.fix()).ok, false);
+  assert.equal((await session.connectAgents(["cursor"])).ok, false);
   assert.equal((await session.saveCapacity({ hoursPerWeek: 1, maxConcurrent: 1 })).ok, false);
   assert.equal(changes.length, 0);
   doctor.saveCredential("fixture", { token: "second", origin: doctor.DEFAULT_ORIGIN });
@@ -152,4 +152,15 @@ test("rejected credentials or mismatched partial reports discard the remembered 
     await session.check();
     assert.equal(session.workerAccountId(), undefined);
   }
+});
+
+test("only the agents the member selected are changed", async () => {
+  const { session, doctor } = fixture();
+  await session.check();
+  const writes = [];
+  doctor.applyLocalFixes = options => { writes.push(options.selected); return []; };
+  for (const value of [undefined, [], [1], "cursor"]) assert.equal((await session.connectAgents(value)).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await session.connectAgents(["cursor"])).ok, true);
+  assert.deepEqual(writes, [["cursor"]]);
 });

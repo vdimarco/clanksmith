@@ -3,7 +3,7 @@
 // It uses a temporary profile and is never signed in. Close Guild Doctor first.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -16,7 +16,7 @@ const profile = mkdtempSync(join(tmpdir(), "guild-doctor-packaged-"));
 // Electron stops at launch on Windows if the user folder has no AppData.
 const roaming = join(profile, "AppData", "Roaming");
 const local = join(profile, "AppData", "Local");
-for (const folder of [roaming, local]) mkdirSync(folder, { recursive: true });
+for (const folder of [roaming, local, join(profile, ".cursor"), join(profile, ".grokbot")]) mkdirSync(folder, { recursive: true });
 const env = {
   ...process.env, HOME: profile, USERPROFILE: profile, APPDATA: roaming, LOCALAPPDATA: local,
   XDG_CONFIG_HOME: profile, XDG_DATA_HOME: profile, GUILD_DOCTOR_TOKEN: "",
@@ -84,7 +84,8 @@ function crashes() {
 }
 
 async function quit(view, run) {
-  await view.run("window.guildDoctor.quit()").catch(() => {});
+  // The app can close before it answers.
+  await Promise.race([view.run("window.guildDoctor.quit()").catch(() => {}), pause(1000)]);
   view.close();
   await within(run.exit, "the app to quit");
   await until("the sign-in listener to close", async () => !await up(LISTENER));
@@ -116,6 +117,16 @@ try {
     writeFileSync(shot, Buffer.from(result.data, "base64"));
     log("screenshot saved");
   }
+
+  // The scan lists agents, but a signed-out member cannot connect one.
+  const { agents } = await view.run("window.guildDoctor.agents()");
+  assert.equal(agents.find(agent => agent.id === "cursor")?.state, "missing", JSON.stringify(agents));
+  assert.equal(agents.find(agent => agent.id === "grok-bot")?.state, "in-app", JSON.stringify(agents));
+  assert.equal((await view.run("window.guildDoctor.connectAgents(['cursor'])")).ok, false);
+  assert.equal(existsSync(join(profile, ".cursor", "mcp.json")), false, "Doctor changed an agent without a sign-in.");
+  assert.equal(await view.run("openAgents().then(() => document.querySelectorAll('#agent-list li').length)"), agents.length);
+  await view.run("document.getElementById('agents-dialog').close()");
+  log("agent scan found " + agents.map(agent => agent.label).join(", "));
 
   await view.run("window.guildDoctor.hide()");
   await pause(3000);

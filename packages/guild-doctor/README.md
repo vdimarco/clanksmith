@@ -38,7 +38,7 @@ For automation, provide `GUILD_DOCTOR_TOKEN` or pipe one token into `--token-std
 npx clanksmith-guild-doctor --fix --target codex
 ```
 
-Target IDs are `codex`, `cursor`, `claude-code`, `claude-desktop`, `vscode` and `windsurf`. A paired local worker can operate without adding the Guild to your editor.
+Target IDs are `codex`, `cursor`, `claude-code`, `claude-desktop`, `vscode`, `windsurf`, `grok`, `antigravity`, `opencode` and `muse`. The last four change only when you name them, or to repair an entry you added earlier. A paired local worker can operate without adding the Guild to your editor.
 
 A repair writes the Guild URL and token into the selected client configuration and backs up existing files beside the originals. Disabled, unreadable or ambiguous entries require manual review. Without a target, `--fix` can update **multiple installed clients** when the local check calls for repairs. Run a check first to see which clients are affected.
 
