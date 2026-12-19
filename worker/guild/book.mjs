@@ -6488,7 +6488,7 @@ export class GuildBook {
       const paid = new Set(this.state.members.filter(m => firstAd(m.funnel) && !isReportingTest(m)).map(m => m.id));
       if (!cohort.invalid && this.state.claims.some(c => paid.has(c.memberId))) return { needsCatalog: true };
       return {
-        attribution: attributionReport(this.state, addAmounts),
+        attribution: attributionReport(this.state, addAmounts, now),
         economics: adEconomics(this.state, [], cohort, now),
       };
     });
@@ -6542,7 +6542,7 @@ export class GuildBook {
       // aggregate report crosses the Durable Object boundary for this page.
       if (attributionOnly && cohort) return {
         economics: adEconomics(this.state, claims, cohort, now),
-        attribution: attributionReport(this.state, addAmounts),
+        attribution: attributionReport(this.state, addAmounts, now),
       };
       const overview = buildGuildOverview({
         members: this.state.members,
