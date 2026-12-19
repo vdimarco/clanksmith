@@ -103,6 +103,7 @@ jobs:
           $app = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Guild Doctor.exe").FullName
           "Installed $((Get-Item $app).VersionInfo.ProductVersion)"
           Get-Process "Guild Doctor" -ErrorAction SilentlyContinue | Format-Table Id, Path
+          node test/windows-diag.mjs $app
           node test/packaged.mjs $app "$env:RUNNER_TEMP\doctor.png"
           exit $LASTEXITCODE
       # The release job collects guild-doctor-*, so this name must not match it.
