@@ -4,14 +4,14 @@
 /**
  * @typedef {Object} XReplyEnv
  * @property {string} [HERMES_API_KEY] Nous Research API key. Wrangler secret. Never commit it.
- * @property {string} [REPLY_MODEL] Optional model id on the Nous endpoint. Defaults to x-ai/grok-4.3.
+ * @property {string} [REPLY_MODEL] Optional model id on the Nous endpoint. Defaults to anthropic/claude-haiku-5.5.
  * @property {string} [X_REPLY_MODE] off, dry-run, or live.
  */
 
 import { isGreeting } from "./policy.mjs";
 
 export const HERMES_URL = "https://inference-api.nousresearch.com/v1/chat/completions";
-export const DEFAULT_REPLY_MODEL = "x-ai/grok-4.3";
+export const DEFAULT_REPLY_MODEL = "anthropic/claude-haiku-5.5";
 export const FALLBACK_REPLY_MODEL = "anthropic/claude-haiku-5.5";
 export const HERMES_TIMEOUT_MS = 15000;
 export const MAX_REPLY_TOKENS = 800;
@@ -197,7 +197,9 @@ export async function composeReply({ event, reason, template, env = {}, fetchImp
   const reasons = [];
   let repair = "";
   let lastModel = "";
-  for (const model of replyModels(env)) {
+  // A failed draft always gets one more try. With no separate backup, the same model repairs it.
+  const models = replyModels(env);
+  for (const model of models.length > 1 ? models : [models[0], models[0]]) {
     lastModel = model;
     let reasoning = true;
     for (let attempt = 0; attempt < 2; attempt++) {

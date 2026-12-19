@@ -36,7 +36,7 @@
   // Optional: npx wrangler secret put POSTHOG_HOST --config worker/wrangler.jsonc
   // Optional: npx wrangler secret put GITHUB_TOKEN --config worker/wrangler.jsonc
   // Signup alerts email SIGNUP_ALERT_TO (default v@ug.hn) and POST the existing CHAT_WAKE_URL. No new secret.
-  // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is the automatic backup.
+  // REPLY_MODEL is the chat model on the Nous endpoint. It is not a secret. Haiku is also the automatic backup when another model is set.
   "name": "clanksmith",
   "main": "./index.js",
   "compatibility_date": "2026-11-14",
@@ -63,7 +63,7 @@
     "GUILD_ONBOARDING_ORGANIC": "true", // Sends organic Guild visitors to the new onboarding.
     "GUILD_ONBOARDING_PAID": "true", // Sends paid Guild visitors to the new onboarding with conversion measurement.
     "X_CLIENT_ID": "c1JNLUNNZ2YwTXhGZlZFTzZ3M2Y6MTpjaQ",
-    "REPLY_MODEL": "x-ai/grok-4.3"
+    "REPLY_MODEL": "anthropic/claude-haiku-5.5"
   },
   // Grades a write-up when the Nous key is missing or Nous refuses the call. Not a payout approval.
   "ai": {
