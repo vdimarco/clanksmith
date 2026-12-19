@@ -1,6 +1,7 @@
 import { readMarketQueue } from "./markets/feed.mjs";
 import { ownerMarketQueue } from "./markets/triage.mjs";
 import { validHolds } from "./guild/hourly-review.mjs";
+import { costReport, readAiUsage } from "./ai-usage.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
 import { acceptSnapshot, authorizedScout, backupCoolingDown, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
@@ -42,6 +43,7 @@ import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
   renderAdmin,
+  renderCosts,
   renderClaimReview,
   renderCheckEmail, renderSigninConfirmation,
   renderDashboard,
@@ -1723,6 +1725,17 @@ async function adminNexus(request, env) {
   } catch (error) { return deskDown(request, error); }
 }
 
+async function adminCosts(request, env) {
+  if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login) return html(renderLogin());
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  try {
+    const report = costReport(await readAiUsage(env));
+    return wantsJson(request) ? json(report) : html(renderCosts(report));
+  } catch (error) { return deskDown(request, error); }
+}
+
 async function adminWorkers(request, env, activityOnly = false) {
   if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
@@ -2623,6 +2636,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/fairgame/scan") return fairGameScan(request, env);
+  if (path === "/guild/admin/costs") return adminCosts(request, env);
   if (path === "/guild/admin/nexus") return adminNexus(request, env);
   if (path === "/guild/admin/workers") return adminWorkers(request, env);
   if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);

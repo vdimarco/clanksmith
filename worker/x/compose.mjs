@@ -8,6 +8,7 @@
  * @property {string} [X_REPLY_MODE] off, dry-run, or live.
  */
 
+import { recordAi } from "../ai-usage.mjs";
 import { isGreeting } from "./policy.mjs";
 
 export const HERMES_URL = "https://inference-api.nousresearch.com/v1/chat/completions";
@@ -139,9 +140,10 @@ function userMessage(event, reason, repair) {
   return lines.join("\n");
 }
 
-async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning }) {
+async function complete({ env, fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const call = { feature: "x_reply", model, outcome: "unknown" };
   try {
     const res = await fetchImpl(HERMES_URL, {
       method: "POST",
@@ -162,6 +164,8 @@ async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, re
       signal: controller.signal,
     });
     const payload = await res.json().catch(() => ({}));
+    call.outcome = res.ok ? "ok" : "refused";
+    call.usage = payload?.usage;
     if (!res.ok) {
       const error = new Error("hermes");
       error.reason = "http-" + (res.status || "error");
@@ -180,6 +184,7 @@ async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, re
     return text;
   } finally {
     clearTimeout(timer);
+    await recordAi(env, call);
   }
 }
 
@@ -204,7 +209,7 @@ export async function composeReply({ event, reason, template, env = {}, fetchImp
     let reasoning = true;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const text = await complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning });
+        const text = await complete({ env, fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning });
         const problems = replyProblems(text, { authorHandle, reason });
         if (problems.length) {
           for (const problem of problems) remember(reasons, problem);
