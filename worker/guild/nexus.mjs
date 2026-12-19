@@ -1,3 +1,4 @@
+import { recordAi } from "../ai-usage.mjs";
 import { privateDetails, prepareReviewText as prepare } from "./review-input.mjs";
 
 // A single advisory check of the writing. Only the owner decides on a claim.
@@ -87,18 +88,24 @@ export async function assessNexus(input, env, fetchImpl = globalThis.fetch) {
       }),
     });
   } catch (error) {
+    await recordAi(env, { feature: "nexus", model: "auto", outcome: "unknown" });
     if (signal.aborted || error?.name === "TimeoutError") throw new Error("Nexus request timed out");
     throw new Error("Nexus request failed");
   }
   if (!response?.ok) {
+    await recordAi(env, { feature: "nexus", model: "auto", outcome: "refused" });
     const status = response?.status;
     if (Number.isInteger(status) && status >= 100 && status <= 599) throw new Error("Nexus HTTP " + status);
     throw new Error("Nexus request failed");
   }
   let data;
   try { data = await response.json(); } catch {
+    await recordAi(env, { feature: "nexus", model: "auto", outcome: "unknown" });
     if (signal.aborted) throw new Error("Nexus request timed out");
     invalid();
   }
+  // The model name comes from the provider, so keep it only when it looks like one.
+  const named = typeof data?.model === "string" && /^[a-z\d][a-z\d_./:-]{0,139}$/i.test(data.model) && !data.model.includes(key);
+  await recordAi(env, { feature: "nexus", model: named ? data.model : "auto", usage: data?.usage });
   return result(data, key);
 }

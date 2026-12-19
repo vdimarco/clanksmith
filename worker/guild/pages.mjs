@@ -1,3 +1,4 @@
+import { costsContent } from "./costs-page.mjs";
 import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount, ELIGIBILITY_TEXT, httpsUrl } from "./book.mjs";
 import { isMaintenance, planRequested } from "../fairgame/maintenance.mjs";
 import { isMarketDraft } from "../markets/identity.mjs";
@@ -1312,6 +1313,7 @@ const ADMIN_NAV = [
   ["ledger", "Ledger", "/guild/admin/ledger"],
   ["attribution", "Ads", "/guild/admin/attribution"],
   ["outcomes", "Outcomes", "/guild/admin/outcomes"],
+  ["costs", "AI costs", "/guild/admin/costs"],
   ["settings", "Settings", "/guild/admin/settings"],
 ];
 
@@ -1323,6 +1325,7 @@ const ADMIN_COPY = {
   ledger: ["Ledger", "Member shares, recorded payments and sponsor commissions. Nothing here moves money."],
   attribution: ["Ads", "First signup source since tracking began."],
   outcomes: ["Outcomes", "External results and closed board jobs."],
+  costs: ["AI costs", "Model calls made by Clanksmith, what they cost, and where that is heading."],
   settings: ["Settings", "The member and guild cut for the next acceptance."],
 };
 
@@ -1736,6 +1739,10 @@ function adminShell(current, note, content) {
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 ${content}`,
   });
+}
+
+export function renderCosts(report) {
+  return adminShell("costs", "", costsContent(report));
 }
 
 export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
