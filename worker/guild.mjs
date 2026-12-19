@@ -1731,7 +1731,14 @@ async function adminCosts(request, env) {
   if (!auth.ok && auth.login) return html(renderLogin());
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   try {
-    const report = costReport(await readAiUsage(env));
+    const now = Date.now();
+    const usage = await readAiUsage(env);
+    let report = costReport(usage, now);
+    if (!report.ready) {
+      // The estimate is an extra. The recorded figures still show without it.
+      const past = await deskCall(env, "pastCalls", { now }).catch(() => null);
+      report = costReport(usage, now, past);
+    }
     return wantsJson(request) ? json(report) : html(renderCosts(report));
   } catch (error) { return deskDown(request, error); }
 }
@@ -2060,15 +2067,19 @@ async function adminGradeCheck(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   try {
+    const counted = async () => (await readAiUsage(env)).rows.reduce((sum, row) => sum + row.calls, 0);
+    const before = await counted().catch(() => null);
     const grade = await gradeWriteup(GRADE_CHECK_SAMPLE, env, env.GUILD_FETCH || fetch);
+    const after = await counted().catch(() => null);
     const payload = {
       ok: grade?.source === "model",
       model: String(grade?.model || replyModel(env) || "").slice(0, 80),
       status: Number.isFinite(Number(grade?.httpStatus)) ? Number(grade.httpStatus) : null,
+      counted: before !== null && after !== null && after > before,
     };
     console.log(JSON.stringify({ event: "guild.grade_check", result: payload.ok ? "ok" : "fallback", status: payload.status }));
     if (wantsJson(request)) return json(payload);
-    return redirect(new URL("/guild/admin/outcomes?notice=" + (payload.ok ? "grade-ok" : "grade-failed"), request.url).toString());
+    return redirect(new URL("/guild/admin/outcomes?notice=" + (!payload.ok ? "grade-failed" : payload.counted ? "grade-ok" : "grade-uncounted"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }

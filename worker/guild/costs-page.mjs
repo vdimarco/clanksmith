@@ -50,14 +50,16 @@ export function costsContent(report) {
   const stat = (value, label) => `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`;
   const basis = report.ready
     ? `Projections carry forward the daily average from the last ${report.rateDays < 1.95 ? "day" : Math.round(report.rateDays) + " days"}. They assume volume and prices stay the same.`
-    : "Projections appear after the first 24 hours of tracking.";
+    : report.early
+      ? `Early estimate from the ${count(report.early.calls)} model ${report.early.calls === 1 ? "grade" : "grades"} saved in the Guild over the last ${count(report.early.days)} ${Math.round(report.early.days) === 1 ? "day" : "days"}, at about ${usd(report.early.perCall)} each, plus Nexus costs. X replies, Fair Game checks and replaced grades are not in it, so expect the real figure to be higher. Measured projections replace it after 24 hours of tracking.`
+      : "Projections appear after the first 24 hours of tracking.";
   const gaps = [
     last30.uncosted ? `${count(last30.uncosted)} ${last30.uncosted === 1 ? "call has" : "calls have"} no known cost and ${last30.uncosted === 1 ? "is" : "are"} left out of the dollar figures, so the real cost may be higher.` : "",
     last30.refused ? `${count(last30.refused)} ${last30.refused === 1 ? "call was" : "calls were"} refused by the provider and counted as $0.` : "",
     report.monthComplete ? "" : `${monthName} covers only the days since tracking began.`,
   ].filter(Boolean);
   return `${STYLE}
-<section class="card" id="projected"><h2 class="d">Projected cost</h2>
+<section class="card" id="projected"><h2 class="d">Projected cost</h2>${report.early ? '<p><strong>Early estimate</strong></p>' : ""}
 <div class="stats">${stat(usd(projected.month), monthName + " total")}${stat(usd(projected.next30), "Next 30 days")}${stat(usd(projected.year), "Next 12 months")}</div>
 <p class="meta">${esc(basis)}</p></section>
 <section class="card" id="recorded"><h2 class="d">Recorded so far</h2>
