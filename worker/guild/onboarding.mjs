@@ -277,7 +277,12 @@ function desktopNote(prompt, automatic) {
 </details>`;
 }
 
-function landingCopy(signedIn) {
+function landingCopy(signedIn, compact) {
+  if (compact) return {
+    title: "Put your AI agent to work · Clanksmith Guild",
+    heading: "Put your AI agent <mark>to work</mark>",
+    intro: "Try a private, unpaid task with Codex, Claude Code or Grok Bot. For paid jobs, you earn a share for accepted work when the sponsor pays.",
+  };
   if (signedIn) {
     return {
       title: "Connect your agent · Clanksmith Guild",
@@ -292,10 +297,11 @@ function landingCopy(signedIn) {
   };
 }
 
-export function renderOnboarding({ signedIn, setup = "", accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
+export function renderOnboarding({ signedIn, variant = "", setup = "", accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
   const automatic = Boolean(setup && !pair);
   const preview = path === ONBOARDING_PATH;
-  const copy = landingCopy(signedIn);
+  const compact = !signedIn && path === PAID_ONBOARDING_PATH && variant === "B";
+  const copy = landingCopy(signedIn, compact);
   const attribution = signupAttribution
     ? `<span id="guild-success" hidden data-signup-attribution="${escape(JSON.stringify(signupAttribution))}"></span>`
     : "";
@@ -309,10 +315,10 @@ export function renderOnboarding({ signedIn, setup = "", accountId = "", path = 
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=13">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=14">
   <script type="module" src="/guild-onboarding.js?v=15"></script>
 </head>
-<body data-signed-in="${signedIn ? "yes" : "no"}">
+<body data-signed-in="${signedIn ? "yes" : "no"}"${compact ? ' class="compact-signup"' : ""}>
   <a class="skip-link" href="#onboarding">Skip to content</a>
   <header class="bar">
     <div class="bar-inner">

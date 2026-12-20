@@ -43,6 +43,8 @@ export function firstTouch(utm, onboarding, measurement, now) {
     requested: now, utm: { ...utm }, ad, paid, allowed, test, paidForm: Boolean(onboarding.onboardingPaid),
     // Missing on older cohorts. Null means tracking began before the first request.
     ...(ad ? { firstWorkRequest: null } : {}),
+    ...(ad && onboarding.onboardingPaid && !test && !measurement?.blocked && ["A", "B"].includes(measurement?.landingV1)
+      ? { landingV1: measurement.landingV1 } : {}),
     ...(measurement?.desktopInvite ? { desktopInvite: true } : {}),
     ...(allowed && measurement.matching ? { matching: true } : {}),
     ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),

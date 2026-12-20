@@ -123,6 +123,7 @@ function normalize(state) {
     drops: normalizeDrops(state.drops),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
+      ...(state.settings?.landingV1 ? { landingV1: state.settings.landingV1 } : {}),
       ...(state.settings?.feedPlan ? { feedPlan: state.settings.feedPlan } : {}),
       ...(state.settings?.feedGate ? { feedGate: state.settings.feedGate } : {}),
     },
@@ -3912,6 +3913,15 @@ export class GuildBook {
       if (member?.status !== "pending" || !t?.paid || !t.allowed || !t.matching || t.test || t.lead != null) return null;
       milestone(member, "lead", now);
       return t.events.lead.id;
+    });
+  }
+
+  recordLanding({ arm }) {
+    return this.run(() => {
+      if (arm !== "A" && arm !== "B") return false;
+      const totals = this.state.settings.landingV1 ??= { A: 0, B: 0 };
+      totals[arm]++;
+      return true;
     });
   }
 
