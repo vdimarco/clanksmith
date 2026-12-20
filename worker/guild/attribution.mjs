@@ -94,10 +94,12 @@ export function leaseEvents(members, now, enabled, verifyBacklog = false) {
       if (now - row.at >= 7 * DAY) { row.state = "expired"; continue; }
       if (!enabled || !touch.allowed || !eligibleMember(member, stage) || batch.length >= 10) continue;
       if (row.next > now) {
-        // Rescue old queued rows whose next backoff would overshoot expiry.
-        // Never steal a live lease or repeat an early retry.
-        if (!verifyBacklog || row.state !== "queued" || row.rescued || row.next < row.at + 7 * DAY) continue;
-        row.rescued = true;
+        // One retry after repairing Worker request construction. Only a completed
+        // attempt without an HTTP response qualifies. Respect HTTP backoff.
+        if (!verifyBacklog || row.state !== "queued") continue;
+        if (row.httpStatus === 0 && row.attempts && !row.transportRetried) row.transportRetried = true;
+        else if (row.next >= row.at + 7 * DAY && !row.rescued) row.rescued = true;
+        else continue;
       }
       row.attempts++;
       row.state = "sending";

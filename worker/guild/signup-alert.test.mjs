@@ -668,14 +668,14 @@ test("deploy proof checks only old eligible verifications, never replaces an ID 
   assert.equal((await check("bb".repeat(32))).status,404);
   assert.equal(calls.length,0);
   const checked = await check();
-  assert.deepEqual(await checked.json(), {before:"pending",after:"accepted"});
+  assert.deepEqual(await checked.json(), {before:"pending",after:"accepted",analytics:"empty"});
   assert.equal(calls.length,1);
   const [row] = body(calls[0]).events;
   assert.equal(row.id, "original-verification");
   assert.equal(row.timestamp_ms, at);
   assert.equal(row.type,"registration_completed");
   assert.equal(body(calls[0]).validate_only,false);
-  assert.deepEqual(await (await check()).json(), {before:"accepted",after:"accepted"});
+  assert.deepEqual(await (await check()).json(), {before:"accepted",after:"accepted",analytics:"empty"});
   assert.equal(calls.length,1);
   env.GUILD_DEPLOY_CHECK = (now - 1) + "." + digest;
   assert.equal((await check()).status,404);
@@ -747,4 +747,27 @@ test("a clean return in a fresh tab keeps the enrolled ad and arm through verifi
     const armData=state.economics.landing.find(x=>x.arm===arm);
     assert.deepEqual([armData.visitors,armData.verified,armData.steps.recovered,armData.steps.link_view,armData.steps.pair_attempt],[1,1,1,1,1]);
   }
+});
+
+test("repair retries failed Worker transports once with the same occurrence IDs, never live leases", async () => {
+  const proof="cd".repeat(32), now=Date.now(), at=now-5*86400000;
+  const {env,book,calls}=harness({env:{...paidEnv,POSTHOG_KEY:"phc_fixture",
+    GUILD_DEPLOY_CHECK:(now+300000)+"."+createHash("sha256").update(proof).digest("hex")}});
+  const attempts = {at,attempt:3,completedAttempt:3,httpStatus:0,next:now+3600000,event:"signin_completed"};
+  const m={id:"fixture",status:"active",email:"fix@fixtures.localhost",
+    analytics:{queue:[{...attempts,id:"stable"},{...attempts,id:"live",attempt:4},{...attempts,id:"limited",httpStatus:429}]},
+    funnel:{paid:true,allowed:true,requested:at-1000,events:{}}};
+  milestone(m,"verified",at,"stable-ads");
+  Object.assign(m.funnel.events.verified,{httpStatus:0,attempts:3,next:now+3600000});
+  book.state.members.push(m);
+  const check=async()=> (await handleRequest(new Request(origin+"/guild/deploy-check",{
+    method:"POST",headers:{"x-guild-deploy-check":proof}}),env)).json();
+  assert.deepEqual(await check(),{before:"network",after:"accepted",analytics:"accepted"});
+  assert.deepEqual(await check(),{before:"accepted",after:"accepted",analytics:"empty"});
+  assert.equal(calls.length,2);
+  assert.equal(body(calls[0]).events[0].id,"stable-ads");
+  assert.equal(body(calls[0]).events[0].timestamp_ms,at);
+  assert.equal(body(calls[1]).uuid,"stable");
+  assert.equal(body(calls[1]).timestamp,new Date(at).toISOString());
+  assert.deepEqual(m.analytics.queue.map(r=>r.id),["live","limited"]);
 });

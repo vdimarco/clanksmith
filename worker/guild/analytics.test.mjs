@@ -191,3 +191,37 @@ test("requests and verification remain distinct from Ads delivery across a PostH
   assert.equal(report().reporting.queued,1);
   assert.doesNotMatch(JSON.stringify(calls),/@fixtures|oppref|tokenHash/);
 });
+
+test("real workerd transport sends both queues and never follows a redirect", async t => {
+  const { build } = await import("esbuild");
+  const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
+  const config = (await import("node:fs")).readFileSync(new URL("../wrangler.jsonc", import.meta.url),"utf8");
+  const bundled = await build({
+    stdin: { resolveDir: process.cwd(), contents: `
+      import { sendConversion } from "./worker/guild/conversions.mjs";
+      import { captureGuildEvent } from "./worker/guild/analytics.mjs";
+      export default { async fetch() {
+        const ads = await sendConversion({id:"fixture"}, "mock", fetch, true);
+        const analytics = await captureGuildEvent({POSTHOG_KEY:"phc_fixture"}, {memberId:"fixture",event:"signup_started"});
+        return Response.json([ads, analytics.status, analytics.sent]);
+      } };
+    ` }, bundle:true, format:"esm", write:false, platform:"browser"
+  });
+  let redirect = false;
+  const requests = [];
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules:true, cf:false, script:bundled.outputFiles[0].text,
+    compatibilityDate:config.match(/"compatibility_date":\s*"([^"]+)"/)[1],
+    compatibilityFlags:JSON.parse(config.match(/"compatibility_flags":\s*(\[[^\]]+\])/)[1]),
+    outboundService: async request => {
+      requests.push(new URL(request.url).hostname);
+      return redirect ? Response.redirect("https://unexpected.invalid/",307) : new Response("ok",{status:202});
+    }
+  }));
+  t.after(()=>mf.dispose());
+  const run=async()=> (await mf.dispatchFetch("http://localhost/")).json();
+  assert.deepEqual(await run(),[202,202,true]);
+  redirect=true;
+  assert.deepEqual(await run(),[307,307,false]);
+  assert.deepEqual(requests,["bzr.openai.com","us.i.posthog.com","bzr.openai.com","us.i.posthog.com"]);
+});

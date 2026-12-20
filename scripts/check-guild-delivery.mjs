@@ -12,13 +12,14 @@ for (let i = 0; i < 6; i++) {
       headers: { "x-guild-deploy-check": proof },
     });
     if (!res.ok) continue; // Previous version may still be serving.
-    const { before, after } = await res.json();
-    if (states.has(before) && states.has(after)) {
-      result = { before, after };
+    const { before, after, analytics } = await res.json();
+    if (states.has(before) && states.has(after) && states.has(analytics)) {
+      result = { before, after, analytics };
       if (after !== "sending") break;
     }
   } catch { /* no raw network details in build logs */ }
 }
 if (!result) throw Error("Could not verify Guild conversion queue after deploy");
 console.log("Guild verification delivery check · " + result.before + " → " + result.after);
+console.log("Guild analytics recovery batch · " + result.analytics);
 if (!["accepted","empty"].includes(result.after)) console.log("::warning::Check Guild conversion receipts in the owner report.");

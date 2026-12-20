@@ -30,11 +30,13 @@ export async function conversionEvent({ stage, id, at, email, oppref, memberId, 
 
 export async function sendConversion(event, key, send, validateOnly) {
   const response = await send(endpoint, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+    // workerd rejects redirect:"error" at request construction under our compatibility flags.
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(8000),
     headers: { authorization: "Bearer " + key, "content-type": "application/json" },
     body: JSON.stringify({ validate_only: validateOnly, events: [event] }),
   });
-  await response.body?.cancel();
+  // Stream disposal must never discard a valid HTTP receipt.
+  try { await response.body?.cancel(); } catch {}
   return response.status;
 }
 

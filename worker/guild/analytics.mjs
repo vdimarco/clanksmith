@@ -41,7 +41,7 @@ export async function captureGuildEvent(env, event, fetchImpl = globalThis.fetch
   try {
     const response = await fetchImpl(config.host + "/i/v0/e/", {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(2500),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -60,9 +60,9 @@ export async function captureGuildEvent(env, event, fetchImpl = globalThis.fetch
   }
 }
 
-export async function flushGuildAnalytics(env, call, fetchImpl) {
+export async function flushGuildAnalytics(env, call, fetchImpl, recoverNetwork = false) {
   if (typeof call !== "function" || !analyticsConfig(env)) return { sent: 0 };
-  const events = await call("leaseAnalytics", { now: Date.now() });
+  const events = await call("leaseAnalytics", { now: Date.now(), recoverNetwork });
   if (!events?.length) return { sent: 0 };
   const results = await Promise.all(events.map(async row => {
     const result = await captureGuildEvent(env, row, fetchImpl || env.GUILD_FETCH || globalThis.fetch);
@@ -71,5 +71,5 @@ export async function flushGuildAnalytics(env, call, fetchImpl) {
   }));
   const sent = await call("finishAnalytics", { results, now: Date.now() });
   if (sent !== results.length) console.log(JSON.stringify({ event: "guild.analytics", sent, attempted: results.length }));
-  return { sent };
+  return recoverNetwork ? { sent, attempted: results.length } : { sent };
 }
