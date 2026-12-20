@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell, powerMonitor } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -15,6 +16,10 @@ import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
 import { createSession } from "./session.js";
 import { scanAgents } from "./agents.js";
+
+// Node drops a connection attempt after 250 ms when a site has both IPv4 and
+// IPv6 addresses. One slow packet then looks like an outage.
+setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
 const INTERVAL_MS = 15 * 60 * 1000;
 const PROTOCOL = "clanksmith-guild-doctor";

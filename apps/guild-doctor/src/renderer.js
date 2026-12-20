@@ -481,6 +481,19 @@ function agentDetail(agent) {
   const account = agent.plan ? agent.plan + " plan" : agent.signedIn ? "Signed in" : agent.signedIn === false ? "Not signed in" : "";
   return [account, agent.reason || agentState[agent.state], agent.drafts ? "Can also draft through Doctor" : ""].filter(Boolean).join(" · ");
 }
+// Errors must not look like the help text around them.
+function agentFeedback(text, tone = "") {
+  $("agents-feedback").textContent = text;
+  $("agents-feedback").dataset.tone = tone;
+  // Scroll to the bottom button too, because a small window can hide both.
+  if (tone) $("agents-connect").scrollIntoView({ block: "nearest" });
+}
+// After an outage the member can try again without leaving the list.
+const canConnect = () => verified(report) || Boolean(report?.connectionInterrupted);
+function chooseAgents(ids) {
+  for (const box of $("agent-list").querySelectorAll("input:not(:disabled)")) box.checked = ids.includes(box.value);
+  selectedAgents();
+}
 function renderAgents() {
   const { agents, isNew } = agentScan;
   const open = agents.filter(agent => agent.state !== "correct");
@@ -504,13 +517,13 @@ function renderAgents() {
       steps.type = "button";
       steps.className = "outline";
       steps.textContent = "Show steps";
-      steps.addEventListener("click", () => bridge.agentSteps().catch(() => { $("agents-feedback").textContent = "Could not open your browser."; }));
+      steps.addEventListener("click", () => bridge.agentSteps().catch(() => agentFeedback("Could not open your browser.", "fail")));
       row.append(steps);
     } else if (selectable) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.value = agent.id;
-      box.disabled = !verified(report);
+      box.disabled = !canConnect();
       row.append(box);
     }
     li.append(row);
@@ -525,9 +538,8 @@ function renderAgents() {
     }
     return li;
   }));
-  $("agents-feedback").textContent = "";
-  if (!agents.length) $("agents-feedback").textContent = "No supported agents were found. Install one, then check again.";
-  else if (!verified(report)) $("agents-feedback").textContent = "Sign in to the Guild before connecting an agent.";
+  agentFeedback(!agents.length ? "No supported agents were found. Install one, then check again."
+    : !canConnect() ? "Sign in to the Guild before connecting an agent." : "");
   selectedAgents();
 }
 function selectedAgents() {
@@ -539,11 +551,12 @@ async function disconnectAgent(agent) {
   const chosen = selectedAgents();
   const controls = Array.from($("agents-form").elements);
   for (const control of controls) control.disabled = true;
-  $("agents-feedback").textContent = "Removing the Guild from " + agent.label + "…";
-  let feedback;
+  agentFeedback("Removing the Guild from " + agent.label + "…");
+  let feedback, tone = "fail";
   try {
     const result = await bridge.disconnectAgent(agent.id);
-    feedback = result.error || "Disconnected. Restart " + agent.label + " to finish." +
+    if (result.ok) tone = "ok";
+    feedback = result.error ? "Not disconnected. " + result.error : "Disconnected. Restart " + agent.label + " to finish." +
       (agent.drafts ? " This does not stop drafting through Doctor." : "");
     agentScan = result.ok ? await bridge.reviewAgents() : await bridge.agents();
     if (result.ok) record(agent.label + " disconnected", "ok", "neutral");
@@ -552,9 +565,8 @@ async function disconnectAgent(agent) {
   }
   for (const control of controls) control.disabled = false;
   renderAgents();
-  for (const box of $("agent-list").querySelectorAll("input:not(:disabled)")) box.checked = chosen.includes(box.value);
-  selectedAgents();
-  $("agents-feedback").textContent = feedback;
+  chooseAgents(chosen);
+  agentFeedback(feedback, tone);
   // The pressed button is gone, so keep keyboard focus inside the list.
   ($("agent-list").querySelector("input:not(:disabled),button") || $("agents-dialog").querySelector(".close")).focus();
 }
@@ -565,7 +577,7 @@ async function loadAgents() {
   catch { /* The next check scans again. */ }
 }
 async function openAgents() {
-  $("agents-feedback").textContent = "";
+  agentFeedback("");
   await loadAgents();
   $("agents-dialog").showModal();
 }
@@ -579,13 +591,14 @@ $("agents-form").addEventListener("submit", async event => {
   const revision = accountRevision;
   const controls = Array.from(event.target.elements);
   for (const control of controls) control.disabled = true;
-  $("agents-feedback").textContent = "Checking your sign-in before changing files…";
-  let feedback;
+  agentFeedback("Checking your sign-in before changing files…");
+  let feedback, tone = "fail";
   try {
     const result = await bridge.connectAgents(ids);
     const problems = (result.fixes || []).filter(row => row.action === "failed" || row.error);
-    feedback = result.error || (problems.length
-      ? problems.map(row => "Left unchanged: " + row.path + ". " + (row.error || "Could not update this file.")).join("\n")
+    if (!result.error && !problems.length) tone = "ok";
+    feedback = result.error ? "Not connected. No files were changed.\n" + result.error : (problems.length
+      ? "Some agents were not connected.\n" + problems.map(row => "Left unchanged: " + row.path + ". " + (row.error || "Could not update this file.")).join("\n")
       : "Connected. Restart each agent to load the Guild.");
     agentScan = result.error ? await bridge.agents() : await bridge.reviewAgents();
     if (!result.error && !problems.length) record(ids.length === 1 ? "Agent connected" : ids.length + " agents connected", "ok", "ok");
@@ -593,9 +606,11 @@ $("agents-form").addEventListener("submit", async event => {
     feedback = "Could not finish. Check the agent list before trying again.";
   }
   for (const control of controls) control.disabled = false;
-  if (revision !== accountRevision) feedback = "Your Guild account changed. Review the list again.";
+  if (revision !== accountRevision) { feedback = "Your Guild account changed. Review the list again."; tone = "fail"; }
   renderAgents();
-  $("agents-feedback").textContent = feedback;
+  // Keep the selection after an error, so one click tries again.
+  if (tone === "fail" && revision === accountRevision) chooseAgents(ids);
+  agentFeedback(feedback, tone);
 });
 
 const fixture = new URLSearchParams(location.search).get("fixture");
