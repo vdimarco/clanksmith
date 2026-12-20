@@ -167,9 +167,10 @@ footer button{min-height:34px}
 #agent-list input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--green)}
 #agents-note,#agents-feedback{font-size:13px;white-space:pre-line}
 #agents-feedback:not(:empty){margin-top:10px}
-#agents-feedback:is([data-tone=fail],[data-tone=ok]){border-radius:8px;padding:10px 12px;font-weight:500;box-shadow:inset 3px 0}
+#agents-feedback:is([data-tone=fail],[data-tone=ok],[data-tone=info]){border-radius:8px;padding:10px 12px;font-weight:500;box-shadow:inset 3px 0}
 #agents-feedback[data-tone=fail]{color:var(--bad);background:#fde8e5}
 #agents-feedback[data-tone=ok]{color:var(--green);background:#e4f2ea}
+#agents-feedback[data-tone=info]{color:#45637a;background:#e9f0f7}
 #agents-connect{margin-top:14px}
 @media(min-width:1050px){.vista{min-height:230px}.intro{padding-left:31px}}
 @media(max-width:860px){

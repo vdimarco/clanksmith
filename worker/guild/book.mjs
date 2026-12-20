@@ -690,6 +690,7 @@ function connectionState(member) {
     workerPaired: Boolean(member.workerKey),
     workerPairingId: member.workerKey?.slice(-8) || "",
     tokenReady: Boolean(member.agentTokenHash),
+    connectors: (member.connectors || []).map(({ id, name, addedAt }) => ({ id, name, addedAt })),
     lastMcpRequest: member.lastMcpCheckin || 0,
     agentAddedEventId: member.agentAddedEventId || "",
   };
@@ -736,7 +737,8 @@ const ONBOARDING_JOB = {
 };
 
 function matchesAgent(row, tokenHash) {
-  return row.agentTokenHash && (row.agentTokenHash === tokenHash || row.doctorTokenHashes?.includes(tokenHash));
+  return row.agentTokenHash && (row.agentTokenHash === tokenHash || row.doctorTokenHashes?.includes(tokenHash) ||
+    row.connectors?.some(connector => connector.tokenHash === tokenHash));
 }
 
 function recentCheckin(stamp, now) {
@@ -4011,12 +4013,50 @@ export class GuildBook {
     });
   }
 
+  // The member chose Allow. The code works once, for the app that started the sign-in.
+  saveConnectorCode({ memberId, codeHash, clientId, redirect, challenge, name, expiresAt, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !member.agentTokenHash || !codeHash) return { ok: false, error: "Sign in to the Guild first." };
+      const waiting = (member.connectorCodes || []).filter(row => row.expiresAt > now);
+      member.connectorCodes = [{ codeHash, clientId, redirect, challenge, name, expiresAt }, ...waiting].slice(0, 4);
+      return { ok: true };
+    });
+  }
+
+  redeemConnectorCode({ codeHash, clientId, redirect, challenge, tokenHash, now }) {
+    return this.run(() => {
+      const member = codeHash && this.state.members.find(row => row.connectorCodes?.some(code => code.codeHash === codeHash));
+      if (!member) return { ok: false };
+      const saved = member.connectorCodes.find(code => code.codeHash === codeHash);
+      // Remove the code before checking it, so a wrong attempt cannot be repeated.
+      member.connectorCodes = member.connectorCodes.filter(code => code !== saved);
+      if (!member.connectorCodes.length) delete member.connectorCodes;
+      if (member.status !== "active" || now >= saved.expiresAt || saved.clientId !== clientId ||
+          saved.redirect !== redirect || saved.challenge !== challenge) return { ok: false };
+      member.connectors = [{ id: crypto.randomUUID(), name: saved.name, tokenHash, addedAt: now }, ...(member.connectors || [])].slice(0, 8);
+      return { ok: true };
+    });
+  }
+
+  removeConnector({ memberId, id }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !member.connectors?.some(row => row.id === id)) return { ok: false, error: "That connection was already removed." };
+      member.connectors = member.connectors.filter(row => row.id !== id);
+      if (!member.connectors.length) delete member.connectors;
+      return { ok: true };
+    });
+  }
+
   rotateToken({ memberId, agentTokenHash, agentToken }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       member.agentTokenHash = agentTokenHash;
       delete member.doctorTokenHashes;
+      delete member.connectors;
+      delete member.connectorCodes;
       delete member.doctorHeartbeat;
       if (member.lastMcpRequest && member.agentAddedEventId === undefined) member.agentAddedEventId = null;
       delete member.lastMcpRequest;
@@ -5722,6 +5762,8 @@ export class GuildBook {
       member.status = "removed";
       member.agentTokenHash = "";
       delete member.doctorTokenHashes;
+      delete member.connectors;
+      delete member.connectorCodes;
       delete member.doctorHeartbeat;
       member.revealToken = "";
       delete member.workerKey;

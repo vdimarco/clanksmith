@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("guildDoctor", {
   reviewAgents: () => ipcRenderer.invoke("guild-doctor:review-agents"),
   connectAgents: ids => ipcRenderer.invoke("guild-doctor:connect-agents", ids),
   disconnectAgent: id => ipcRenderer.invoke("guild-doctor:disconnect-agent", id),
+  connectGrokBot: () => ipcRenderer.invoke("guild-doctor:connect-grok-bot"),
   agentSteps: () => ipcRenderer.invoke("guild-doctor:agent-steps"),
   signIn: () => ipcRenderer.invoke("guild-doctor:sign-in"),
   connect: (token) => ipcRenderer.invoke("guild-doctor:token", token),

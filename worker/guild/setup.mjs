@@ -40,6 +40,12 @@ export function grokRoutineLink() {
   return "grokbot://app/v1/prompt?text=" + encodeURIComponent(ROUTINE_PROMPT);
 }
 
+// Grok Bot has no link that adds a custom connector. It can add one when asked in chat.
+export function grokConnectLink(origin) {
+  return "grokbot://app/v1/prompt?text=" + encodeURIComponent("Add a custom MCP server named clanksmith-guild at " + mcpEndpoint(origin) +
+    ". It signs in through my browser, so do not ask me for a token or API key. Show me the sign-in step. After I choose Allow, call check_guild_connection and tell me whether it connected.");
+}
+
 export function grokCheckinLink() {
   return "grokbot://app/v1/prompt?text=" + encodeURIComponent("Use my Clanksmith Guild connector and call check_guild_connection. Tell me whether it connected.");
 }

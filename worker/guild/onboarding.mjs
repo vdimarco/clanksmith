@@ -1,5 +1,5 @@
 import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl, linuxDownloadNote } from "./doctor.mjs";
-import { grokCheckinLink } from "./setup.mjs";
+import { grokConnectLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
 export const ORGANIC_ONBOARDING_PATH = ONBOARDING_PATH + "/start";
@@ -60,7 +60,7 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
 </section>`;
 }
 
-function onboardingDesk(downloads, email, automatic) {
+function onboardingDesk(downloads, email, automatic, origin) {
   const archive = linuxArchiveUrl(downloads.linux);
   return `<section class="panel" id="doctor" aria-labelledby="doctor-title">
   <header class="panel-heading">
@@ -145,7 +145,7 @@ function onboardingDesk(downloads, email, automatic) {
     </div>
     <div class="actions" id="connector-setup">
       <a class="button" id="one-tap" hidden href="#connector-setup">Add to Cursor</a>
-      <a class="button secondary" id="grok-checkin" hidden href="${escape(grokCheckinLink())}">Open Grok to check connection</a>
+      <a class="button secondary" id="grok-checkin" hidden href="${escape(grokConnectLink(origin))}">Connect Grok Bot</a>
     </div>
     <div class="actions">
       <button type="button" class="button" id="copy-instructions">Copy instructions</button>
@@ -310,7 +310,7 @@ export function renderOnboarding({ signedIn, setup = "", accountId = "", path = 
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/guild-onboarding.css?v=13">
-  <script type="module" src="/guild-onboarding.js?v=14"></script>
+  <script type="module" src="/guild-onboarding.js?v=15"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}">
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -325,7 +325,7 @@ export function renderOnboarding({ signedIn, setup = "", accountId = "", path = 
     ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
     ${stepTrack(signedIn ? 2 : 1)}
     <div class="flow">
-      ${signedIn ? onboardingDesk(downloads, email, automatic) : onboardingSignIn({ path, pair, siteKey, utm })}
+      ${signedIn ? onboardingDesk(downloads, email, automatic, origin) : onboardingSignIn({ path, pair, siteKey, utm })}
       ${signedIn ? "" : automatic ? '<p class="quiet">Guild Doctor is waiting. Confirm your email on this computer to continue.</p>' : doctorOffer(downloads)}
       ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
       ${signedIn ? '<a class="text-button" href="/guild/doctor/connect" id="reconnect-doctor" hidden>Reconnect Guild Doctor</a>' : ""}
