@@ -1,6 +1,10 @@
+import { readMarketQueue } from "./markets/feed.mjs";
+import { ownerMarketQueue } from "./markets/triage.mjs";
+import { validHolds } from "./guild/hourly-review.mjs";
+import { costReport, readAiUsage } from "./ai-usage.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
-import { acceptSnapshot, authorizedScout, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
+import { acceptSnapshot, authorizedScout, backupCoolingDown, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
 import { probeBackupScout } from "./fairgame/probe.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
@@ -39,6 +43,7 @@ import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
   renderAdmin,
+  renderCosts,
   renderClaimReview,
   renderCheckEmail, renderSigninConfirmation,
   renderDashboard,
@@ -50,6 +55,11 @@ import {
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { attachDueSoon } from "./guild/due-soon.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
+import {
+  CODE_TTL_MS, CONNECT_COOKIE, CONNECT_COOKIE_TTL_S,
+  approvalQuery, exchangeCode, publicOptions, readApproval, registerClient, returnLink, signInChallenge,
+} from "./guild/connector-auth.mjs";
+import { renderConnectorApproval, renderConnectorReturn, renderConnectorSignIn } from "./guild/connector-pages.mjs";
 import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
 import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
 
@@ -566,7 +576,14 @@ function withRepoBrief(job) {
   };
 }
 
+// Building the catalog runs several text passes over every job. A cold public
+// Worker can exceed its CPU limit doing that (error 1102), so the desk builds it.
 export async function guildJobs(env) {
+  if (env?.GUILD_BOOK || !env?.GUILD_DESK?.getByName) return buildGuildJobs(env);
+  return env.GUILD_DESK.getByName("guild").catalog();
+}
+
+export async function buildGuildJobs(env) {
   let inbox = env.jobsInbox || null;
   if (!inbox && env?.X_INBOX) {
     const { durableInbox } = await import("./x/object.mjs");
@@ -850,6 +867,9 @@ async function enterGuild(request, env, ctx) {
       scheduleSignupAlerts(env, ctx, signupClient(request, result.verificationEventId));
     }
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
+    // Sign-in started from a connector in this browser, so return to its approval page.
+    const approval = waitingApproval(request);
+    if (approval) return redirect(new URL("/guild/oauth/authorize?" + approvalQuery(approval), request.url).href, [cookie]);
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
     if (result.connectDoctor) desk.searchParams.set("doctor", "connect");
     if (result.doctorSetupId) desk.searchParams.set("setup", result.doctorSetupId);
@@ -1277,7 +1297,12 @@ async function capacityRequest(request, env, action, ctx) {
     return json({ error: "Invalid result." }, 400);
   }
   const workerId = validGuildWorkerId(input.worker_id) ? input.worker_id : undefined;
-  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true };
+  // This route is derived from the authenticated pair. Client flags, public
+  // claims and MCP calls cannot request a ticket or override a verdict.
+  const routed = pairedWorker && ["next", "check", "finish"].includes(action)
+    && await matchesWorkerRoute(env, member.id, workerId);
+  const tickets = routed ? await readMarketQueue(env.GUILD).then(queue => queue.items.map(i => i.ticket)).catch(() => []) : [];
+  const delivery = { workerId, attemptId: input.attempt_id, requireIdentity: true, marketTickets: tickets };
   if (action === "check") {
     const checked = ensureDirective(await deskCall(env, "checkWork", {
       memberId: member.id, claimId: input.claim_id, result: input.result, now: Date.now(), pairedWorker, ...delivery,
@@ -1313,6 +1338,7 @@ async function capacityRequest(request, env, action, ctx) {
   let result;
   if (action === "finish") {
     result = await finishAndGrade(env, { memberId: member.id, claimId: input.claim_id, result: input.result,
+      savedPlan: input.saved_plan === true && pairedWorker && await matchesWorkerRoute(env, member.id, workerId),
       author: input.author, now: Date.now(), pairedWorker, ...delivery }, ctx);
   } else {
     let jobs;
@@ -1322,9 +1348,11 @@ async function capacityRequest(request, env, action, ctx) {
       const feed = pairedWorker && jobs && workerId
         ? await privateFeed(env, member.id, workerId, now).catch(() => null) : null;
       result = await nextAuthenticatedWork(env, member, { memberId: member.id, jobs, catalogAvailable: jobs !== null,
-        railwayWorker: Boolean(feed) || (pairedWorker && await matchesWorkerRoute(env, member.id, workerId)),
-        ...(feed?.offers.length ? { fairGameJobs: feed.offers } : {}),
+        railwayWorker: routed, marketTickets: tickets,
+        ...(feed?.offers.length ? { fairGameJobs: feed.offers,
+          feedScan: { route: env.FAIRGAME_ROUTE, at: feed.at, fallback: feed.fallback } } : {}),
         feedEnabled: Boolean(feed),
+        savedPlan: Boolean(feed) && input.saved_plan === true,
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
       if (feed && result.ok && ctx?.waitUntil) {
@@ -1679,8 +1707,10 @@ async function fairGameScan(request, env) {
   catch { return json({ error: "snapshot_too_large" }, 413); }
   try {
     const report = await acceptSnapshot(env, input, Date.now());
-    if (report.ok && report.verifyOnly && input.checkBackup === true)
-      report.backup = await probeBackupScout(env.FAIRGAME_FETCH || fetch);
+    if (report.ok && report.verifyOnly && input.checkBackup === true) {
+      report.backup = await backupCoolingDown(env, Date.now())
+        ? { ok: false, reason: "limited" } : await probeBackupScout(env.FAIRGAME_FETCH || fetch);
+    }
     return json(report, report.ok ? 200 : report.error === "superseded" ? 409 : 400);
   } catch { return json({ error: "scan_unavailable" }, 503); }
 }
@@ -1703,6 +1733,24 @@ async function adminNexus(request, env) {
   } catch (error) { return deskDown(request, error); }
 }
 
+async function adminCosts(request, env) {
+  if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
+  const auth = await adminAuth(request, env);
+  if (!auth.ok && auth.login) return html(renderLogin());
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  try {
+    const now = Date.now();
+    const usage = await readAiUsage(env);
+    let report = costReport(usage, now);
+    if (!report.ready) {
+      // The estimate is an extra. The recorded figures still show without it.
+      const past = await deskCall(env, "pastCalls", { now }).catch(() => null);
+      report = costReport(usage, now, past);
+    }
+    return wantsJson(request) ? json(report) : html(renderCosts(report));
+  } catch (error) { return deskDown(request, error); }
+}
+
 async function adminWorkers(request, env, activityOnly = false) {
   if (!["GET", "HEAD"].includes(request.method)) return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
@@ -1711,13 +1759,17 @@ async function adminWorkers(request, env, activityOnly = false) {
   try {
     const now = Date.now();
     const data = await deskCall(env, "workerOverview", { now, activityOnly, route: env.FAIRGAME_ROUTE || "" });
-    return activityOnly ? json(data) : html(adminWorkersPage({ ...data, nexusEnabled: Boolean(env.GUILD_NEXUS_KEY?.trim()) }, now));
+    if (activityOnly) return json(data);
+    const queue = await readMarketQueue(env.GUILD, now).catch(() => null);
+    const marketQueue = queue && ownerMarketQueue(queue, data.claims || [], /^[a-f0-9]{64}$/.test(env.FAIRGAME_ROUTE || ""), now);
+    return html(adminWorkersPage({ ...data, marketQueue, nexusEnabled: Boolean(env.GUILD_NEXUS_KEY?.trim()) }, now));
   } catch (error) { return deskDown(request, error); }
 }
 
 async function adminFairGame(request, env) {
   const queue = request.method === "POST";
   let shorten = false;
+  let recheck = false;
   if (!queue && request.method !== "GET") return json({ error: "method" }, 405);
   const auth = await adminAuth(request, env);
   if (!auth.ok && auth.login && !queue) return html(renderLogin());
@@ -1727,7 +1779,8 @@ async function adminFairGame(request, env) {
     try { input = await readBody(request, 256); }
     catch { return fail(request, "Invalid request.", 400); }
     shorten = input?.action === "shorten-backup-plan";
-    if ((!shorten && input?.action !== "request-backup-plan") || Object.keys(input).length !== 1)
+    recheck = input?.action === "recheck-saved-plan";
+    if ((!shorten && !recheck && input?.action !== "request-backup-plan") || Object.keys(input).length !== 1)
       return fail(request, "Choose the internal backup plan.", 400);
   }
   try {
@@ -1735,11 +1788,11 @@ async function adminFairGame(request, env) {
     const status = await feedStatus(env, now);
     if (status.enabled) {
       // Keep scan diagnostics available even when the queue is down.
-      const plan = deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now, request: queue, shorten });
+      const plan = deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now, request: queue, shorten, recheck });
       status.plan = queue ? await plan : await plan.catch(() => null);
     }
     if (queue) {
-      if (!status.plan) return fail(request, shorten ? "This assignment cannot be retried." : "The paired feed is disabled.", 409);
+      if (!status.plan) return fail(request, shorten || recheck ? "This assignment cannot be retried." : "The paired feed is disabled.", 409);
       return wantsJson(request) ? json(status.plan, status.plan.state === "queued" ? 202 : 200)
         : redirect(new URL("/guild/admin/fairgame#maintenance", request.url).href);
     }
@@ -2022,15 +2075,19 @@ async function adminGradeCheck(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
   try {
+    const counted = async () => (await readAiUsage(env)).rows.reduce((sum, row) => sum + row.calls, 0);
+    const before = await counted().catch(() => null);
     const grade = await gradeWriteup(GRADE_CHECK_SAMPLE, env, env.GUILD_FETCH || fetch);
+    const after = await counted().catch(() => null);
     const payload = {
       ok: grade?.source === "model",
       model: String(grade?.model || replyModel(env) || "").slice(0, 80),
       status: Number.isFinite(Number(grade?.httpStatus)) ? Number(grade.httpStatus) : null,
+      counted: before !== null && after !== null && after > before,
     };
     console.log(JSON.stringify({ event: "guild.grade_check", result: payload.ok ? "ok" : "fallback", status: payload.status }));
     if (wantsJson(request)) return json(payload);
-    return redirect(new URL("/guild/admin/outcomes?notice=" + (payload.ok ? "grade-ok" : "grade-failed"), request.url).toString());
+    return redirect(new URL("/guild/admin/outcomes?notice=" + (!payload.ok ? "grade-failed" : payload.counted ? "grade-ok" : "grade-uncounted"), request.url).toString());
   } catch (error) {
     return deskDown(request, error);
   }
@@ -2266,7 +2323,11 @@ async function guildMcp(request, env, ctx) {
   try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
   if (!member) {
     await rememberMcpServeAuth(request, env);
-    return json({ error: "Connect with your guild agent token." }, 401);
+    return json({ error: "Connect with your guild agent token." }, 401, {
+      "www-authenticate": signInChallenge(new URL(request.url).origin),
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "www-authenticate",
+    });
   }
   return handleMcp(request, {
     createServer: createGuildServer,
@@ -2308,6 +2369,81 @@ async function guildMcp(request, env, ctx) {
       }
       return result;
     },
+  });
+}
+
+function waitingApproval(request) {
+  const saved = readCookie(request, CONNECT_COOKIE);
+  return saved ? readApproval(Object.fromEntries(new URLSearchParams(saved)), new URL(request.url).origin) : null;
+}
+
+async function connectorSignIn(request, env, action) {
+  const url = new URL(request.url);
+  if (action === "register" || action === "token") {
+    if (request.method === "OPTIONS") return publicOptions();
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    let input;
+    try { input = await readBody(request); } catch (error) { return json({ error: "invalid_request" }, error.status || 413); }
+    if (action === "register") return registerClient(input, randomToken("gcl_"), Date.now());
+    try {
+      const response = await exchangeCode(input, url.origin, {
+        hash: sha256, newToken: () => randomToken("gld_"), call: (method, args) => deskCall(env, method, args), now: Date.now(),
+      });
+      console.log(JSON.stringify({ event: "guild.connector", result: response.ok ? "connected" : "refused" }));
+      return response;
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+  }
+  if (action === "disconnect") {
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    const ready = await memberPost(request, env);
+    if (ready instanceof Response) return ready;
+    try {
+      const result = await deskCall(env, "removeConnector", { memberId: ready.member.id, id: ready.input.id });
+      if (!result.ok) return fail(request, result.error, 400);
+      return redirect(new URL("/guild?notice=disconnected#agent-tools", url).href);
+    } catch (error) { return deskDown(request, error); }
+  }
+  if (action !== "authorize") return json({ error: "Not found." }, 404);
+  if (request.method === "GET" || request.method === "HEAD") {
+    const approval = readApproval(Object.fromEntries(url.searchParams), url.origin);
+    if (!approval) return html(renderMessage({ title: "Sign-in request not recognized", message: "The Guild cannot use this request. Go back to your agent and start again.", link: "/guild#agent-tools", linkLabel: "Open your Guild desk" }), 400);
+    let member;
+    try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+    if (member) return html(renderConnectorApproval({ approval, email: member.email }));
+    return html(renderConnectorSignIn({ approval, siteKey: env.TURNSTILE_SITE_KEY || "" }), 200, {
+      "set-cookie": setCookie(CONNECT_COOKIE, approvalQuery(approval), request, CONNECT_COOKIE_TTL_S),
+    });
+  }
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  // Approval gives an app access, so require proof that the form came from this site.
+  if (!request.headers.get("origin") && request.headers.get("sec-fetch-site") !== "same-origin")
+    return fail(request, "Use the approval page to connect your agent.", 403);
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const approval = readApproval(ready.input, url.origin);
+  if (!approval || !["allow", "deny"].includes(ready.input.decision)) return fail(request, "Go back to your agent and start again.", 400);
+  // The member may have switched accounts in another tab since this page opened.
+  if (ready.input.account !== ready.member.email) return fail(request, "Your Guild account changed. Go back to your agent and start again.", 409);
+  let result = { error: "access_denied" };
+  if (ready.input.decision === "allow") {
+    const code = randomToken("gcc_");
+    const now = Date.now();
+    try {
+      const saved = await deskCall(env, "saveConnectorCode", {
+        memberId: ready.member.id, codeHash: await sha256(code), clientId: approval.client_id, redirect: approval.redirect_uri,
+        challenge: approval.code_challenge, name: approval.name, expiresAt: now + CODE_TTL_MS, now,
+      });
+      if (!saved.ok) return fail(request, saved.error, 400);
+    } catch (error) { return deskDown(request, error); }
+    result = { code };
+  }
+  // The security policy blocks a redirect from a form to another app, so a page sends the member back.
+  const link = returnLink(approval, result);
+  return html(renderConnectorReturn({ allowed: Boolean(result.code), name: approval.name, link }), 200, {
+    refresh: "0;url=" + link,
+    "set-cookie": setCookie(CONNECT_COOKIE, "", request, 0),
   });
 }
 
@@ -2505,7 +2641,27 @@ async function doctorStatusResponse(request, env) {
   }
 }
 
+// A dedicated Railway credential has no access to admin routes or settlement.
+async function runHourlyReview(request, env) {
+  const holds = String(env?.GUILD_HOURLY_HOLDS || "").split(",");
+  const token = bearer(request);
+  const hash = env?.GUILD_HOURLY_HASH;
+  if (request.method !== "POST" || !validHolds(holds) || !/^[a-f0-9]{64}$/.test(hash || "") ||
+      !/^ghr_[a-f0-9]{64}$/.test(token) || !(await sameSecret(await sha256(token), hash)))
+    return json({ ok: false }, 403);
+  try {
+    const input = await readBody(request, 4096);
+    const fields = { inspect: [], reserve: [], commit: ["id", "lease", "action", "note"], receipt: ["id", "lease"] };
+    if (!input || !Object.hasOwn(fields, input.op) || Object.entries(input).some(([key, value]) =>
+      typeof value !== "string" || (key !== "op" && !fields[input.op].includes(key))))
+      return json({ ok: false }, 400);
+    const result = await deskCall(env, "hourlyReview", { input, holds, now: Date.now() });
+    return json(result, result.ok ? 200 : 409);
+  } catch { return json({ ok: false }, 503); }
+}
+
 export async function handleGuild(request, env, ctx) {
+  if (new URL(request.url).pathname === "/guild/hourly-review") return runHourlyReview(request, env);
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {
@@ -2523,6 +2679,7 @@ async function handleGuildRequest(request, env, ctx) {
   }
   if (path === "/guild/doctor" || path.startsWith("/guild/doctor/")) return guildDoctor(request, env, path);
   if (path === "/guild/mcp") return guildMcp(request, env, ctx);
+  if (path.startsWith("/guild/oauth/")) return connectorSignIn(request, env, path.slice("/guild/oauth/".length));
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {
     if (request.method === "POST") {
@@ -2578,6 +2735,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/proof-publish") return request.method === "POST" ? adminProofPublish(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/proof-lookup") return request.method === "POST" ? adminProofLookup(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/fairgame/scan") return fairGameScan(request, env);
+  if (path === "/guild/admin/costs") return adminCosts(request, env);
   if (path === "/guild/admin/nexus") return adminNexus(request, env);
   if (path === "/guild/admin/workers") return adminWorkers(request, env);
   if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);

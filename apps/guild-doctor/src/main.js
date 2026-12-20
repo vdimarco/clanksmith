@@ -1,12 +1,13 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray, shell, powerMonitor } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as doctor from "clanksmith-guild-doctor";
 import { TRAY_COLORS, circlePng } from "./icon.js";
-import { linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
+import { appImageService, hasLinuxDisplay, linuxDesktopFile, stripAppImageLibraryPath } from "./linux-desktop.js";
 import { createSetup } from "./setup.js";
 import * as worker from "./auto-worker.js";
 import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
@@ -14,6 +15,11 @@ import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
 import { createSession } from "./session.js";
+import { grokBotLink, scanAgents } from "./agents.js";
+
+// Node drops a connection attempt after 250 ms when a site has both IPv4 and
+// IPv6 addresses. One slow packet then looks like an outage.
+setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
 const INTERVAL_MS = 15 * 60 * 1000;
 const PROTOCOL = "clanksmith-guild-doctor";
@@ -22,18 +28,25 @@ const selfTest = process.argv.includes("--doctor-self-test");
 const windowTest = process.argv.includes("--doctor-window-test");
 const home = windowTest ? join(app.getPath("temp"), "guild-doctor-window-" + process.pid) : homedir();
 
-if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform-hint", "auto");
-if (selfTest || windowTest) {
-  app.disableHardwareAcceleration();
-  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    app.commandLine.appendSwitch("ozone-platform", "headless");
-  }
+// Without a screen, Chromium hangs and then crashes. Exit before it starts.
+if (process.platform === "linux" && !hasLinuxDisplay(process.env)) {
+  console.error("Guild Doctor needs a graphical desktop session. In a terminal, run npx clanksmith-guild-doctor instead.");
+  process.exit(1);
 }
+if (process.platform === "linux" && !selfTest && !windowTest) {
+  const service = appImageService(process.env, process.argv.slice(1), process.pid);
+  // Without systemd this fails, and the app carries on in this process.
+  if (service && spawnSync(service.command, service.args, { env: service.env, stdio: "ignore", timeout: 5000 }).status === 0) process.exit(0);
+}
+if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+// Some Linux drivers crash the GPU process at launch. This small window does not need it.
+if (process.platform === "linux" || selfTest || windowTest) app.disableHardwareAcceleration();
 
 const login = createLoginStart(app, { packaged: app.isPackaged && !windowTest });
 const preferences = createPreferences(windowTest ? home : app.getPath("userData"));
 let rendererLoaded = false;
 let lastReport;
+let alertBaseline;
 let lastPhase;
 let traySummary;
 let scheduled;
@@ -76,14 +89,20 @@ function trayImage(status) {
 const session = createSession({
   home, message,
   doctor: { ...doctor, runChecks: options => doctor.runChecks({ ...options, version: app.getVersion() }) },
-  publish(report, previous, changed) {
+  publish(report, _previous, changed) {
     if (changed) clearResume();
     lastReport = report;
     setup.checkAccount(changed);
     updateTray();
     scheduleCheck(report.connectionInterrupted ? 60000 : INTERVAL_MS);
     send("report", report, changed);
-    if (!windowTest) notify(previous, report);
+    // An outage makes every check look worse. The tray shows it, and the next
+    // completed check is compared with the last one before the outage.
+    if (changed) alertBaseline = undefined;
+    if (!windowTest && !report.connectionInterrupted) {
+      notify(alertBaseline, report);
+      alertBaseline = report;
+    }
   },
 });
 
@@ -281,7 +300,7 @@ function updateTray() {
     : issue ? "Reconnecting"
     : state.phase === "stopping" ? "Stopping worker"
     : state.regular ? ({
-      paused: "New jobs paused", drafting: "Writing a draft", benchmark: "Running a 3-SAT benchmark",
+      limited: "Agent usage limit reached", paused: "New jobs paused", drafting: "Writing a draft", benchmark: "Running a 3-SAT benchmark",
     }[state.activity] || "Worker running")
     : state.busy ? "Practice setup in progress"
     : state.paired ? "Local worker stopped"
@@ -358,7 +377,49 @@ ipcMain.handle("guild-doctor:check", () => session.check().catch(error => {
   scheduleCheck(60000);
   throw error;
 }));
-ipcMain.handle("guild-doctor:fix", () => session.fix());
+// Scan only. Nothing is connected until the member selects an agent and confirms.
+async function localAgents() {
+  const connections = doctor.agentConnections({ home, ...session.credential() });
+  const agents = windowTest ? [
+    { id: "cursor", label: "Cursor", signedIn: null, plan: "", connected: false, state: "missing", reason: "", drafts: false },
+    { id: "codex", label: "Codex", signedIn: true, plan: "Pro", connected: true, state: "correct", reason: "", drafts: true },
+    { id: "grok-bot", label: "Grok Bot", signedIn: null, plan: "", state: "in-app", reason: "", drafts: false },
+  ] : await scanAgents({ home, connections });
+  const reviewed = preferences.reviewedAgents();
+  return { agents, isNew: agents.some(agent => agent.state !== "correct" && !reviewed.includes(agent.id)) };
+}
+ipcMain.handle("guild-doctor:agents", localAgents);
+ipcMain.handle("guild-doctor:review-agents", async () => {
+  preferences.reviewAgents((await localAgents()).agents.map(agent => agent.id));
+  return localAgents();
+});
+ipcMain.handle("guild-doctor:connect-agents", async (_event, ids) => {
+  const { agents } = await localAgents();
+  const allowed = agents.filter(agent => ["missing", "wrong"].includes(agent.state)).map(agent => agent.id);
+  if (!Array.isArray(ids) || !ids.every(id => allowed.includes(id))) return { ok: false, error: "Check the agent list and try again." };
+  return session.connectAgents(ids);
+});
+ipcMain.handle("guild-doctor:disconnect-agent", async (_event, id) => {
+  const { agents } = await localAgents();
+  if (!agents.some(agent => agent.connected && agent.id === id)) return { ok: false, error: "Check the agent list and try again." };
+  if (windowTest) return { ok: true };
+  const result = session.disconnectAgent(id);
+  // The member made this change, so the next check must not raise an alert about it.
+  if (result.ok) alertBaseline = undefined;
+  return result;
+});
+ipcMain.handle("guild-doctor:connect-grok-bot", async () => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
+  if (!windowTest) await openGuild(grokBotLink(origin));
+  return true;
+});
+ipcMain.handle("guild-doctor:agent-steps", async () => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
+  if (!windowTest) await openGuild(origin + "/guild#agent-tools");
+  return true;
+});
 ipcMain.handle("guild-doctor:capacity", (_event, value) => session.saveCapacity(value));
 ipcMain.handle("guild-doctor:token", (_event, token) => session.connect(token, doctor.originOf(session.credential().origin)));
 ipcMain.handle("guild-doctor:sign-in", async () => {
@@ -437,6 +498,23 @@ if (selfTest) {
         document.querySelector("nav [data-view=settings]").click();
         if (!visible("settings") || !document.getElementById("resume").disabled) return false;
         if (!visible("release") || !await window.guildDoctor.latestRelease()) return false;
+        await openAgents();
+        const choice = document.querySelector("#agent-list input");
+        if (!document.getElementById("agents-dialog").open || document.querySelectorAll("#agent-list li").length !== 3 ||
+            choice.checked || !document.getElementById("agents-connect").disabled) return false;
+        if ((await window.guildDoctor.connectAgents(["other"])).ok || (await window.guildDoctor.connectAgents(["cursor"])).ok) return false;
+        if ((await window.guildDoctor.disconnectAgent("cursor")).ok) return false;
+        const disconnect = document.querySelectorAll("#agent-list .disconnect");
+        // Clicking an agent's name must never disconnect it.
+        if (disconnect.length !== 1 || disconnect[0].closest("label") || disconnect[0].disabled) return false;
+        disconnect[0].click();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (!document.getElementById("agents-feedback").textContent.startsWith("Disconnected. Restart Codex")) return false;
+        const grokBot = document.querySelector("#agent-list [aria-label='Connect Grok Bot']");
+        if (!grokBot || grokBot.disabled) return false;
+        grokBot.click();
+        await rendered(() => document.getElementById("agents-feedback").textContent.startsWith("Finish in Grok Bot"), "Grok Bot steps");
+        document.getElementById("agents-dialog").close();
         document.querySelector("nav [data-view=overview]").click();
         const pairedReport = { ...report, accountLabel: "Demo", work: {
           workerPaired: true, railwayWorker: true, pairedState: "assigned", lastPairedWorkPoll: Date.now(), workLimit: 2,

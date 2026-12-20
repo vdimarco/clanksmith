@@ -4,14 +4,15 @@
 /**
  * @typedef {Object} XReplyEnv
  * @property {string} [HERMES_API_KEY] Nous Research API key. Wrangler secret. Never commit it.
- * @property {string} [REPLY_MODEL] Optional model id on the Nous endpoint. Defaults to x-ai/grok-4.3.
+ * @property {string} [REPLY_MODEL] Optional model id on the Nous endpoint. Defaults to anthropic/claude-haiku-5.5.
  * @property {string} [X_REPLY_MODE] off, dry-run, or live.
  */
 
+import { recordAi } from "../ai-usage.mjs";
 import { isGreeting } from "./policy.mjs";
 
 export const HERMES_URL = "https://inference-api.nousresearch.com/v1/chat/completions";
-export const DEFAULT_REPLY_MODEL = "x-ai/grok-4.3";
+export const DEFAULT_REPLY_MODEL = "anthropic/claude-haiku-5.5";
 export const FALLBACK_REPLY_MODEL = "anthropic/claude-haiku-5.5";
 export const HERMES_TIMEOUT_MS = 15000;
 export const MAX_REPLY_TOKENS = 800;
@@ -139,9 +140,10 @@ function userMessage(event, reason, repair) {
   return lines.join("\n");
 }
 
-async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning }) {
+async function complete({ env, fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const call = { feature: "x_reply", model, outcome: "unknown" };
   try {
     const res = await fetchImpl(HERMES_URL, {
       method: "POST",
@@ -162,6 +164,8 @@ async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, re
       signal: controller.signal,
     });
     const payload = await res.json().catch(() => ({}));
+    call.outcome = res.ok ? "ok" : "refused";
+    call.usage = payload?.usage;
     if (!res.ok) {
       const error = new Error("hermes");
       error.reason = "http-" + (res.status || "error");
@@ -180,6 +184,7 @@ async function complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, re
     return text;
   } finally {
     clearTimeout(timer);
+    await recordAi(env, call);
   }
 }
 
@@ -197,12 +202,14 @@ export async function composeReply({ event, reason, template, env = {}, fetchImp
   const reasons = [];
   let repair = "";
   let lastModel = "";
-  for (const model of replyModels(env)) {
+  // A failed draft always gets one more try. With no separate backup, the same model repairs it.
+  const models = replyModels(env);
+  for (const model of models.length > 1 ? models : [models[0], models[0]]) {
     lastModel = model;
     let reasoning = true;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const text = await complete({ fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning });
+        const text = await complete({ env, fetchImpl, apiKey, event, reason, timeoutMs, model, repair, reasoning });
         const problems = replyProblems(text, { authorHandle, reason });
         if (problems.length) {
           for (const problem of problems) remember(reasons, problem);

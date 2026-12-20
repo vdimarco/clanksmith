@@ -26,6 +26,7 @@ import { isProximityJobId, looksLikeProximityReceipt, verifyProximityReceipt } f
 const MIN_CHARS = 40;
 const PRACTICE_MIN_CHARS = 20;
 export const WRITEUP_RESULT_MAX = 6000;
+export const PLAN_EVIDENCE_REASON = "Name a local fixture and give two distinct actions, each with a specific expected count or visible state.";
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
 
@@ -116,6 +117,42 @@ function hasEvidence(text) {
   return false;
 }
 
+// A requested plan describes what a reviewer could check without running it.
+// Require separate actions tied to observable outcomes in the same case.
+const clockFixture = /\b(?:fake|mock(?:ed)?|stub(?:bed)?|simulated|virtual|frozen|controlled|controllable|deterministic|manual|fixed)\s+(?:[a-z]+\s+){0,2}(?:clock|timers?|time)\b/;
+const fixture = /\b(?:fake|mock(?:ed)?|stub(?:bed)?|synthetic|in-memory|sample|delayed)\s+(?:[a-z]+\s+){0,2}(?:kv|store|cache|reads?|counter|client|responses?|data|reports?|records?|tabs?|rows?|editor|list|form|page|server|workers?|callers?)\b|\bkv delayed\b/;
+const stimulus = /\b(?:advance|tick|jump|move|set|start|fire|poll|trigger|launch|seed|race|refresh|retry|expire|complete|release|reset|write|publish|insert|replace|fail|inject|delay|simulate|open|press|click|choose|select|delete|resize|navigate|tap|toggle|scroll|type|close|save|cron)s?\b|\ba\s*(?:&|and)\s*b\s+(?:concurrently|simultaneously|together)\b/;
+const timing = /\b(?:t\s*[+=]\s*\d+|\d+\s*(?:ms|s|seconds?|m|min(?:ute)?s?|h|hours?))\b/;
+const outcomes = [
+  /\b(?:\d+|zero|one|two|no|a single)\s+(?:(?:public|backup|outbound|extra|additional|new|visible|total|upstream|network|github)\s+){0,2}(?:reads?|calls?|requests?|fetch(?:es)?|scans?|grants?|backups?|offers?|writes?|leases?|rows?|tabs?|batch(?:es)?|elected|winner)\b/,
+  /\b\w*(?:reads?|calls?|requests?|fetches|offers?|count)\s*(?:[=:×]+|is|stays? (?:at )?)\s*\d+\b/,
+  /\b(?:primary|backup|standby|offers?|button|dialog|focus|selection|menu|text|cursor|list|report)\b[^.;|\n]{0,32}\b(?:visible|hidden|shown|served|unchanged|disabled|enabled|empty|wins|appears|disappears|remains|stays)\b/,
+  /\b(?:shows?|serves?|returns?|visible|visibility|only)\s*[:=]?\s*(?:only |the )?(?:primary|standby|backup|nothing|none|empty)\b/,
+];
+
+function hasPlanEvidence(text) {
+  const plan = text.toLowerCase().replace(/[\x60*_]/g, "").replace(/[–—]/g, "-");
+  const timed = clockFixture.test(plan);
+  if (!timed && !fixture.test(plan) && !/\b(?:fixture|setup)\s*[:=-]\s*[a-z0-9][^\n]{8,}/.test(plan)) return false;
+  const cases = plan
+    .replace(/(?:^|\s)(?:\d{1,2}[.)]|[-•])\s+/g, "\n")
+    .replace(/\n\s*(?=(?:assert|expect|result|verify|then)\b)/g, " ")
+    .split(/\n+|[.;]\s+(?=(?:at \d|t\s*[+=]|after |before |when |then ))/);
+  const actions = new Set();
+  const times = new Set();
+  for (const row of cases) {
+    const output = outcomes.map(pattern => row.search(pattern)).filter(i => i >= 0);
+    if (!output.length) continue;
+    const input = row.slice(0, Math.min(...output)).replace(/\s+/g, " ").trim();
+    const time = input.match(timing)?.[0];
+    if (time && timed) times.add(time.match(/\d+/)[0]);
+    if (stimulus.test(input) && (time || /\b[a-z]+\s+[a-z]+\b/.test(input))) actions.add(input);
+    // Advancing a fake clock is itself a second stimulus at an expiry boundary.
+    if (actions.size >= 2 || (actions.size && times.size >= 2)) return true;
+  }
+  return false;
+}
+
 function satReceipt(text) {
   try {
     const receipt = JSON.parse(text);
@@ -129,7 +166,10 @@ function retry(lead) {
   return lead + " " + ADD + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.";
 }
 
-export function submissionQuality(result, { practice = false, jobId = "" } = {}) {
+export function submissionQuality(result, { practice = false, jobId = "", planRequested = false, marketTask } = {}) {
+  const market = !practice && /^market-[a-f0-9]{32}$/.test(jobId) && typeof marketTask === "string";
+  if (market && (looksLikeProximityReceipt(result) || looksLikeProofReceipt(result) || satReceipt(result) || isLiveScopeReview(result)))
+    return reject("A private market draft must contain the requested text.", retry("Only a text draft can be reviewed."));
   if (!practice && (isProximityJobId(jobId) || looksLikeProximityReceipt(result))) {
     const proximity = verifyProximityReceipt(result, jobId);
     if (!proximity.ok) return { ok: false, reason: proximity.reason, directive: proximity.directive, add: proximity.add };
@@ -183,7 +223,21 @@ export function submissionQuality(result, { practice = false, jobId = "" } = {})
       "Replace the placeholder with the findings.",
     );
   }
+  if (market && marketTask.startsWith("article-")) {
+    const words = text.split(/\s+/);
+    const topic = marketTask.slice(8).replaceAll("-", " ");
+    if (words.length < 150 || words.length > 230 || !text.toLowerCase().includes(topic) ||
+        text.split(/\n+/).filter(line => line.trim()).length < 3 || new Set(words).size < 40)
+      return reject("The private article needs a headline, two paragraphs and the requested topic.",
+        retry("Provide the original article in the requested word range."), "Include a headline and two paragraphs.");
+    return { ok: true };
+  }
   if (!practice && !hasEvidence(text)) {
+    if ((market || planRequested === true) && !/^(?:draft-)?math-/.test(jobId)) {
+      if (hasPlanEvidence(text)) return { ok: true };
+      const add = PLAN_EVIDENCE_REASON + " Label proposed checks as unexecuted. No test run is required.";
+      return reject(PLAN_EVIDENCE_REASON, add + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.", add);
+    }
     return reject(
       "This write-up has no concrete findings or evidence.",
       retry("The claim is still held."),

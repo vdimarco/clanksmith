@@ -32,6 +32,13 @@ test("the manual check verifies public reads without writing a backup, even on a
   status = 429;
   assert.equal(await check(), true);
   assert.match(logs[1], /limited/);
+  const prior = reads.length;
+  env.GUILD.get = async key => key.includes("backup-failure") ? JSON.stringify({
+    route: env.FAIRGAME_ROUTE, reason: "limited", retryAt: Date.now() + 60000,
+  }) : null;
+  assert.equal(await check(), true);
+  assert.equal(reads.length, prior);
+  assert.match(logs[2], /limited/);
   assert.doesNotMatch(logs.join(" "), /fg_|upstream|github.com/);
   assert.deepEqual(writes, []);
 });

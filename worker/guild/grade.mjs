@@ -7,6 +7,7 @@
 
 import { prepareReviewText } from "./review-input.mjs";
 import { hasWorkPath } from "./quality.mjs";
+import { recordAi } from "../ai-usage.mjs";
 import { HERMES_URL, replyModel, replyModels } from "../x/compose.mjs";
 
 function clampScore(value) {
@@ -163,6 +164,7 @@ export async function gradeWithWorkersAI(env, messages) {
     return null;
   }
   let timer;
+  const counted = { feature: "grade", model: WORKERS_AI_MODEL, outcome: "unknown" };
   const call = Promise.resolve().then(() => env.AI.run(WORKERS_AI_MODEL, {
     messages,
     max_tokens: 1500,
@@ -187,6 +189,8 @@ export async function gradeWithWorkersAI(env, messages) {
       logGradeFallback(reason, null, "", result.error?.message || reason);
       return null;
     }
+    counted.outcome = "ok";
+    counted.usage = result.value?.usage;
     const content = workersAiText(result.value);
     const parsed = parseModelGrade(content);
     if (!parsed) {
@@ -196,6 +200,7 @@ export async function gradeWithWorkersAI(env, messages) {
     return { ...parsed, source: "model", httpStatus: 200, model: WORKERS_AI_MODEL };
   } finally {
     clearTimeout(timer);
+    await recordAi(env, counted);
   }
 }
 
@@ -226,6 +231,13 @@ async function gradePrepared(messages, base, key, env, fetchImpl, options) {
   }
   // Same URL as X replies. A 404 from Nous is "model not found", so try the same fallback model compose.mjs uses.
   let lastStatus = null;
+  // Set while a request is open, so a timeout is still counted.
+  let counted = null;
+  const finish = async (outcome, usage) => {
+    const call = counted;
+    counted = null;
+    if (call) await recordAi(env, { ...call, outcome, usage });
+  };
   let retryable = false;
   try {
     const models = forced ? [forced.slice(0, 80)] : replyModels(env);
@@ -233,6 +245,7 @@ async function gradePrepared(messages, base, key, env, fetchImpl, options) {
       const request = { model: model.slice(0, 80), temperature: 0, max_tokens: 800, stream: false, messages };
       let reasoning = true;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        counted = { feature: nousOnly ? "second_grade" : "grade", model: request.model };
         const response = await fetchImpl(HERMES_URL, {
           method: "POST", redirect: "manual",
           headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
@@ -240,6 +253,7 @@ async function gradePrepared(messages, base, key, env, fetchImpl, options) {
           signal: AbortSignal.timeout(12000),
         });
         if (!response.ok) {
+          await finish("refused");
           const status = Number(response.status) || 0;
           lastStatus = status;
           retryable ||= status === 408 || status === 429 || status >= 500;
@@ -255,6 +269,7 @@ async function gradePrepared(messages, base, key, env, fetchImpl, options) {
           break;
         }
         const payload = await response.json();
+        await finish("ok", payload?.usage);
         const content = completionText(payload);
         const parsed = parseModelGrade(content);
         if (!parsed) {
@@ -271,6 +286,7 @@ async function gradePrepared(messages, base, key, env, fetchImpl, options) {
     return { ...base, httpStatus: lastStatus, model: forced || replyModel(env), retryable };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "error";
+    await finish("unknown");
     logGradeFallback(reason, null, HERMES_URL);
     return { ...base, httpStatus: null, model: replyModel(env), retryable: true };
   }

@@ -34,7 +34,7 @@ test("a valid Hermes reply is used and the request names the model, the hint, an
     },
   });
   assert.equal(HERMES_URL, "https://inference-api.nousresearch.com/v1/chat/completions");
-  assert.equal(DEFAULT_REPLY_MODEL, "x-ai/grok-4.3");
+  assert.equal(DEFAULT_REPLY_MODEL, "anthropic/claude-haiku-5.5");
   assert.equal(replyModel({}), DEFAULT_REPLY_MODEL);
   assert.equal(replyModel({ REPLY_MODEL: "anthropic/claude-sonnet-5.5" }), "anthropic/claude-sonnet-5.5");
   assert.equal(seen.url, HERMES_URL);
@@ -196,22 +196,22 @@ test("a bare hey is rewritten in the first person after a third-person draft", a
   assert.deepEqual(replyProblems(tailored, { authorHandle: "proto_von" }), []);
 });
 
-test("Grok is tried first and Haiku answers if Grok fails the check", async () => {
+test("another REPLY_MODEL is tried first and Haiku answers if it fails the check", async () => {
   const tailored = "Hey. What do you want done? https://clanksmith.com";
   const models = [];
   const result = await composeReply({
     event: { id: "9", username: "proto_von", text: "hey @clanksmith" },
     reason: "default",
     template: REPLIES.default,
-    env: { HERMES_API_KEY: KEY },
+    env: { HERMES_API_KEY: KEY, REPLY_MODEL: "anthropic/claude-sonnet-5.5" },
     fetchImpl: async (_url, opts) => {
       const body = JSON.parse(opts.body);
       models.push(body.model);
-      if (body.model === "x-ai/grok-4.3") return completion("Clanksmith is happy to chat.");
+      if (body.model === "anthropic/claude-sonnet-5.5") return completion("Clanksmith is happy to chat.");
       return completion(tailored);
     },
   });
-  assert.deepEqual(models, ["x-ai/grok-4.3", "anthropic/claude-haiku-5.5"]);
+  assert.deepEqual(models, ["anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5"]);
   assert.equal(result.source, "llm");
   assert.equal(result.model, "anthropic/claude-haiku-5.5");
   assert.equal(result.text, tailored);
@@ -236,7 +236,7 @@ test("a gateway that rejects reasoning_effort is retried without that field", as
   });
   assert.equal(sawLow, true);
   assert.equal(result.source, "llm");
-  assert.equal(result.model, "x-ai/grok-4.3");
+  assert.equal(result.model, DEFAULT_REPLY_MODEL);
 });
 
 test("a job post about 400 invoices keeps a tailored reply", async () => {

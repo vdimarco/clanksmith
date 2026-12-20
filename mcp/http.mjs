@@ -18,7 +18,7 @@ function cors(headers) {
   return next;
 }
 
-export async function handleMcp(request, { dispatch, createServer, maxBody = MAX_MCP_BODY_BYTES } = {}) {
+export async function handleMcp(request, { dispatch, searchMarkets, createServer, maxBody = MAX_MCP_BODY_BYTES } = {}) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors() });
   if (request.method === "GET" && url.pathname === "/") {
@@ -54,6 +54,7 @@ export async function handleMcp(request, { dispatch, createServer, maxBody = MAX
   const payoutAddress = request.headers.get("x-payout-address") || "";
   const server = (createServer || createClanksmithServer)({
     dispatch,
+    searchMarkets,
     payoutAddress,
   });
   const transport = new WebStandardStreamableHTTPServerTransport({

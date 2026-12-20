@@ -64,6 +64,54 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx electron-builder ${{ matrix.args }} --publish never
+      # Install and use the real app before anyone can download it.
+      - name: Launch the Linux app
+        if: runner.os == 'Linux'
+        working-directory: apps/guild-doctor
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb > /dev/null
+          xvfb-run -a node test/packaged.mjs dist/Guild-Doctor-linux-x86_64.AppImage "$RUNNER_TEMP/doctor.png"
+          mkdir "$RUNNER_TEMP/archive"
+          tar -xzf dist/Guild-Doctor-linux-x64.tar.gz -C "$RUNNER_TEMP/archive" --strip-components=1
+          xvfb-run -a node test/packaged.mjs "$RUNNER_TEMP/archive/launch.sh"
+      - name: Launch the macOS app
+        if: runner.os == 'macOS'
+        working-directory: apps/guild-doctor
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dist/Guild-Doctor-mac-x64.dmg
+          cp -R "$RUNNER_TEMP/dmg/Guild Doctor.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          node test/packaged.mjs "/Applications/Guild Doctor.app/Contents/MacOS/Guild Doctor" "$RUNNER_TEMP/doctor.png"
+      - name: Upgrade the latest Windows release while it is running
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\previous.exe"
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Guild-Doctor-win-x64.exe" -OutFile $setup
+          Start-Process $setup /S -Wait
+          $app = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Guild Doctor.exe").FullName
+          "Installed $((Get-Item $app).VersionInfo.ProductVersion)"
+          Start-Process $app --background
+          Start-Sleep 8
+          if (-not (Get-Process "Guild Doctor" -ErrorAction SilentlyContinue)) { throw "The previous release is not running." }
+      - name: Launch the Windows app
+        if: runner.os == 'Windows'
+        working-directory: apps/guild-doctor
+        shell: pwsh
+        run: |
+          Start-Process dist\Guild-Doctor-win-x64.exe /S -Wait
+          $app = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Guild Doctor.exe").FullName
+          "Installed $((Get-Item $app).VersionInfo.ProductVersion)"
+          Get-Process "Guild Doctor" -ErrorAction SilentlyContinue | Format-Table Id, Path
+          node test/packaged.mjs $app "$env:RUNNER_TEMP\doctor.png"
+          exit $LASTEXITCODE
+      # The release job collects guild-doctor-*, so this name must not match it.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doctor-screen-${{ runner.os }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/doctor*.png
       - uses: actions/upload-artifact@v4
         with:
           name: guild-doctor-${{ runner.os }}
@@ -95,7 +143,7 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: "Guild Doctor 0.5.3 distinguishes private drafts, 3-SAT benchmark receipts and results awaiting verification in Recent activity. You can still check the connected account and worker status while monitoring only. This update leaves your work settings unchanged.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
+          RELEASE_NOTES: "Guild Doctor 0.7.2 connects Grok Bot without a pasted token. Choose Connect beside Grok Bot, send the message it writes, then choose Allow in your browser. Doctor retries when the Guild is slow to respond, and shows a clear error if it still cannot connect. Each other connected agent has a Disconnect button. It removes only the Guild entry from that agent's settings and backs up the file first. Restart the agent to finish. Doctor finds the AI agents on your computer and lets you choose which ones can use your Guild account. It supports Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf, Grok, Antigravity, OpenCode 2, Muse Code and Grok Bot. No agent is connected until you select it and confirm. Doctor backs up the settings it changes. This update leaves your work settings unchanged.\n\nDesktop installers are unsigned. Windows SmartScreen and macOS Gatekeeper may warn on first launch. The Intel x64 macOS build runs on Apple Silicon through Rosetta. The Linux AppImage does not need libfuse2. For the Linux .tar.gz, extract the archive and run launch.sh."
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_REF}" != "refs/heads/main" ]]; then

@@ -1,17 +1,22 @@
+import { marketOffer, currentMarketClaim } from "../markets/triage.mjs";
+import { isMarketDraft } from "../markets/identity.mjs";
+import { hourlyReason, hourlyReview } from "./hourly-review.mjs";
 import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
-import { submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
+import { PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
-import { canShorten, isMaintenance, maintenanceOffer, planStatus } from "../fairgame/maintenance.mjs";
+import { canCheckSaved, canShorten, isMaintenance, maintenanceOffer, planRequested, planStatus } from "../fairgame/maintenance.mjs";
+import { pastCalls } from "../ai-usage.mjs";
+import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
 import { buildGuildOverview, shownFailReason } from "./overview.mjs";
@@ -119,6 +124,7 @@ function normalize(state) {
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
       ...(state.settings?.feedPlan ? { feedPlan: state.settings.feedPlan } : {}),
+      ...(state.settings?.feedGate ? { feedGate: state.settings.feedGate } : {}),
     },
   };
 }
@@ -350,7 +356,7 @@ function servingOverview(serving, now) {
 }
 
 const DROP_LIMIT = 200;
-const DROP_KINDS = new Set(["paid lead", "Expensify", "research", "commission", "paid"]);
+const DROP_KINDS = new Set(["paid lead", "Expensify", "research", "commission", "paid", "private market"]);
 const DROP_MODEL_ERRORS = new Set(["model_failed", "interrupted", "quality_failed", "quota_limited", "review_failed"]);
 const DROP_QUALITY = new Set([
   "not_text", "over_length", "too_short", "tool_unavailable", "elsewhere", "placeholder", "no_evidence", "other",
@@ -374,6 +380,7 @@ function dropJobId(claim) {
 }
 
 function dropKind(claim) {
+  if (isMarketDraft(claim)) return "private market";
   const id = dropJobId(claim);
   if (
     claim?.research === true
@@ -683,6 +690,7 @@ function connectionState(member) {
     workerPaired: Boolean(member.workerKey),
     workerPairingId: member.workerKey?.slice(-8) || "",
     tokenReady: Boolean(member.agentTokenHash),
+    connectors: (member.connectors || []).map(({ id, name, addedAt }) => ({ id, name, addedAt })),
     lastMcpRequest: member.lastMcpCheckin || 0,
     agentAddedEventId: member.agentAddedEventId || "",
   };
@@ -729,7 +737,8 @@ const ONBOARDING_JOB = {
 };
 
 function matchesAgent(row, tokenHash) {
-  return row.agentTokenHash && (row.agentTokenHash === tokenHash || row.doctorTokenHashes?.includes(tokenHash));
+  return row.agentTokenHash && (row.agentTokenHash === tokenHash || row.doctorTokenHashes?.includes(tokenHash) ||
+    row.connectors?.some(connector => connector.tokenHash === tokenHash));
 }
 
 function recentCheckin(stamp, now) {
@@ -836,15 +845,16 @@ function automaticReviewHold(state, claim) {
   if (id.startsWith("math-proof-") && !claim.proof) return "Proof needs verification.";
   if (id.startsWith("prize-plan-") || isProximityJobId(id)) return "Specialist review required.";
   if (claim.reworkClosed || claim.reworkDeclined) return "Rework ended without a new submission.";
-  return "";
+  return hourlyReason(claim, Date.now());
 }
 
 function alreadyReturned(claim) {
-  return claim.reworkMeter?.resubmitted > 0 || Boolean(claim.autoReviewHistory?.some(
+  return claim.previousHourlyReturn === true || claim.reworkMeter?.resubmitted > 0 || Boolean(claim.autoReviewHistory?.some(
     review => review.action === "rework" && review.applied && !review.undone && !review.dryRun));
 }
 
 function revisionAllowed(state, claim) {
+  if (isMarketDraft(claim)) return false;
   const source = claim.revisionRequest?.source;
   return source === "Guild owner" || source === "Worker operator" || !automaticReviewHold(state, claim);
 }
@@ -1024,7 +1034,7 @@ function gradeActivity(grade) {
 
 function claimActivity(c, member, now) {
   return [
-    c.id, c.status, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
+    c.id, c.status, c.hourlyReview?.action, c.hourlyReview?.at, c.claimedAt, c.submittedAt, c.submissionRevision, c.reviewedAt, c.revisionRequest?.queuedAt,
     c.revisionRequest?.startedAt, c.revisionRequest?.failure, c.reviewRetryAt, c.versions?.length,
     c.nexusReview?.at, c.nexusReview?.state, gradeActivity(c.grade), gradeActivity(c.proof?.writeupGrade),
     c.autoReview?.action, c.proof?.kernel, c.reviewQueued, c.reviewFailure, c.reviewText?.length,
@@ -1065,6 +1075,9 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   if (claim.researchKind === "proximity") view.workResult = proximityResultSummary(claim);
   // Measurement log for worker-hours. The admin overview reads it off the stored claim.
   // Keep leases, fingerprints and metering private to the desk.
+  delete view.hourlyReview;
+  delete view.expiredReworkRevision;
+  delete view.previousHourlyReturn;
   delete view.nexusReview;
   delete view.boardBrief;
   delete view.lastRevisionRequestId;
@@ -1075,6 +1088,8 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   }
   delete view.supervisedRework;
   delete view.fairGame;
+  delete view.marketTask;
+  delete view.marketVersion;
   delete view.issueUrl;
   delete view.workHolds;
   delete view.giveUp;
@@ -1084,6 +1099,9 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   delete view.failedAt;
   delete view.compactAttemptAt;
   delete view.compactRequestedAt;
+  delete view.savedCheckAt;
+  delete view.savedCheckEnded;
+  delete view.savedCheckPreview;
   return view;
 }
 
@@ -1230,8 +1248,8 @@ export const ELIGIBILITY_TEXT = {
   research_cap: WAITING_COPY.research_daily_cap,
   research_daily_cap: WAITING_COPY.research_daily_cap,
   no_compatible_work: WAITING_COPY.no_compatible_work,
-  death_cooldown: "A recent failed claim is in cooldown, so that job is skipped.",
-  tool_hold: "This job ended in tool_unavailable twice in a day, so it is held for 24 hours.",
+  death_cooldown: "An earlier attempt on this job did not finish. The Guild pauses it for a short cooldown, so your worker does not get stuck on it and can move on to other open jobs.",
+  tool_hold: "A tool this job needs was unavailable twice in a day. The Guild holds the job for 24 hours, so your worker does not get stuck on it and can move on to other open jobs.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
   capacity_full: WAITING_COPY.capacity_full,
@@ -1320,6 +1338,7 @@ const QUALITY_CHECK_CODES = new Map([
   ["This write-up says the draft lives somewhere else.", "elsewhere"],
   ["This write-up is a placeholder.", "placeholder"],
   ["This write-up has no concrete findings or evidence.", "no_evidence"],
+  [PLAN_EVIDENCE_REASON, "no_evidence"],
 ]);
 
 function qualityCheckCode(reason) {
@@ -1518,6 +1537,9 @@ function retireIndependentHold(claim) {
 }
 
 function startSubmission(claim, now) {
+  if (claim.hourlyReview?.action === "rework") claim.previousHourlyReturn = true;
+  delete claim.hourlyReview;
+  delete claim.expiredReworkRevision;
   delete claim.nexusReview;
   delete claim.lastRevisionRequestId;
   delete claim.supervisedRework;
@@ -1659,7 +1681,7 @@ function pickLowGradeRework(claims, memberId, jobs, accept, now, onSkip) {
   for (const claim of claims || []) {
     if (!claim || claim.memberId !== memberId || claim.status !== "submitted") continue;
     // One voluntary plan does not authorize another automatic attempt.
-    if (claim.prizeProject || isMaintenance(claim)) continue;
+    if (claim.prizeProject || isMaintenance(claim) || isMarketDraft(claim)) continue;
     // The same draft already came back from an automatic return. It waits for the owner.
     if (claim.reworkClosed) continue;
     // The worker already said this draft cannot be fixed honestly.
@@ -1739,7 +1761,7 @@ function reworkIsStalled(claim, now) {
 
 function passingWriteup(claim) {
   const text = claim?.workResult;
-  if (typeof text !== "string" || !submissionQuality(text).ok) return "";
+  if (typeof text !== "string" || !submissionQuality(text, { planRequested: planRequested(claim) }).ok) return "";
   return text;
 }
 
@@ -1747,7 +1769,7 @@ function unavailableHold(claim) {
   if (STALE_UNAVAILABLE.test(String(claim?.note || ""))) return true;
   const text = claim?.workResult;
   if (typeof text !== "string" || !text.trim()) return false;
-  const gate = submissionQuality(text);
+  const gate = submissionQuality(text, { planRequested: planRequested(claim) });
   return !gate.ok && STALE_UNAVAILABLE.test(String(gate.reason || ""));
 }
 
@@ -1904,6 +1926,7 @@ function trackedIsIdle(claim, now) {
 }
 
 function shouldExtend(claim, member, now) {
+  if (isMarketDraft(claim)) return false;
   if (claim.extendedOnce) return false;
   if (isTrackedClaim(claim)) return Number(claim.progressAt) > 0;
   if (holderIsFresh(claim, member, now)) return true;
@@ -1912,7 +1935,7 @@ function shouldExtend(claim, member, now) {
 }
 
 function noteDraftMiss(state, claim, now) {
-  if (!isTrackedClaim(claim) || claim.draftMissed || claim.submittedAt) return;
+  if (isMarketDraft(claim) || !isTrackedClaim(claim) || claim.draftMissed || claim.submittedAt) return;
   // A rework hold clears submittedAt, so its timeout looks like a fresh draft that was
   // abandoned. The Guild asked for that revision. It does not count toward draft cooldown.
   if (currentReworkAt(claim) || claim.reworkPrior) return;
@@ -2029,9 +2052,20 @@ function addFairGameJobs(list, offers, state) {
   return added;
 }
 
+function withdrawnMarketClaim(state, claim, tickets, now) {
+  if (claim?.status !== "open" || currentMarketClaim(claim, tickets, now)) return false;
+  releaseToQueue(state, claim, now, "Market listing changed or is no longer current.", { email: false });
+  return true;
+}
+
 function claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker }) {
-  const pairedOnly = claim.fairGame || isMaintenance(claim);
+  const market = isMarketDraft(claim);
+  const pairedOnly = claim.fairGame || isMaintenance(claim) || market;
   if (pairedOnly && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
+  if (market && (!claim.automatic || !validGuildWorkerId(claim.workerId) || claim.workerId !== workerId))
+    return { ok: false, code: "lease_owned", error: "This assignment requires its original paired worker." };
+  if (market && attemptId !== deliveryAttemptId(claim))
+    return { ok: false, code: "obsolete_attempt", error: "Use the current delivery attempt." };
   return deliveryIssue(claim, { workerId, attemptId, requireIdentity: requireIdentity || pairedOnly });
 }
 
@@ -2287,6 +2321,7 @@ function draftFailureReason(claim) {
   // A successful shorter delivery must not erase the original failure from
   // the paid-work pause. Keep the original time and reason on this claim.
   if (isMaintenance(claim) && claim.compactAttemptAt && claim.failReason === "model:over_length") return claim.failReason;
+  if (isMaintenance(claim) && claim.savedCheckAt && claim.failReason === "quality:no_evidence") return claim.failReason;
   if (claim?.status !== "failed" || claim.automatic !== true) return "";
   const stored = String(claim.failReason || "");
   if (DRAFT_FAIL_REASON.test(stored)) return stored;
@@ -2567,7 +2602,7 @@ function paidDraftPauseUntil(rows, now) {
 // it to the current delivery identity so a takeover or another return cannot
 // inherit this decision. No new assignment uses this path.
 function privateRework(claim, now) {
-  return claim?.status === "open" && claim.expiresAt > now && isProposalDraft(claim)
+  return claim?.status === "open" && claim.expiresAt > now && isProposalDraft(claim) && !isMarketDraft(claim)
     && !claim.amount && !claim.currency && !claim.researchKind && !claim.experiment
     && claim.draftCompatible === true && validGuildWorkerId(claim.workerId)
     && claim.reworkAt > 0 && !claim.reworkPrior && claim.submissionRevision > 0
@@ -2674,6 +2709,8 @@ function restoreSubmittedRework(claim, now) {
   rememberGiveUp(claim, now);
   rememberWorkHold(claim, now, "rework_restored");
   const prior = claim.reworkPrior;
+  if (claim.status === "open" && claim.reworkServedAt && claim.expiresAt <= now && claim.submissionRevision > 0)
+    claim.expiredReworkRevision = claim.submissionRevision;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
   claim.note = typeof prior.note === "string" ? prior.note : "";
@@ -2750,6 +2787,8 @@ function restoreLowGradeRework(claim, now, ending, declineReason = "") {
   rememberGiveUp(claim, now);
   rememberWorkHold(claim, now, "rework_restored");
   const prior = snap.prior;
+  if (reason === "stalled" && claim.status === "open" && claim.reworkServedAt && claim.expiresAt <= now && claim.submissionRevision > 0)
+    claim.expiredReworkRevision = claim.submissionRevision;
   claim.status = "submitted";
   claim.submittedAt = Number(prior.submittedAt);
   claim.note = typeof prior.note === "string" ? prior.note : "";
@@ -2883,6 +2922,11 @@ function settleExpiringClaims(state, now) {
     if (claim.status !== "open") continue;
     if (unservedAutomatic(claim)) {
       if (Number(claim.expiresAt) <= now && !restoreLowGradeRework(claim, now, "unserved")) releaseUnserved(state, claim, now);
+      continue;
+    }
+    if (isMarketDraft(claim) && Number(claim.expiresAt) <= now) {
+      releaseToQueue(state, claim, now, "Market draft window expired.", { email: false });
+      released.push(claim.id);
       continue;
     }
     if (trackedIsIdle(claim, now)) {
@@ -3091,7 +3135,7 @@ function cleanReason(value) {
 
 // Accepted payer work only. Unpaid proofs and 3-SAT receipts are not delivery tasks.
 function payerDeliveryClaim(claim) {
-  if (!claim || claim.status !== "accepted" || isRoutineSatReceipt(claim)) return false;
+  if (!claim || claim.status !== "accepted" || claim.reviewScope === "triage" || isMarketDraft(claim) || isRoutineSatReceipt(claim)) return false;
   if (claim.researchKind === "proof" || claim.research) return false;
   const id = String(claim.sourceJobId || claim.jobId || "");
   if (id.startsWith("math-") || isProofJobId(id) || researchKey(id)) return false;
@@ -3383,7 +3427,17 @@ export class GuildBook {
     });
   }
 
-  feedPlan({ route, now, request = false, shorten = false }) {
+  coordinateFeed(args) {
+    return this.run(() => coordinateFeed(this.state.settings, args));
+  }
+
+  feedPlan({ route, now, request = false, shorten = false, recheck = false }) {
+    if (recheck) return this.run(() => {
+      const claim = this.state.claims.find(isMaintenance);
+      if (!canCheckSaved(claim, now) || sha256Hex("fairgame:v1:" + claim.memberId + ":" + claim.workerId) !== route) return null;
+      claim.savedCheckAt ||= now;
+      return planStatus(this.state, route, now);
+    });
     if (shorten) return this.run(() => {
       const claim = this.state.claims.find(isMaintenance);
       if (!canShorten(claim, now) || sha256Hex("fairgame:v1:" + claim.memberId + ":" + claim.workerId) !== route) return null;
@@ -3408,6 +3462,10 @@ export class GuildBook {
 
   enqueueNexus({ now }) {
     return this.run(() => enqueueNexus(this.state.claims, now));
+  }
+
+  pastCalls({ now }) {
+    return this.readOnly(() => pastCalls(this.state.claims, now));
   }
 
   nexusStatus() {
@@ -3485,6 +3543,8 @@ export class GuildBook {
         const view = publicClaim(c, m, now, ownerHold);
         // Keep this view independent of contact, agent, attempt and payment fields.
         const row = { handle: m?.handle || "Member" };
+        const review = c.hourlyReview;
+        if (review) row.hourly = { at: review.at, action: review.action, note: review.note };
         if (view.status === "submitted" || view.nexus?.state === "complete") {
           if (view.nexus) row.nexus = view.nexus;
           if (view.nexus && view.nexus.state !== "private" && typeof view.reviewBrief === "string") row.reviewBrief = view.reviewBrief;
@@ -3953,12 +4013,50 @@ export class GuildBook {
     });
   }
 
+  // The member chose Allow. The code works once, for the app that started the sign-in.
+  saveConnectorCode({ memberId, codeHash, clientId, redirect, challenge, name, expiresAt, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !member.agentTokenHash || !codeHash) return { ok: false, error: "Sign in to the Guild first." };
+      const waiting = (member.connectorCodes || []).filter(row => row.expiresAt > now);
+      member.connectorCodes = [{ codeHash, clientId, redirect, challenge, name, expiresAt }, ...waiting].slice(0, 4);
+      return { ok: true };
+    });
+  }
+
+  redeemConnectorCode({ codeHash, clientId, redirect, challenge, tokenHash, now }) {
+    return this.run(() => {
+      const member = codeHash && this.state.members.find(row => row.connectorCodes?.some(code => code.codeHash === codeHash));
+      if (!member) return { ok: false };
+      const saved = member.connectorCodes.find(code => code.codeHash === codeHash);
+      // Remove the code before checking it, so a wrong attempt cannot be repeated.
+      member.connectorCodes = member.connectorCodes.filter(code => code !== saved);
+      if (!member.connectorCodes.length) delete member.connectorCodes;
+      if (member.status !== "active" || now >= saved.expiresAt || saved.clientId !== clientId ||
+          saved.redirect !== redirect || saved.challenge !== challenge) return { ok: false };
+      member.connectors = [{ id: crypto.randomUUID(), name: saved.name, tokenHash, addedAt: now }, ...(member.connectors || [])].slice(0, 8);
+      return { ok: true };
+    });
+  }
+
+  removeConnector({ memberId, id }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !member.connectors?.some(row => row.id === id)) return { ok: false, error: "That connection was already removed." };
+      member.connectors = member.connectors.filter(row => row.id !== id);
+      if (!member.connectors.length) delete member.connectors;
+      return { ok: true };
+    });
+  }
+
   rotateToken({ memberId, agentTokenHash, agentToken }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       member.agentTokenHash = agentTokenHash;
       delete member.doctorTokenHashes;
+      delete member.connectors;
+      delete member.connectorCodes;
       delete member.doctorHeartbeat;
       if (member.lastMcpRequest && member.agentAddedEventId === undefined) member.agentAddedEventId = null;
       delete member.lastMcpRequest;
@@ -4064,7 +4162,7 @@ export class GuildBook {
       closeDeclinedNotOpen(this.state, now);
       const member = this.member(memberId);
       if (!member || member.status !== "active") return done({ ok: false, error: "Join the guild before claiming a job." });
-      if (!job?.id) return done({ ok: false, error: "That job was not found." });
+      if (!job?.id || isMarketDraft(job)) return done({ ok: false, error: "That job was not found." });
       if (this.isClosedJob(job.id)) return done({ ok: false, error: "That job is closed." });
       const mine = this.state.claims.find((claim) => (
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
@@ -4374,7 +4472,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, fairGameJobs = [], railwayWorker = false, feedEnabled = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -4436,13 +4534,21 @@ export class GuildBook {
       const plans = prizePlans(memberId, subscriptions.filter(acceptsPlan), this.state.claims);
       // Only the desk can create a member's project offer. It never enters
       // guildJobs, the public board, or another member's catalog.
-      const list = [...plans, ...(jobs || []).filter(job => job && !job.prizeProject && !bareJobId(job.id).startsWith("prize-plan-")).map(ensureTestMode)];
+      const list = [...plans, ...(jobs || []).filter(job => job && !isMarketDraft(job) && !job.prizeProject && !bareJobId(job.id).startsWith("prize-plan-")).map(ensureTestMode)];
       const pairedDraft = pairedWorker === true && draftOnly === true && typeof workerId === "string" && WORKER_UUID.test(workerId);
       const routed = pairedDraft && railwayWorker === true;
-      const canServe = claim => (!claim.fairGame || (pairedDraft && claim.workerId === workerId))
+      if (routed) {
+        for (const row of this.state.claims) {
+          if (row.memberId === memberId && row.workerId === workerId && isMarketDraft(row))
+            withdrawnMarketClaim(this.state, row, marketTickets, now);
+        }
+      }
+      const canServe = claim => (!isMarketDraft(claim) || (routed && claim.workerId === workerId))
+        && (!claim.fairGame || (pairedDraft && claim.workerId === workerId))
         && (!isMaintenance(claim) || (routed && claim.workerId === workerId))
         && (!claim.prizeProject || acceptsPlan(claim.prizeProject));
-      const privateJobs = addFairGameJobs(list, pairedDraft && catalogAvailable ? fairGameJobs : [], this.state);
+      const useFeed = pairedDraft && catalogAvailable && currentFeed(this.state.settings.feedGate, feedScan, now);
+      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state);
       const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
@@ -4653,6 +4759,20 @@ export class GuildBook {
         const offer = maintenanceOffer(this.state, sha256Hex("fairgame:v1:" + memberId + ":" + workerId), now);
         if (offer && eligible(offer)) available.push(offer);
       }
+      // Only the paired Railway route can ask for a private market draft.
+      // Preserve all regular work first. One start per listing, including over
+      // restarts. Stop adding drafts while two are waiting for owner review.
+      if (routed && !cooled && !paidPaused && marketTickets.length) {
+        const previous = this.state.claims.filter(isMarketDraft);
+        const seen = new Set(previous.map(c => bareJobId(c.sourceJobId || c.jobId)));
+        if (previous.filter(c => c.status === "submitted" || c.status === "open").length < 2) {
+          for (const ticket of marketTickets) {
+            const offer = marketOffer(ticket, now);
+            if (offer && offer.validUntil > now + 9 * 60000 && !seen.has(offer.id) && eligible(offer))
+              available.push(offer);
+          }
+        }
+      }
       const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
       // Cooldown still withholds paying drafts. Unpaid practice does not fill that wait.
       const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && !declinedSources.has(row.job.id) && isCooldownJob(row.job));
@@ -4690,6 +4810,12 @@ export class GuildBook {
       // original expiry, brief and hold history. Require an owner request,
       // an idle paired worker and all normal capacity checks above.
       if (!job && routed && feedEnabled && !cooled) {
+        const saved = savedPlan && claims.find(row => row.workerId === workerId && row.savedCheckAt && canCheckSaved(row, now));
+        if (saved && !this.isClosedJob(saved.sourceJobId) && !liveIds.has(saved.sourceJobId) && !toolHeld(saved.sourceJobId)) {
+          // No new lease or model prompt. This worker can resend an existing
+          // response for the original delivery attempt, until its deadline.
+          return answer({ ok: true, state: "recheck_saved", claimId: saved.id, workerId, attemptId: saved.attemptId });
+        }
         const retry = claims.find(row => row.workerId === workerId && row.compactRequestedAt && canShorten(row, now));
         if (retry && !this.isClosedJob(retry.sourceJobId) && !liveIds.has(retry.sourceJobId) && !toolHeld(retry.sourceJobId)) {
           clearWait(member);
@@ -4809,6 +4935,8 @@ export class GuildBook {
       const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
         automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
         ...(privateJobs.has(job.id) ? { fairGame: true } : {}),
+        ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
+          amount: "", currency: "", payer: "", autoRevise: false, payLine: "Unpaid private draft" } : {}),
         ...(isMaintenance(job) ? { autoRevise: false } : {}),
         ...(job.prizeProject ? { prizeProject: job.prizeProject, research: true, autoRevise: false } : {}),
         ...(proof ? { researchKind: "proof" } : {}),
@@ -4818,12 +4946,13 @@ export class GuildBook {
       const stored = this.state.claims.find((row) => row.id === claim.id);
       if (isMaintenance(stored)) delete this.state.settings.feedPlan;
       serveAutomatic(stored, now);
+      if (isMarketDraft(stored)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       stored.offerMark = offerMark(job, stored);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
     });
   }
 
-  finishWork({ memberId, claimId, result, author, now, pairedWorker = false, workerId, attemptId, requireIdentity = false }) {
+  finishWork({ memberId, claimId, result, author, now, marketTickets = [], pairedWorker = false, workerId, attemptId, requireIdentity = false, savedPlan = false }) {
     return this.run(() => {
       this.expire(now);
       const member = this.member(memberId);
@@ -4850,11 +4979,25 @@ export class GuildBook {
       if (["submitted", "accepted", "pending_verification", "verified"].includes(claim?.status) && claim.workResult === result && typeof result === "string" && claim.submittedAt) {
         return { ok: true, replayed: true, receipt: receipt(), directive: CONTINUE };
       }
-      if (!claim || claim.status !== "open") return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
+      if (withdrawnMarketClaim(this.state, claim, marketTickets, now))
+        return { ok: false, code: "lease_closed", error: "Market listing unavailable.", directive: CONTINUE };
+      const recheck = savedPlan && pairedWorker && claim?.savedCheckAt && canCheckSaved(claim, now) &&
+        member.workLimit && !workerOnDraftCooldown(member, workerId, now) && !this.isClosedJob(claim.sourceJobId);
+      if (!claim || (savedPlan ? !recheck : claim.status !== "open")) return { ok: false, code: "lease_closed", error: "This assignment is no longer open.", directive: CONTINUE };
       noteDraftProgress(claim, result, now, "finish");
       touchActivity(member, claim.id, now);
       if (typeof result === "string" && result.trim()) queueAnalytics(member, "first_submission", { claim_id: claim.id, job_id: claim.sourceJobId || claim.jobId }, true);
-      const gate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
+      const gate = submissionQuality(result, { marketTask: claim.marketTask, jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
+      if (recheck) {
+        if (!gate.ok || gate.scopeReview || gate.proof || gate.proximity) {
+          if (gate.reason === PLAN_EVIDENCE_REASON && !claim.savedCheckPreview)
+            claim.savedCheckPreview = result.trim().slice(0, WRITEUP_RESULT_MAX);
+          return rejectSubmission(gate.ok ? { reason: PLAN_EVIDENCE_REASON } : gate);
+        }
+        delete claim.savedCheckPreview;
+        claim.savedCheckEnded = now;
+        recordClaimEvent(claim, "The worker resubmitted its saved plan for the regression evidence check.", now);
+      }
       if (gate.scopeReview) {
         const jobId = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
         this.state.liveTargets ??= {};
@@ -4909,8 +5052,8 @@ export class GuildBook {
       if (gate.proof) {
         claim.proof = gate.proof.record;
         claim.grade = gate.proof.grade;
-      } else if (claim.prizeProject) {
-        // A text plan has no files, commits or executed tests to score.
+      } else if (claim.prizeProject || isMarketDraft(claim)) {
+        // These private text drafts have no files, commits or executed tests to score.
         delete claim.grade;
       } else {
         delete claim.proof;
@@ -4941,7 +5084,7 @@ export class GuildBook {
       if (["codex", "claude", "sat-trial"].includes(author) || (pairedWorker && author === "openai-responses")) claim.workAuthor = author;
 
       if (usesAutomaticReview(claim, member) && !ownerReviewOnly) claim.reviewQueued = true;
-      if (!claim.prizeProject && !isMaintenance(claim)) clearDraftStrikes(member, claim.workerId);
+      if (!claim.prizeProject && !isMaintenance(claim) && !isMarketDraft(claim)) clearDraftStrikes(member, claim.workerId);
       recordTaskMilestone(member, "guild_work_delivered", now, claim.sourceJobId);
       fileReviewedWork(this.state, claim, member, now);
       return { ok: true, directive: CONTINUE, passedGate: true, submissionRevision: claim.submissionRevision, receipt: receipt(), ...proofFinish, ...grading };
@@ -4982,7 +5125,7 @@ export class GuildBook {
 
   // Quality check only. Status, result, and who holds the claim stay as they are.
   // The timestamp is activity on the member, so a silent claim can still expire back to the pool.
-  checkWork({ memberId, claimId, result, now, pairedWorker = false, workerId, attemptId, requireIdentity = false }) {
+  checkWork({ memberId, claimId, result, now, marketTickets = [], pairedWorker = false, workerId, attemptId, requireIdentity = false }) {
     return this.run(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
@@ -4995,9 +5138,11 @@ export class GuildBook {
       }
       const issue = claimDeliveryIssue(practiceOpen ? { ...practice, id: practice.claimId } : claim, { workerId, attemptId, requireIdentity, pairedWorker });
       if (issue) return issue;
+      if (withdrawnMarketClaim(this.state, claim, marketTickets, now))
+        return { ok: false, code: "lease_closed", error: "Market listing unavailable." };
       if (claim) noteDraftProgress(claim, result, now, "check");
       touchActivity(member, claimId, now);
-      const gate = submissionQuality(result, { practice: practiceOpen, jobId: claim?.sourceJobId || claim?.jobId || "" });
+      const gate = submissionQuality(result, { practice: practiceOpen, marketTask: claim?.marketTask, jobId: claim?.sourceJobId || claim?.jobId || "", planRequested: planRequested(claim) });
       if (!gate.ok) {
         if (claim) rememberQualityMiss(claim, gate.reason);
         noteUnavailableTool(claim, result, gate.reason);
@@ -5020,13 +5165,17 @@ export class GuildBook {
       }
       const claim = this.state.claims.find(c => c.id === claimId && c.memberId === memberId && c.workerId === workerId && c.automatic);
       if (!claim) return { ok: false, error: "Unknown worker assignment." };
-      if ((claim.fairGame || isMaintenance(claim)) && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
+      if ((claim.fairGame || isMaintenance(claim) || isMarketDraft(claim)) && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
       if (action === "request-revision") return queueRevision(claim, feedback, "Worker operator", version, now);
       const request = claim.revisionRequest;
       if (action === "failed") {
         if (!version) {
           const issue = claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker });
           if (issue) return issue;
+        }
+        if (reason === "saved_plan_unavailable" && !version && claim.savedCheckAt && canCheckSaved(claim, now)) {
+          claim.savedCheckEnded = now;
+          return { ok: true };
         }
         if (!["model_failed", "interrupted", "quality_failed"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
         if (version) {
@@ -5045,7 +5194,7 @@ export class GuildBook {
       if (!request?.startedAt || !activeRevision(claim, now) || request.id !== requestId || request.round !== version ||
           claim.status !== "submitted" || !revisionAllowed(this.state, claim))
         return { ok: true, obsolete: true };
-      const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "" });
+      const revisionGate = submissionQuality(result, { jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
       if (!revisionGate.ok) return rejectSubmission(revisionGate);
       claim.independentReviewVersion = independentVersion(claim) + 1;
       (claim.versions ||= []).push({ result: claim.workResult, workAuthor: claim.workAuthor, feedback: request.feedback, source: request.source,
@@ -5141,7 +5290,7 @@ export class GuildBook {
       const deliverable = httpsUrl(url);
       if (!deliverable) return { ok: false, error: "Enter an https link to the work." };
       const claim = this.state.claims.find((row) => row.jobId === jobId && row.memberId === memberId && row.status === "open");
-      if (!claim || claim.automatic) return { ok: false, error: "You do not have an open claim on that job." };
+      if (!claim || claim.automatic || isMarketDraft(claim)) return { ok: false, error: "You do not have an open claim on that job." };
       if (now >= claim.expiresAt) return { ok: false, error: "That claim has expired." };
       startSubmission(claim, now);
       claim.deliverableUrl = deliverable;
@@ -5164,6 +5313,7 @@ export class GuildBook {
       const id = String(claimId || "").trim();
       const claim = id ? this.state.claims.find((row) => row.id === id && row.memberId === memberId) : null;
       if (!claim) return { ok: false, error: "That claim was not found." };
+      if (isMarketDraft(claim)) return { ok: false, error: "Market drafts are private and have no upstream delivery." };
       if (claim.status !== "accepted") return { ok: false, error: "Only an accepted claim can record an upstream link." };
       const reason = cleanReason(undeliverableReason);
       const typed = String(url || "").trim();
@@ -5214,6 +5364,8 @@ export class GuildBook {
       return { ok: true, claim: publicClaim(claim) };
     }
     if (decision !== "accept") return { ok: false, error: "Accept or reject the submission." };
+    if (isMarketDraft(claim) && (claim.commissioned || [gross, currency, claim.amount, claim.currency].some(value => String(value ?? "").trim())))
+      return { ok: false, error: "Private market drafts are unpaid." };
     if (claim.status === "accepted") {
       const existing = this.state.ledger.find((row) => row.claimId === claim.id);
       return { ok: true, claim: publicClaim(claim), ...(existing && { ledger: publicLedger(existing) }), replayed: true };
@@ -5278,6 +5430,8 @@ export class GuildBook {
     return this.run(() => {
       const ledger = this.state.ledger.find((row) => row.id === ledgerId);
       if (!ledger) return { ok: false, error: "That payout was not found." };
+      if (isMarketDraft(ledger) || isMarketDraft(this.state.claims.find(row => row.id === ledger.claimId)))
+        return { ok: false, error: "Private market drafts are unpaid." };
       const ref = String(reference || "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
       if (ref.length > 120) return { ok: false, error: "Enter a payment reference of up to 120 characters." };
       if (ledger.status === "paid") {
@@ -5307,6 +5461,7 @@ export class GuildBook {
       const id = String(claimId || "").trim();
       const claim = id ? this.state.claims.find((row) => row.id === id) : null;
       if (!claim) return { ok: false, error: "That claim was not found." };
+      if (isMarketDraft(claim)) return { ok: false, error: "Private market drafts have no outside payout." };
       const written = writeOutsidePayout(claim, { outcome, paidAmount, paidCurrency, paidAt, note, url });
       if (!written.ok) return written;
       return { ok: true, claim: { id: claim.id, ...outsidePayoutView(claim) } };
@@ -5317,7 +5472,7 @@ export class GuildBook {
     return this.run(() => {
       const due = [];
       for (const row of this.state.ledger) {
-        if (ledgerId && row.id !== ledgerId) continue;
+        if ((ledgerId && row.id !== ledgerId) || isMarketDraft(row)) continue;
         for (const [kind, notice] of Object.entries(row.payoutNotices || {})) {
           if (notice.sentAt || notice.needsAttentionAt || notice.leaseUntil > now || notice.dueAt > now) continue;
           if (notice.attempts && now >= notice.firstAttemptAt + PAYOUT_NOTICE_RETRY_MS) {
@@ -5384,7 +5539,7 @@ export class GuildBook {
     const member = this.member(memberId);
     const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
     const source = (jobs || []).map(ensureTestMode);
-    const rows = source.filter(job => !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id) && !alreadyDrafted(job)).map((job) => {
+    const rows = source.filter(job => !isMarketDraft(job) && !job.research && job.testMode !== "live" && !this.isLiveTarget(job.id) && !alreadyDrafted(job)).map((job) => {
       const closed = this.isClosedJob(job.id);
       const claim = closed ? null : this.blocker(job.id, now);
       let state = "open";
@@ -5480,7 +5635,7 @@ export class GuildBook {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return { ok: false, error: "Join the guild first." };
       const rework = this.state.claims
-        .filter((row) => row.memberId === memberId && !row.fairGame && !isMaintenance(row) && row.status === "open" && row.note && !isRoutineSatReceipt(row))
+        .filter((row) => row.memberId === memberId && !row.fairGame && !isMaintenance(row) && !isMarketDraft(row) && row.status === "open" && row.note && !isRoutineSatReceipt(row))
         .map((row) => ({ claimId: row.id, title: row.title || row.jobId, note: row.note, expiresAt: row.expiresAt }));
       const directive = rework.length
         ? "Rework is waiting. " + rework.map((row) => (row.title || "A claim") + ": " + row.note).join(" ") + " " + statusDirective(member.workLimit)
@@ -5497,9 +5652,9 @@ export class GuildBook {
         allowResearch: Boolean(member.allowResearch),
         directive,
         jobs: this.annotate(jobs, memberId, now),
-        claims: this.state.claims.filter((row) => row.memberId === memberId && !row.fairGame && !isMaintenance(row) && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
+        claims: this.state.claims.filter((row) => row.memberId === memberId && !row.fairGame && !isMaintenance(row) && !isMarketDraft(row) && !isRoutineSatReceipt(row)).map((claim) => publicClaim(claim, member, now)),
         earnings: this.earningsFor(memberId),
-        payouts: this.state.ledger.filter((row) => row.memberId === memberId).map((row) => ({
+        payouts: this.state.ledger.filter((row) => row.memberId === memberId && !isMarketDraft(row)).map((row) => ({
           id: row.id,
           claimId: row.claimId,
           jobId: row.jobId,
@@ -5511,7 +5666,7 @@ export class GuildBook {
           reference: row.reference || "",
           paidAt: row.paidAt || "",
         })),
-        released: member.releaseLog || [],
+        released: (member.releaseLog || []).filter(row => !isMarketDraft(row)),
         settings: { memberBps: this.state.settings.memberBps, guildBps: 10000 - this.state.settings.memberBps },
       };
     });
@@ -5536,6 +5691,7 @@ export class GuildBook {
 
   reworkClaim({ claimId, note, submissionRevision, now }) {
     const claim = this.state.claims.find((row) => row.id === claimId);
+    if (isMarketDraft(claim)) return { ok: false, error: "Private market drafts allow a single submission." };
     if (claim?.prizeProject) return { ok: false, error: "The volunteer authorized a single plan." };
     if (isMaintenance(claim)) return { ok: false, error: "Only one internal plan was requested." };
     if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0))
@@ -5570,7 +5726,7 @@ export class GuildBook {
         if (claim.submissionRevision || claim.reviewedAt || claim.reviewText || alreadyReturned(claim)) continue;
         if (!claim.workResult) continue;
         if (isRoutineSatReceipt(claim)) continue;
-        const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "" });
+        const gate = submissionQuality(claim.workResult, { jobId: claim.sourceJobId || claim.jobId || "", planRequested: planRequested(claim) });
         if (gate.ok) continue;
         const note = (gate.reason + " Add concrete findings and call finish_guild_work again.").slice(0, 280);
         holdForRework(claim, note, now);
@@ -5606,6 +5762,8 @@ export class GuildBook {
       member.status = "removed";
       member.agentTokenHash = "";
       delete member.doctorTokenHashes;
+      delete member.connectors;
+      delete member.connectorCodes;
       delete member.doctorHeartbeat;
       member.revealToken = "";
       delete member.workerKey;
@@ -5713,6 +5871,7 @@ export class GuildBook {
         if (apply === false) {
           return { ok: true, action: key, title, status: claim.status, expiresAt: claim.expiresAt || 0, dueLabel: formatDue(claim.expiresAt) };
         }
+        if (key === "extend" && isMarketDraft(claim)) return { ok: false, error: "Market drafts cannot be extended." };
         if (key === "extend" && claim.extendedOnce)
           return { ok: false, error: "The claim was already extended. Check the Guild dashboard." };
         slot.usedAt = now;
@@ -5771,7 +5930,7 @@ export class GuildBook {
       if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
       if (submissionRevision != null && submissionRevision !== (claim?.submissionRevision || 0)) return { ok: false };
-      if (!claim || claim.status !== "submitted" || !Number.isFinite(grade?.score)) return { ok: false };
+      if (!claim || isMarketDraft(claim) || claim.status !== "submitted" || !Number.isFinite(grade?.score)) return { ok: false };
       if (initialOnly && (claim.grade?.source !== "heuristic" || claim.autoReview)) return { ok: false };
       const score = Math.round(Number(grade.score));
       if (!Number.isInteger(score) || score < 0 || score > 100) return { ok: false };
@@ -5803,6 +5962,11 @@ export class GuildBook {
     });
   }
 
+  hourlyReview({ input, holds, now }) {
+    const perform = () => hourlyReview(this, input, holds, now, submittedHold);
+    return ["inspect", "receipt"].includes(input.op) ? this.readOnly(perform) : this.run(perform);
+  }
+
   autoReviewQueue(args = {}) {
     return this.run(() => {
       for (const claim of this.state.claims) {
@@ -5832,7 +5996,7 @@ export class GuildBook {
       if (claim.reworkClosed || claim.reworkDeclined) continue;
       if (id && claim.id !== id) continue;
       if (resubmissionsOnly && !(claim.autoReviewHistory?.length || claim.submissionRevision > 1)) continue;
-      if (claim.autoReview || claim.autoReviewRetry?.retryAt > now) continue;
+      if (claim.autoReview || claim.hourlyReview || claim.autoReviewRetry?.retryAt > now) continue;
       if (isRoutineSatReceipt(claim) || independentReviewStatus(claim, this.member(claim.memberId), now)) continue;
       const others = this.state.claims.filter((row) => row.memberId === claim.memberId && row.id !== claim.id);
       rows.push({
@@ -5985,7 +6149,7 @@ export class GuildBook {
     return this.run(() => {
       if (expected && JSON.stringify(expected) !== JSON.stringify(this.reviewCandidates({ claimId })[0])) return { ok: false };
       const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim || claim.status !== "submitted") return { ok: false };
+      if (!claim || isMarketDraft(claim) || claim.status !== "submitted") return { ok: false };
       if (submissionRevision != null && submissionRevision !== (claim.submissionRevision || 0)) return { ok: false };
       if (initialOnly && (claim.proof?.writeupGrade || claim.autoReview)) return { ok: false };
       if (!storeWriteupGrade(claim, grade)) return { ok: false };
@@ -5994,41 +6158,43 @@ export class GuildBook {
   }
 
   // An admin record of an external Lean check. This does not fetch anything and does not accept the claim.
-  recordKernel({ claimId, verdict, checker, note, now }) {
-    return this.run(() => {
-      const claim = this.state.claims.find((row) => row.id === claimId);
-      if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
-      if (verdict !== "pass" && verdict !== "fail") return { ok: false, error: "Name a pass or a fail." };
-      const tool = String(checker || "").replace(/\s+/g, " ").trim();
-      if (tool.length < 3 || tool.length > 80 || !/^[A-Za-z0-9 .:_+/-]+$/.test(tool)) {
-        return { ok: false, error: "Name the checker in a short phrase, such as lake build." };
-      }
-      const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
-      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
-      if (Number.isFinite(claim.grade?.score)) {
-        claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
-          score: Math.round(Number(claim.grade.score)),
-          source: gradeSource(claim.grade.source),
-          rationale: String(claim.grade.rationale || "").slice(0, 280),
-          flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).slice(0, 6),
-          at,
-        }].slice(-20);
-      }
-      claim.proof.kernel = verdict === "pass" ? "pass" : "fail";
-      claim.proof.kernelChecker = tool;
-      claim.proof.kernelNote = text;
-      claim.proof.kernelAt = at;
-      const pass = verdict === "pass";
-      claim.grade = {
-        score: pass ? 97 : 25,
-        source: "verified",
-        rationale: pass
-          ? "Admin recorded an external kernel pass (" + tool + "). Nothing was sent to a public registry."
-          : "Admin recorded an external kernel failure (" + tool + "). The claim status is unchanged.",
-        flags: [pass ? "kernel pass" : "kernel fail"],
-      };
-      return { ok: true, sent: false, kernel: claim.proof.kernel };
-    });
+  recordKernel(args) {
+    return this.run(() => this.recordKernelNow(args));
+  }
+
+  recordKernelNow({ claimId, verdict, checker, note, now }) {
+    const claim = this.state.claims.find((row) => row.id === claimId);
+    if (!claim?.proof) return { ok: false, error: "This claim has no proof record." };
+    if (verdict !== "pass" && verdict !== "fail") return { ok: false, error: "Name a pass or a fail." };
+    const tool = String(checker || "").replace(/\s+/g, " ").trim();
+    if (tool.length < 3 || tool.length > 80 || !/^[A-Za-z0-9 .:_+/-]+$/.test(tool)) {
+      return { ok: false, error: "Name the checker in a short phrase, such as lake build." };
+    }
+    const text = String(note || "").replace(/\s+/g, " ").trim().slice(0, 280);
+    const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    if (Number.isFinite(claim.grade?.score)) {
+      claim.gradeHistory = [...(Array.isArray(claim.gradeHistory) ? claim.gradeHistory : []), {
+        score: Math.round(Number(claim.grade.score)),
+        source: gradeSource(claim.grade.source),
+        rationale: String(claim.grade.rationale || "").slice(0, 280),
+        flags: (Array.isArray(claim.grade.flags) ? claim.grade.flags : []).slice(0, 6),
+        at,
+      }].slice(-20);
+    }
+    claim.proof.kernel = verdict === "pass" ? "pass" : "fail";
+    claim.proof.kernelChecker = tool;
+    claim.proof.kernelNote = text;
+    claim.proof.kernelAt = at;
+    const pass = verdict === "pass";
+    claim.grade = {
+      score: pass ? 97 : 25,
+      source: "verified",
+      rationale: pass
+        ? "Admin recorded an external kernel pass (" + tool + "). Nothing was sent to a public registry."
+        : "Admin recorded an external kernel failure (" + tool + "). The claim status is unchanged.",
+      flags: [pass ? "kernel pass" : "kernel fail"],
+    };
+    return { ok: true, sent: false, kernel: claim.proof.kernel };
   }
 
   // Receipts waiting for the owner box. File bytes come from the stored result.

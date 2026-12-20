@@ -1,6 +1,6 @@
 {
   "name": "guild-doctor-app",
-  "version": "0.5.3",
+  "version": "0.7.2",
   "private": true,
   "description": "Menu-bar app that runs Clanksmith Guild Doctor.",
   "type": "module",

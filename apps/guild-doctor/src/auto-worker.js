@@ -16,7 +16,7 @@ export function scriptsUrl(name) {
   return existsSync(packaged) ? packaged : new URL("../../../scripts/" + name, import.meta.url);
 }
 
-function searchPaths() {
+export function searchPaths() {
   const home = homedir();
   const dirs = (process.env.PATH || "").split(delimiter);
   dirs.push(join(home, ".local", "bin"), join(home, ".npm-global", "bin"), join(home, ".volta", "bin"));
@@ -180,6 +180,7 @@ async function runPractice({ home, agent, origin, setupId, accountId, directorie
     });
   } catch (error) {
     await release(signal.aborted || error.ambiguous ? "interrupted" : "model_failed");
+    if (error.limited) throw new PracticeError((agent === "codex" ? "Codex" : "Claude Code") + " has reached its usage limit. Try practice again after it resets.");
     throw new PracticeError("The agent could not finish practice. Update the CLI and check that it is signed in, then retry.");
   }
   if (attempt.waiting) throw new PracticeError("This draft is already running. Wait for it to finish.");

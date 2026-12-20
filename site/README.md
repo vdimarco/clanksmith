@@ -50,7 +50,7 @@ The collector uses a dedicated `FAIRGAME_SOURCE` GitHub Actions secret, a random
 
 Once the primary reaches 30 minutes or if no scan has arrived, the half-hour Cloudflare schedule can prepare a standby. It checks up to two detailed candidates using at most 14 anonymous public GitHub reads. It applies the same evidence, model and pairing rules. A separate record keeps this backup from replacing a fresh primary scan, including a scan with zero offers. Failed reads, rate limits or unavailable reviews cannot extend the backup's 45-minute expiry. Disabling GitHub Actions alone leaves the backup active. The owner page identifies which collector supplied the current results.
 
-When an enabled paired worker has no eligible work, Guild can prepare the standby in the background starting at minute 30 or retry an expired backup. Cron and idle polls share a 30-minute cooldown. A GitHub rate limit can extend that wait to an hour. A retry never assigns the current poll or extends old evidence. Only a subsequent normal poll can pick up a new offer. The cooldown uses eventually consistent KV, so simultaneous requests from different regions may overlap.
+When an enabled paired worker has no eligible work, Guild can prepare the standby in the background starting at minute 30 or retry an expired backup. The Guild Durable Object gives one caller permission to read across all regions. It records the deadline before any public requests begin. A crashed caller consumes the 30-minute window. A GitHub rate limit can extend that wait to an hour. Late replies and replies overtaken by a new primary cannot publish a backup. A retry never assigns the current poll or extends old evidence. Only a subsequent normal poll can pick up a new offer. The desk withholds superseded offers during KV propagation.
 
 A manual Actions run tests the backup’s public GitHub reads from Cloudflare as well as the isolated scope example. The backup test reports a count or a short failure category. It never persists an offer, starts a task or changes the primary scan.
 
@@ -64,6 +64,13 @@ If the internal plan fails because the response was too long and nothing was
 saved, the owner can request one shorter delivery before the original deadline.
 It uses the existing claim, worker and API budget. Guild keeps the failure in
 the paid-work pause history and rejects late uploads from the previous attempt.
+
+For text proposals, Guild can recognize a regression plan with a specific test
+fixture and at least two distinct actions with observable outcomes. The owner
+can ask Railway to recheck an unexpired internal plan refused for missing
+evidence after a length retry. Railway resends the saved repair first, then a
+distinct saved original if needed. This cannot start another generation.
+Unaccepted text stays out of the submission history and the payout ledger.
 
 ### Nexus second review
 

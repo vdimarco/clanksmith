@@ -17,9 +17,9 @@ npx -y clanksmith-guild-doctor@latest --fix --target codex
 npx -y clanksmith-guild-doctor@latest --watch
 ```
 
-After verifying the sign-in and MCP, `--fix` writes the Guild MCP entry into local agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies the current file to a `.bak` backup first. Choose a specific installed agent with `--target`. Without a target, multiple clients may change.
+After verifying the sign-in and MCP, `--fix` writes the Guild MCP entry into local agent configs that are already installed (Cursor, Claude Desktop, Claude Code, Codex, VS Code, Windsurf). It copies the current file to a `.bak` backup first. Choose a specific installed agent with `--target`. Without a target, multiple clients may change. Grok, Antigravity, OpenCode and Muse Code change only when you name them with `--target`, or to repair an entry you added earlier.
 
-The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The CLI and tray app share this file. Use `--login` for a hidden prompt or pipe one token to `--token-stdin`. Piped and environment credentials are temporary unless combined with `--login`. Use `--watch` to recheck every 15 minutes.
+The token is read from `GUILD_DOCTOR_TOKEN` or `~/.config/clanksmith/guild-doctor.json`. The CLI and tray app share this file. Use `--login` for a hidden prompt or pipe one token to `--token-stdin`. Piped and environment credentials are temporary unless combined with `--login`. Use `--watch` to recheck every 15 minutes, or every minute while the Guild is not responding.
 
 Each check also POSTs a private heartbeat to `/guild/doctor/heartbeat` with that token, the app version, and the time. An optional `tools` array of short tool names is stored when present. Omitting `tools` leaves any saved list unchanged. The server records whether the agent is idle, busy, or unknown from open claims and the last `next_guild_work` or MCP call. A bad token gets 401. Heartbeats are limited to one a minute per member. Nothing is claimed, emailed, or posted.
 
@@ -37,7 +37,7 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.5.3
+## Desktop app 0.7.2
 
 Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. CLI 0.3.1 checks the last paired worker poll separately from MCP activity. An unrelated agent request cannot make a stopped worker look current.
 
@@ -46,7 +46,17 @@ Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a 
 - **Overview** shows the latest check and worker status. For a separate paired worker, Doctor shows when the Guild last heard from it. The start and stop controls apply only to the worker running inside Doctor.
 - **Workload** shows active jobs, open slots, weekly hours and the daily limit. Select **Edit capacity** to change concurrent jobs and weekly hours. Use **Work settings** on the Guild desk to change your daily limit.
 - **Recent activity** keeps up to 40 events for this session, excluding draft text and credentials. A 3-SAT benchmark produces a receipt, which appears separately from a submitted draft.
-- **Health** shows the results of each check and suggested fixes. Use **Fix local configs** when offered to back up and repair installed agent configs.
+- **Health** shows the results of each check and suggested fixes. Use **Choose agents** when offered to connect or repair the agents you select.
+
+### Choose which agents can use the Guild
+
+Doctor looks for AI agents on this computer at launch and at each check: Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf, Grok, Grok Bot, Antigravity, OpenCode and Muse Code. The scan reads file locations and, for Codex, Claude Code, Grok and Muse Code, the local sign-in file to show whether you are signed in. For Codex and Claude Code it also shows the plan name. Doctor does not start an agent, send the results anywhere or keep a credential it reads.
+
+An agent gets access only after you select it and choose **Connect selected**. Nothing is selected for you. Doctor verifies your sign-in again and retries twice if the Guild does not respond. If that fails, it shows an error, changes no files and keeps your selection. Otherwise it backs up each selected agent's settings and adds the Guild connector with your token. Restart the agent to load it. A connected agent can find and claim jobs and submit work as you, with its own permissions and credits. To remove access, choose **Disconnect** beside the agent and restart it. Doctor backs up the settings and removes only the `clanksmith-guild` entry. This works while signed out or offline. It does not stop Doctor's own worker or cancel the Guild token, and the backup still contains that token. To cancel the token everywhere, rotate it on the Guild desk. **Not now** hides the prompt until Doctor finds another agent. The list stays in **Settings**.
+
+Grok Bot keeps its connectors inside the app, so it connects through your browser instead. Choose **Connect** beside it. Grok Bot opens with a message ready. Send it, open the sign-in step it shows, and choose **Allow**. No token is shown or pasted. Doctor cannot see inside Grok Bot, so check or remove this connection on your Guild desk under **Connect Grok Bot or another MCP agent**. OpenCode needs version 2.
+
+Only Codex and Claude Code can draft through Doctor's own worker. Job briefs are untrusted text, so the worker runs an agent only when its file, shell and web tools can be turned off. Antigravity 1.5 read a local file in that test even with every permission denied. Do not add an agent to the worker until it passes the same test.
 
 ### Choose a volunteer project
 
@@ -66,9 +76,11 @@ In **Settings**, choose which tasks should run automatically.
 - **Resume this worker when Doctor opens** is a separate opt-in. Start a local worker first, then turn this on while it is running. Doctor checks the pairing, Guild account, server origin and agent before resuming on the next launch. The worker follows your saved allowance and can use agent credits. **Stop worker** clears this preference. Quitting the app preserves it.
 - **Desktop notifications** alert you when a check gets worse or a worker stops unexpectedly. You can turn alerts off while monitoring continues.
 
-During a temporary outage Doctor retries interrupted checks in one minute. The local worker retries network errors and temporary server failures with increasing delays of up to five minutes. If the Guild rejects its pairing, the worker stops. Check your sign-in and pairing before restarting.
+During a temporary outage Doctor says that the Guild is not responding and retries interrupted checks in one minute. It does not send an alert for each check. The local worker retries network errors and temporary server failures with increasing delays of up to five minutes. If the Guild rejects its pairing, the worker stops. Check your sign-in and pairing before restarting.
 
-On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
+If Codex or Claude Code reaches its usage limit, the worker keeps the job and tries again after five minutes. If the limit still applies, it releases the job and waits an hour before taking another.
+
+On Linux the window asks Chromium to use Wayland or X11 (`ozone-platform-hint=auto`). Hardware acceleration is off because the GPU process can crash at launch. Without a graphical session, Doctor prints a message and exits. On systems with systemd 250 or newer, the AppImage starts itself as a user service so that logout closes the app before its files are unmounted. The AppImage runtime starts Electron with its sandbox, and passes `--no-sandbox` only when user namespaces are unavailable. The `.tar.gz` archive includes `launch.sh`, which does the same check before it starts the binary.
 
 ### Automatic setup
 
@@ -94,9 +106,9 @@ For manual setup, the agent must have checked in within six hours to start pract
 
 ## One-step publish
 
-Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
+Pull requests build installers for all three platforms and upload them as workflow artifacts. They do not publish a release. Each job then installs its build and runs `apps/guild-doctor/test/packaged.mjs`, which opens the window, checks the agent scan, runs Doctor in the background, quits it and looks for crash reports. The release job runs only if every platform passes. The macOS job uses `macos-15-intel` because GitHub's arm64 hosted pool has been cancelling jobs that never receive a machine. The dmg is x64 and runs on Apple Silicon under Rosetta.
 
-A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.5.3` that is `guild-doctor-v0.5.3`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. A repeat build of the same commit preserves published files. For a different commit, increase the desktop version first.
+A push to `main` that changes `apps/guild-doctor`, `packages/guild-doctor`, the bundled worker scripts, or `.github/workflows/guild-doctor.yml` publishes a GitHub Release. A manual run of that workflow on `main` does the same. The tag and the release name are `guild-doctor-v` plus the `version` in `apps/guild-doctor/package.json`. At `0.6.0` that is `guild-doctor-v0.6.0`. Actions creates the release with its own `GITHUB_TOKEN`. The installers are unsigned. A repeat build of the same commit preserves published files. For a different commit, increase the desktop version first.
 
 ```
 https://github.com/vdimarco/clanksmith/releases/latest/download/Guild-Doctor-win-x64.exe

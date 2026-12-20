@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { createClient, runWorker, standaloneTick, validatedDraft } from "./guild-transport.mjs";
 import { createTick } from "./guild-runner.mjs";
+import { draft } from "./guild-draft.mjs";
 
 async function setup(t) {
   const stateDir = await mkdtemp(join(tmpdir(), "guild-worker-"));
@@ -42,6 +43,90 @@ test("resume the old worker's cached claim and use a separate attempt for rework
   assert.equal(calls[3].body.attempt_id, next.attemptId);
   assert.equal(calls[3].body.claim_id, next.claimId);
   assert.equal(drafts.length, 1);
+});
+
+async function savedPlan(t, { repair, original } = {}) {
+  const fixture = await setup(t);
+  const { workerId, stateDir, next, restart } = fixture;
+  delete next.job;
+  Object.assign(next, { state: "recheck_saved", workerId, attemptId: randomUUID() });
+  if (repair) await writeFile(join(stateDir, next.attemptId + ".quality.txt"), repair);
+  if (original) await writeFile(join(stateDir, next.attemptId + ".txt"), original);
+  const identity = { worker_id: workerId, claim_id: next.claimId, attempt_id: next.attemptId };
+  return { ...fixture, identity, tick: restart({ agent: "openai-responses" }) };
+}
+
+test("a Responses worker returns a saved plan repair with a matching receipt and no model calls", async t => {
+  const repair = "Confidential repaired plan";
+  const { tick, config, next, identity, calls, logs, drafts } = await savedPlan(t, { repair, original: "Earlier candidate" });
+  config.response = () => Response.json({ ok: true, receipt: {
+    claimId: next.claimId, attemptId: next.attemptId, status: "submitted",
+  } });
+  assert.equal(await tick(), 120000);
+  assert.deepEqual(calls, [
+    { action: "next", body: { worker_id: next.workerId, draft_only: true, revisions: true, saved_plan: true } },
+    { action: "finish", body: { ...identity, result: repair, author: "openai-responses", saved_plan: true } },
+  ]);
+  assert.match(logs.at(-1), /^Private draft submitted\. Receipt [a-f0-9]{12}$/);
+  for (const value of [...Object.values(identity), repair, "Earlier candidate"]) assert.ok(!logs.join("").includes(value));
+  assert.equal(drafts.length, 0);
+});
+
+test("the saved plan can fall back to a distinct original only after a missing or rejected repair", async t => {
+  for (const repair of [undefined, "Rejected plan"]) {
+    const original = "Original plan";
+    const { tick, config, calls, drafts } = await savedPlan(t, { repair, original });
+    const accept = config.response;
+    config.response = (action, body) => body.result === repair
+      ? Response.json({ code: "quality_gate" }, { status: 400 }) : accept(action, body);
+    await tick();
+    assert.deepEqual(calls.slice(1).map(c => c.body.result), repair ? [repair, original] : [original]);
+    assert.ok(calls.slice(1).every(c => c.action === "finish" && c.body.saved_plan === true));
+    assert.equal(drafts.length, 0);
+  }
+});
+
+test("missing or rejected saved plans close the read once without regenerating or substituting a claim file", async t => {
+  for (const [files, sent] of [[{}, []], [{ repair: "one", original: "two" }, ["one", "two"]],
+    [{ repair: "same", original: "same\n" }, ["same"]]]) {
+    const { tick, config, calls, drafts, identity, stateDir, logs } = await savedPlan(t, files);
+    await writeFile(join(stateDir, identity.claim_id + ".txt"), "Unrelated attempt");
+    config.response = action => action === "failed" ? Response.json({ ok: true })
+      : Response.json({ code: "quality_gate" }, { status: 400 });
+    await tick();
+    assert.deepEqual(calls.slice(1, -1).map(c => c.body.result), sent);
+    assert.deepEqual(calls.at(-1), { action: "failed", body: { ...identity, reason: "saved_plan_unavailable" } });
+    assert.doesNotMatch(logs.join(" "), /submitted|Unrelated attempt/);
+    assert.equal(drafts.length, 0);
+  }
+});
+
+test("a saved read requires a Responses worker, matching worker ID and distinct canonical attempt", async t => {
+  const { next, restart, calls, drafts, tick } = await savedPlan(t, { repair: "Private plan" });
+  await restart()();
+  assert.equal(calls[0].body.saved_plan, undefined);
+  const valid = { ...next };
+  for (const patch of [{ workerId: randomUUID() }, { workerId: undefined }, { claimId: "-".repeat(36) },
+    { attemptId: "../other" }, { attemptId: [valid.attemptId] }, { attemptId: valid.claimId },
+    { job: { workBrief: "Generate a new draft" } }]) {
+    Object.assign(next, valid, patch);
+    await assert.rejects(tick(), /Invalid saved plan assignment/);
+  }
+  assert.ok(calls.every(c => c.action === "next"));
+  assert.equal(drafts.length, 0);
+});
+
+test("lost or mismatched saved receipts never trigger fallback or a new failure", async t => {
+  const { next, tick, config, calls, drafts, logs } = await savedPlan(t, { repair: "Saved repair", original: "Earlier" });
+  config.response = () => { throw new Error("Lost receipt"); };
+  await assert.rejects(tick(), /finish connection failed/);
+  config.response = () => Response.json({ ok: true, receipt: { claimId: next.claimId } });
+  await assert.rejects(tick(), /mismatched receipt/);
+  assert.deepEqual(calls.map(c => c.action), ["next", "finish", "next", "finish"]);
+  assert.equal(calls[1].body.result, "Saved repair");
+  assert.deepEqual(calls[1], calls[3]);
+  assert.doesNotMatch(logs.join(" "), /submitted|Earlier|Saved repair/);
+  assert.equal(drafts.length, 0);
 });
 
 test("a lost delivery response is replayed after restart without paying twice", async t => {
@@ -276,4 +361,26 @@ test("revisions require a receipt for the matching review request and round", as
   await restart()();
   assert.equal(logs.filter(l=>l==="Private revision submitted.").length,1);
   assert.equal(drafts.length,1);
+});
+
+test("a provider usage limit is recognized only from the CLI's own final line", async () => {
+  const run = text => draft("codex", "brief", { executable: process.execPath,
+    prefix: ["-e", "console.error(" + JSON.stringify(text) + ");process.exit(1)", "--"] }).catch(error => error);
+  const limit = "ERROR: You’ve hit your usage limit. Try again at Dec 23rd.";
+  assert.equal((await run("user\nbrief\n" + limit)).limited, true);
+  // Codex echoes the brief, so a limit mentioned before an unrelated failure does not count.
+  assert.equal((await run(limit + "\nERROR: network")).limited, false);
+});
+
+test("a worker at its usage limit retries once, releases the job and then waits an hour", async t => {
+  const { restart, config, calls, logs } = await setup(t);
+  config.response = () => Response.json({ ok: true });
+  const tick = restart({ draft: async () => {
+    throw Object.assign(new Error("codex failed to finish the draft"), { limited: true });
+  } });
+  await assert.rejects(tick(), error => /usage limit reached/.test(error.message) && error.retryMs === 300000);
+  assert.equal(await tick(), 3600000);
+  assert.deepEqual(calls.map(c => c.action), ["next", "next", "failed"]);
+  assert.equal(calls[2].body.reason, "model_failed");
+  assert.match(logs.join(" "), /usage limit reached\. Next job in an hour/);
 });

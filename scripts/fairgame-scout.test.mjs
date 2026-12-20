@@ -236,3 +236,20 @@ test("cap output at four, reuse one payer check, and bound repository and issue 
   await run({ items: items.map(i => issue(i.number, "acme/r" + i.number)), calls, history: [] });
   assert.equal(calls.length, 2 + 15 * 2);
 });
+
+test("short search pages pass, but an empty first page or an overfull page is incomplete", async () => {
+  // GitHub counts issues it later hides from search, so a page can hold fewer
+  // items than total_count implies. Seen on Dec 18, 2026: 5 of 25 on one page.
+  const scan = shape => scout({ token: "fixture", now, request: async url => {
+    const u = new URL(url);
+    if (u.pathname !== "/search/issues") return Response.json([]);
+    const page = Number(u.searchParams.get("page") || 1);
+    const count = shape(page);
+    const items = Array.from({ length: count }, (_, i) => ({ ...issue(100 * page + i), locked: true }));
+    return Response.json({ items, total_count: 100, incomplete_results: false });
+  } });
+  assert.equal((await scan(page => page === 1 ? 21 : 5)).scanned, 26);
+  assert.equal((await scan(page => page === 1 ? 25 : 0)).scanned, 25);
+  await assert.rejects(scan(page => page === 1 ? 0 : 25), /Incomplete GitHub search/);
+  await assert.rejects(scan(() => 26), /Incomplete GitHub search/);
+});

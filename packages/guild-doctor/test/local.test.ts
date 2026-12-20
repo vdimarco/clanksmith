@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parse } from "smol-toml";
-import { applyLocalFixes, assessLocal } from "../src/local.ts";
+import { agentConnections, applyLocalFixes, assessLocal, removeLocalEntry } from "../src/local.ts";
 
 const token = "gld_" + "a".repeat(43);
 const endpoint = "https://clanksmith.com/guild/mcp";
@@ -119,4 +119,127 @@ test("an unreadable client does not block independent repairs", (t) => {
   assert.deepEqual(applyLocalFixes(options).map((row) => row.action), ["skipped", "updated"]);
   assert.ok(text().includes(section));
   assert.equal(readFileSync(join(options.home, ".cursor", "mcp.json"), "utf8"), "invalid");
+});
+
+// Formats captured from each agent's own "mcp add" command.
+const formats = {
+  grok: { path: ".grok/config.toml", before: "[marketplace]\nname = \"keep\"\n", read: (text: string) => (parse(text) as any).mcp_servers["clanksmith-guild"], entry: { url: endpoint, headers: { Authorization: "Bearer " + token } } },
+  antigravity: { path: ".gemini/config/mcp_config.json", before: "", read: (text: string) => JSON.parse(text).mcpServers["clanksmith-guild"], entry: { serverUrl: endpoint, headers: { Authorization: "Bearer " + token } } },
+  opencode: { path: ".config/opencode/opencode.json", before: '{"update":"keep","mcp":{"servers":{}}}', read: (text: string) => JSON.parse(text).mcp.servers["clanksmith-guild"], entry: { type: "remote", url: endpoint, headers: { Authorization: "Bearer " + token } } },
+  muse: { path: ".config/muse/settings.json", before: '{"schema_version":1,"keep":true}', read: (text: string) => JSON.parse(text).mcpServers["clanksmith-guild"], entry: { type: "streamable-http", url: endpoint, headers: { Authorization: "Bearer " + token } } },
+};
+
+function optInHome(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "guild-doctor-agents-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const { path, before } of Object.values(formats)) {
+    mkdirSync(join(home, path, ".."), { recursive: true });
+    writeFileSync(join(home, path), before);
+  }
+  return { home, token, platform: "linux" as const, env: {} };
+}
+
+test("new agents are never changed or reported until the member selects them", (t) => {
+  const options = optInHome(t);
+  assert.deepEqual(applyLocalFixes(options), []);
+  assert.deepEqual(assessLocal(options).missing, []);
+  for (const { path, before } of Object.values(formats)) assert.equal(readFileSync(join(options.home, path), "utf8"), before);
+  const states = agentConnections(options).filter(row => row.id in formats).map(row => row.state);
+  assert.deepEqual(states, ["missing", "missing", "missing", "missing"]);
+});
+
+for (const [id, { path, before, read, entry }] of Object.entries(formats)) {
+  test("connecting " + id + " writes its own format and leaves the other agents alone", (t) => {
+    const options = optInHome(t);
+    const [result, ...others] = applyLocalFixes({ ...options, selected: [id] });
+    assert.equal(others.length, 0);
+    assert.equal(result.action, "updated");
+    assert.equal(readFileSync(result.backup!, "utf8"), before);
+    const text = readFileSync(join(options.home, path), "utf8");
+    assert.deepEqual(JSON.parse(JSON.stringify(read(text))), entry);
+    if (before) assert.match(text, /keep/);
+    for (const [other, format] of Object.entries(formats))
+      if (other !== id) assert.equal(readFileSync(join(options.home, format.path), "utf8"), format.before);
+    assert.equal(assessLocal(options).status, "ok");
+    assert.equal(agentConnections(options).find(row => row.id === id)!.state, "correct");
+    // A later token change is now a repair of an agent the member chose.
+    assert.equal(assessLocal({ ...options, token: "gld_" + "b".repeat(43) }).wrong.length, 1);
+  });
+}
+
+test("OpenCode 1 settings are left for the member to change", (t) => {
+  const options = optInHome(t);
+  const path = join(options.home, formats.opencode.path);
+  for (const source of ['{"provider":{}}', '{"mcp":{"other":{"type":"remote","url":"https://example.com"}}}']) {
+    writeFileSync(path, source);
+    assert.equal(applyLocalFixes({ ...options, selected: ["opencode"] })[0].action, "skipped");
+    assert.equal(readFileSync(path, "utf8"), source);
+  }
+  writeFileSync(join(path, "..", "service.json"), "{}");
+  writeFileSync(path, "{}");
+  assert.equal(applyLocalFixes({ ...options, selected: ["opencode"] })[0].action, "updated");
+});
+
+const row = (options: Parameters<typeof agentConnections>[0], id: string) => agentConnections(options).find(item => item.id === id)!;
+
+for (const [id, { path, before }] of Object.entries({
+  ...formats,
+  codex: { path: ".codex/config.toml", before: 'model = "keep"\n' },
+  cursor: { path: ".cursor/mcp.json", before: '{"mcpServers":{"keep":{"url":"https://example.com"}}}' },
+  vscode: { path: ".config/Code/User/mcp.json", before: '{"servers":{},"keep":true}' },
+})) {
+  test("disconnecting " + id + " restores its settings without a sign-in and keeps a backup", (t) => {
+    const options = optInHome(t);
+    const file = join(options.home, path);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, before);
+    applyLocalFixes({ ...options, selected: [id] });
+    const connected = readFileSync(file, "utf8");
+    assert.equal(row(options, id).connected, true);
+    const { home, platform, env } = options;
+    const result = removeLocalEntry({ home, platform, env, id });
+    assert.equal(result.action, "updated");
+    assert.equal(readFileSync(result.backup!, "utf8"), connected);
+    const after = readFileSync(file, "utf8");
+    assert.ok(!after.includes(token) && !after.includes("clanksmith-guild"));
+    if (path.endsWith(".toml")) assert.deepEqual(parse(after), parse(before));
+    else assert.deepEqual(JSON.parse(after), before ? JSON.parse(before).mcpServers || !/antigravity|muse/.test(id) ? JSON.parse(before) : { ...JSON.parse(before), mcpServers: {} } : { mcpServers: {} });
+    assert.deepEqual([row(options, id).connected, row(options, id).state], [false, "missing"]);
+    assert.equal(removeLocalEntry({ home, platform, env, id }).action, "skipped");
+    // The member can connect the agent again.
+    assert.equal(applyLocalFixes({ ...options, selected: [id] })[0].action, "updated");
+    assert.equal(row(options, id).state, "correct");
+  });
+}
+
+test("disconnecting keeps other servers, comments, CRLF and disabled profiles in a TOML file", (t) => {
+  const head = ["[mcp_servers.first] # one", 'url = "https://example.com"', ""];
+  const guild = ['["mcp_servers" . \'clanksmith-guild\'] # managed', 'url = "old"', "enabled = false", "", '[mcp_servers."clanksmith-guild".http_headers]', auth, ""];
+  const tail = ["# about my profile", "[profiles.personal] # retain", "limit = 9007199254740993", ""];
+  const { options, text } = fixture(t, [...head, ...guild, ...tail].join("\r\n"));
+  assert.equal(row(options, "codex").connected, true);
+  assert.equal(removeLocalEntry({ ...options, id: "codex" }).action, "updated");
+  assert.equal(text(), [...head, "", ...tail].join("\r\n"));
+});
+
+for (const [name, source] of [
+  ["inline settings", 'mcp_servers = { clanksmith-guild = { url = "old" } }'],
+  ["a lookalike inside text", ['instructions = """', section, 'url = "old"', '"""', section, 'url = "old"'].join("\n")],
+] as const) {
+  test("disconnecting leaves the file alone for " + name, (t) => {
+    const { options, text, directory } = fixture(t, source);
+    const result = removeLocalEntry({ ...options, id: "codex" });
+    assert.equal(result.action, "failed");
+    assert.match(result.error!, /Delete the clanksmith-guild entry/);
+    assert.equal(text(), source);
+    assert.deepEqual(readdirSync(directory), ["config.toml"]);
+  });
+}
+
+test("disconnecting an unknown or broken agent changes nothing", (t) => {
+  const { options, text } = fixture(t, "not toml");
+  assert.equal(removeLocalEntry({ ...options, id: "other" }).action, "failed");
+  assert.equal(removeLocalEntry({ ...options, id: "codex" }).action, "failed");
+  assert.equal(row(options, "codex").connected, false);
+  assert.equal(text(), "not toml");
 });

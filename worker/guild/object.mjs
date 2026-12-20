@@ -2,8 +2,9 @@
 // A claim has to win or lose against every other member, so the queue is one coordination point.
 // GuildBook serializes mutations and commits the changed SQLite rows together.
 import { DurableObject } from "cloudflare:workers";
-import { sweepAutoReview } from "../guild.mjs";
+import { buildGuildJobs, sweepAutoReview } from "../guild.mjs";
 import { runNexusBatch } from "./nexus-queue.mjs";
+import { AiUsage } from "../ai-usage.mjs";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook, loadBook } from "./book.mjs";
 
@@ -23,6 +24,9 @@ const METHODS = new Set([
   "revokeSession",
   "takeReveal",
   "issueDoctorToken",
+  "saveConnectorCode",
+  "redeemConnectorCode",
+  "removeConnector",
   "rotateToken",
   "updateProfile",
   "setSampleLimit",
@@ -68,8 +72,10 @@ const METHODS = new Set([
   "dashboardActivity",
   "workerOverview",
   "feedPlan",
+  "coordinateFeed",
   "enqueueNexus",
   "nexusStatus",
+  "pastCalls",
   "agentView",
   "adminState",
   "signupRoster",
@@ -89,6 +95,7 @@ const METHODS = new Set([
   "recordPublishIntent",
   "recordPalomarLookup",
   "claimsToRegrade",
+  "hourlyReview",
   "autoReviewQueue",
   "applyAutoReview",
   "undoAutoReview",
@@ -104,6 +111,7 @@ const METHODS = new Set([
 export class GuildDesk extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.usage = new AiUsage(ctx.storage.sql);
     this.ready = ctx.blockConcurrencyWhile(async () => {
       const sql = this.ctx.storage.sql;
       const store = new StateStore(this.ctx.storage, emptyBook, () => loadBook(sql));
@@ -116,13 +124,26 @@ export class GuildDesk extends DurableObject {
     // pending work if this instance stops before its background review completes.
     ctx.waitUntil(this.ready.then(async () => {
       if (!this.book.reviewCandidates({ resubmissionsOnly: true, limit: 1 }).length) return;
-      await sweepAutoReview({ ...env, GUILD_BOOK: this.book }, { resubmissionsOnly: true });
+      await sweepAutoReview({ ...env, GUILD_BOOK: this.book, AI_USAGE: this.usage }, { resubmissionsOnly: true });
     }));
   }
 
   async alarm() {
     await this.ready;
-    await runNexusBatch(this.book, this.env, at => this.ctx.storage.setAlarm(at));
+    await runNexusBatch(this.book, { ...this.env, AI_USAGE: this.usage }, at => this.ctx.storage.setAlarm(at));
+  }
+
+  recordAiUsage(row) {
+    this.usage.recordAiUsage(row);
+  }
+
+  aiUsage() {
+    return this.usage.aiUsage();
+  }
+
+  // The catalog comes from KV and the job inbox. It does not read or change the book.
+  catalog() {
+    return buildGuildJobs(this.env);
   }
 
   async run(method, args) {

@@ -1,3 +1,4 @@
+import { recordAi } from "../ai-usage.mjs";
 import { BOUNTY_LABEL, PAID_LABEL, IDLE_DAYS, PAYER_RECENCY_DAYS, checkRepo, checkIssue, checkCrowd, checkWorth, payerScore } from "./checks.mjs";
 import { explicitReward, excluded } from "./guards.mjs";
 import { behaviorNotes } from "./brief.mjs";
@@ -68,16 +69,19 @@ const instructions = [
   "reward is the exact numeric posted amount, currency its uppercase code, effort_hours a numeric estimate of the work in hours, category one of ui, feature, test, docs.",
 ].join(" ");
 
-async function review(ai, row) {
+async function review(env, row) {
   let timer;
+  const call = { feature: "fairgame", model: MODEL, outcome: "unknown" };
   try {
     const result = await Promise.race([
-      ai.run(MODEL, {
+      env.AI.run(MODEL, {
         messages: [{ role: "system", content: instructions }, { role: "user", content: JSON.stringify(row) }],
         max_tokens: 1500, temperature: 0,
       }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Review timed out")), 15000); }),
     ]);
+    call.outcome = "ok";
+    call.usage = result?.usage;
     const raw = result?.choices?.[0]?.message?.content ?? result?.response;
     // Accept text-only content blocks from Workers AI. Never use reasoning
     // or silently drop a non-text part of a verdict.
@@ -100,7 +104,10 @@ async function review(ai, row) {
     return { category: verdict.category };
   } catch {
     return "model_unavailable";
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    await recordAi(env, call);
+  }
 }
 
 function privateOffer(job, category, now, row) {
@@ -148,7 +155,7 @@ export async function qualify(env, candidates, now = Date.now()) {
     return report;
   }
   report.reviewed = imported.jobs.length;
-  const results = await Promise.all(imported.jobs.map(job => review(env.AI, issues.get(job.programUrl))));
+  const results = await Promise.all(imported.jobs.map(job => review(env, issues.get(job.programUrl))));
   results.forEach((result, i) => {
     if (typeof result === "string") reject(result);
     else report.offers.push(privateOffer(imported.jobs[i], result.category, now, issues.get(imported.jobs[i].programUrl)));

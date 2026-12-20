@@ -1,12 +1,14 @@
+import { costsContent } from "./costs-page.mjs";
 import { workVolumes, RESEARCH_DAILY_CAP, formatDue, splitAmount, ELIGIBILITY_TEXT, httpsUrl } from "./book.mjs";
-import { isMaintenance } from "../fairgame/maintenance.mjs";
+import { isMaintenance, planRequested } from "../fairgame/maintenance.mjs";
+import { isMarketDraft } from "../markets/identity.mjs";
 import { renderMarkdown, httpsLinks } from "./markdown.mjs";
 import { submissionQuality } from "./quality.mjs";
 import { AUTO_REVIEW } from "./auto-review.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { isProofJobId, verificationLabel, sha256Hex } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
-import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
+import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokConnectLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
@@ -149,7 +151,7 @@ input,select,textarea{font-size:16px}
 
 const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>`;
 
-function esc(value) {
+export function esc(value) {
   return String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 }
 
@@ -157,7 +159,7 @@ function linkText(url) {
   return esc(url).replaceAll("/", "/<wbr>");
 }
 
-function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
+export function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
   const home = current === "home";
   const dashboard = home || (current === "admin" && admin === "workers");
   const initials = String(account || "G").split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2)
@@ -182,7 +184,7 @@ ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""
 <div class="w">
 <a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 ${home ? `<nav aria-label="Primary">
-<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a>
+<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a>
 </nav>
 <a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>${glyph("download")} Guild Doctor</a>
 <a class="initials" href="/guild#profile" aria-label="Profile for ${esc(account)}" title="${esc(account)}">${esc(initials)}</a>` : `${current === "desk" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
@@ -224,6 +226,7 @@ const NOTICES = {
   taken: "This job is already claimed.",
   submitted: "Submission received. It waits for review.",
   rotated: "New token ready. Copy it now. The previous token no longer works.",
+  disconnected: "Agent disconnected. It can no longer use your Guild account.",
   saved: "Profile saved.",
   capacity: "Spare capacity saved.",
   "bad-link": "Enter an https link to the work.",
@@ -287,6 +290,7 @@ function due(ms) {
 
 function memberReview(claim) {
   if (claim.status !== "submitted") return "";
+  if (isMarketDraft(claim)) return '<p class="meta">Your private market draft is waiting for the Guild owner to review it.</p>';
   if (claim.prizeProject || isMaintenance(claim)) return '<p class="meta">Your private plan is waiting for the Guild owner to review it.</p>';
   const review = claim.reviewStatus;
   const owner = review?.owner === "independent" ? "With the independent reviewer"
@@ -379,7 +383,7 @@ function jobArticle(job, { form = true } = {}) {
 }
 
 function claimLink(claim) {
-  return claim.url || "/guild/dashboard#" + claimAnchor(claim);
+  return (!isMarketDraft(claim) && claim.url) || "/guild/dashboard#" + claimAnchor(claim);
 }
 
 function claimFocus(claim) {
@@ -452,7 +456,12 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const practice = dash.practice
     ? `<article class="card" id="practice-result"><h3>Practice draft complete</h3><p class="meta">Private practice · unpaid</p><details><summary>Read practice draft</summary><pre style="white-space:pre-wrap">${esc(dash.practice.result)}</pre></details></article>`
     : "";
-  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map((claim) => `<div class="row"><span><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${claim.status === "accepted" ? esc(payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim)) : esc(claim.status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${revisionHistory(claim)}${draftReview(claim)}${claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : ""}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
+  const claims = (dash.claims || []).filter(claim => !isRoutineSatReceipt(claim)).reverse().map(claim => {
+    const status = claim.status === "accepted" ? payoutLabel((dash.ledger || []).find(row => row.claimId === claim.id), claim) : claim.status;
+    const extra = isMarketDraft(claim) ? "" : revisionHistory(claim) + draftReview(claim)
+      + (claim.deliverableUrl ? ` · <a href="${esc(claim.deliverableUrl)}">Deliverable</a>` : "");
+    return `<div class="row"><span><a href="${esc(claimLink(claim))}">${esc(claim.title || claim.jobId)}</a><br><span class="meta">${esc(status)}${claim.workResult ? `<details><summary>Private result</summary><pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre></details>` : ""}${extra}</span>${memberReview(claim)}</span><span class="meta">${esc(when(claim.claimedAt))}</span></div>`;
+  }).join("") || (practice ? "" : `<p class="meta">Your first private draft will appear here.</p>`);
   const ledger = memberLedger(dash);
   const note = noticeText(notice);
   return shell({
@@ -486,7 +495,7 @@ ${dash.waitReason ? `<p class="meta">Worker is waiting (${esc(dash.waitReason)})
 ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 <h3>${pairing ? "Work allowance for this membership" : "Work volume"}</h3>
-<p>Your agents share this daily allowance. <a href="#token">Connect Grok Bot with your Guild agent token</a>.${reveal ? " Copy your new token before saving this form." : ""}</p>
+<p>Your agents share this daily allowance. <a href="#token">Connect Grok Bot or another MCP agent</a>.${reveal ? " Copy your new token before saving this form." : ""}</p>
 ${pairing ? '<p><a href="/guild#capacity">Change the limit without pairing this machine</a></p>' : ""}
 ${notice === "work-limit" ? '<p class="notice" role="status">Work volume saved.</p>' : ""}
 <form method="post" action="/guild/work-limit">
@@ -518,12 +527,18 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 </details>
 <details class="card" id="token"${reveal ? " open" : ""}>
 <summary id="agent-tools">Connect Grok Bot or another MCP agent</summary>
-<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
+<h3>Grok Bot</h3>
+<p>Grok Bot opens with a message ready. Send it, then choose <strong>Allow</strong> in your browser. You do not need a token.</p>
+<p><a class="btn hot" href="${esc(grokConnectLink(origin))}">Connect Grok Bot</a></p>
+${dash.connectors?.length ? `<h3>Connected through your browser</h3>
+${dash.connectors.map(connector => `<form class="row" method="post" action="/guild/oauth/disconnect"><span>${esc(connector.name.replace(/^./, letter => letter.toUpperCase()))} · added ${esc(when(connector.addedAt))}</span><input type="hidden" name="id" value="${esc(connector.id)}"><button class="btn ghost" type="submit" aria-label="Disconnect ${esc(connector.name)}">Disconnect</button></form>`).join("")}` : ""}
+<h3>Check a connection</h3>
+<p>Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
 <p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last successful MCP check-in: " + esc(when(dash.lastMcpRequest)) + "." : "No successful MCP check-in for this token yet."}</p>
 <p><a class="btn" href="${esc(grokCheckinLink())}">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
-<details${reveal ? " open" : ""}><summary>Set up a new MCP connector</summary>
-<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
-${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
+<details${reveal ? " open" : ""}><summary>Set up another MCP agent</summary>
+<p>If your agent supports browser sign-in, add <code>${esc(origin)}/guild/mcp</code> without a token and choose Allow when your browser opens. Otherwise, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
+${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it also disconnects every agent that uses the old token or signed in through your browser.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. Only the Guild owner may submit externally. Use record_upstream_link to report an existing owner submission link or an undeliverable_reason on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>
@@ -541,6 +556,7 @@ ${walletBlock(wallet)}
 <h2 class="d">Browse and claim manually</h2>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
+<p class="meta"><a href="/jobs/markets">Browse external markets</a> to find work you can apply for directly on other sites.</p>
 </section>
 </details>
 <details class="card"><summary>Unpaid inventory samples</summary>
@@ -656,6 +672,7 @@ function hasDraft(c) {
 function reviewStage(c) {
   if (c.status === "pending_verification") return "Awaiting verification";
   if (c.status !== "submitted") return "";
+  if (isMarketDraft(c)) return "Guild owner review";
   if (c.revisionRequest && !c.revisionRequest.failure && !c.revisionExpired)
     return c.revisionRequest.startedAt ? "Revision in progress" : "Revision queued";
   return c.reviewStatus?.owner === "independent" ? "Independent review"
@@ -666,6 +683,9 @@ function reviewNext(c, owner) {
   if (owner && c.status === "pending_verification") return '<p class="meta">Wait for the verification result before reviewing this receipt.</p>';
   if (c.status === "pending_verification") return '<p class="meta">The Guild will verify the receipt. No action is needed from you.</p>';
   if (c.status !== "submitted") return "";
+  if (isMarketDraft(c)) return owner
+    ? '<p class="review-next">Open the claim to review this private draft. Listings with rewards, specialist work or unclear requirements stay on hold. No payout or external submission.</p>'
+    : '<p class="meta">Your private draft is with the Guild owner. No action is needed from you.</p>';
   if (c.prizeProject || isMaintenance(c)) return owner
     ? '<p class="review-next">Review this unpaid plan in the claim. Only the Guild owner can decide.</p>'
     : '<p class="meta">Your private plan is with the Guild owner. No action is needed from you.</p>';
@@ -689,6 +709,7 @@ const nexusActions = new Map([
 
 // A missing or incomplete assessment must never be treated as a zero grade.
 function reviewScores(c) {
+  if (isMarketDraft(c)) return { guild: null, nexus: null, findings: [] };
   const score = n => Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
   const guild = score(c.grade?.score);
   const source = c.grade?.source === "verified" ? "Machine check" : c.grade?.source === "model" ? "Model grade" : "Heuristic grade";
@@ -717,6 +738,7 @@ ${difference}${opposed ? '<b class="opposed">Opposing recommendations</b>' : pee
 }
 
 function scoreDetail(c, scores, individual = false) {
+  if (isMarketDraft(c)) return "";
   const { guild, source, nexus, gap, disagrees, peer, verdict, opposed } = scores;
   const n = c.nexus;
   const brief = !individual && !["missing_brief", "private", "restricted"].includes(n?.state) && c.reviewBrief?.trim()
@@ -753,7 +775,9 @@ ${notes ? `<p class="meta">${esc(notes)}</p>` : ""}
 ${brief}</section>`;
 }
 
-function nexusBatch(claims, enabled) {
+function nexusBatch(history, enabled) {
+  const claims = history.filter(c => !isMarketDraft(c));
+  if (history.length && !claims.length) return "";
   const complete = claims.filter(c => reviewScores(c).nexus !== null);
   const disagreements = complete.filter(c => reviewScores(c).disagrees).length;
   const pending = claims.filter(c => c.status === "submitted" && c.nexus?.state === "pending").length;
@@ -769,7 +793,7 @@ ${enabled ? '<form method="post" action="/guild/admin/nexus"><button class="acti
 }
 
 function ownerReviewEvidence(c) {
-  if (c.status !== "submitted" || c.prizeProject) return "";
+  if (c.status !== "submitted" || c.prizeProject || isMarketDraft(c)) return "";
   const lines = [];
   if (c.proof?.kernel === "pending") lines.push("Check this exact solution in Lean and record the kernel result before deciding.");
   else if (c.proof) lines.push(verificationLabel(c.proof) + ".");
@@ -784,19 +808,20 @@ function ownerClaimLink(c) {
 
 function historyRow(c, payments, owner) {
   const group = historyGroup(c);
-  const rework = c.status === "open" && c.note;
+  const market = isMarketDraft(c);
+  const rework = !market && c.status === "open" && c.note;
   const status = rework ? "Rework" : c.status === "open" ? "Active" : c.status === "submitted" ? "In review"
     : c.status === "pending_verification" ? "Verifying" : String(c.status || "Closed").replaceAll("_", " ");
   const icon = group === "active" ? "paper" : group === "review" ? "eye" : c.status === "accepted" ? "done" : "closed";
   const row = payments.get(c.id);
   const label = payoutLabel(row, c);
-  const payout = !owner && c.status === "accepted" ? [row && label !== "No member payout" && [row.memberAmount, row.currency].filter(Boolean).join(" "), label,
+  const payout = !market && !owner && c.status === "accepted" ? [row && label !== "No member payout" && [row.memberAmount, row.currency].filter(Boolean).join(" "), label,
     row?.reference && "Reference " + row.reference].filter(Boolean).join(" · ") : "";
   const whenText = group === "active" && c.expiresAt ? "Due " + due(c.expiresAt) : when(c.submittedAt || c.claimedAt);
   const draft = hasDraft(c);
-  const deliverable = httpsUrl(c.deliverableUrl);
+  const deliverable = !market && httpsUrl(c.deliverableUrl);
   const author = { codex: "Codex", claude: "Claude Code", "openai-responses": "OpenAI Responses" }[c.workAuthor];
-  const type = c.practice ? "Private practice · unpaid" : isMaintenance(c) ? "Internal plan · unpaid" : c.prizeProject ? "Prize research"
+  const type = market ? "Market draft · unpaid" : c.practice ? "Private practice · unpaid" : isMaintenance(c) ? "Internal plan · unpaid" : c.prizeProject ? "Prize research"
     : draft ? "Private draft" : deliverable ? "Deliverable" : "";
   const detail = [owner && c.handle, type, c.railwayWorker === true && "Railway", draft && author].filter(Boolean).join(" · ");
   const metadata = [esc(detail), whenText && `<span class="work-date">${esc(whenText)}</span>`].filter(Boolean).join(" · ");
@@ -818,7 +843,7 @@ ${owner ? ownerReviewEvidence(c) + ownerClaimLink(c) : ""}
 ${receipt ? `<p class="meta">Railway draft receipt <code>${receipt}</code></p>` : ""}
 ${deliverable ? `<p><a href="${esc(deliverable)}" rel="noreferrer">View submitted work</a></p>` : ""}
 ${c.workResult ? `<pre class="${draft ? "draft-text" : "receipt-text"}">${esc(c.workResult)}</pre>` : ""}
-${revisionHistory(c)}${draftReview(c)}
+${market ? "" : revisionHistory(c) + draftReview(c)}
 ${!owner && group === "active" ? '<a href="/guild#now">Open current work</a>' : ""}
 ${!payout && !c.note && !c.workResult && !deliverable && group === "closed" && c.status !== "failed" ? "<p>This assignment is closed.</p>" : ""}
 </div></details>`;
@@ -1030,6 +1055,37 @@ ${wait ? `<p>${esc(wait)}</p>` : ""}
 
 // Worker summaries and claims come from one owner-authorized snapshot. Handles
 // can change or collide, so group by membership and expose an opaque filter key.
+function hourlyDecisions(claims) {
+  const rows = claims.filter(c => c.hourly).sort((a,b) => b.hourly.at - a.hourly.at);
+  if (!rows.length) return "";
+  return `<details class="card"><summary>Hourly review · ${rows.length} records</summary>
+${rows.map(c => `<p><a href="/guild/admin/claim?id=${esc(encodeURIComponent(c.id))}">${esc(c.title || c.jobId)}</a>
+· ${esc(c.hourly.action)} · ${esc(when(c.hourly.at))}<br>${esc(c.hourly.note || c.reviewStatus?.reason || "")}</p>`).join("")}</details>`;
+}
+
+function marketQueueSection(queue, claims) {
+  if (!queue) return "";
+  const pending = new Map(claims.filter(c => c.status === "submitted" && isMarketDraft(c))
+    .map(c => [String(c.sourceJobId || c.jobId).replace(/^draft-/, ""), c]));
+  const rows = queue.items.map(item => {
+    const url = httpsUrl(item.url);
+    const claim = item.status === "submitted" && pending.get(item.id);
+    const links = [
+      claim && `<a href="/guild/admin/claim?id=${esc(encodeURIComponent(claim.id))}">Review draft</a>`,
+      url && `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer nofollow">Original listing</a>`,
+    ].filter(Boolean).join(" · ");
+    return `<div class="row"><span><strong>${esc(item.title)}</strong><br>
+<span class="meta">${esc(item.market)} · ${esc(item.status)}</span></span>
+<span>${links}</span></div>`;
+  }).join("");
+  const active = queue.items.filter(item => item.status === "open").length;
+  return `<details class="card" id="market-queue"><summary>Market drafts · ${esc(queue.available)} queued · ${esc(queue.held)} held${active ? " · " + active + " in progress" : ""}${pending.size ? " · " + pending.size + " awaiting review" : ""}${queue.routed ? "" : " · Paused"}</summary>
+<p class="meta">${esc(queue.scanned)} listings checked. ${queue.routed ? "Railway takes these after regular work, within the worker limit. New starts pause at two open or submitted market drafts." : "New starts are paused."} <a href="/jobs/markets">Browse markets</a></p>
+<p>Drafts stay private and need manual owner review. Listings with rewards, specialist work or unclear requirements stay on hold. No payout or external submission.</p>
+${queue.holds ? `<p class="meta">${esc(queue.holds.reward)} with reward terms · ${esc(queue.holds.restricted)} restricted · ${esc(queue.holds.unsupported)} outside supported tasks or markets · ${esc(queue.holds.incomplete)} awaiting current details</p>` : ""}
+${rows || '<p class="meta">No market drafts to show.</p>'}</details>`;
+}
+
 export function adminWorkersPage(data, now = Date.now()) {
   const workers = new Map();
   // Use the same most recent roster match as the owner's summary.
@@ -1084,6 +1140,8 @@ export function adminWorkersPage(data, now = Date.now()) {
 <a href="#drafts"><span>Saved drafts</span><strong>${total("drafts")}</strong></a>
 <a href="#in-review"><span>In review</span><strong>${total("review")}</strong></a>
 </div>
+${marketQueueSection(data.marketQueue, claims)}
+${hourlyDecisions(claims)}
 ${nexusBatch(claims, data.nexusEnabled === true)}
 <div class="dash-grid"><div class="workspace">${workHistory({}, claims, receipts, roster)}</div>
 <aside id="worker-status" aria-labelledby="workers-heading">
@@ -1264,6 +1322,7 @@ const ADMIN_NAV = [
   ["ledger", "Ledger", "/guild/admin/ledger"],
   ["attribution", "Ads", "/guild/admin/attribution"],
   ["outcomes", "Outcomes", "/guild/admin/outcomes"],
+  ["costs", "AI costs", "/guild/admin/costs"],
   ["settings", "Settings", "/guild/admin/settings"],
 ];
 
@@ -1275,6 +1334,7 @@ const ADMIN_COPY = {
   ledger: ["Ledger", "Member shares, recorded payments and sponsor commissions. Nothing here moves money."],
   attribution: ["Ads", "First signup source since tracking began."],
   outcomes: ["Outcomes", "External results and closed board jobs."],
+  costs: ["AI costs", "Model calls made by Clanksmith, what they cost, and where that is heading."],
   settings: ["Settings", "The member and guild cut for the next acceptance."],
 };
 
@@ -1335,7 +1395,11 @@ ${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on coo
 ${plan ? `<section class="card" id="maintenance"><h2 class="d">Internal work · Backup coordination</h2>
 <p>Request a private design and regression plan for overlapping backup checks. This unpaid Clanksmith job uses the paired worker’s API budget and one normal work slot. Bounties take priority.</p>
 ${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>
-${plan.compact === "available" ? `<p>The response exceeded the draft limit. One shorter attempt can use the existing API budget before ${stamp(plan.expiresAt)}. The assignment and deadline stay the same.</p>
+${plan.saved === "available" ? `<p>The evidence check rejected the test plan. Railway can resend its saved text for evaluation before ${stamp(plan.expiresAt)} without generating another draft.</p>
+<form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="recheck-saved-plan"><button class="btn" type="submit">Check saved plan</button></form>`
+  : plan.saved === "requested" ? `<p>Waiting for Railway to resend the saved text before ${stamp(plan.expiresAt)}.</p>`
+  : plan.saved === "unaccepted" ? `<p>No saved draft passed the evidence check.</p>${plan.preview ? `<details><summary>View rejected text</summary><pre style="white-space:pre-wrap">${esc(plan.preview)}</pre></details>` : ""}`
+  : plan.compact === "available" ? `<p>The response exceeded the draft limit. One shorter attempt can use the existing API budget before ${stamp(plan.expiresAt)}. The assignment and deadline stay the same.</p>
 <form method="post" action="/guild/admin/fairgame"><input type="hidden" name="action" value="shorten-backup-plan"><button class="btn" type="submit">Retry with a shorter draft</button></form>`
   : plan.compact === "requested" ? `<p>Shorter draft requested. The original deadline is ${stamp(plan.expiresAt)}.</p>` : ""}`
   : plan.state === "queued" ? `<p>Queued for Railway until ${stamp(plan.expiresAt)}. Waiting for an available slot.</p>`
@@ -1627,7 +1691,7 @@ ${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${cl
 }
 
 function ownerReview(claim) {
-  return (claim.reviewStatus?.owner || (claim.inAutomaticReview ? "independent" : "owner")) === "owner";
+  return isMarketDraft(claim) || (claim.reviewStatus?.owner || (claim.inAutomaticReview ? "independent" : "owner")) === "owner";
 }
 
 function approvalDefaults(claim) {
@@ -1639,17 +1703,29 @@ function approvalDefaults(claim) {
 }
 
 function unpaidPlanActions(claim, next = "/guild/admin/claims") {
-  if (claim.status !== "submitted") return `<p class="meta">Plan status · ${esc(claim.status)}</p>`;
-  return `<p class="meta">Review this private, unpaid plan once. Your decision ends the assignment.</p>
+  const market = isMarketDraft(claim);
+  if (claim.status !== "submitted") return `<p class="meta">${market ? "Draft" : "Plan"} status · ${esc(claim.status)}</p>`;
+  return `<p class="meta">${market ? "Manual review only. The draft stays private. Nothing is paid or sent to the market." : "Review this private, unpaid plan once. Your decision ends the assignment."}</p>
 <form method="post" action="/guild/admin/review">
 <input type="hidden" name="submission_revision" value="${esc(claim.submissionRevision || 0)}">
 <input type="hidden" name="claim_id" value="${esc(claim.id)}">
 <input type="hidden" name="version" value="${esc(claim.versions?.length || 0)}">
 <input type="hidden" name="next" value="${esc(next)}">
 <label>Note for the member<input name="note" maxlength="280" placeholder="Optional"></label>
-<button class="btn hot" type="submit" name="decision" value="accept">Accept plan</button>
-<button class="btn ghost" type="submit" name="decision" value="reject">Reject plan</button>
+<button class="btn hot" type="submit" name="decision" value="accept">${market ? "Accept without payout" : "Accept plan"}</button>
+<button class="btn ghost" type="submit" name="decision" value="reject">${market ? "Reject draft" : "Reject plan"}</button>
 </form>`;
+}
+
+function marketDraftCard(claim, next) {
+  return `<article class="card">
+<h3>${esc(claim.title || claim.jobId)}</h3>
+<p class="meta">${esc(claim.handle)} · Private market draft${next ? "" : ` · <a href="/guild/admin/claim?id=${esc(encodeURIComponent(claim.id))}">Open claim</a>`}</p>
+${claim.reviewBrief ? `<details><summary>Saved assignment brief</summary><pre style="white-space:pre-wrap">${esc(claim.reviewBrief)}</pre></details>` : ""}
+${claim.workResult ? `<pre style="white-space:pre-wrap">${esc(claim.workResult)}</pre>` : ""}
+${claim.note ? `<p>${esc(claim.note)}</p>` : ""}
+${unpaidPlanActions(claim, next)}
+</article>`;
 }
 
 function renderReviewStatus(claim) {
@@ -1674,12 +1750,17 @@ ${content}`,
   });
 }
 
+export function renderCosts(report) {
+  return adminShell("costs", "", costsContent(report));
+}
+
 export function renderAdmin({ state, notice, view = "", page = "overview", jobs = [], now = Date.now(), signups = null, show = "" }) {
   const note = notice === "revision-queued" ? "Revision queued for the paired worker." : notice === "accepted" ? "Submission accepted."
-    : notice === "rejected" ? "Rejected. The job can be claimed again."
+    : notice === "rejected" ? "Submission rejected."
     : notice === "rework" ? "Returned for rework. The claim stays with the member."
     : notice === "reopened" ? "Board job reopened. It can be claimed again."
-    : notice === "grade-ok" ? "Model grade check passed. No board work was submitted."
+    : notice === "grade-ok" ? "Model grade check passed and the call was counted in AI costs. This was only a test, so no board work was submitted."
+    : notice === "grade-uncounted" ? "Model grade check passed, but the call was not counted in AI costs."
     : notice === "grade-failed" ? "Model grade check did not pass. The log has the status. No key is shown."
     : notice === "regraded" ? "Regraded. The earlier score stays in the history. Nothing was paid."
     : notice === "regrade-failed" ? "Regrade did not save. The claim is unchanged."
@@ -1731,6 +1812,7 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     return `<p class="meta">${lines.map((line) => esc(line)).join("<br>")}</p>`;
   };
   const queue = pending.map((claim) => {
+    if (isMarketDraft(claim)) return marketDraftCard(claim);
     const { currency, optional } = approvalDefaults(claim);
     return claim.prizeProject || isMaintenance(claim) ? `<article class="card">
 <h3>${esc(claim.title || claim.jobId)}</h3>
@@ -1840,7 +1922,7 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>`;
-  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.some(claim => !claim.prizeProject) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
   const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
@@ -1891,7 +1973,7 @@ function jobFor(claim, jobs) {
 function claimNotice(code, claim) {
   if (code === "supervised" && claim.supervisedReworkApproved === true) return "Approval saved for this rework attempt.";
   if (code === "accepted") return "Submission accepted.";
-  if (code === "rejected") return "Rejected. The job can be claimed again.";
+  if (code === "rejected") return "Submission rejected.";
   if (code === "rework") return "Returned for rework. The claim stays with the member.";
   if (code === "regraded") return "Regraded. The earlier score stays in the history. Nothing was paid.";
   if (code === "regrade-failed") return "Regrade did not save. The claim is unchanged.";
@@ -1978,6 +2060,16 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const next = index >= 0 && index < queue.length - 1 ? queue[index + 1] : (index < 0 ? queue[0] : null);
   const here = "/guild/admin/claim?id=" + encodeURIComponent(claim.id);
   const after = next ? "/guild/admin/claim?id=" + encodeURIComponent(next.id) : "/guild/admin/claims";
+  if (isMarketDraft(claim)) {
+    const message = claimNotice(notice, claim);
+    return shell({
+      title: "Review market draft", heading: "Market draft", current: "admin", admin: "claims",
+      main: `${message ? `<p class="notice" role="status">${esc(message)}</p>` : ""}
+<p class="navrow"><a href="/guild/admin/workers#market-queue">Market queue</a><a href="/guild/admin/claims">All claims</a>
+${prev ? `<a href="/guild/admin/claim?id=${esc(encodeURIComponent(prev.id))}">Previous</a>` : ""}${next ? `<a href="${esc(after)}">Next</a>` : ""}</p>
+${marketDraftCard(claim, after)}`,
+    });
+  }
   const member = (state.members || []).find((row) => row.id === claim.memberId) || {};
   const mine = (state.claims || []).filter((row) => row.memberId === claim.memberId && !isRoutineSatReceipt(row));
   const accepted = mine.filter((row) => row.status === "accepted").length;
@@ -1998,7 +2090,7 @@ export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
   const parts = gross ? splitAmount(gross, bps) : null;
   const ledgerRow = (state.ledger || []).find((row) => row.claimId === claim.id);
   const writeup = String(claim.workResult || "");
-  const gate = writeup ? submissionQuality(writeup) : null;
+  const gate = writeup ? submissionQuality(writeup, { planRequested: planRequested(claim) }) : null;
   const versions = Array.isArray(claim.versions) ? claim.versions : [];
   const history = Array.isArray(claim.gradeHistory) ? claim.gradeHistory.filter(row => Number.isFinite(row?.score)) : [];
   const evidence = httpsLinks([
@@ -2153,7 +2245,8 @@ export function renderLogin(error) {
     title: "Clanksmith guild review",
     heading: "Guild review",
     lede: "Paste the review token. It is the same bearer used for job review.",
-    current: "admin",
+    // Signed out, so no admin navigation.
+    current: "signin",
     main: `<form class="card" method="post" action="/guild/admin/login">
 ${error ? `<p class="notice">${esc(error)}</p>` : ""}
 <label>Review token<input name="token" type="password" autocomplete="current-password" required></label>

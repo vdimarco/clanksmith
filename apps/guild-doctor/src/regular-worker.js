@@ -12,6 +12,9 @@ class Interrupted extends Error {
   }
 }
 class PairingChanged extends Error {}
+class UsageLimited extends Error {}
+const LIMIT_RETRY = 300000;
+const LIMIT_WAIT = 3600000;
 
 function retryAfter(value) {
   if (!value) return 0;
@@ -83,6 +86,8 @@ export async function launchRegularWorker(options) {
   let submitted = 0;
   let lastSubmission;
   let cooldownUntil = 0;
+  let limited = false;
+  const limitMessage = (agent === "codex" ? "Codex" : "Claude Code") + " has reached its usage limit. Doctor will try again automatically.";
   function checkAccount() {
     signal.throwIfAborted();
     // The CLI can replace the saved login between desktop health checks.
@@ -162,10 +167,16 @@ export async function launchRegularWorker(options) {
   }
   const tick = createTick({
     agent, stateDir: worker.directory, workerId: worker.workerId, api,
-    draft: brief => {
+    draft: async brief => {
       signal.throwIfAborted();
+      limited = false;
       report("drafting", "Writing a private draft…");
-      return draft(agent, brief, { ...resolved, signal });
+      try { return await draft(agent, brief, { ...resolved, signal }); }
+      catch (error) {
+        if (!error.limited) throw error;
+        limited = true;
+        throw new UsageLimited("Agent usage limit reached.");
+      }
     },
     log: () => {},
   });
@@ -186,13 +197,26 @@ export async function launchRegularWorker(options) {
           report("polling", "Checking for work…");
           delay = await tick();
           if (cooldownUntil > Date.now()) delay = Math.min(86400000, Math.max(delay, cooldownUntil - Date.now()));
+          // The second attempt failed too and the assignment was released.
+          if (limited) {
+            limited = false;
+            delay = Math.max(delay, LIMIT_WAIT);
+            report("limited", limitMessage, Date.now() + delay);
+          }
         }
         backoff = MIN_BACKOFF;
       } catch (error) {
-        if (signal.aborted || !(error instanceof Interrupted)) throw error;
-        delay = Math.max(backoff, error.after);
-        backoff = Math.min(MAX_BACKOFF, delay * 2);
-        report("retrying", "The Guild is temporarily unreachable. Retrying automatically.", Date.now() + delay);
+        if (!signal.aborted && error instanceof UsageLimited) {
+          // Keep the assignment for one more attempt before releasing it.
+          limited = false;
+          delay = LIMIT_RETRY;
+          report("limited", limitMessage, Date.now() + delay);
+        } else {
+          if (signal.aborted || !(error instanceof Interrupted)) throw error;
+          delay = Math.max(backoff, error.after);
+          backoff = Math.min(MAX_BACKOFF, delay * 2);
+          report("retrying", "The Guild is temporarily unreachable. Retrying automatically.", Date.now() + delay);
+        }
       }
       await sleepImpl(delay, undefined, { signal });
     }

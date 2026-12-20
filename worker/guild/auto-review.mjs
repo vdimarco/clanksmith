@@ -5,6 +5,7 @@
 import { parsePayLine } from "./bounty.mjs";
 import { hasWorkPath, submissionQuality } from "./quality.mjs";
 import { httpsLinks } from "./markdown.mjs";
+import { isMarketDraft } from "../markets/identity.mjs";
 
 export const AUTO_REVIEW = {
   enabled: true,
@@ -32,6 +33,7 @@ const populated = value => String(value ?? "").trim() !== "";
 
 export function protectedReviewReason(claim = {}, { assignment = false } = {}) {
   if (claim.ownerHold) return String(claim.ownerHold);
+  if (isMarketDraft(claim)) return "external market draft requires owner review";
   if (claim.autoReview?.undone || claim.manualHold) return "manual owner hold";
   const ids = [claim.sourceJobId, claim.jobId];
   if (claim.realMoney || ids.some(id => /^(?:draft-)?lead-/i.test(id))) return "real-money bounty";

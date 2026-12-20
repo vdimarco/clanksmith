@@ -8,7 +8,9 @@ function same(a, b) {
   return a?.token === b?.token && a?.origin === b?.origin;
 }
 
-export function createSession({ home, doctor, publish, message }) {
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+export function createSession({ home, doctor, publish, message, wait = pause }) {
   let current;
   let pending;
   let attempt = 0;
@@ -107,20 +109,41 @@ export function createSession({ home, doctor, publish, message }) {
     return true;
   }
 
-  async function fix() {
-    if (!signedIn()) return { ok: false, error: "Check sign-in and Guild MCP before fixing local configs." };
-    const saved = current.saved;
-    const report = await check();
-    if (!same(saved, current.saved) || !signedIn()) {
-      return { ok: false, error: "Sign-in changed or verification failed. No files were changed." };
+  // Only the agents the member confirmed are changed.
+  async function connectAgents(selected) {
+    if (!Array.isArray(selected) || !selected.length || !selected.every(id => typeof id === "string"))
+      return { ok: false, error: "Select at least one agent." };
+    const saved = credential();
+    let report = await check();
+    // The Guild can be unreachable for a few seconds, such as during an update.
+    for (const delay of [2000, 5000]) {
+      if (!report?.connectionInterrupted || !same(saved, credential())) break;
+      await wait(delay);
+      report = await check();
     }
-    if (!report.checks.some(row => row.id === "local-config" && row.fixable)) {
-      return { ok: false, error: "No automatic fix is available. Review the local agent config check." };
+    if (!same(saved, credential()) || !same(saved, current?.saved))
+      return { ok: false, error: "Your Guild sign-in changed while Doctor was checking it. Review the list and try again." };
+    if (report?.connectionInterrupted)
+      return { ok: false, error: "Doctor could not reach the Guild. Your sign-in is still saved. Wait a minute, then try again." };
+    if (!signedIn()) {
+      const failure = report?.checks.find(row => ["sign-in", "mcp"].includes(row.id) && row.status !== "ok");
+      return { ok: false, error: (failure?.detail || "The Guild could not verify this sign-in.") + " Sign in again, then connect your agents." };
     }
     const options = { home, ...saved };
-    const fixes = doctor.applyLocalFixes(options);
+    const fixes = doctor.applyLocalFixes({ ...options, selected });
     const updated = commit(saved, doctor.refreshLocalCheck(report, options));
     return { ok: !fixes.some(row => row.error || row.action === "failed"), fixes, report: updated };
+  }
+
+  // Taking access away must also work when signed out or offline.
+  function disconnectAgent(id) {
+    const result = doctor.removeLocalEntry({ home, id });
+    if (result.error || result.action === "failed")
+      return { ok: false, error: result.error || "Could not update this agent's settings." };
+    // A check already in progress may have read the settings before this change.
+    pending = null;
+    check().catch(() => {});
+    return { ok: true };
   }
 
   async function saveCapacity(value) {
@@ -140,5 +163,5 @@ export function createSession({ home, doctor, publish, message }) {
     return { ok: true };
   }
 
-  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, fix, saveCapacity };
+  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, connectAgents, disconnectAgent, saveCapacity };
 }

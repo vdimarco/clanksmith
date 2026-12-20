@@ -54,6 +54,16 @@
         </button>
       </div>
 
+      <section id="agents-panel" class="card line" hidden>
+        <div>
+          <h3 id="agents-title"></h3>
+          <p id="agents-names"></p>
+        </div>
+        <div class="actions">
+          <button id="agents-later" class="link">Not now</button>
+          <button id="agents-choose" class="primary">Choose agents</button>
+        </div>
+      </section>
       <div class="panels">
         <section id="welcome" class="card" hidden>
           <div class="line">
@@ -167,10 +177,9 @@
     <section id="health" hidden>
       <div class="page-title line">
         <h2>Health checks</h2>
-        <button class="primary" id="fix" hidden>Fix local configs</button>
+        <button class="primary" id="fix" hidden>Choose agents</button>
       </div>
       <p id="health-detail"></p>
-      <p id="fix-feedback" class="banner" role="status"></p>
       <ul class="card" id="checks"></ul>
     </section>
     <section id="settings" hidden>
@@ -195,6 +204,7 @@
       <section class="card group">
         <h3><i data-icon="account"></i>Connection</h3>
         <div class="line"><span>Guild account<small id="account-detail"></small></span><button class="outline" id="reconnect" hidden>Reconnect</button></div>
+        <div class="line"><span>Agents on this computer<small>Choose which agents can use your Guild account.</small></span><button class="outline" id="agents-manage">Choose agents</button></div>
         <div id="local-setup" class="line" hidden><span>Local practice<small>A worker is already paired. Only continue to retry setup for this computer. The Guild checks your pairing before approval.</small></span><button class="outline" id="practice">Review setup</button></div>
         <div class="line"><span>Quit Guild Doctor<small>Stops monitoring and any worker running inside this app.</small></span><button class="outline" id="quit">Quit</button></div>
       </section>
@@ -207,6 +217,17 @@
       <button id="hide" class="outline" title="Keep monitoring with the window hidden"><i data-icon="hide"></i>Run in background</button>
     </div>
   </div></footer>
+
+  <dialog id="agents-dialog" aria-labelledby="agents-heading">
+    <div class="line"><h3 id="agents-heading">Agents on this computer</h3><button class="close" aria-label="Close"><i data-icon="x"></i></button></div>
+    <p>Select the agents that can use your Guild account. A connected agent can find and claim jobs and submit work as you. It uses its own permissions and credits.</p>
+    <form id="agents-form">
+      <ul id="agent-list"></ul>
+      <p id="agents-note">Doctor adds a private Guild key to each selected agent's settings and backs up the file first. Disconnect removes only the Guild.</p>
+      <p id="agents-feedback" role="status"></p>
+      <button id="agents-connect" type="submit" class="primary" disabled>Connect selected</button>
+    </form>
+  </dialog>
 
   <dialog id="capacity-dialog" aria-labelledby="capacity-title">
     <div class="line"><h3 id="capacity-title">Edit capacity</h3><button class="close" aria-label="Close"><i data-icon="x"></i></button></div>

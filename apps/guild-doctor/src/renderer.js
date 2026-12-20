@@ -10,7 +10,6 @@ let checkedAt = 0;
 let accountRevision = 0;
 let changingAccount = false;
 let reviewingSetup = false;
-let fixing = false;
 let preferences;
 let events = [];
 let failedCheck = false;
@@ -87,13 +86,14 @@ function paint() {
   const work = report?.work;
   const limit = setup.workLimit ?? work?.workLimit;
   const interrupted = report?.connectionInterrupted || failedCheck;
+  const rejected = report?.signInRejected === true;
   const ready = paired && connected && !busy && !interrupted && pairingStatus !== "unavailable";
   const separate = work?.workerPaired && !paired && !busy && pairingStatus === "none";
   const managed = separate && !reviewingSetup;
   $("local-setup").hidden = !connected || !separate || !agents.length;
   $("back").hidden = !separate || !reviewingSetup;
   const waiting = phase === "detecting" || pairingStatus === "checking" || !report;
-  const canPair = !busy && !paired && !managed && !waiting && !interrupted && pairingStatus !== "unavailable";
+  const canPair = !busy && !paired && !managed && !waiting && !interrupted && !rejected && pairingStatus !== "unavailable";
   const name = (agent || paired) === "codex" ? "Codex" : "Claude Code";
   const presence = $("presence");
   const signedIn = report?.checks.some(c => c.id === "sign-in" && c.status === "ok");
@@ -103,8 +103,8 @@ function paint() {
   presence.dataset.tone = interrupted || offline ? "warn" : connected ? "ok" : "idle";
   updateClock();
   $("welcome").hidden = busy || !report || (connected && !changingAccount) || Boolean(interrupted);
-  $("welcome-title").textContent = changingAccount || signedIn ? "Reconnect Guild Doctor" : "Already a Guild member?";
-  $("signin").textContent = changingAccount || !agents.length ? "Sign in" : "Sign in without practice";
+  $("welcome-title").textContent = changingAccount || signedIn || rejected ? "Reconnect Guild Doctor" : "Already a Guild member?";
+  $("signin").textContent = changingAccount || rejected || !agents.length ? "Sign in" : "Sign in without practice";
   $("reconnect").hidden = busy || !connected;
   $("reconnect").textContent = changingAccount ? "Cancel reconnect" : "Reconnect";
   $("desk").hidden = !connected;
@@ -139,6 +139,7 @@ function paint() {
   if (regular) {
     title = phase === "stopping" ? "Stopping worker…" : phase === "starting" ? "Starting " + name
       : activity === "retrying" ? "Reconnecting worker"
+      : activity === "limited" ? name + " is out of usage"
       : activity === "benchmark" ? "Local benchmark"
       : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " is running";
     if (phase === "starting") detail = "Checking the pairing and work limit on this computer.";
@@ -154,6 +155,10 @@ function paint() {
     detail = "Doctor will retry automatically. You can keep this window closed.";
   } else if (waiting) {
     detail = "Looking for your agent and Guild connection.";
+  } else if (rejected) {
+    title = "Sign in again";
+    detail = "The Guild no longer accepts the sign-in saved on this computer.";
+    hint = "Use Sign in below to reconnect.";
   } else if (ready) {
     title = phase === "submitted" ? "Practice complete" : name + " is ready to start";
     hint = limit === "continuous" ? "Starting allows continuous work using your signed-in CLI."
@@ -206,7 +211,7 @@ function onSetup(next) {
   if (previous.regular && !next.regular && next.phase !== "error") record("Local worker stopped", "monitor");
   if (next.activity && next.activity !== previous.activity) {
     const event = {
-      retrying: ["Worker retrying", "refresh", "warn"], paused: ["New jobs paused", "clock", "warn"],
+      retrying: ["Worker retrying", "refresh", "warn"], limited: ["Agent usage limit reached", "clock", "warn"], paused: ["New jobs paused", "clock", "warn"],
       submitted: ["Draft submitted", "ok", "ok"], released: ["Assignment released", "layers"],
       benchmark: ["Started 3-SAT benchmark", "pulse"],
       benchmarkSubmitted: ["3-SAT result submitted", "ok", "ok"],
@@ -246,12 +251,15 @@ function renderHealth() {
   const good = checks.length - issues.length;
   const summary = good + " of " + checks.length + " checks passed";
   const signedOut = !verified(report) && !report.connectionInterrupted && !report.accountId;
-  $("summary").textContent = signedOut ? "Connect to run all checks" : summary;
-  $("health-icon").dataset.tone = signedOut ? "warn" : report.worst;
-  $("issue-count").hidden = !issues.length || signedOut;
+  // During an outage nothing was checked, so a count of failures would mislead.
+  const interrupted = Boolean(report.connectionInterrupted);
+  $("summary").textContent = signedOut ? "Connect to run all checks" : interrupted ? "Waiting for the Guild to respond" : summary;
+  $("health-icon").dataset.tone = signedOut || interrupted ? "warn" : report.worst;
+  $("issue-count").hidden = !issues.length || signedOut || interrupted;
   $("issue-count").textContent = issues.length;
   $("segments").replaceChildren();
   $("health-detail").textContent = signedOut ? "Connect your account from Overview to run all checks." :
+    interrupted ? "The Guild is not responding, so these checks could not finish. Doctor will retry in one minute." :
     summary + (issues.length ? ". Items needing attention are listed first." : ".");
   $("fix").hidden = !verified(report) || !checks.some(c => c.fixable);
   const list = $("checks");
@@ -259,7 +267,7 @@ function renderHealth() {
   for (const row of [...issues, ...checks.filter(c => c.status === "ok")]) {
     const segment = document.createElement("span");
     segment.dataset.status = row.status;
-    if (!signedOut) $("segments").append(segment);
+    if (!signedOut && !interrupted) $("segments").append(segment);
     const item = document.createElement("li");
     item.dataset.status = row.status;
     const body = document.createElement("div");
@@ -283,9 +291,8 @@ function renderHealth() {
     if (verified(report) && row.fixable) {
       const button = document.createElement("button");
       button.className = "outline";
-      button.textContent = "Fix";
-      button.disabled = fixing;
-      button.addEventListener("click", runFix);
+      button.textContent = "Choose agents";
+      button.addEventListener("click", openAgents);
       item.append(button);
     }
     list.append(item);
@@ -305,7 +312,8 @@ function render(next, changed = false) {
     $("history").close();
     $("capacity-form").reset();
     $("token-entry").open = false;
-    $("token").value = $("fix-feedback").textContent = $("message").textContent = "";
+    $("agents-dialog").close();
+    $("token").value = $("message").textContent = "";
     events = [];
   }
   const connected = verified(report);
@@ -329,6 +337,7 @@ function render(next, changed = false) {
   renderCapacity(connected ? report.capacity : null);
   renderHealth();
   paint();
+  loadAgents();
   if (!$("settings").hidden) readPreferences();
 }
 
@@ -462,36 +471,158 @@ $("capacity-form").addEventListener("submit", async event => {
   }
 });
 
-const fixFeedback = $("fix-feedback");
-const list = $("checks");
-const fix = $("fix");
-fix.addEventListener("click", runFix);
-async function runFix() {
-  if (fixing) return;
-  fixing = true;
-  fix.disabled = true;
-  for (const button of list.querySelectorAll("button")) button.disabled = true;
-  fixFeedback.textContent = "Checking your sign-in before changing files…";
-  try {
-    const result = await bridge.fix();
-    const lines = [];
-    for (const row of result.fixes || []) {
-      if (row.action === "updated" || row.action === "created") {
-        lines.push((row.action === "created" ? "Created " : "Updated ") + row.path + (row.backup ? "\nBackup saved at " + row.backup : ""));
-      } else if (row.action === "failed" || row.error) {
-        lines.push("Left unchanged — " + row.path + "\n" + (row.error || "Could not update this file."));
-      }
+// The scan lists agents. Nothing is selected or changed until the member confirms.
+const agentState = {
+  correct: "Connected", missing: "Not connected", wrong: "Guild connection needs an update",
+  "in-app": "Connects through your browser",
+};
+let agentScan = { agents: [], isNew: false };
+function agentDetail(agent) {
+  const account = agent.plan ? agent.plan + " plan" : agent.signedIn ? "Signed in" : agent.signedIn === false ? "Not signed in" : "";
+  return [account, agent.reason || agentState[agent.state], agent.drafts ? "Can also draft through Doctor" : ""].filter(Boolean).join(" · ");
+}
+// Errors must not look like the help text around them.
+function agentFeedback(text, tone = "") {
+  $("agents-feedback").textContent = text;
+  $("agents-feedback").dataset.tone = tone;
+  // Scroll to the bottom button too, because a small window can hide both.
+  if (tone) $("agents-connect").scrollIntoView({ block: "nearest" });
+}
+// After an outage the member can try again without leaving the list.
+const canConnect = () => verified(report) || Boolean(report?.connectionInterrupted);
+function chooseAgents(ids) {
+  for (const box of $("agent-list").querySelectorAll("input:not(:disabled)")) box.checked = ids.includes(box.value);
+  selectedAgents();
+}
+function renderAgents() {
+  const { agents, isNew } = agentScan;
+  const open = agents.filter(agent => agent.state !== "correct");
+  $("agents-panel").hidden = !verified(report) || !isNew || !open.length;
+  $("agents-title").textContent = open.length + (open.length === 1 ? " agent" : " agents") + " on this computer can join the Guild";
+  $("agents-names").textContent = open.map(agent => agent.label).join(", ") + ". None can use your Guild account until you choose.";
+  $("agent-list").replaceChildren(...agents.map(agent => {
+    const li = document.createElement("li");
+    const selectable = ["missing", "wrong"].includes(agent.state);
+    li.className = "line";
+    // Only a checkbox row is a label, so selecting a name never presses a button.
+    const row = document.createElement(selectable ? "label" : "div");
+    row.className = "line";
+    const text = document.createElement("span");
+    const detail = document.createElement("small");
+    detail.textContent = agentDetail(agent);
+    text.append(agent.label, detail);
+    row.append(text);
+    if (agent.state === "in-app") {
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "outline";
+      open.textContent = "Connect";
+      open.setAttribute("aria-label", "Connect " + agent.label);
+      open.addEventListener("click", () => openGrokBot(agent));
+      row.append(open);
+    } else if (selectable) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = agent.id;
+      box.disabled = !canConnect();
+      row.append(box);
     }
-    fixFeedback.textContent = result.error || lines.join("\n") || "No changes were needed.";
+    li.append(row);
+    if (agent.connected) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline disconnect";
+      button.textContent = "Disconnect";
+      button.setAttribute("aria-label", "Disconnect " + agent.label);
+      button.addEventListener("click", () => disconnectAgent(agent));
+      li.append(button);
+    }
+    return li;
+  }));
+  agentFeedback(!agents.length ? "No supported agents were found. Install one, then check again."
+    : !canConnect() ? "Sign in to the Guild before connecting an agent." : "");
+  selectedAgents();
+}
+// Doctor cannot see connectors inside Grok Bot, so it never reports this as connected.
+async function openGrokBot(agent) {
+  try {
+    await bridge.connectGrokBot();
+    agentFeedback("Finish in " + agent.label + ":\n1. Send the message that is ready in the chat.\n2. Open the sign-in step it shows.\n3. Choose Allow in your browser.", "info");
   } catch {
-    fixFeedback.textContent = "The fix did not finish. Check your files and try again.";
-  } finally {
-    fixing = false;
-    fix.disabled = false;
-    for (const button of list.querySelectorAll("button")) button.disabled = false;
-    fixFeedback.scrollIntoView({ block: "nearest" });
+    agentFeedback("Could not open " + agent.label + ". Your Guild desk has the steps.", "fail");
+    bridge.agentSteps().catch(() => {});
   }
 }
+function selectedAgents() {
+  const ids = [...$("agent-list").querySelectorAll("input:checked:not(:disabled)")].map(box => box.value);
+  $("agents-connect").disabled = !ids.length;
+  return ids;
+}
+async function disconnectAgent(agent) {
+  const chosen = selectedAgents();
+  const controls = Array.from($("agents-form").elements);
+  for (const control of controls) control.disabled = true;
+  agentFeedback("Removing the Guild from " + agent.label + "…");
+  let feedback, tone = "fail";
+  try {
+    const result = await bridge.disconnectAgent(agent.id);
+    if (result.ok) tone = "ok";
+    feedback = result.error ? "Not disconnected. " + result.error : "Disconnected. Restart " + agent.label + " to finish." +
+      (agent.drafts ? " This does not stop drafting through Doctor." : "");
+    agentScan = result.ok ? await bridge.reviewAgents() : await bridge.agents();
+    if (result.ok) record(agent.label + " disconnected", "ok", "neutral");
+  } catch {
+    feedback = "Could not finish. Check the agent list before trying again.";
+  }
+  for (const control of controls) control.disabled = false;
+  renderAgents();
+  chooseAgents(chosen);
+  agentFeedback(feedback, tone);
+  // The pressed button is gone, so keep keyboard focus inside the list.
+  ($("agent-list").querySelector("input:not(:disabled),button") || $("agents-dialog").querySelector(".close")).focus();
+}
+async function loadAgents() {
+  // Keep the member's choices while the list is open.
+  if (!bridge || $("agents-dialog").open) return;
+  try { agentScan = await bridge.agents(); renderAgents(); }
+  catch { /* The next check scans again. */ }
+}
+async function openAgents() {
+  agentFeedback("");
+  await loadAgents();
+  $("agents-dialog").showModal();
+}
+for (const id of ["agents-choose", "agents-manage", "fix"]) action(id, openAgents);
+action("agents-later", async () => { agentScan = await bridge.reviewAgents(); renderAgents(); });
+$("agent-list").addEventListener("change", selectedAgents);
+$("agents-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const ids = selectedAgents();
+  if (!ids.length) return;
+  const revision = accountRevision;
+  const controls = Array.from(event.target.elements);
+  for (const control of controls) control.disabled = true;
+  agentFeedback("Checking your sign-in before changing files…");
+  let feedback, tone = "fail";
+  try {
+    const result = await bridge.connectAgents(ids);
+    const problems = (result.fixes || []).filter(row => row.action === "failed" || row.error);
+    if (!result.error && !problems.length) tone = "ok";
+    feedback = result.error ? "Not connected. No files were changed.\n" + result.error : (problems.length
+      ? "Some agents were not connected.\n" + problems.map(row => "Left unchanged: " + row.path + ". " + (row.error || "Could not update this file.")).join("\n")
+      : "Connected. Restart each agent to load the Guild.");
+    agentScan = result.error ? await bridge.agents() : await bridge.reviewAgents();
+    if (!result.error && !problems.length) record(ids.length === 1 ? "Agent connected" : ids.length + " agents connected", "ok", "ok");
+  } catch {
+    feedback = "Could not finish. Check the agent list before trying again.";
+  }
+  for (const control of controls) control.disabled = false;
+  if (revision !== accountRevision) { feedback = "Your Guild account changed. Review the list again."; tone = "fail"; }
+  renderAgents();
+  // Keep the selection after an error, so one click tries again.
+  if (tone === "fail" && revision === accountRevision) chooseAgents(ids);
+  agentFeedback(feedback, tone);
+});
 
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture && !bridge) {

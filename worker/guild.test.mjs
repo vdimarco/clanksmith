@@ -195,7 +195,7 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   assert.match(signedIn, /Choose your agent/);
   assert.match(signedIn, /id="one-tap"/);
   assert.match(signedIn, /Add to Cursor/);
-  assert.match(signedIn, /Open Grok to check connection/);
+  assert.match(signedIn, />Connect Grok Bot</);
   assert.match(signedIn, /grokbot:\/\/app\/v1\/prompt\?text=/);
   const revealed = await post(env, {}, { url: origin + "/guild/onboarding/token", headers: { cookie, "content-type": "application/json" } });
   const tokenBody = await revealed.json();
@@ -276,7 +276,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=14"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=15"/);
   assert.match(verified, /Step 2 of 5/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
@@ -2881,4 +2881,21 @@ test("a failed regrade preserves the prior score and history", async () => {
   assert.equal((await result.json()).ok,false);
   assert.deepEqual(claim.grade,{score:82,source:"model"});
   assert.equal(claim.gradeHistory,undefined);
+});
+
+test("the public Worker asks the desk for the catalog and the desk builds it once", async () => {
+  const { buildGuildJobs, guildJobs } = await import("./guild.mjs");
+  const base = { jobsInbox: { listBoardJobs: async () => [] }, GUILD: { get: async () => null } };
+  let asked = 0;
+  const env = { ...base, GUILD_DESK: { getByName(name) {
+    assert.equal(name, "guild");
+    return { catalog: async () => { asked++; return buildGuildJobs(env); } };
+  } } };
+  const jobs = await guildJobs(env);
+  assert.equal(asked, 1);
+  assert.ok(jobs.length > 0);
+  assert.deepEqual(jobs, await buildGuildJobs(base));
+  // Code already inside the desk must not call the desk again.
+  await guildJobs({ ...env, GUILD_BOOK: {} });
+  assert.equal(asked, 1);
 });

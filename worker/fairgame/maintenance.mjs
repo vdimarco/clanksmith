@@ -16,10 +16,26 @@ export function canShorten(claim, now) {
     !claim.submittedAt && !claim.compactAttemptAt && claim.expiresAt > now && !!claim.reviewBrief;
 }
 
+export function canCheckSaved(claim, now) {
+  return isMaintenance(claim) && claim.automatic && claim.railwayWorker && claim.status === "failed" &&
+    claim.failReason === "quality:no_evidence" && claim.attemptId && claim.attemptId !== claim.id &&
+    claim.compactAttemptAt && !claim.workResult && !claim.submittedAt && !claim.savedCheckEnded &&
+    claim.expiresAt > now && !!claim.reviewBrief;
+}
+
+// Only offers with a platform-authored proposal brief can use the test-plan
+// evidence rubric. A client cannot opt a different assignment into it.
+export function planRequested(claim) {
+  return isMaintenance(claim) || Boolean(claim?.automatic && /^lead-[a-f0-9]{16}$/.test(claim.sourceJobId) &&
+    claim.reviewBrief?.startsWith("Write a private text proposal for Guild review using only this brief."));
+}
+
 export function planStatus(state, route, now, request = false) {
   if (!routePattern.test(route || "")) return null;
   const claim = state.claims.find(isMaintenance);
   if (claim) return { state: claim.status, claimId: claim.id,
+    ...(canCheckSaved(claim, now) ? { saved: claim.savedCheckAt ? "requested" : "available", expiresAt: claim.expiresAt } : {}),
+    ...(claim.savedCheckEnded && !claim.workResult ? { saved: "unaccepted", preview: claim.savedCheckPreview || "" } : {}),
     ...(canShorten(claim, now) ? { compact: claim.compactRequestedAt ? "requested" : "available", expiresAt: claim.expiresAt } : {}) };
   let pending = state.settings.feedPlan;
   if (pending?.route !== route || !Number.isSafeInteger(pending.at) || pending.at > now || now >= pending.at + windowMs) {

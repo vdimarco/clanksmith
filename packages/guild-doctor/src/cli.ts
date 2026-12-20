@@ -18,7 +18,8 @@ Usage: clanksmith-guild-doctor [connect] [options]
   --token-stdin            Read one token from a pipe instead of the keyboard
   --fix                    Back up and repair installed Guild MCP connectors
   --target ID              Limit inspection and repair to one installed client
-                           codex, cursor, claude-code, claude-desktop, vscode, windsurf
+                           codex, cursor, claude-code, claude-desktop, vscode, windsurf,
+                           grok, antigravity, opencode, muse
   --max-concurrent N       Offer 0–24 concurrent jobs (requires --hours-per-week)
   --hours-per-week N       Offer 0–168 hours (requires --max-concurrent)
   --watch                  Recheck every 15 minutes until you press Ctrl+C
@@ -68,7 +69,7 @@ async function promptToken(origin: string) {
 
 function output(report: DoctorReport, fixes: FixResult[], json: boolean) {
   if (json) {
-    const { accountId, accountLabel, ...diagnostics } = report;
+    const { accountId, accountLabel, connectionInterrupted, ...diagnostics } = report;
     console.log(JSON.stringify({ ...diagnostics, fixes }, null, 2));
     return;
   }
@@ -186,10 +187,10 @@ export async function main(argv: string[]) {
   if (!args.json && !args.fix && report.checks.some(row => row.fixable)) {
     console.log("To configure just one installed agent, run npx clanksmith-guild-doctor --fix --target codex (replace codex with your agent ID).");
   }
-  if (args.watch && verified) {
-    if (!args.json) console.log("Checking every 15 minutes. Press Ctrl+C to stop.");
+  if (args.watch && (verified || report.connectionInterrupted)) {
+    if (!args.json) console.log("Checking every 15 minutes, or every minute while the Guild is not responding. Press Ctrl+C to stop.");
     for (;;) {
-      await sleep(15 * 60 * 1000);
+      await sleep(report.connectionInterrupted ? 60 * 1000 : 15 * 60 * 1000);
       report = await runChecks(opts);
       output(report, [], Boolean(args.json));
     }
