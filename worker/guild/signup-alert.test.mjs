@@ -371,7 +371,7 @@ for (const [ad, label] of guildAds) {
     const state = await book.adminState({ now: Date.now(), jobs: [] });
     const [group] = state.attribution;
     assert.deepEqual([group.requested, group.verified, group.agents], [1, 1, 1]);
-    assert.deepEqual(group.setup, { desktop_view: 1, desktop_invite: 1, desktop_first: 1, connected_desktop_first: 1 });
+    assert.deepEqual(group.setup, { email_sent: 1, link_view: 1, desktop_view: 1, desktop_invite: 1, desktop_first: 1, connected_desktop_first: 1 });
     assert.match(renderAdmin({ state, page: "attribution" }), /1 first viewed setup on desktop · 1 then connected an agent/);
   });
 
@@ -641,4 +641,110 @@ test("privacy controls keep desktop setup instructions without ad events or the 
   const { member, sent } = await exerciseSignup(adIds[0], { desktopInvite: true, headers: { "sec-gpc": "1" } });
   assert.equal(member.funnel.desktopInvite, undefined);
   assert.equal(sent.length, 0);
+});
+
+test("deploy proof checks only old eligible verifications, never replaces an ID or reports a member", async () => {
+  const proof = "ab".repeat(32);
+  const now = Date.now(), day = 86400000;
+  const digest = createHash("sha256").update(proof).digest("hex");
+  const { env, book, calls } = harness({ env: { ...paidEnv, GUILD_DEPLOY_CHECK: (now + 300000) + "." + digest } });
+  const check = (key = proof) => handleRequest(new Request(origin + "/guild/deploy-check", {
+    method: "POST", headers: { "x-guild-deploy-check": key }
+  }), env);
+  const at = now - 5 * day;
+  const member = { id: "member", email: "fixture@fixtures.localhost", status: "active",
+    funnel: { requested: at - 1000, paid: true, allowed: true, events: {} } };
+  milestone(member, "verified", at, "original-verification");
+  milestone(member, "agent_added", at + 5, "not-a-verification");
+  book.state.members.push(member);
+  for (const [kind, age] of [["expired",8],["new",0],["private",3],["test",2]]) {
+    const copy = structuredClone(member);
+    copy.id = kind;
+    copy.funnel.verified = copy.funnel.events.verified.at = now - day * age;
+    if (kind === "private") copy.funnel.allowed = false;
+    if (kind === "test") copy.funnel.test = true;
+    book.state.members.push(copy);
+  }
+  assert.equal((await check("bb".repeat(32))).status,404);
+  assert.equal(calls.length,0);
+  const checked = await check();
+  assert.deepEqual(await checked.json(), {before:"pending",after:"accepted"});
+  assert.equal(calls.length,1);
+  const [row] = body(calls[0]).events;
+  assert.equal(row.id, "original-verification");
+  assert.equal(row.timestamp_ms, at);
+  assert.equal(row.type,"registration_completed");
+  assert.equal(body(calls[0]).validate_only,false);
+  assert.deepEqual(await (await check()).json(), {before:"accepted",after:"accepted"});
+  assert.equal(calls.length,1);
+  env.GUILD_DEPLOY_CHECK = (now - 1) + "." + digest;
+  assert.equal((await check()).status,404);
+});
+
+test("a deploy sweep cannot steal an active lease or override a retry inside the delivery window", () => {
+  const day = 86400000, now = Date.now(), at = now - 6 * day;
+  const m = { status:"active", funnel:{requested:at, allowed:true,paid:true,events:{}} };
+  milestone(m,"verified",at,"existing");
+  const e = m.funnel.events.verified;
+  e.next = now + 5000;
+  assert.equal(leaseEvents([m],now,true,true).length,0);
+  e.next = at + 7 * day;
+  e.state = "sending";
+  assert.equal(leaseEvents([m],now,true,true).length,0);
+  e.state = "queued";
+  assert.equal(leaseEvents([m],now,true,true).length,1);
+  assert.equal(leaseEvents([m],now,true,true).length,0);
+});
+
+test("a clean return in a fresh tab keeps the enrolled ad and arm through verification and repeated setup", async () => {
+  for (const ad of adIds) {
+    const {env,book,calls} = harness({env:{ ...paidEnv, GUILD_LANDING_TEST:"v1", POSTHOG_KEY:"phc_fixture" }});
+    const bg = background();
+    const page = await handleRequest(new Request(origin + "/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=" + ad + "&oppref=private-click"),env,bg);
+    const cookies = page.headers.getSetCookie();
+    const cookie = cookies.map(x => x.split(";")[0]).join("; ");
+    const arm = cookie.match(/guild_signup_v1=([AB])/)[1];
+    assert.ok(cookies.some(s=>s.startsWith("guild_signup_ad_v1="+ad+"; HttpOnly") && s.includes("Secure")));
+    assert.doesNotMatch(cookie,/private-click/);
+    const again = await handleRequest(new Request(origin+"/guild",{headers:{cookie}}),env,bg);
+    assert.ok((await again.text()).includes('data-landing="'+arm+'"'));
+    assert.equal(book.state.settings.landingV1.byAd[ad][arm],1);
+    const request = await handleRequest(new Request(origin+"/guild/onboarding/paid/join",{
+      method:"POST",headers:{origin,cookie,accept:"application/json","content-type":"application/json"},
+      body:JSON.stringify({email:"return@fixtures.localhost",ads_consent:"yes",ads_scope:"matching_v2"})
+    }),env,bg);
+    const link=(await request.json()).devLink;
+    await bg.drain();
+    const m=book.state.members[0];
+    assert.equal(m.funnel.ad,ad);
+    assert.equal(m.funnel.oppref,undefined);
+    assert.equal(m.funnel.recovered,true);
+    assert.equal(m.funnel.landingV1,arm);
+    for (let n=0;n<2;n++) await handleRequest(new Request(link),env,bg);
+    await bg.drain();
+    assert.equal(m.funnel.verified,undefined);
+    await enter(env,link,bg.ctx);
+    await bg.drain();
+    for (let n=0;n<2;n++) {
+      for (const step of ["desktop_view","selected_codex","pair_attempt","pair_approved","connection_seen"]) {
+        assert.ok((await book.trackSetup({memberId:m.id,step,now:Date.now()})).ok);
+      }
+    }
+    assert.equal(m.funnel.agent_added,undefined);
+    assert.equal((await book.trackSetup({memberId:m.id,step:"arbitrary",now:Date.now()})).ok,false);
+    const { flushGuildAnalytics } = await import("./analytics.mjs");
+    await flushGuildAnalytics(env,(method,args)=>book[method](args));
+    const events=calls.filter(c=>c.url.includes("i.posthog.com")).map(body);
+    for(const event of ["signup_started","guild_signup_email_sent","guild_signup_link_view","signin_completed","guild_setup_desktop_view","guild_setup_selected_codex","guild_setup_pair_attempt","guild_setup_pair_approved","guild_setup_connection_seen"]) {
+      const rows=events.filter(e=>e.event===event);
+      assert.equal(rows.length,1,event);
+      assert.equal(rows[0].properties.guild_landing,arm);
+      assert.equal(rows[0].properties.guild_ad_id,ad);
+    }
+    assert.doesNotMatch(JSON.stringify(events),/@fixtures|private-click|token=/);
+    const restored = new GuildBook(structuredClone(book.state));
+    const state = await restored.adminState({now:Date.now()+10, jobs:[],cohort:{start:"2020-01-01",end:"2020-01-02"},attributionOnly:true});
+    const armData=state.economics.landing.find(x=>x.arm===arm);
+    assert.deepEqual([armData.visitors,armData.verified,armData.steps.recovered,armData.steps.link_view,armData.steps.pair_attempt],[1,1,1,1,1]);
+  }
 });

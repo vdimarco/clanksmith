@@ -50,6 +50,20 @@ export function adEconomics(state, claims, dates, now) {
     for (const field of ["requested","verified","connected","requesting","receipts","paid","owed","forecast","incomplete","unpriced"]) {
       totals[field] = rows.reduce((total, row) => total + row[field], 0);
     }
+    if (counts.byAd) totals.enrollments = [...guildAds].map(([ad, name]) => ({
+      name, count: counts.byAd[ad]?.[arm] || 0,
+    }));
+    const steps = {};
+    for (const m of state.members) {
+      const f = m.funnel;
+      if (isReportingTest(m) || f?.landingV1 !== arm || !firstAd(f) || !Number.isFinite(f.requested) || f.requested > now) continue;
+      for (const [key, at] of Object.entries({ ...f.signupSteps, ...f.setup })) {
+        if (at >= f.requested && at <= now && at < f.requested + 30 * DAY) steps[key] = (steps[key] || 0) + 1;
+      }
+      if (f.enrolledAd && f.enrolledAd !== firstAd(f)) steps.changed_ad = (steps.changed_ad || 0) + 1;
+      if (f.recovered) steps.recovered = (steps.recovered || 0) + 1;
+    }
+    if (Object.keys(steps).length) totals.steps = steps;
     return totals;
   });
   return report;

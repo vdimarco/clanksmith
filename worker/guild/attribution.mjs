@@ -44,7 +44,9 @@ export function firstTouch(utm, onboarding, measurement, now) {
     // Missing on older cohorts. Null means tracking began before the first request.
     ...(ad ? { firstWorkRequest: null } : {}),
     ...(ad && onboarding.onboardingPaid && !test && !measurement?.blocked && ["A", "B"].includes(measurement?.landingV1)
-      ? { landingV1: measurement.landingV1 } : {}),
+      ? { landingV1: measurement.landingV1,
+          ...(guildAds.has(measurement.enrolledAd) ? { enrolledAd: measurement.enrolledAd } : {}),
+          ...(measurement.recovered ? { recovered: true } : {}) } : {}),
     ...(measurement?.desktopInvite ? { desktopInvite: true } : {}),
     ...(allowed && measurement.matching ? { matching: true } : {}),
     ...(allowed && typeof ref === "string" && /^[!-~]{1,1536}$/.test(ref) ? { oppref: ref } : {}),
@@ -77,7 +79,7 @@ function eligibleMember(member, stage) {
 }
 
 // All leases and receipts are updated inside the same serialized GuildBook as the milestones.
-export function leaseEvents(members, now, enabled) {
+export function leaseEvents(members, now, enabled, verifyBacklog = false) {
   const batch = [];
   for (const member of members) {
     const touch = member.funnel;
@@ -86,8 +88,17 @@ export function leaseEvents(members, now, enabled) {
     if (now - touch.requested >= 30 * DAY) delete touch.oppref;
     for (const [stage, row] of Object.entries(touch.events)) {
       if (!open(row)) continue;
+      // The deployment sweep is limited to old verified signups. It uses
+      // the same lease, privacy checks, event ID and deadline as the cron.
+      if (verifyBacklog && (stage !== "verified" || now - row.at < DAY || isReportingTest(member))) continue;
       if (now - row.at >= 7 * DAY) { row.state = "expired"; continue; }
-      if (!enabled || !touch.allowed || !eligibleMember(member, stage) || row.next > now || batch.length >= 10) continue;
+      if (!enabled || !touch.allowed || !eligibleMember(member, stage) || batch.length >= 10) continue;
+      if (row.next > now) {
+        // Rescue old queued rows whose next backoff would overshoot expiry.
+        // Never steal a live lease or repeat an early retry.
+        if (!verifyBacklog || row.state !== "queued" || row.rescued || row.next < row.at + 7 * DAY) continue;
+        row.rescued = true;
+      }
       row.attempts++;
       row.state = "sending";
       row.next = now + 120000;
@@ -98,6 +109,31 @@ export function leaseEvents(members, now, enabled) {
     if (touch.agent_added && Object.values(touch.events).every(item => !open(item))) delete touch.oppref;
   }
   return batch;
+}
+
+// Aggregate operational check only. A successful result requires a real
+// persisted HTTP receipt for every eligible verification in the age band.
+export function verificationHealth(members, now) {
+  let accepted = false;
+  for (const member of members) {
+    const f = member.funnel;
+    if (!f?.paid || !f.allowed || member.status !== "active" || isReportingTest(member)) continue;
+    if (!Number.isFinite(f.verified) || now - f.verified < DAY || now - f.verified >= 7 * DAY) continue;
+    const row = f.events?.verified;
+    if (!row) return "missing";
+    if (row.state === "suppressed") continue;
+    if (row.state === "accepted" && row.httpStatus >= 200 && row.httpStatus < 300) {
+      accepted = true;
+      continue;
+    }
+    if (row.state === "invalid") return "rejected";
+    if (row.httpStatus === 401 || row.httpStatus === 403) return "unauthorized";
+    if (row.httpStatus === 429) return "throttled";
+    if (row.state === "sending") return "sending";
+    if (row.httpStatus === 0) return "network";
+    return "pending";
+  }
+  return accepted ? "accepted" : "empty";
 }
 
 export function finishEvent(member, { stage, id, attempt, status, now }) {
@@ -124,7 +160,8 @@ export const setupActions = new Set([
   "selected_codex", "selected_claude", "selected_grok", "selected_mcp",
   "doctor_attempt", "doctor_connected", "doctor_offline", "doctor_failed",
   "check_started", "check_failed", "invalid_pair", "pair_attempt", "pair_failed",
-  "token_requested", "token_unavailable", "copy_failed",
+  "token_requested", "token_unavailable", "copy_failed", "doctor_download", "manual_setup",
+  "approval_shown", "approval_confirmed", "pair_approved", "connection_seen", "check_again", "setup_failed",
 ]);
 
 export function recordSetup(member, step, now) {
@@ -190,6 +227,9 @@ export function attributionReport({ members, claims, ledger }, sum, deliveryNow)
     const count = key => { group.setup[key] = (group.setup[key] || 0) + 1; };
     const steps = t.setup || {};
     for (const key of Object.keys(steps)) count(key);
+    for (const key of Object.keys(t.signupSteps || {})) count(key);
+    if (t.recovered) count("recovered");
+    if (t.enrolledAd && t.enrolledAd !== ad) count("changed_ad");
     if (t.desktopInvite) {
       count("desktop_invite");
       if (steps.desktop_view && (!steps.mobile_view || steps.desktop_view < steps.mobile_view)) {

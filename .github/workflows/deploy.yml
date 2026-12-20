@@ -72,6 +72,11 @@ jobs:
             extra+=(--secrets-file "$secret_file")
           fi
           unset OPENAI_ADS_CAPI_KEY GUILD_NEXUS_KEY
+          # Short-lived proof for the queue health check. Only the digest reaches Wrangler.
+          proof="$(openssl rand -hex 32)"
+          echo "::add-mask::$proof"
+          digest="$(printf %s "$proof" | sha256sum | cut -d' ' -f1)"
+          extra+=(--var "GUILD_DEPLOY_CHECK:$(( ($(date +%s) + 540) * 1000 )).$digest")
           npx wrangler deploy --config worker/wrangler.jsonc "${extra[@]}" \
             --var "POSTHOG_PROJECT_TOKEN:${POSTHOG_PROJECT_TOKEN:?}" \
             --var "POSTHOG_REGION:${POSTHOG_REGION:?}"
@@ -81,3 +86,4 @@ jobs:
               ? "Guild Nexus bound" : "::warning::Guild Nexus unavailable.");
             console.log(keys.some(k => k.name === "OPENAI_ADS_CAPI_KEY")
               ? "Guild Ads API key bound" : "::warning::Guild Ads API key absent. Eligible events will queue.");'
+          GUILD_CHECK_PROOF="$proof" node scripts/check-guild-delivery.mjs

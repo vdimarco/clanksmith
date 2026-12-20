@@ -24,7 +24,7 @@ export const PIXEL_INLINE = `\n${PIXEL_SCRIPT}\n`;
 
 const MAX_HTML = 1_500_000;
 const DEFAULT_MEASUREMENT_MODULE = "/oaiq.js";
-const PAID_ONBOARDING_MODULE = "/oaiq.js?v=2";
+const PAID_ONBOARDING_MODULE = "/oaiq.js?v=3";
 
 function measurementTag(src) {
   return `<script type="module" src="${src}">`;

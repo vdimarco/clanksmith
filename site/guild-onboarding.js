@@ -20,7 +20,7 @@ const setupId = reconnect && !onboarding.dataset.pair ? doctorSetupId(params.get
 // Send only bounded setup milestones to the member's own Guild record.
 const reported = new Set();
 function track(step) {
-  if (!onboarding.dataset.accountId || reported.has(step)) return;
+  if (!onboarding.dataset.accountId || reported.has(step) || navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
   reported.add(step);
   request("progress", "POST", { step }).catch(() => reported.delete(step));
 }
@@ -177,6 +177,7 @@ function bindSignIn(form) {
         link.hidden = false;
       }
     } catch (error) {
+      document.dispatchEvent(new Event("guild-signin-error"));
       status.textContent = error.message;
     } finally {
       window.turnstile?.reset();
@@ -210,6 +211,11 @@ function paintStep(next) {
 
 function bindDesk() {
   track(mobile ? "mobile_view" : "desktop_view");
+  for (const id of ["doctor-download", "doctor-linux-archive"]) {
+    byId(id)?.addEventListener("click", () => track("doctor_download"));
+  }
+  byId("automatic-manual")?.addEventListener("click", () => track("manual_setup"));
+  byId("one-tap")?.addEventListener("click", () => track("check_started"));
   let selected = "codex";
   try {
     const saved = sessionStorage.getItem("guild-preview-agent");
@@ -279,6 +285,7 @@ function bindDesk() {
     const replacing = state?.workerPaired;
     byId("pair-link").hidden = !local || Boolean(pair);
     byId("pair-confirmation").hidden = !local || !pair;
+    if (local && pair) track("approval_shown");
     byId("pair-id").textContent = pair.slice(-8);
     byId("pair-note").textContent = replacing
       ? "Approving this link disconnects worker " + state.workerPairingId + " and pauses automatic starts. Check the new ID first."
@@ -377,6 +384,7 @@ function bindDesk() {
     });
     if (version !== refreshVersion) return;
     state = next;
+    if (state.localReady || state.mcpReady) track("connection_seen");
     if (state.agentAddedEventId && onboarding.dataset.agentAddedEventId !== state.agentAddedEventId) {
       onboarding.dataset.agentAddedEventId = state.agentAddedEventId;
       document.dispatchEvent(new CustomEvent("guild-agent-added", { detail: state.agentAddedEventId }));
@@ -487,9 +495,11 @@ function bindDesk() {
     if (pair) byId("approve").focus();
   });
   byId("approve").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
+    track("approval_confirmed");
     track("pair_attempt");
     try {
       await request("pair", "POST", { connection: pair, replace: Boolean(state.workerPaired || state.workLimit) });
+      track("pair_approved");
     } catch (error) {
       track("pair_failed");
       throw error;
@@ -500,6 +510,7 @@ function bindDesk() {
     startPolling();
   }));
   byId("check-connection").addEventListener("click", event => run(event.target, byId("wait-feedback"), async () => {
+    track("check_again");
     await refresh();
     startPolling();
   }));
@@ -801,6 +812,7 @@ function bindDesk() {
     try {
       await refresh();
       if (resumePractice()) return;
+      track("doctor_attempt");
       const app = await probeDoctor(AbortSignal.timeout(10000));
       proposal = doctorSetup(app, setupId);
       keepDraft = state.practice?.status === "submitted";
@@ -816,8 +828,10 @@ function bindDesk() {
       byId("automatic-details").hidden = false;
       consent.textContent = "Connect " + name + (keepDraft ? " and keep my draft" : " and run one private draft");
       consent.hidden = false;
+      track("approval_shown");
       note.textContent = "";
     } catch (error) {
+      track("doctor_failed");
       note.textContent = error.message;
       check.hidden = false;
     } finally {
@@ -827,6 +841,7 @@ function bindDesk() {
 
   check.addEventListener("click", prepareSetup);
   consent.addEventListener("click", () => run(consent, note, async () => {
+    track("approval_confirmed");
     manual.disabled = true;
     try {
       note.textContent = "Checking your Guild account…";
@@ -843,14 +858,21 @@ function bindDesk() {
         return;
       }
       if (result.state !== "connected") throw new Error(result.message || "Guild Doctor could not verify this account.");
+      track("doctor_connected");
       track("selected_" + proposal.agent);
       track("pair_attempt");
       selectAgent(proposal.agent);
       paintStep("choose");
       note.textContent = "Pairing " + agents[proposal.agent] + " with regular work paused…";
       const { connection, agent } = proposal;
-      const approval = await request("automatic", "POST", { connection, agent, setupId });
-      if (!approval.ok) throw new Error(approval.error || "Doctor could not pair this worker.");
+      try {
+        const approval = await request("automatic", "POST", { connection, agent, setupId });
+        if (!approval.ok) throw new Error(approval.error || "Doctor could not pair this worker.");
+        track("pair_approved");
+      } catch (error) {
+        track("pair_failed");
+        throw error;
+      }
       paintStep("waiting");
       note.textContent = keepDraft ? "Connecting Guild Doctor…" : "Starting one private draft in Guild Doctor…";
       const response = await fetch(DOCTOR_URL + "/setup", {
@@ -869,6 +891,7 @@ function bindDesk() {
       render();
       startPolling();
     } catch (error) {
+      track("setup_failed");
       paintStep("doctor");
       consent.hidden = true;
       check.hidden = false;

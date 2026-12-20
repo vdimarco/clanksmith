@@ -1190,6 +1190,15 @@ function deliveryLine(delivery) {
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
 }
 
+function signupSteps(s = {}) {
+  if (!Object.keys(s).length) return "";
+  return `<p class="meta"><strong>Signup and connection milestones</strong> · distinct members per step since tracking began<br>
+    ${s.recovered || 0} returning signups recovered · ${s.changed_ad || 0} changed ads · ${s.email_sent || 0} emails accepted · ${s.email_failed || 0} send failures · ${s.link_view || 0} link views (may include scanners)<br>
+    ${s.mobile_view || 0} mobile · ${s.handoff_opened || 0} handoff links viewed · ${s.desktop_view || 0} desktop · ${s.doctor_download || 0} download clicks · ${s.manual_setup || 0} switched to manual<br>
+    ${s.doctor_attempt || 0} Doctor attempts · ${s.approval_shown || 0} approvals shown · ${s.approval_confirmed || 0} approval clicks · ${s.pair_attempt || 0} pairing attempts · ${s.pair_approved || 0} pairing successes<br>
+    ${s.check_started || 0} checks started · ${s.check_again || 0} rechecks · ${s.connection_seen || 0} saw a ready connection · ${s.setup_failed || 0} automatic setup failures</p>`;
+}
+
 function landingTestSection(data, active) {
   if (!data?.landing && !active) return "";
   const money = value => value.toLocaleString("en-CA", { style:"currency", currency:"CAD" });
@@ -1199,6 +1208,8 @@ function landingTestSection(data, active) {
       <h3>${r.arm === "A" ? "A · Original" : "B · Shorter signup"}</h3>
       <div class="row"><span>Verified signups per enrolled browser</span><strong>${rate}</strong></div>
       <p class="meta">${r.visitors} enrolled · ${r.requested} requested · ${r.verified} verified · ${r.connected} agents added · ${r.requesting} requested work</p>
+      ${r.enrollments ? `<p class="meta">New enrollments since ad breakdown began · ${r.enrollments.map(x => esc(x.name) + " " + x.count).join(" · ")}</p>` : ""}
+      ${signupSteps(r.steps)}
       <div class="row"><span>Sponsor receipts</span><strong>${money(r.receipts)}</strong></div>
       <div class="row"><span>Member payouts and unpaid shares</span><strong>${money(r.paid + r.owed)}</strong></div>
       <div class="row"><span>Expected from open work</span><strong>${money(r.forecast)}</strong></div>
@@ -1275,6 +1286,7 @@ function attributionSection(state) {
     const reporting = Object.entries(g.reporting).map(([status, n]) => esc(n) + " " + esc(status)).join(" · ");
     return `<article class="row"><div><h3>${esc(g.source)}</h3>
 <p>${g.requested} requests · ${g.verified} verified · ${g.agents} agents added</p>
+${signupSteps(s)}
 ${Object.keys(s).length ? `<p class="meta"><strong>Phone to computer</strong><br>
 ${s.desktop_invite ? `${s.desktop_invite} requested desktop setup at signup · ${s.desktop_first || 0} first viewed setup on desktop · ${s.connected_desktop_first || 0} then connected an agent<br>` : ""}
 ${s.mobile_view || 0} viewed on mobile · ${s.link_copied || 0} copied a link · ${s.handoff_requested || 0} requested email · ${s.handoff_sent || 0} emails accepted<br>

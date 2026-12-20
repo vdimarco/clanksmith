@@ -2,7 +2,7 @@
 import { postHogConfig } from "../ads.mjs";
 // Properties stay on member id. Emails and tokens are not copied in.
 
-const ALLOWED = new Set(["job_id", "claim_id", "guild_ad_id"]);
+const ALLOWED = new Set(["job_id", "claim_id", "guild_ad_id", "guild_landing"]);
 
 export function posthogHost(env) {
   const raw = String(env?.POSTHOG_HOST || "").trim().replace(/\/$/, "");
@@ -24,6 +24,7 @@ function safeProperties(memberId, properties) {
     if (value == null || value === "") continue;
     if (typeof value !== "string" && typeof value !== "number") continue;
     const text = String(value);
+    if (key === "guild_landing" && !["A", "B"].includes(value)) continue;
     if (key === "guild_ad_id" && !/^ad_[0-9a-f]{32}$/.test(text)) continue;
     if (/@/.test(text) || /token|secret|bearer/i.test(text)) continue;
     safe[key] = text.slice(0, 80);

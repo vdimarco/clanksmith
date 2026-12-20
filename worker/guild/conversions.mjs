@@ -38,10 +38,10 @@ export async function sendConversion(event, key, send, validateOnly) {
   return response.status;
 }
 
-export async function dispatchConversions(env, call, client) {
+export async function dispatchConversions(env, call, client, verifyBacklog = false) {
   if (env.GUILD_DEV_LINKS === "true" && !env.GUILD_FETCH) return;
   const key = env.OPENAI_ADS_CAPI_KEY?.trim();
-  const batch = await call("leaseConversions", { now: Date.now(), enabled: Boolean(key) });
+  const batch = await call("leaseConversions", { now: Date.now(), enabled: Boolean(key), verifyBacklog });
   if (!key || !Array.isArray(batch)) return;
   await Promise.all(batch.map(async row => {
     const { memberId, stage, id, attempt } = row;

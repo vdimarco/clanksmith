@@ -203,3 +203,25 @@ test("only the public paid Guild offer reports content viewed, without personal 
       { type: "contents", contents: [{ id: "guild", name: "Clanksmith Guild", content_type: "page" }] }]);
   }
 });
+
+test("paid form events are anonymous page analytics only, with no Ads conversion", () => {
+  for (const blocked of [false,true]) {
+    const document=new EventTarget(), form=new EventTarget(), events=[], pixel=[];
+    document.querySelector = selector => {
+      if (selector==="script[data-ph-token]") return {dataset:{phToken:"fixture",phHost:"https://fixture.invalid"}};
+      if (selector==="#onboarding[data-landing]") return {dataset:{landing:"B"}};
+      if (selector.startsWith("form[action=")) return form;
+      return null;
+    };
+    const win={document,crypto,navigator:{globalPrivacyControl:blocked},
+      location:{pathname:"/guild",href:"https://clanksmith.com/guild?oppref=private"},
+      fetch:async(url,{body})=>events.push(JSON.parse(body)),oaiq:(...a)=>pixel.push(a)};
+    bind(win);
+    for(const event of ["focusin","invalid","submit","submit"]) form.dispatchEvent(new Event(event));
+    document.dispatchEvent(new Event("guild-signin-error"));
+    assert.deepEqual(events.map(r=>r.event),blocked?[]:["$pageview","guild_signup_focus","guild_signup_invalid","guild_signup_submit","guild_signup_error"]);
+    assert.ok(events.every(e=>e.properties.guild_landing==="B"));
+    assert.doesNotMatch(JSON.stringify(events),/private|oppref|@/);
+    assert.deepEqual(pixel.map(a=>a[1]),blocked?[]:["contents_viewed"]);
+  }
+});

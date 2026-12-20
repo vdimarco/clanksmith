@@ -191,6 +191,21 @@ export function bind(win = globalThis) {
     else if (name === "lead_created") capture("lead_created");
   };
   capture("$pageview");
+  const paidForm = doc.querySelector('form[action="/guild/onboarding/paid/join"]');
+  if (paidForm?.addEventListener && allowsConversionTracking(win)) {
+    // Anonymous page events only. Never read the email, challenge response or form data.
+    const once = { once: true, capture: true };
+    paidForm.addEventListener("focusin", () => capture("guild_signup_focus"), once);
+    paidForm.addEventListener("invalid", () => capture("guild_signup_invalid"), once);
+    paidForm.addEventListener("submit", () => capture("guild_signup_submit"), once);
+    paidForm.addEventListener("click", event => {
+      if (event.target.closest?.('button[type="submit"]')) capture("guild_signup_cta");
+    });
+    doc.addEventListener("guild-signin-error", () => capture("guild_signup_error"), once);
+    doc.querySelector("#doctor-downloads")?.addEventListener("click", event => {
+      if (event.target.closest?.("a")) capture("guild_signup_download");
+    });
+  }
   const optIn = doc.querySelector("#samples[data-first-sample-opt-in]");
   if (optIn) capture("guild_sample_limit_enabled", JSON.parse(optIn.dataset.firstSampleOptIn));
   const taskMarker = doc.querySelector("#claims[data-task-milestones]");
