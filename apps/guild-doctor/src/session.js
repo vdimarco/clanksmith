@@ -123,6 +123,17 @@ export function createSession({ home, doctor, publish, message }) {
     return { ok: !fixes.some(row => row.error || row.action === "failed"), fixes, report: updated };
   }
 
+  // Taking access away must also work when signed out or offline.
+  function disconnectAgent(id) {
+    const result = doctor.removeLocalEntry({ home, id });
+    if (result.error || result.action === "failed")
+      return { ok: false, error: result.error || "Could not update this agent's settings." };
+    // A check already in progress may have read the settings before this change.
+    pending = null;
+    check().catch(() => {});
+    return { ok: true };
+  }
+
   async function saveCapacity(value) {
     if (!signedIn()) return { ok: false, error: "Check sign-in and Guild MCP before saving spare hours." };
     const { maxConcurrent, hoursPerWeek } = value || {};
@@ -140,5 +151,5 @@ export function createSession({ home, doctor, publish, message }) {
     return { ok: true };
   }
 
-  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, connectAgents, saveCapacity };
+  return { check, credential, signedIn, status, workerAccountId, verify, onSaved, connect, connectAgents, disconnectAgent, saveCapacity };
 }

@@ -128,6 +128,25 @@ try {
   await view.run("document.getElementById('agents-dialog').close()");
   log("agent scan found " + agents.map(agent => agent.label).join(", "));
 
+  // A member can remove an agent's access while signed out. Other servers stay.
+  const settings = join(profile, ".cursor", "mcp.json");
+  const keep = { mcpServers: { keep: { url: "https://example.com" } } };
+  const entry = { type: "http", url: "https://clanksmith.com/guild/mcp", headers: { Authorization: "Bearer gld_" + "a".repeat(43) } };
+  writeFileSync(settings, JSON.stringify({ mcpServers: { ...keep.mcpServers, "clanksmith-guild": entry } }));
+  await view.run("openAgents()");
+  assert.equal(await view.run("document.querySelectorAll('#agent-list .disconnect').length"), 1);
+  if (shot) {
+    const { result } = await view.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(shot.replace(/(\.png)?$/, "-agents.png"), Buffer.from(result.data, "base64"));
+  }
+  await view.run("document.querySelector('#agent-list .disconnect').click()");
+  await until("the agent to disconnect", () => view.run("document.getElementById('agents-feedback').textContent.startsWith('Disconnected. Restart Cursor')"));
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), keep);
+  assert.equal(readdirSync(join(profile, ".cursor")).filter(name => name.startsWith("mcp.json.bak-")).length, 1);
+  assert.equal(await view.run("document.querySelectorAll('#agent-list .disconnect').length"), 0);
+  await view.run("document.getElementById('agents-dialog').close()");
+  log("disconnected an agent and kept its other server");
+
   await view.run("window.guildDoctor.hide()");
   await pause(3000);
   assert.equal(await up(LISTENER), true, "Doctor stopped when its window was hidden.");

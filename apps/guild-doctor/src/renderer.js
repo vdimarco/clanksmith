@@ -489,7 +489,10 @@ function renderAgents() {
   $("agents-names").textContent = open.map(agent => agent.label).join(", ") + ". None can use your Guild account until you choose.";
   $("agent-list").replaceChildren(...agents.map(agent => {
     const li = document.createElement("li");
-    const row = document.createElement("label");
+    const selectable = ["missing", "wrong"].includes(agent.state);
+    li.className = "line";
+    // Only a checkbox row is a label, so selecting a name never presses a button.
+    const row = document.createElement(selectable ? "label" : "div");
     row.className = "line";
     const text = document.createElement("span");
     const detail = document.createElement("small");
@@ -503,15 +506,23 @@ function renderAgents() {
       steps.textContent = "Show steps";
       steps.addEventListener("click", () => bridge.agentSteps().catch(() => { $("agents-feedback").textContent = "Could not open your browser."; }));
       row.append(steps);
-    } else {
+    } else if (selectable) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.value = agent.id;
-      box.checked = agent.state === "correct";
-      box.disabled = !["missing", "wrong"].includes(agent.state) || !verified(report);
+      box.disabled = !verified(report);
       row.append(box);
     }
     li.append(row);
+    if (agent.connected) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline disconnect";
+      button.textContent = "Disconnect";
+      button.setAttribute("aria-label", "Disconnect " + agent.label);
+      button.addEventListener("click", () => disconnectAgent(agent));
+      li.append(button);
+    }
     return li;
   }));
   $("agents-feedback").textContent = "";
@@ -523,6 +534,29 @@ function selectedAgents() {
   const ids = [...$("agent-list").querySelectorAll("input:checked:not(:disabled)")].map(box => box.value);
   $("agents-connect").disabled = !ids.length;
   return ids;
+}
+async function disconnectAgent(agent) {
+  const chosen = selectedAgents();
+  const controls = Array.from($("agents-form").elements);
+  for (const control of controls) control.disabled = true;
+  $("agents-feedback").textContent = "Removing the Guild from " + agent.label + "…";
+  let feedback;
+  try {
+    const result = await bridge.disconnectAgent(agent.id);
+    feedback = result.error || "Disconnected. Restart " + agent.label + " to finish." +
+      (agent.drafts ? " This does not stop drafting through Doctor." : "");
+    agentScan = result.ok ? await bridge.reviewAgents() : await bridge.agents();
+    if (result.ok) record(agent.label + " disconnected", "ok", "neutral");
+  } catch {
+    feedback = "Could not finish. Check the agent list before trying again.";
+  }
+  for (const control of controls) control.disabled = false;
+  renderAgents();
+  for (const box of $("agent-list").querySelectorAll("input:not(:disabled)")) box.checked = chosen.includes(box.value);
+  selectedAgents();
+  $("agents-feedback").textContent = feedback;
+  // The pressed button is gone, so keep keyboard focus inside the list.
+  ($("agent-list").querySelector("input:not(:disabled),button") || $("agents-dialog").querySelector(".close")).focus();
 }
 async function loadAgents() {
   // Keep the member's choices while the list is open.

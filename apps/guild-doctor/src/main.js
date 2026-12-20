@@ -376,7 +376,8 @@ ipcMain.handle("guild-doctor:check", () => session.check().catch(error => {
 async function localAgents() {
   const connections = doctor.agentConnections({ home, ...session.credential() });
   const agents = windowTest ? [
-    { id: "cursor", label: "Cursor", signedIn: null, plan: "", state: "missing", reason: "", drafts: false },
+    { id: "cursor", label: "Cursor", signedIn: null, plan: "", connected: false, state: "missing", reason: "", drafts: false },
+    { id: "codex", label: "Codex", signedIn: true, plan: "Pro", connected: true, state: "correct", reason: "", drafts: true },
     { id: "grok-bot", label: "Grok Bot", signedIn: null, plan: "", state: "in-app", reason: "", drafts: false },
   ] : await scanAgents({ home, connections });
   const reviewed = preferences.reviewedAgents();
@@ -392,6 +393,15 @@ ipcMain.handle("guild-doctor:connect-agents", async (_event, ids) => {
   const allowed = agents.filter(agent => ["missing", "wrong"].includes(agent.state)).map(agent => agent.id);
   if (!Array.isArray(ids) || !ids.every(id => allowed.includes(id))) return { ok: false, error: "Check the agent list and try again." };
   return session.connectAgents(ids);
+});
+ipcMain.handle("guild-doctor:disconnect-agent", async (_event, id) => {
+  const { agents } = await localAgents();
+  if (!agents.some(agent => agent.connected && agent.id === id)) return { ok: false, error: "Check the agent list and try again." };
+  if (windowTest) return { ok: true };
+  const result = session.disconnectAgent(id);
+  // The member made this change, so the next check must not raise an alert about it.
+  if (result.ok) alertBaseline = undefined;
+  return result;
 });
 ipcMain.handle("guild-doctor:agent-steps", async () => {
   const origin = doctor.originOf(session.credential().origin);
@@ -479,9 +489,16 @@ if (selfTest) {
         if (!visible("release") || !await window.guildDoctor.latestRelease()) return false;
         await openAgents();
         const choice = document.querySelector("#agent-list input");
-        if (!document.getElementById("agents-dialog").open || document.querySelectorAll("#agent-list li").length !== 2 ||
+        if (!document.getElementById("agents-dialog").open || document.querySelectorAll("#agent-list li").length !== 3 ||
             choice.checked || !document.getElementById("agents-connect").disabled) return false;
         if ((await window.guildDoctor.connectAgents(["other"])).ok || (await window.guildDoctor.connectAgents(["cursor"])).ok) return false;
+        if ((await window.guildDoctor.disconnectAgent("cursor")).ok) return false;
+        const disconnect = document.querySelectorAll("#agent-list .disconnect");
+        // Clicking an agent's name must never disconnect it.
+        if (disconnect.length !== 1 || disconnect[0].closest("label") || disconnect[0].disabled) return false;
+        disconnect[0].click();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (!document.getElementById("agents-feedback").textContent.startsWith("Disconnected. Restart Codex")) return false;
         document.getElementById("agents-dialog").close();
         document.querySelector("nav [data-view=overview]").click();
         const pairedReport = { ...report, accountLabel: "Demo", work: {
