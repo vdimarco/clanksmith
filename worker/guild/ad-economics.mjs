@@ -38,7 +38,24 @@ function hasExternalRecord(claim) {
   );
 }
 
-export function adEconomics({ members, ledger, settings }, claims, dates, now) {
+export function adEconomics(state, claims, dates, now) {
+  const report = cohortEconomics(state, claims, dates, now);
+  const counts = state.settings.landingV1;
+  if (!counts || dates.invalid) return report;
+  // Use the original population to resolve competing claims, even when one
+  // arm has no claims. A single job cannot contribute to both forecasts.
+  report.landing = ["A", "B"].map(arm => {
+    const { rows } = cohortEconomics(state, claims, { start: "1970-01-01", end: dayOf(now) }, now, arm);
+    const totals = { arm, visitors: counts[arm] };
+    for (const field of ["requested","verified","connected","requesting","receipts","paid","owed","forecast","incomplete","unpriced"]) {
+      totals[field] = rows.reduce((total, row) => total + row[field], 0);
+    }
+    return totals;
+  });
+  return report;
+}
+
+function cohortEconomics({ members, ledger, settings }, claims, dates, now, arm) {
   if (dates.invalid) return dates;
   const ads = new Map([...guildAds].map(([id, name]) => [id, {
     name, requested: 0, verified: 0, connected: 0, requesting: 0, unknownRequests: 0, developing: 0, submitted: 0, accepted: 0,
@@ -51,6 +68,7 @@ export function adEconomics({ members, ledger, settings }, claims, dates, now) {
       excluded.add(member.id);
       continue;
     }
+    if (arm && f?.landingV1 !== arm) continue;
     const ad = firstAd(f);
     if (!ad || !Number.isFinite(f.requested) || f.requested > now) continue;
     const day = dayOf(f.requested);

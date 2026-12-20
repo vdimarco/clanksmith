@@ -830,3 +830,22 @@ test("delivery labels distinguish eligibility, recorded failures, expiry and sup
   row.state = "suppressed";
   assert.equal(await read(), undefined);
 });
+
+test("landing arms partition first-touch outcomes and a shared forecast is counted only once", async () => {
+  const {adEconomics} = await import("./ad-economics.mjs");
+  const {guildAds} = await import("./attribution.mjs");
+  const now = Date.parse("2026-12-20T14:00Z");
+  const [ad] = guildAds.keys();
+  const members = ["A","B"].map(id=>({id, funnel:{landingV1:id, paid:true, ad,
+    requested:now-100, verified:now-90, agent_added:now-80, firstWorkRequest:now-70}}));
+  const settings = {memberBps:8000, landingV1:{A:8,B:12}};
+  const claims = members.map(({id},n)=>({id,memberId:id,jobId:"shared",status:"open",ev:n+1,claimedAt:now-50}));
+  const ledger = [{claimId:"receipt",memberAmount:"80",currency:"CAD",status:"owed"}];
+  claims.push({id:"receipt",memberId:"A",jobId:"different",status:"accepted",outcome:"paid",paidAmount:"100",paidCurrency:"CAD",claimedAt:now-20});
+  const {landing:[a,b],rows} = adEconomics({members,ledger,settings},claims,{start:"2026-12-20",end:"2026-12-20"},now);
+  assert.deepEqual([a.visitors,a.requested,a.verified,a.connected,a.requesting,a.receipts,a.owed],[8,1,1,1,1,100,80]);
+  assert.deepEqual([b.visitors,b.verified,b.connected,b.receipts],[12,1,1,0]);
+  assert.equal(a.forecast,0);
+  assert.ok(b.forecast>0);
+  assert.equal(rows[0].forecast,b.forecast);
+});

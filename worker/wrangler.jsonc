@@ -62,6 +62,7 @@
     "CLANKSMITH_LIVE_WRITES": "false",
     "GUILD_ONBOARDING_PREVIEW": "true", // Enables the new onboarding routes.
     "GUILD_ONBOARDING_ORGANIC": "true", // Sends organic Guild visitors to the new onboarding.
+    "GUILD_LANDING_TEST": "v1", // Unset to end enrollment and return to the original paid page.
     "GUILD_ONBOARDING_PAID": "true", // Sends paid Guild visitors to the new onboarding with conversion measurement.
     "X_CLIENT_ID": "c1JNLUNNZ2YwTXhGZlZFTzZ3M2Y6MTpjaQ",
     "REPLY_MODEL": "anthropic/claude-haiku-5.5"

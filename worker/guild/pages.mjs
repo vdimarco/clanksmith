@@ -1190,6 +1190,27 @@ function deliveryLine(delivery) {
   return `<p class="meta">Accepted upstream links: ${esc(text)}. ${esc(counts)}</p>`;
 }
 
+function landingTestSection(data, active) {
+  if (!data?.landing && !active) return "";
+  const money = value => value.toLocaleString("en-CA", { style:"currency", currency:"CAD" });
+  const rows = (data?.landing || []).map(r => {
+    const rate = r.visitors ? (100 * r.verified / r.visitors).toFixed(1) + "%" : "N/A";
+    return `<article class="ad-profit">
+      <h3>${r.arm === "A" ? "A · Original" : "B · Shorter signup"}</h3>
+      <div class="row"><span>Verified signups per enrolled browser</span><strong>${rate}</strong></div>
+      <p class="meta">${r.visitors} enrolled · ${r.requested} requested · ${r.verified} verified · ${r.connected} agents added · ${r.requesting} requested work</p>
+      <div class="row"><span>Sponsor receipts</span><strong>${money(r.receipts)}</strong></div>
+      <div class="row"><span>Member payouts and unpaid shares</span><strong>${money(r.paid + r.owed)}</strong></div>
+      <div class="row"><span>Expected from open work</span><strong>${money(r.forecast)}</strong></div>
+      ${r.incomplete || r.unpriced ? '<p class="notice">Some work or payments could not be priced.</p>' : ""}
+    </article>`;
+  }).join("");
+  return `<section class="card" id="landing-test"><h2 class="d">Paid signup test · ${active ? "50/50" : "Enrollment closed"}</h2>
+    <p class="meta">Since launch, including today. The dates below apply only to ad economics. A browser keeps its version for 30 days. Cleared cookies and multiple devices can affect counts. Signups are distinct members with a first paid request. We follow work for 30 days from that request.</p>
+    ${rows || '<p>Waiting for the first eligible visit.</p>'}
+    <p class="meta">Amounts are before ads and operating costs. Both versions share the same ads. Spend is available by ad only.</p></section>`;
+}
+
 function economicsSection(data) {
   if (!data) return "";
   const money = n => n.toLocaleString("en-CA", { style: "currency", currency: "CAD" });
@@ -1774,7 +1795,7 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "split" ? "The cut is saved for the next acceptance."
     : noticeText(notice);
   if (page === "attribution") {
-    const content = economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
+    const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
     return adminShell(page, note, content);
   }
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);

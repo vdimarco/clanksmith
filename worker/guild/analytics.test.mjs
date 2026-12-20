@@ -151,3 +151,43 @@ test("test, preview and privacy-blocked members do not emit Guild analytics", as
   await book.upsertJoin({ email:"test@fixtures.localhost", now:2, measurement:{testAddress:true} });
   assert.deepEqual(await book.leaseAnalytics({now:10}), []);
 });
+
+test("requests and verification remain distinct from Ads delivery across a PostHog failure and retries", async () => {
+  const book = new GuildBook();
+  const {guildAds, attributionReport} = await import("./attribution.mjs");
+  const call = (method,args) => book[method](args);
+  const env = { POSTHOG_KEY:"phc_Fixture" };
+  const now = Date.now();
+  const ad = [...guildAds.keys()][0];
+  const utm = {source:"chatgpt", medium:"paid", campaign:"guild_d", content:ad};
+  for (const name of ["one","two"]) {
+    const { member } = await book.upsertJoin({ email:name+"@fixtures.localhost", utm, now,
+      onboardingPreview:true, onboardingPaid:true, measurement:{allowed:true,landingV1:"B"} });
+    if (name === "one") continue;
+    await book.saveLink({memberId:member.id, tokenHash:"sample", expiresAt:now+1000, onboardingPaid:true, utm, now});
+    const verified = await book.consumeLink({tokenHash:"sample",sessionHash:"session",sessionExpires:now+2000,
+      agentTokenHash:"agent", agentToken:"sample",now:now+1});
+    assert.equal(verified.ok,true);
+  }
+  const calls = [];
+  const post = async (url,init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    return new Response("", {status: body.event === "signin_completed" && calls.length <= 3 ? 503 : 200});
+  };
+  assert.equal((await flushGuildAnalytics(env,call,post)).sent,2);
+  const report = () => attributionReport(book.state,()=>[],now)[0];
+  const pending = report();
+  assert.deepEqual([pending.requested,pending.verified,pending.agents],[2,1,0]);
+  assert.deepEqual([pending.analytics.accepted,pending.analytics.pending,pending.analytics.errors["HTTP 503"]],[2,1,1]);
+  assert.equal(pending.reporting.queued,1);
+  book.state.members[1].analytics.queue[0].next = 0;
+  assert.equal((await flushGuildAnalytics(env,call,post)).sent,1);
+  assert.equal(calls.length,4);
+  assert.equal(new Set(calls.map(row => row.uuid)).size,3);
+  assert.equal(calls[3].event,"signin_completed");
+  assert.equal(report().analytics.pending,0);
+  assert.equal(report().analytics.accepted,3);
+  assert.equal(report().reporting.queued,1);
+  assert.doesNotMatch(JSON.stringify(calls),/@fixtures|oppref|tokenHash/);
+});

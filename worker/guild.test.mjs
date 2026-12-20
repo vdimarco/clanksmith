@@ -2899,3 +2899,81 @@ test("the public Worker asks the desk for the catalog and the desk builds it onc
   await guildJobs({ ...env, GUILD_BOOK: {} });
   assert.equal(asked, 1);
 });
+
+test("paid signup trial assigns known paid ads once, respects privacy and can be disabled", async () => {
+  const { env, book } = world({dev:true});
+  const { guildAds } = await import("./guild/attribution.mjs");
+  Object.assign(env, {GUILD_ONBOARDING_PREVIEW:"true", GUILD_ONBOARDING_PAID:"true", GUILD_ONBOARDING_ORGANIC:"true"});
+  const origin = "https://clanksmith.com";
+  const tagged = "/guild?utm_source=chatgpt&utm_medium=paid&utm_campaign=guild_d&utm_content=";
+  const path = tagged + [...guildAds.keys()][0];
+  const get = (url, headers = {}, method = "GET") => handleRequest(new Request(origin + url, {method, headers}), env);
+  assert.equal(cookieFrom(await get(path), "guild_signup_v1"), "");
+  env.GUILD_LANDING_TEST = "v1";
+  for (const h of [{dnt:"1"},{"sec-gpc":"1"},{purpose:"prefetch"},{"sec-purpose":"prefetch;prerender"},
+    {"user-agent":"ExampleBot"}, {cookie:"guild_admin=owner"}]) {
+    assert.equal(cookieFrom(await get(path,h), "guild_signup_v1"), "");
+  }
+  assert.equal(cookieFrom(await get(path,{}, "HEAD"), "guild_signup_v1"), "");
+  assert.equal(cookieFrom(await get(tagged+"unknown"), "guild_signup_v1"), "");
+  assert.equal(cookieFrom(await get("/guild"), "guild_signup_v1"), "");
+  assert.equal(book.state.settings.landingV1, undefined);
+  for (const key of [...guildAds.keys(), "capped_shift"]) {
+    const page = await get(tagged + key);
+    const arm = cookieFrom(page,"guild_signup_v1");
+    assert.match(arm,/^[AB]$/);
+    const html = await page.text();
+    assert.equal(html.includes("compact-signup"),arm === "B");
+    assert.match(html,/name="ads_consent" value="yes">/);
+    assert.equal(page.headers.get("cache-control").includes("no-store"),true);
+    const again = await get(tagged + key,{cookie:"guild_signup_v1="+arm});
+    assert.equal(cookieFrom(again,"guild_signup_v1"),"");
+    assert.equal((await again.text()).includes("compact-signup"),arm === "B");
+  }
+  const counts = book.state.settings.landingV1;
+  assert.equal(counts.A + counts.B,5);
+  const cookie = "guild_signup_v1=B; guild_onboarding_paid=1";
+  assert.match(await (await get(path,{cookie})).text(),/Try a private, unpaid task with Codex, Claude Code or Grok Bot/);
+  assert.match(await (await get("/guild",{cookie})).text(),/compact-signup/);
+  assert.doesNotMatch(await (await get(path,{cookie,dnt:"1"})).text(),/compact-signup/);
+  delete env.GUILD_LANDING_TEST;
+  assert.doesNotMatch(await (await get(path,{cookie})).text(),/compact-signup/);
+  book.recordLanding = async () => { throw Error("offline"); };
+  env.GUILD_LANDING_TEST = "v1";
+  assert.match(await (await get(path)).text(),/Verify your email/);
+});
+
+test("paid signup test follows first touch through email verification on another device and the owner report", async () => {
+  const {env, book} = world({dev:true});
+  const {guildAds} = await import("./guild/attribution.mjs");
+  Object.assign(env,{GUILD_ONBOARDING_PREVIEW:"true", GUILD_ONBOARDING_PAID:"true", GUILD_LANDING_TEST:"v1"});
+  const url = "https://clanksmith.com/guild/onboarding/paid/join";
+  const fields = {email:"browser@fixtures.localhost", utm_source:"chatgpt", utm_medium:"paid",
+    utm_campaign:"guild_d", utm_content:[...guildAds.keys()][0], desktop_invite:"yes"};
+  await book.recordLanding({arm:"A"});
+  await book.recordLanding({arm:"B"});
+  const join = (arm, data) => post(env, data, {url,headers:{cookie:"guild_signup_v1="+arm}});
+  const link = (await (await join("B", fields)).json()).devLink;
+  assert.ok(link);
+  await join("A",fields);
+  assert.equal(book.state.members[0].funnel.landingV1,"B");
+  const verified = await handleGuild(new Request(link,{method:"POST"}),env);
+  assert.equal(verified.status,303);
+  const member = book.state.members[0];
+  assert.equal(member.status,"active");
+  assert.equal(member.funnel.events.verified.state,"suppressed");
+  await join("A",{...fields,email:"qa@example.com"});
+  assert.equal(book.state.members[1].funnel.landingV1,undefined);
+  const restored = new GuildBook(structuredClone(book.state));
+  const now = Date.now()+10;
+  const report = await restored.adminState({now,cohort:{start:"2020-01-01",end:"2020-01-02"},attributionOnly:true});
+  const [a,b] = report.economics.landing;
+  assert.deepEqual([a.visitors,a.requested,b.visitors,b.requested,b.verified,b.connected],[1,0,1,1,1,0]);
+  assert.equal(report.economics.rows[0].requested,0);
+  const read = async headers => (await handleGuild(new Request("https://clanksmith.com/guild/admin/attribution",{headers}),env)).text();
+  assert.doesNotMatch(await read({}),/Paid signup test/);
+  const page = await read({authorization:"Bearer "+TOKEN});
+  assert.match(page,/Paid signup test/);
+  assert.match(page,/B · Shorter signup/);
+  assert.doesNotMatch(page,/browser@fixtures|qa@example/);
+});

@@ -38,7 +38,7 @@ import {
 } from "./guild/onboarding.mjs";
 import { dispatchConversions } from "./guild/conversions.mjs";
 import { isTestSignup } from "./guild/signup-audience.mjs";
-import { privacySignal } from "./guild/attribution.mjs";
+import { firstAd, privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
@@ -662,6 +662,42 @@ function pairingCode(value) {
   return /^gwc_[0-9a-f]{64}$/.test(value || "") ? value : "";
 }
 
+// The assignment contains only the arm, never a member, click or device identifier.
+// Only first visits from the four known Guild creatives enter this test.
+const LANDING_COOKIE = "guild_signup_v1";
+function landingArm(request, env) {
+  if (env.GUILD_LANDING_TEST !== "v1" || privacySignal(request)) return "";
+  const value = readCookie(request, LANDING_COOKIE);
+  return value === "A" || value === "B" ? value : "";
+}
+
+async function paidLanding(request, env) {
+  const url = new URL(request.url);
+  const utm = readUtm({}, request);
+  let variant = landingArm(request, env);
+  let enroll = false;
+  if (!variant && env.GUILD_LANDING_TEST === "v1" && request.method === "GET" &&
+      !privacySignal(request) && !readCookie(request, "guild_admin") &&
+      !/bot|crawler|spider|preview|curl\/|wget\//i.test(request.headers.get("user-agent") || "") &&
+      !/prefetch|prerender/i.test([request.headers.get("purpose"), request.headers.get("sec-purpose")].join(" ")) &&
+      (request.headers.get("sec-fetch-dest") || "document") === "document" &&
+      ["utm_source","utm_medium","utm_campaign","utm_content"].every(k => url.searchParams.has(k)) &&
+      firstAd({ paid:true, utm })) {
+    const arm = crypto.getRandomValues(new Uint8Array(1))[0] < 128 ? "A" : "B";
+    try {
+      enroll = await deskCall(env, "recordLanding", { arm });
+      if (enroll) variant = arm;
+    } catch {
+      // Never block signup if the counter is unavailable.
+      console.log(JSON.stringify({event:"guild.landing", result:"unavailable"}));
+    }
+  }
+  const response = html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY,
+    utm, origin: url.origin, variant }));
+  if (enroll) response.headers.append("set-cookie", setCookie(LANDING_COOKIE, variant, request, PAID_FLOW_TTL_S));
+  return response;
+}
+
 function isPaidGuildVisit(params) {
   const medium = params.get("utm_medium")?.trim().toLowerCase() || "";
   return Boolean(params.get("oppref")?.trim()) ||
@@ -728,7 +764,9 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      measurement: { allowed, matching, blocked, testAddress, desktopInvite: desktopInvite && !blocked, oppref: allowed ? input.oppref : undefined },
+      measurement: { allowed, matching, blocked, testAddress,
+        landingV1: onboarding.onboardingPaid && !blocked && !testAddress && !input.pair && !input.doctor ? landingArm(request, env) : "",
+        desktopInvite: desktopInvite && !blocked, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
       origin: new URL(request.url).origin,
@@ -948,7 +986,7 @@ async function guildPage(request, env) {
         return redirect(organic.href);
       }
       const response = paidOnboarding && (paid || returningPaid) && !olderFlowLink
-        ? html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY, utm: readUtm({}, request), origin: new URL(request.url).origin }))
+        ? await paidLanding(request, env)
         : await staticJoin(request, env);
       if (paid && request.method === "GET") response.headers.append("set-cookie", setCookie(PAID_FLOW_COOKIE, "1", request, PAID_FLOW_TTL_S));
       return response;
@@ -1177,6 +1215,7 @@ async function onboardingRequest(request, env, ctx, path) {
       ? await deskCall(env, "takeSignupAttribution", { memberId: member.id })
       : null;
     return html(renderOnboarding({
+      variant: paid && !member && !pair && !url.searchParams.has("doctor") ? landingArm(request, env) : "",
       signedIn, path: landingPath, pair, setup: url.searchParams.get("doctor") === "connect" ? setupId(url.searchParams.get("setup")) : "", siteKey: env.TURNSTILE_SITE_KEY,
       utm: organic || paid ? readUtm({}, request) : {}, signupAttribution,
       agentAddedEventId: paid && signedIn ? member.connections.agentAddedEventId : "",
@@ -1550,7 +1589,7 @@ async function adminPage(request, env, section = "overview") {
     const now = Date.now();
     const cohort = section === "attribution" ? cohortDates(new URL(request.url).searchParams, now) : undefined;
     const adsPage = state => html(renderAdmin({
-      state: { ...state, analyticsReady: Boolean(analyticsConfig(env)), adsReportingConfigured: Boolean(env.OPENAI_ADS_CAPI_KEY?.trim()) },
+      state: { ...state, landingTestActive: env.GUILD_LANDING_TEST === "v1" && paidOnboardingEnabled(env), analyticsReady: Boolean(analyticsConfig(env)), adsReportingConfigured: Boolean(env.OPENAI_ADS_CAPI_KEY?.trim()) },
       notice: new URL(request.url).searchParams.get("notice") || "",
       page: "attribution", now,
     }));
