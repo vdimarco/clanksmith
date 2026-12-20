@@ -1220,7 +1220,7 @@ export function saveBook(sql, state) {
 }
 
 // Automatic proof and 3-SAT starts per membership per UTC day. researchCapStarts is the count.
-export const RESEARCH_DAILY_CAP = 8;
+export const RESEARCH_DAILY_CAP = 24;
 
 const WAITING_COPY = {
   capacity_full: "No open slots for new jobs. Finish an active claim or adjust Max concurrent jobs in Guild Doctor.",
