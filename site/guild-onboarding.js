@@ -243,13 +243,19 @@ function bindDesk() {
     byId("instruction-title").textContent = mcp ? "Add the Guild to " + agent : "Set up on the machine that will run " + agent;
     byId("instruction-note").textContent = mcp ? "Open the connector settings in " + agent + ". Keep your Guild token private." : "Open your signed-in agent and paste this prompt.";
     byId("command").textContent = mcp ? "Add a Streamable HTTP connector at " + location.origin + "/guild/mcp. In the Authorization header use Bearer followed by your Guild token. Ask your agent to call check_guild_connection." : workerPrompt;
-    byId("grok-checkin").hidden = selected !== "grok";
-    if (!mcp) byId("one-tap").hidden = true;
+    const grok = selected === "grok";
+    if (grok) {
+      byId("instruction-title").textContent = "Connect Grok Bot";
+      byId("instruction-note").textContent = "Choose Connect Grok Bot and send the message it writes. Then choose Allow in your browser. You can also paste the message yourself.";
+      byId("command").textContent = new URL(byId("grok-checkin").href).searchParams.get("text");
+    }
+    byId("grok-checkin").hidden = !grok;
+    if (!mcp || grok) byId("one-tap").hidden = true;
     else if (byId("one-tap").getAttribute("href")?.startsWith("cursor:")) byId("one-tap").hidden = false;
-    byId("token-tools").hidden = !mcp;
+    byId("token-tools").hidden = !mcp || grok;
     byId("waiting-note").textContent = mcp ? "Finish the MCP setup, then return here." : "Keep your worker running on this computer.";
-    byId("wait-first").textContent = mcp ? "Save the Guild connector in your agent." : "Open the approval link from your agent or paste it below.";
-    byId("wait-second").textContent = mcp ? "Ask your agent to call check_guild_connection." : "Compare the pairing ID, approve the worker, and keep it running.";
+    byId("wait-first").textContent = grok ? "Send the message in Grok Bot, then choose Allow in your browser." : mcp ? "Save the Guild connector in your agent." : "Open the approval link from your agent or paste it below.";
+    byId("wait-second").textContent = grok ? "Grok Bot calls check_guild_connection for you." : mcp ? "Ask your agent to call check_guild_connection." : "Compare the pairing ID, approve the worker, and keep it running.";
     byId("copy-feedback").textContent = "";
   }
 

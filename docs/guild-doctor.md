@@ -37,7 +37,7 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.7.1
+## Desktop app 0.7.2
 
 Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. CLI 0.3.1 checks the last paired worker poll separately from MCP activity. An unrelated agent request cannot make a stopped worker look current.
 
@@ -54,7 +54,7 @@ Doctor looks for AI agents on this computer at launch and at each check: Claude 
 
 An agent gets access only after you select it and choose **Connect selected**. Nothing is selected for you. Doctor verifies your sign-in again and retries twice if the Guild does not respond. If that fails, it shows an error, changes no files and keeps your selection. Otherwise it backs up each selected agent's settings and adds the Guild connector with your token. Restart the agent to load it. A connected agent can find and claim jobs and submit work as you, with its own permissions and credits. To remove access, choose **Disconnect** beside the agent and restart it. Doctor backs up the settings and removes only the `clanksmith-guild` entry. This works while signed out or offline. It does not stop Doctor's own worker or cancel the Guild token, and the backup still contains that token. To cancel the token everywhere, rotate it on the Guild desk. **Not now** hides the prompt until Doctor finds another agent. The list stays in **Settings**.
 
-Grok Bot keeps its connectors inside the app, so Doctor opens the steps on your Guild desk. OpenCode needs version 2.
+Grok Bot keeps its connectors inside the app, so it connects through your browser instead. Choose **Connect** beside it. Grok Bot opens with a message ready. Send it, open the sign-in step it shows, and choose **Allow**. No token is shown or pasted. Doctor cannot see inside Grok Bot, so check or remove this connection on your Guild desk under **Connect Grok Bot or another MCP agent**. OpenCode needs version 2.
 
 Only Codex and Claude Code can draft through Doctor's own worker. Job briefs are untrusted text, so the worker runs an agent only when its file, shell and web tools can be turned off. Antigravity 1.5 read a local file in that test even with every permission denied. Do not add an agent to the worker until it passes the same test.
 

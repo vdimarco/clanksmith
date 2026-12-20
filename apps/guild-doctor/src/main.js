@@ -15,7 +15,7 @@ import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
 import { createSession } from "./session.js";
-import { scanAgents } from "./agents.js";
+import { grokBotLink, scanAgents } from "./agents.js";
 
 // Node drops a connection attempt after 250 ms when a site has both IPv4 and
 // IPv6 addresses. One slow packet then looks like an outage.
@@ -408,6 +408,12 @@ ipcMain.handle("guild-doctor:disconnect-agent", async (_event, id) => {
   if (result.ok) alertBaseline = undefined;
   return result;
 });
+ipcMain.handle("guild-doctor:connect-grok-bot", async () => {
+  const origin = doctor.originOf(session.credential().origin);
+  if (!worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
+  if (!windowTest) await openGuild(grokBotLink(origin));
+  return true;
+});
 ipcMain.handle("guild-doctor:agent-steps", async () => {
   const origin = doctor.originOf(session.credential().origin);
   if (!worker.approvedOrigin(origin)) throw new Error("Check your Guild sign-in.");
@@ -504,6 +510,10 @@ if (selfTest) {
         disconnect[0].click();
         await new Promise(resolve => setTimeout(resolve, 300));
         if (!document.getElementById("agents-feedback").textContent.startsWith("Disconnected. Restart Codex")) return false;
+        const grokBot = document.querySelector("#agent-list [aria-label='Connect Grok Bot']");
+        if (!grokBot || grokBot.disabled) return false;
+        grokBot.click();
+        await rendered(() => document.getElementById("agents-feedback").textContent.startsWith("Finish in Grok Bot"), "Grok Bot steps");
         document.getElementById("agents-dialog").close();
         document.querySelector("nav [data-view=overview]").click();
         const pairedReport = { ...report, accountLabel: "Demo", work: {

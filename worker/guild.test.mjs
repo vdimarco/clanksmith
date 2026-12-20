@@ -195,7 +195,7 @@ test("disabling the paid rollout keeps paid arrivals and returning ad visitors o
   assert.match(signedIn, /Choose your agent/);
   assert.match(signedIn, /id="one-tap"/);
   assert.match(signedIn, /Add to Cursor/);
-  assert.match(signedIn, /Open Grok to check connection/);
+  assert.match(signedIn, />Connect Grok Bot</);
   assert.match(signedIn, /grokbot:\/\/app\/v1\/prompt\?text=/);
   const revealed = await post(env, {}, { url: origin + "/guild/onboarding/token", headers: { cookie, "content-type": "application/json" } });
   const tokenBody = await revealed.json();
@@ -276,7 +276,7 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
   assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=14"/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=15"/);
   assert.match(verified, /Step 2 of 5/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 

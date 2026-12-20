@@ -10,6 +10,7 @@ import { closedRounds, readPipeline } from "./guild/pipeline.mjs";
 // Public acquisition pages opt into measurement in withMeasurement.
 import { withMeasurement } from "./ads.mjs";
 import { handleGuild } from "./guild.mjs";
+import { connectorMetadata } from "./guild/connector-auth.mjs";
 import { privyReady } from "./guild/privy.mjs";
 import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
@@ -89,6 +90,8 @@ async function routeSite(request, env, options = {}) {
       return Response.redirect(url.toString(), 301);
     }
   }
+  const metadata = connectorMetadata(request);
+  if (metadata) return metadata;
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);

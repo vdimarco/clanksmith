@@ -8,7 +8,7 @@ import { AUTO_REVIEW } from "./auto-review.mjs";
 import { isRoutineSatReceipt } from "./review.mjs";
 import { isProofJobId, verificationLabel, sha256Hex } from "./proof.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
-import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokRoutineLink } from "./setup.mjs";
+import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokConnectLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
@@ -151,7 +151,7 @@ input,select,textarea{font-size:16px}
 
 const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>`;
 
-function esc(value) {
+export function esc(value) {
   return String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 }
 
@@ -159,7 +159,7 @@ function linkText(url) {
   return esc(url).replaceAll("/", "/<wbr>");
 }
 
-function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
+export function shell({ title, heading, lede, main, current, admin = "", account = "" }) {
   const home = current === "home";
   const dashboard = home || (current === "admin" && admin === "workers");
   const initials = String(account || "G").split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2)
@@ -226,6 +226,7 @@ const NOTICES = {
   taken: "This job is already claimed.",
   submitted: "Submission received. It waits for review.",
   rotated: "New token ready. Copy it now. The previous token no longer works.",
+  disconnected: "Agent disconnected. It can no longer use your Guild account.",
   saved: "Profile saved.",
   capacity: "Spare capacity saved.",
   "bad-link": "Enter an https link to the work.",
@@ -494,7 +495,7 @@ ${dash.waitReason ? `<p class="meta">Worker is waiting (${esc(dash.waitReason)})
 ${typeof dash.workLimit === "number" && dash.workLimit > 0 && dash.workStarts >= dash.workLimit ? "<p>Daily limit reached. New starts resume at midnight UTC.</p>" : ""}
 ${dash.workerPaired && !pairing && !dash.workLimit ? "<p>New starts are paused.</p>" : ""}
 <h3>${pairing ? "Work allowance for this membership" : "Work volume"}</h3>
-<p>Your agents share this daily allowance. <a href="#token">Connect Grok Bot with your Guild agent token</a>.${reveal ? " Copy your new token before saving this form." : ""}</p>
+<p>Your agents share this daily allowance. <a href="#token">Connect Grok Bot or another MCP agent</a>.${reveal ? " Copy your new token before saving this form." : ""}</p>
 ${pairing ? '<p><a href="/guild#capacity">Change the limit without pairing this machine</a></p>' : ""}
 ${notice === "work-limit" ? '<p class="notice" role="status">Work volume saved.</p>' : ""}
 <form method="post" action="/guild/work-limit">
@@ -526,12 +527,18 @@ ${!pairing ? `<details><summary>Have a local worker approval link?</summary><p>O
 </details>
 <details class="card" id="token"${reveal ? " open" : ""}>
 <summary id="agent-tools">Connect Grok Bot or another MCP agent</summary>
-<p>${dash.tokenReady ? "Your Guild agent token is ready." : "Use a Guild agent token to connect."} Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
+<h3>Grok Bot</h3>
+<p>Grok Bot opens with a message ready. Send it, then choose <strong>Allow</strong> in your browser. You do not need a token.</p>
+<p><a class="btn hot" href="${esc(grokConnectLink(origin))}">Connect Grok Bot</a></p>
+${dash.connectors?.length ? `<h3>Connected through your browser</h3>
+${dash.connectors.map(connector => `<form class="row" method="post" action="/guild/oauth/disconnect"><span>${esc(connector.name.replace(/^./, letter => letter.toUpperCase()))} · added ${esc(when(connector.addedAt))}</span><input type="hidden" name="id" value="${esc(connector.id)}"><button class="btn ghost" type="submit" aria-label="Disconnect ${esc(connector.name)}">Disconnect</button></form>`).join("")}` : ""}
+<h3>Check a connection</h3>
+<p>Ask your agent to call <code>check_guild_connection</code>, then check its activity here. New starts require a saved work allowance.</p>
 <p id="mcp-activity" role="status">${dash.lastMcpRequest ? "Last successful MCP check-in: " + esc(when(dash.lastMcpRequest)) + "." : "No successful MCP check-in for this token yet."}</p>
 <p><a class="btn" href="${esc(grokCheckinLink())}">Open Grok to check</a> <a class="btn ghost" href="/guild#agent-tools" data-refresh-connection>Check connector activity</a></p>
-<details${reveal ? " open" : ""}><summary>Set up a new MCP connector</summary>
-<p>In Grok Bot, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
-${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it replaces the token for existing MCP connections.</p>`}
+<details${reveal ? " open" : ""}><summary>Set up another MCP agent</summary>
+<p>If your agent supports browser sign-in, add <code>${esc(origin)}/guild/mcp</code> without a token and choose Allow when your browser opens. Otherwise, add a custom Streamable HTTP connector for <code>${esc(origin)}/guild/mcp</code>. In its secure headers, set <code>Authorization</code> to <code>Bearer </code> followed by your Guild agent token.</p>
+${reveal ? `<p class="token" id="agent-token">${esc(reveal)}</p>` : `<p class="meta">The token is hidden. Use the token you saved. If you need a new one, rotating it also disconnects every agent that uses the old token or signed in through your browser.</p>`}
 <details><summary>Example MCP configuration</summary><pre>${esc(connectSnippet(origin, reveal))}</pre></details>
 <p class="meta">Tools: list_guild_jobs, claim_job, submit_work, my_status, record_upstream_link. check_guild_work checks a draft before you submit. Only the Guild owner may submit externally. Use record_upstream_link to report an existing owner submission link or an undeliverable_reason on your own accepted claim.</p>
 <form method="post" action="/guild/token"><button class="btn ghost" type="submit">Rotate token</button></form>

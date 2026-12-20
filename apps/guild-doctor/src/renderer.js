@@ -474,7 +474,7 @@ $("capacity-form").addEventListener("submit", async event => {
 // The scan lists agents. Nothing is selected or changed until the member confirms.
 const agentState = {
   correct: "Connected", missing: "Not connected", wrong: "Guild connection needs an update",
-  "in-app": "Add the Guild inside the app",
+  "in-app": "Connects through your browser",
 };
 let agentScan = { agents: [], isNew: false };
 function agentDetail(agent) {
@@ -513,12 +513,13 @@ function renderAgents() {
     text.append(agent.label, detail);
     row.append(text);
     if (agent.state === "in-app") {
-      const steps = document.createElement("button");
-      steps.type = "button";
-      steps.className = "outline";
-      steps.textContent = "Show steps";
-      steps.addEventListener("click", () => bridge.agentSteps().catch(() => agentFeedback("Could not open your browser.", "fail")));
-      row.append(steps);
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "outline";
+      open.textContent = "Connect";
+      open.setAttribute("aria-label", "Connect " + agent.label);
+      open.addEventListener("click", () => openGrokBot(agent));
+      row.append(open);
     } else if (selectable) {
       const box = document.createElement("input");
       box.type = "checkbox";
@@ -541,6 +542,16 @@ function renderAgents() {
   agentFeedback(!agents.length ? "No supported agents were found. Install one, then check again."
     : !canConnect() ? "Sign in to the Guild before connecting an agent." : "");
   selectedAgents();
+}
+// Doctor cannot see connectors inside Grok Bot, so it never reports this as connected.
+async function openGrokBot(agent) {
+  try {
+    await bridge.connectGrokBot();
+    agentFeedback("Finish in " + agent.label + ":\n1. Send the message that is ready in the chat.\n2. Open the sign-in step it shows.\n3. Choose Allow in your browser.", "info");
+  } catch {
+    agentFeedback("Could not open " + agent.label + ". Your Guild desk has the steps.", "fail");
+    bridge.agentSteps().catch(() => {});
+  }
 }
 function selectedAgents() {
   const ids = [...$("agent-list").querySelectorAll("input:checked:not(:disabled)")].map(box => box.value);

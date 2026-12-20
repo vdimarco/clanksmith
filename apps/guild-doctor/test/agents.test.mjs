@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { scanAgents } from "../src/agents.js";
+import { grokBotLink, scanAgents } from "../src/agents.js";
+import { grokConnectLink } from "../../../worker/guild/setup.mjs";
 
 const connections = ["codex", "claude-code", "cursor", "grok", "muse"].map(id => ({ id, label: id, installed: false, state: "missing", reason: "" }));
 const jwt = claims => ["e30", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".");
@@ -55,7 +56,16 @@ test("an unexpected plan value is dropped", async t => {
   assert.deepEqual([claude.signedIn, claude.plan], [true, ""]);
 });
 
-test("Grok Bot is listed with steps, because its connectors live in the app", async t => {
+test("the Grok Bot message matches the one on the Guild desk and fits the app's limit", () => {
+  const link = grokBotLink("https://clanksmith.com");
+  assert.equal(link, grokConnectLink("https://clanksmith.com"));
+  const text = new URL(link).searchParams.get("text");
+  assert.ok(text.length <= 1000);
+  assert.match(text, /https:\/\/clanksmith\.com\/guild\/mcp/);
+  assert.doesNotMatch(link, /gld_/);
+});
+
+test("Grok Bot is listed for browser sign-in, because its connectors live in the app", async t => {
   const home = fixture(t, { ".grokbot/state.json": "{}" });
   const found = await scanAgents({ home, connections: [], directories: [] });
   assert.deepEqual(found.map(agent => [agent.id, agent.state]), [["grok-bot", "in-app"]]);

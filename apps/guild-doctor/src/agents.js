@@ -29,6 +29,12 @@ async function installedCommand(names, directories) {
   return false;
 }
 
+// Grok Bot has no link that adds a connector. It can add one when the member sends this message.
+export function grokBotLink(origin) {
+  return "grokbot://app/v1/prompt?text=" + encodeURIComponent("Add a custom MCP server named clanksmith-guild at " + origin +
+    "/guild/mcp. It signs in through my browser, so do not ask me for a token or API key. Show me the sign-in step. After I choose Allow, call check_guild_connection and tell me whether it connected.");
+}
+
 const exists = path => stat(path).then(() => true, () => false);
 
 // Returns null when the file is missing, and undefined when it is unreadable.
@@ -79,7 +85,7 @@ export async function scanAgents({ home, connections, directories = searchPaths(
     return { id, label, ...account, connected, state, reason, drafts: id === "codex" || id === "claude-code" };
   }));
   if (await exists(join(home, ".grokbot")) || await installedCommand(COMMANDS["grok-bot"], directories)) {
-    // Grok Bot keeps its connectors in the app, so Doctor can only open the steps.
+    // Grok Bot keeps its connectors in the app, so Doctor opens it with the request written.
     found.push({ id: "grok-bot", label: "Grok Bot", ...UNKNOWN, connected: false, state: "in-app", reason: "", drafts: false });
   }
   return found.filter(Boolean);

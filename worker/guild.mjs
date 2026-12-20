@@ -55,6 +55,11 @@ import {
 import { asGuildJob, performGuildTool } from "./guild/tools.mjs";
 import { attachDueSoon } from "./guild/due-soon.mjs";
 import { cursorInstallLink } from "./guild/setup.mjs";
+import {
+  CODE_TTL_MS, CONNECT_COOKIE, CONNECT_COOKIE_TTL_S,
+  approvalQuery, exchangeCode, publicOptions, readApproval, registerClient, returnLink, signInChallenge,
+} from "./guild/connector-auth.mjs";
+import { renderConnectorApproval, renderConnectorReturn, renderConnectorSignIn } from "./guild/connector-pages.mjs";
 import { doctorDownloadUrls, renderDoctorChooser, renderDoctorHolding } from "./guild/doctor.mjs";
 import { cleanVersion, parseCapacityInput } from "./guild/capacity.mjs";
 
@@ -862,6 +867,9 @@ async function enterGuild(request, env, ctx) {
       scheduleSignupAlerts(env, ctx, signupClient(request, result.verificationEventId));
     }
     console.log(JSON.stringify({ event: "guild.enter", result: "active" }));
+    // Sign-in started from a connector in this browser, so return to its approval page.
+    const approval = waitingApproval(request);
+    if (approval) return redirect(new URL("/guild/oauth/authorize?" + approvalQuery(approval), request.url).href, [cookie]);
     const desk = new URL(memberOnboardingPath(result, env) || "/guild?joined=1", request.url);
     if (result.connectDoctor) desk.searchParams.set("doctor", "connect");
     if (result.doctorSetupId) desk.searchParams.set("setup", result.doctorSetupId);
@@ -2315,7 +2323,11 @@ async function guildMcp(request, env, ctx) {
   try { member = await memberFromAgent(request, env); } catch (error) { return deskDown(request, error); }
   if (!member) {
     await rememberMcpServeAuth(request, env);
-    return json({ error: "Connect with your guild agent token." }, 401);
+    return json({ error: "Connect with your guild agent token." }, 401, {
+      "www-authenticate": signInChallenge(new URL(request.url).origin),
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "www-authenticate",
+    });
   }
   return handleMcp(request, {
     createServer: createGuildServer,
@@ -2357,6 +2369,81 @@ async function guildMcp(request, env, ctx) {
       }
       return result;
     },
+  });
+}
+
+function waitingApproval(request) {
+  const saved = readCookie(request, CONNECT_COOKIE);
+  return saved ? readApproval(Object.fromEntries(new URLSearchParams(saved)), new URL(request.url).origin) : null;
+}
+
+async function connectorSignIn(request, env, action) {
+  const url = new URL(request.url);
+  if (action === "register" || action === "token") {
+    if (request.method === "OPTIONS") return publicOptions();
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    let input;
+    try { input = await readBody(request); } catch (error) { return json({ error: "invalid_request" }, error.status || 413); }
+    if (action === "register") return registerClient(input, randomToken("gcl_"), Date.now());
+    try {
+      const response = await exchangeCode(input, url.origin, {
+        hash: sha256, newToken: () => randomToken("gld_"), call: (method, args) => deskCall(env, method, args), now: Date.now(),
+      });
+      console.log(JSON.stringify({ event: "guild.connector", result: response.ok ? "connected" : "refused" }));
+      return response;
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+  }
+  if (action === "disconnect") {
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    const ready = await memberPost(request, env);
+    if (ready instanceof Response) return ready;
+    try {
+      const result = await deskCall(env, "removeConnector", { memberId: ready.member.id, id: ready.input.id });
+      if (!result.ok) return fail(request, result.error, 400);
+      return redirect(new URL("/guild?notice=disconnected#agent-tools", url).href);
+    } catch (error) { return deskDown(request, error); }
+  }
+  if (action !== "authorize") return json({ error: "Not found." }, 404);
+  if (request.method === "GET" || request.method === "HEAD") {
+    const approval = readApproval(Object.fromEntries(url.searchParams), url.origin);
+    if (!approval) return html(renderMessage({ title: "Sign-in request not recognized", message: "The Guild cannot use this request. Go back to your agent and start again.", link: "/guild#agent-tools", linkLabel: "Open your Guild desk" }), 400);
+    let member;
+    try { member = await memberFromCookie(request, env); } catch (error) { return deskDown(request, error); }
+    if (member) return html(renderConnectorApproval({ approval, email: member.email }));
+    return html(renderConnectorSignIn({ approval, siteKey: env.TURNSTILE_SITE_KEY || "" }), 200, {
+      "set-cookie": setCookie(CONNECT_COOKIE, approvalQuery(approval), request, CONNECT_COOKIE_TTL_S),
+    });
+  }
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  // Approval gives an app access, so require proof that the form came from this site.
+  if (!request.headers.get("origin") && request.headers.get("sec-fetch-site") !== "same-origin")
+    return fail(request, "Use the approval page to connect your agent.", 403);
+  const ready = await memberPost(request, env);
+  if (ready instanceof Response) return ready;
+  const approval = readApproval(ready.input, url.origin);
+  if (!approval || !["allow", "deny"].includes(ready.input.decision)) return fail(request, "Go back to your agent and start again.", 400);
+  // The member may have switched accounts in another tab since this page opened.
+  if (ready.input.account !== ready.member.email) return fail(request, "Your Guild account changed. Go back to your agent and start again.", 409);
+  let result = { error: "access_denied" };
+  if (ready.input.decision === "allow") {
+    const code = randomToken("gcc_");
+    const now = Date.now();
+    try {
+      const saved = await deskCall(env, "saveConnectorCode", {
+        memberId: ready.member.id, codeHash: await sha256(code), clientId: approval.client_id, redirect: approval.redirect_uri,
+        challenge: approval.code_challenge, name: approval.name, expiresAt: now + CODE_TTL_MS, now,
+      });
+      if (!saved.ok) return fail(request, saved.error, 400);
+    } catch (error) { return deskDown(request, error); }
+    result = { code };
+  }
+  // The security policy blocks a redirect from a form to another app, so a page sends the member back.
+  const link = returnLink(approval, result);
+  return html(renderConnectorReturn({ allowed: Boolean(result.code), name: approval.name, link }), 200, {
+    refresh: "0;url=" + link,
+    "set-cookie": setCookie(CONNECT_COOKIE, "", request, 0),
   });
 }
 
@@ -2592,6 +2679,7 @@ async function handleGuildRequest(request, env, ctx) {
   }
   if (path === "/guild/doctor" || path.startsWith("/guild/doctor/")) return guildDoctor(request, env, path);
   if (path === "/guild/mcp") return guildMcp(request, env, ctx);
+  if (path.startsWith("/guild/oauth/")) return connectorSignIn(request, env, path.slice("/guild/oauth/".length));
   if (path === "/guild/review-connection") return request.method === "POST" ? reviewConnection(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/connections") {
     if (request.method === "POST") {
