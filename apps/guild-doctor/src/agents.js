@@ -73,14 +73,14 @@ const accounts = {
 };
 
 export async function scanAgents({ home, connections, directories = searchPaths() }) {
-  const found = await Promise.all(connections.map(async ({ id, label, installed, state, reason }) => {
+  const found = await Promise.all(connections.map(async ({ id, label, installed, connected = false, state, reason }) => {
     if (!installed && !(COMMANDS[id] && await installedCommand(COMMANDS[id], directories))) return null;
     const account = await (accounts[id]?.(home) ?? UNKNOWN);
-    return { id, label, ...account, state, reason, drafts: id === "codex" || id === "claude-code" };
+    return { id, label, ...account, connected, state, reason, drafts: id === "codex" || id === "claude-code" };
   }));
   if (await exists(join(home, ".grokbot")) || await installedCommand(COMMANDS["grok-bot"], directories)) {
     // Grok Bot keeps its connectors in the app, so Doctor can only open the steps.
-    found.push({ id: "grok-bot", label: "Grok Bot", ...UNKNOWN, state: "in-app", reason: "", drafts: false });
+    found.push({ id: "grok-bot", label: "Grok Bot", ...UNKNOWN, connected: false, state: "in-app", reason: "", drafts: false });
   }
   return found.filter(Boolean);
 }

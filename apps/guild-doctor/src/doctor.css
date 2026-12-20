@@ -161,7 +161,9 @@ footer button{min-height:34px}
 #agents-panel .actions{flex:none}
 #agent-list{list-style:none;margin:14px 0;padding:0;max-height:320px;overflow-y:auto}
 #agent-list li+li{border-top:1px solid var(--line)}
-#agent-list .line{padding-block:11px;gap:18px;font-weight:500}
+#agent-list .line{gap:18px;font-weight:500}
+#agent-list li>.line{flex:1;padding-block:11px}
+#agent-list button{flex:none}
 #agent-list input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--green)}
 #agents-note,#agents-feedback{font-size:13px;white-space:pre-line}
 #agents-feedback:not(:empty){margin-top:10px}

@@ -164,3 +164,23 @@ test("only the agents the member selected are changed", async () => {
   assert.equal((await session.connectAgents(["cursor"])).ok, true);
   assert.deepEqual(writes, [["cursor"]]);
 });
+
+test("an agent can be disconnected while signed out, and the files are checked again", async () => {
+  const { session, doctor, reports } = fixture();
+  doctor.runChecks = async () => report("first", "sign-in");
+  await session.check();
+  assert.equal(session.signedIn(), false);
+  const stale = Promise.withResolvers();
+  doctor.runChecks = () => stale.promise;
+  const pending = session.check();
+  const removed = [];
+  doctor.removeLocalEntry = options => { removed.push(options); return { action: "updated", path: "mcp.json" }; };
+  doctor.runChecks = async () => ({ ...report("first"), fresh: true });
+  assert.deepEqual(session.disconnectAgent("cursor"), { ok: true });
+  stale.resolve(report("first"));
+  await pending;
+  assert.deepEqual(removed, [{ home: "fixture", id: "cursor" }]);
+  assert.equal(reports.at(-1).fresh, true);
+  doctor.removeLocalEntry = () => ({ action: "failed", path: "mcp.json", error: "Delete it manually." });
+  assert.deepEqual(session.disconnectAgent("cursor"), { ok: false, error: "Delete it manually." });
+});

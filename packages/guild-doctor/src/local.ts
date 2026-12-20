@@ -20,6 +20,8 @@ export type ConfigTarget = {
 
 export type AgentConnection = Pick<ConfigTarget, "id" | "label" | "path" | "installed"> & {
   state: "correct" | "missing" | "wrong" | "unreadable";
+  // A Guild entry is present, even if it is disabled or out of date.
+  connected: boolean;
   reason: string;
 };
 
@@ -239,6 +241,56 @@ function inspect(target: ConfigTarget, origin: string, token: string): { source:
   }
 }
 
+function serverList(root: TomlTable, format: ConfigFormat) {
+  const parent = format === "opencode" ? root.mcp : root;
+  if (!isTable(parent)) return null;
+  const key = format.endsWith("-toml") ? "mcp_servers" : format === "vscode-servers" || format === "opencode" ? "servers" : "mcpServers";
+  const servers = parent[key];
+  return isTable(servers) && GUILD_MCP_NAME in servers ? servers : null;
+}
+
+// Cut the Guild table and its subtables. Comments above the next table stay.
+function cutTomlTable(source: string, path: string[]) {
+  const header = new RegExp("^\\s*\\[\\s*" + path.map(tomlName).join("\\s*\\.\\s*") + "\\s*(?:\\.[^\\]]*)?\\]\\s*(?:#.*)?\\r?$");
+  const kept: string[] = [];
+  let held: string[] = [];
+  let cutting = false;
+  for (const line of source.split("\n")) {
+    if (/^\s*\[/.test(line)) {
+      const next = header.test(line);
+      if (cutting && !next) kept.push(...held);
+      held = [];
+      cutting = next;
+    }
+    if (!cutting) kept.push(line);
+    else if (/^\s*(?:#.*)?\r?$/.test(line)) held.push(line);
+    else held = [];
+  }
+  return [...kept, ...held].join("\n").replace(/(\r?\n)(?:[ \t]*\r?\n)+$/, "$1");
+}
+
+// Returns null when there is no Guild entry, and no text when Doctor cannot
+// remove the entry without changing something else.
+function removal(target: ConfigTarget): { source: string; next?: string } | null {
+  if (!target.exists) return null;
+  const source = readFileSync(target.path, "utf8");
+  const parseOptions = { integersAsBigInt: true } as const;
+  const toml = target.format.endsWith("-toml");
+  const root = toml ? parse(source, parseOptions) : source.trim() ? JSON.parse(source) : {};
+  const servers = isTable(root) ? serverList(root, target.format) : null;
+  if (!servers) return null;
+  delete servers[GUILD_MCP_NAME];
+  if (!toml) return { source, next: JSON.stringify(root, null, 2) + "\n" };
+  const next = cutTomlTable(source, ["mcp_servers", GUILD_MCP_NAME]);
+  try {
+    const result = parse(next, parseOptions);
+    // The parent table disappears with its last server unless it has its own header.
+    if (!Object.keys(servers).length && !("mcp_servers" in result)) delete root.mcp_servers;
+    if (isDeepStrictEqual(result, root)) return { source, next };
+  } catch { /* Leave this file for the member. */ }
+  return { source };
+}
+
 type LocalOptions = {
   home: string;
   origin?: string;
@@ -267,7 +319,9 @@ export function agentConnections(options: LocalOptions): AgentConnection[] {
   return configTargets(options.home, options.platform, options.env).map((target) => {
     const { plan } = inspect(target, origin, options.token || "");
     const { id, label, path, installed } = target;
-    return { id, label, path, installed, state: plan.state, reason: plan.state === "unreadable" ? plan.reason : "" };
+    let connected = false;
+    try { connected = removal(target) !== null; } catch { /* Reported as unreadable. */ }
+    return { id, label, path, installed, connected, state: plan.state, reason: plan.state === "unreadable" ? plan.reason : "" };
   });
 }
 
@@ -338,7 +392,7 @@ function writeConfig(target: ConfigTarget, source: string, next: string, now: Da
   const backup = backupPath(target.path, now);
   try {
     writeFileSync(temp, next, { flag: "wx", mode: 0o600 });
-    if (!readFileSync(target.path).equals(Buffer.from(source))) throw new Error("The configuration changed. Check it again before fixing.");
+    if (!readFileSync(target.path).equals(Buffer.from(source))) throw new Error("The configuration changed. Check the agent list and try again.");
     writeFileSync(backup, source, { flag: "wx", mode: 0o600 });
     renameSync(temp, target.path);
   } finally {
@@ -363,4 +417,27 @@ export function applyLocalFixes(options: LocalOptions & { token: string; now?: D
       return { path, action: "failed", error: error instanceof Error ? error.message : "Could not write the config." };
     }
   });
+}
+
+// Remove only the Guild entry from one agent. This needs no sign-in or
+// connection, so a member can always take access away.
+export function removeLocalEntry(options: Pick<LocalOptions, "home" | "platform" | "env"> & { id: string; now?: Date }): FixResult {
+  const target = configTargets(options.home, options.platform, options.env).find((item) => item.id === options.id);
+  if (!target) return { path: "", action: "failed", error: "Check the agent list and try again." };
+  const { path, label } = target;
+  let plan: ReturnType<typeof removal>;
+  try {
+    plan = removal(target);
+  } catch {
+    return { path, action: "failed", error: label + " has a config Guild Doctor could not read. Check its syntax and permissions." };
+  }
+  if (!plan) return { path, action: "skipped" };
+  if (plan.next === undefined) {
+    return { path, action: "failed", error: "Doctor could not remove this entry safely. Delete the " + GUILD_MCP_NAME + " entry in " + path + "." };
+  }
+  try {
+    return { path, action: "updated", backup: writeConfig(target, plan.source, plan.next, options.now || new Date()) };
+  } catch (error) {
+    return { path, action: "failed", error: error instanceof Error ? error.message : "Could not write the config." };
+  }
 }
