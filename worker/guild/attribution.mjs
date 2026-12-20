@@ -168,6 +168,19 @@ export function attributionReport({ members, claims, ledger }, sum, deliveryNow)
       receipts: [], guildSplit: [], membersPaid: [], reporting: {}, setup: {},
     });
     const group = groups.get(key);
+    if (Number.isFinite(deliveryNow) && member.analytics) {
+      const a = member.analytics;
+      const stats = group.analytics ??= { accepted: 0, pending: 0, rejected: 0, overflow: 0, errors: {} };
+      stats.accepted += a.accepted || 0;
+      stats.overflow += a.overflow || 0;
+      for (const row of a.queue || []) {
+        stats[row.failed ? "rejected" : "pending"]++;
+        if (row.httpStatus != null) {
+          const label = Number.isInteger(row.httpStatus) && row.httpStatus > 0 ? "HTTP " + row.httpStatus : "network error";
+          stats.errors[label] = (stats.errors[label] || 0) + 1;
+        }
+      }
+    }
     byMember.set(member.id, group);
     group.requested++;
     if (t.verified != null) group.verified++;

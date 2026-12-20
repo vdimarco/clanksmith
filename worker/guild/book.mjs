@@ -3060,7 +3060,7 @@ function guildTaskLine(task) {
 const ANALYTICS_PROPS = ["job_id", "claim_id"];
 
 function queueAnalytics(member, event, properties = {}, once = false) {
-  if (!member || !event || isTestSignup(member)) return;
+  if (!member || !event || isReportingTest(member) || member.analytics?.blocked) return;
   member.analytics ??= { sent: {}, queue: [] };
   if (once && member.analytics.sent[event]) return;
   if (once) member.analytics.sent[event] = true;
@@ -3073,7 +3073,13 @@ function queueAnalytics(member, event, properties = {}, once = false) {
   }
   const ad = firstAd(member.funnel);
   if (member.funnel?.allowed && ad) safe.guild_ad_id = ad;
-  member.analytics.queue = [...member.analytics.queue, { event, memberId: member.id, properties: safe }].slice(-30);
+  // Preserve unacknowledged milestones. A noisy repeat must never evict a signup.
+  const queue = member.analytics.queue;
+  if (!once && queue.length >= 30) {
+    member.analytics.overflow = (member.analytics.overflow || 0) + 1;
+    return;
+  }
+  queue.push({ event, memberId: member.id, properties: safe, id: crypto.randomUUID(), at: Date.now() });
 }
 
 function closeNote(title, reason) {
@@ -3775,6 +3781,9 @@ export class GuildBook {
       }
       if (created || wasInvited) {
         member.funnel = firstTouch(utm, { onboardingPreview, onboardingPaid, onboardingOrganic }, measurement, now);
+        if (measurement?.blocked || (onboardingPreview && !onboardingPaid && !onboardingOrganic)) {
+          member.analytics = { blocked: true, queue: [], sent: {} };
+        }
         queueAnalytics(member, "signup_started", {}, true);
       } else if (member.status === "pending" && (measurement?.blocked || (onboardingPaid && !measurement?.allowed))) {
         suppressReporting(member);
@@ -3857,7 +3866,10 @@ export class GuildBook {
       const nowIso = new Date(now).toISOString();
       const excludeAds = link.onboardingPreview && !link.onboardingPaid;
       member.previewOnly = Boolean(excludeAds && !link.onboardingOrganic);
-      if (blocked || (!wasActive && member.previewOnly)) suppressReporting(member);
+      if (blocked || (!wasActive && member.previewOnly)) {
+        suppressReporting(member);
+        member.analytics = { ...member.analytics, blocked: true, queue: [] };
+      }
       if (member.status !== "active") {
         if (excludeAds) member.previewSignup = true;
         if (!excludeAds || link.onboardingOrganic) {
@@ -5909,19 +5921,49 @@ export class GuildBook {
     });
   }
 
-  async takeAnalytics() {
-    // Every Guild route drains analytics. An empty queue needs no snapshot or save.
-    const pending = await this.readOnly(() => this.state.members.some(m => m.analytics?.queue?.length));
-    if (!pending) return [];
+  async leaseAnalytics({ now }) {
+    const due = row => !row.failed && !(row.next > now);
+    const ready = m => m.status !== "removed" && !m.analytics?.blocked && !isReportingTest(m) &&
+      m.analytics?.queue?.some(due);
+    if (!await this.readOnly(() => this.state.members.some(ready))) return [];
     return this.run(() => {
-      const events = [];
+      const batch = [];
       for (const member of this.state.members) {
-        const queue = member.analytics?.queue || [];
-        if (!queue.length) continue;
-        events.push(...queue);
-        member.analytics.queue = [];
+        if (!ready(member)) continue;
+        for (const row of member.analytics.queue) {
+          if (!due(row)) continue;
+          row.id ||= crypto.randomUUID();
+          row.at ||= now;
+          row.attempt = (row.attempt || 0) + 1;
+          row.next = now + 120000;
+          if (!member.funnel?.allowed && row.properties) delete row.properties.guild_ad_id;
+          batch.push({ ...row, memberId: member.id });
+          if (batch.length === 5) return batch;
+        }
       }
-      return events;
+      return batch;
+    });
+  }
+
+  finishAnalytics({ results, now }) {
+    return this.run(() => {
+      let sent = 0;
+      for (const { memberId, id, attempt, status } of results) {
+        const analytics = this.member(memberId)?.analytics;
+        const row = analytics?.queue.find(r => r.id === id);
+        if (!row || row.attempt !== attempt || row.completedAttempt === attempt) continue;
+        row.completedAttempt = attempt;
+        if (status >= 200 && status < 300) {
+          analytics.queue.splice(analytics.queue.indexOf(row), 1);
+          analytics.accepted = (analytics.accepted || 0) + 1;
+          sent++;
+        } else {
+          row.httpStatus = status;
+          if ([400, 413, 422].includes(status)) row.failed = true;
+          else row.next = now + Math.min(6 * HOUR_MS, 60000 * 2 ** Math.min(attempt, 9));
+        }
+      }
+      return sent;
     });
   }
 

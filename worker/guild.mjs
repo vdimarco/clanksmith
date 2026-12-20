@@ -30,7 +30,7 @@ import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-b
 import { withTestMode } from "./guild/test-mode.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
-import { flushGuildAnalytics } from "./guild/analytics.mjs";
+import { analyticsConfig, flushGuildAnalytics } from "./guild/analytics.mjs";
 import { privyReady, verifyPrivyAccessToken } from "./guild/privy.mjs";
 import {
   ONBOARDING_PATH, ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH,
@@ -1550,7 +1550,7 @@ async function adminPage(request, env, section = "overview") {
     const now = Date.now();
     const cohort = section === "attribution" ? cohortDates(new URL(request.url).searchParams, now) : undefined;
     const adsPage = state => html(renderAdmin({
-      state: { ...state, adsReportingConfigured: Boolean(env.OPENAI_ADS_CAPI_KEY?.trim()) },
+      state: { ...state, analyticsReady: Boolean(analyticsConfig(env)), adsReportingConfigured: Boolean(env.OPENAI_ADS_CAPI_KEY?.trim()) },
       notice: new URL(request.url).searchParams.get("notice") || "",
       page: "attribution", now,
     }));
@@ -2660,14 +2660,19 @@ async function runHourlyReview(request, env) {
   } catch { return json({ ok: false }, 503); }
 }
 
+export function retryGuildAnalytics(env) {
+  return flushGuildAnalytics(env, (method, args) => deskCall(env, method, args)).catch(() => {
+    console.log(JSON.stringify({ event: "guild.analytics", result: "error" }));
+  });
+}
+
 export async function handleGuild(request, env, ctx) {
   if (new URL(request.url).pathname === "/guild/hourly-review") return runHourlyReview(request, env);
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {
-    await flushGuildAnalytics(env, (method, args) => deskCall(env, method, args)).catch(() => {
-      console.log(JSON.stringify({ event: "guild.analytics", result: "error" }));
-    });
+    if (ctx?.waitUntil && analyticsConfig(env)) ctx.waitUntil(retryGuildAnalytics(env));
+    else await retryGuildAnalytics(env);
   }
 }
 
