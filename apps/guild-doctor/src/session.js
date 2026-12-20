@@ -8,7 +8,9 @@ function same(a, b) {
   return a?.token === b?.token && a?.origin === b?.origin;
 }
 
-export function createSession({ home, doctor, publish, message }) {
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+export function createSession({ home, doctor, publish, message, wait = pause }) {
   let current;
   let pending;
   let attempt = 0;
@@ -111,11 +113,21 @@ export function createSession({ home, doctor, publish, message }) {
   async function connectAgents(selected) {
     if (!Array.isArray(selected) || !selected.length || !selected.every(id => typeof id === "string"))
       return { ok: false, error: "Select at least one agent." };
-    if (!signedIn()) return { ok: false, error: "Check sign-in and Guild MCP before connecting an agent." };
-    const saved = current.saved;
-    const report = await check();
-    if (!same(saved, current.saved) || !signedIn()) {
-      return { ok: false, error: "Sign-in changed or verification failed. No files were changed." };
+    const saved = credential();
+    let report = await check();
+    // The Guild can be unreachable for a few seconds, such as during an update.
+    for (const delay of [2000, 5000]) {
+      if (!report?.connectionInterrupted || !same(saved, credential())) break;
+      await wait(delay);
+      report = await check();
+    }
+    if (!same(saved, credential()) || !same(saved, current?.saved))
+      return { ok: false, error: "Your Guild sign-in changed while Doctor was checking it. Review the list and try again." };
+    if (report?.connectionInterrupted)
+      return { ok: false, error: "Doctor could not reach the Guild. Your sign-in is still saved. Wait a minute, then try again." };
+    if (!signedIn()) {
+      const failure = report?.checks.find(row => ["sign-in", "mcp"].includes(row.id) && row.status !== "ok");
+      return { ok: false, error: (failure?.detail || "The Guild could not verify this sign-in.") + " Sign in again, then connect your agents." };
     }
     const options = { home, ...saved };
     const fixes = doctor.applyLocalFixes({ ...options, selected });

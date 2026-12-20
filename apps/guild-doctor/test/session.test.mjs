@@ -25,7 +25,7 @@ function fixture() {
     refreshLocalCheck: result => report(result.accountId),
     saveCapacity: async options => { changes.push(options); return { ok: true }; },
   };
-  const session = createSession({ home: "fixture", doctor, publish: value => reports.push(value), message: text => messages.push(text) });
+  const session = createSession({ home: "fixture", doctor, publish: value => reports.push(value), message: text => messages.push(text), wait: async () => {} });
   return { session, reports, messages, changes, doctor };
 }
 
@@ -183,4 +183,25 @@ test("an agent can be disconnected while signed out, and the files are checked a
   assert.equal(reports.at(-1).fresh, true);
   doctor.removeLocalEntry = () => ({ action: "failed", path: "mcp.json", error: "Delete it manually." });
   assert.deepEqual(session.disconnectAgent("cursor"), { ok: false, error: "Delete it manually." });
+});
+
+test("connecting an agent survives a short outage and explains a longer one", async () => {
+  const { session, doctor, changes } = fixture();
+  await session.check();
+  const outage = { ...report(undefined, "sign-in"), connectionInterrupted: true };
+  let failures = 2;
+  doctor.runChecks = async () => failures-- > 0 ? outage : report("first");
+  assert.equal((await session.connectAgents(["cursor"])).ok, true);
+  assert.equal(changes.length, 1);
+  failures = 3;
+  const offline = await session.connectAgents(["cursor"]);
+  assert.match(offline.error, /could not reach the Guild/);
+  assert.equal(changes.length, 1);
+  // The next attempt does not need a separate check first.
+  assert.equal((await session.connectAgents(["cursor"])).ok, true);
+  let checks = 0;
+  doctor.runChecks = async () => { checks++; return report("first", "sign-in"); };
+  assert.match((await session.connectAgents(["cursor"])).error, /sign-in needs attention Sign in again/);
+  assert.equal(checks, 1);
+  assert.equal(changes.length, 2);
 });

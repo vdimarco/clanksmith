@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -91,6 +92,24 @@ async function quit(view, run) {
   await until("the sign-in listener to close", async () => !await up(LISTENER));
 }
 
+// A stand-in Guild on this computer. It can drop out as the real one does.
+const token = "gld_" + "b".repeat(43);
+let outage = 0;
+const guild = createServer((request, response) => {
+  request.resume();
+  const now = Date.now();
+  const down = outage > 0 && request.url === "/guild/doctor";
+  if (down) outage--;
+  const known = request.headers.authorization === "Bearer " + token;
+  const body = request.url === "/guild/mcp" ? { result: { serverInfo: { name: "stand-in" } } } : {
+    ok: true, now, accountId: "member", payoutSet: true, payoutSource: "external",
+    agent: { lastMcpRequest: now, lastWorkPoll: now, lastPairedWorkPoll: 0, workerPaired: false },
+    work: { workLimit: 1, allowResearch: true, research: { cap: 8, used: 1, capped: false, freesAt: null }, wait: null, hold: "", eligible: 1, reasons: {}, reasonLines: [] },
+    capacity: { maxConcurrent: 1, hoursPerWeek: 1, openSlots: 1, activeClaims: 0, set: true, lastSeen: now, online: true, stale: false, agentState: "idle", version },
+  };
+  response.writeHead(down ? 503 : known ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(down ? {} : body));
+});
+
 const runs = [];
 let failed;
 try {
@@ -146,6 +165,40 @@ try {
   assert.equal(await view.run("document.querySelectorAll('#agent-list .disconnect').length"), 0);
   await view.run("document.getElementById('agents-dialog').close()");
   log("disconnected an agent and kept its other server");
+
+  // Signed in, connect an agent with the real button while the Guild drops out.
+  await new Promise(done => guild.listen(0, "127.0.0.1", done));
+  const origin = "http://127.0.0.1:" + guild.address().port;
+  mkdirSync(join(profile, ".config", "clanksmith"), { recursive: true });
+  writeFileSync(join(profile, ".config", "clanksmith", "guild-doctor.json"), JSON.stringify({ token, origin }));
+  await view.run("window.guildDoctor.check()");
+  await until("the sign-in", () => view.run("verified(report)"));
+  await view.run("openAgents()");
+  const feedback = () => view.run("(({ textContent, dataset }) => ({ text: textContent, tone: dataset.tone }))(document.getElementById('agents-feedback'))");
+  const press = () => view.run("document.getElementById('agents-connect').click()");
+  await view.run("document.querySelector('#agent-list input[value=cursor]').click()");
+  outage = 3;
+  await press();
+  const refused = await until("the connect error", async () => { const shown = await feedback(); return shown.tone === "fail" && shown; });
+  assert.match(refused.text, /^Not connected. No files were changed.\nDoctor could not reach the Guild/);
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), keep);
+  assert.equal(await view.run("document.querySelector('#agent-list input[value=cursor]').checked"), true, "The selection was lost.");
+  if (shot) {
+    const { result } = await view.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(shot.replace(/(\.png)?$/, "-error.png"), Buffer.from(result.data, "base64"));
+  }
+  outage = 1;
+  await press();
+  const connected = await until("the agent to connect", async () => { const shown = await feedback(); return shown.tone && shown.text !== refused.text && shown; });
+  assert.deepEqual(connected, { text: "Connected. Restart each agent to load the Guild.", tone: "ok" });
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).mcpServers,
+    { ...keep.mcpServers, "clanksmith-guild": { type: "http", url: origin + "/guild/mcp", headers: { Authorization: "Bearer " + token } } });
+  if (shot) {
+    const { result } = await view.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(shot.replace(/(\.png)?$/, "-connected.png"), Buffer.from(result.data, "base64"));
+  }
+  log("connected an agent after the Guild dropped out");
+  await view.run("document.getElementById('agents-dialog').close()");
 
   await view.run("window.guildDoctor.hide()");
   await pause(3000);
