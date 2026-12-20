@@ -275,8 +275,8 @@ test("paid onboarding preserves campaign attribution and the first signup and ag
   assert.match(verified, /Choose your agent/);
   assert.match(verified, /name="agent" value="grok">Grok Bot/);
   assert.match(verified, /data-signup-attribution="[^>]*guild_d/);
-  assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=2" data-ph-token=/);
-  assert.match(verified, /src="\/guild-onboarding\.js\?v=15"/);
+  assert.doesNotMatch(verified, /src="\/oaiq\.js\?v=3" data-ph-token=/);
+  assert.match(verified, /src="\/guild-onboarding\.js\?v=16"/);
   assert.match(verified, /Step 2 of 5/);
   assert.doesNotMatch(await (await get(paid, cookie)).text(), /data-signup-attribution/);
 
@@ -2976,4 +2976,33 @@ test("paid signup test follows first touch through email verification on another
   assert.match(page,/Paid signup test/);
   assert.match(page,/B · Shorter signup/);
   assert.doesNotMatch(page,/browser@fixtures|qa@example/);
+});
+
+test("return attribution never overrides explicit campaigns, consent, privacy or the experiment flag", async () => {
+  const { guildAds } = await import("./guild/attribution.mjs");
+  const [first,second] = guildAds.keys();
+  const saved = "guild_signup_v1=B; guild_onboarding_paid=1; guild_signup_ad_v1=";
+  const cases = [
+    [{}, {}, first, true],
+    [{utm_source:"other"}, {}, "", true],
+    [{utm_source:"chatgpt",utm_medium:"paid",utm_campaign:"guild_d",utm_content:second}, {}, second, true],
+    [{}, {dnt:"1"}, "", true],
+    [{}, {"sec-gpc":"1"}, "", true],
+    [{measurement_blocked:"1"}, {}, "", true],
+    [{}, {}, "", false],
+    [{}, {}, "", true, "unknown-ad"],
+  ];
+  for (const [fields,headers,ad,on,key=first] of cases) {
+    const {env,book}=world({dev:true});
+    Object.assign(env,{GUILD_ONBOARDING_PREVIEW:"true", GUILD_ONBOARDING_PAID:"true", GUILD_LANDING_TEST:on?"v1":""});
+    const response=await post(env,{ email:"new@fixtures.localhost", ...fields }, {
+      url:"https://clanksmith.com/guild/onboarding/paid/join",headers:{cookie:saved+key,...headers}
+    });
+    assert.equal(response.status,200);
+    const f=book.state.members[0].funnel;
+    assert.equal(f.ad,ad);
+    assert.equal(f.landingV1,ad?"B":undefined);
+    assert.equal(f.allowed,false);
+    assert.equal(f.oppref,undefined);
+  }
 });

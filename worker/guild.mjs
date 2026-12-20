@@ -38,7 +38,7 @@ import {
 } from "./guild/onboarding.mjs";
 import { dispatchConversions } from "./guild/conversions.mjs";
 import { isTestSignup } from "./guild/signup-audience.mjs";
-import { firstAd, privacySignal } from "./guild/attribution.mjs";
+import { firstAd, guildAds, privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
@@ -665,6 +665,22 @@ function pairingCode(value) {
 // The assignment contains only the arm, never a member, click or device identifier.
 // Only first visits from the four known Guild creatives enter this test.
 const LANDING_COOKIE = "guild_signup_v1";
+// Only a public creative ID. Never persist a click reference, email or browser ID here.
+const LANDING_AD = "guild_signup_ad_v1";
+function savedLandingAd(request, env) {
+  if (!landingArm(request, env) || readCookie(request, PAID_FLOW_COOKIE) !== "1") return "";
+  const ad = readCookie(request, LANDING_AD);
+  return guildAds.has(ad) ? ad : "";
+}
+
+function paidTags(request, env, utm) {
+  const ad = savedLandingAd(request, env);
+  // Explicit campaign tags (including another creative) take precedence for the
+  // first request. Never relabel partially tagged or unrelated traffic.
+  return ad && !Object.values(utm).some(Boolean)
+    ? { source: "chatgpt", medium: "paid", campaign: "guild_d", content: ad }
+    : utm;
+}
 function landingArm(request, env) {
   if (env.GUILD_LANDING_TEST !== "v1" || privacySignal(request)) return "";
   const value = readCookie(request, LANDING_COOKIE);
@@ -674,6 +690,7 @@ function landingArm(request, env) {
 async function paidLanding(request, env) {
   const url = new URL(request.url);
   const utm = readUtm({}, request);
+  const ad = firstAd({ paid: true, utm });
   let variant = landingArm(request, env);
   let enroll = false;
   if (!variant && env.GUILD_LANDING_TEST === "v1" && request.method === "GET" &&
@@ -682,10 +699,10 @@ async function paidLanding(request, env) {
       !/prefetch|prerender/i.test([request.headers.get("purpose"), request.headers.get("sec-purpose")].join(" ")) &&
       (request.headers.get("sec-fetch-dest") || "document") === "document" &&
       ["utm_source","utm_medium","utm_campaign","utm_content"].every(k => url.searchParams.has(k)) &&
-      firstAd({ paid:true, utm })) {
+      ad) {
     const arm = crypto.getRandomValues(new Uint8Array(1))[0] < 128 ? "A" : "B";
     try {
-      enroll = await deskCall(env, "recordLanding", { arm });
+      enroll = await deskCall(env, "recordLanding", { arm, ad });
       if (enroll) variant = arm;
     } catch {
       // Never block signup if the counter is unavailable.
@@ -695,6 +712,10 @@ async function paidLanding(request, env) {
   const response = html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY,
     utm, origin: url.origin, variant }));
   if (enroll) response.headers.append("set-cookie", setCookie(LANDING_COOKIE, variant, request, PAID_FLOW_TTL_S));
+  if (variant && ad && request.method === "GET" && !readCookie(request, "guild_admin") &&
+      (enroll || !savedLandingAd(request, env))) {
+    response.headers.append("set-cookie", setCookie(LANDING_AD, ad, request, PAID_FLOW_TTL_S));
+  }
   return response;
 }
 
@@ -751,8 +772,10 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const { input, parsed } = ready;
   if (parsed.honeypot) return okJoin(request, { sent: true, devLink: "" });
   const announceSignup = !onboarding.onboardingPreview || onboarding.onboardingOrganic || onboarding.onboardingPaid;
-  const utm = announceSignup ? readUtm(input, request) : {};
+  const tags = announceSignup ? readUtm(input, request) : {};
   const blocked = privacySignal(request) || input.measurement_blocked === "1";
+  const eligible = onboarding.onboardingPaid && !blocked && !input.pair && !input.doctor && !readCookie(request, "guild_admin");
+  const utm = eligible ? paidTags(request, env, tags) : tags;
   const testAddress = isTestSignup({ email: parsed.value.email, utm }) || /@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
   const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   const matching = allowed && input.ads_scope === "matching_v2";
@@ -765,7 +788,9 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
       measurement: { allowed, matching, blocked, testAddress,
-        landingV1: onboarding.onboardingPaid && !blocked && !testAddress && !input.pair && !input.doctor ? landingArm(request, env) : "",
+        landingV1: eligible && !testAddress ? landingArm(request, env) : "",
+        recovered: tags !== utm,
+        enrolledAd: eligible && !testAddress ? savedLandingAd(request, env) : "",
         desktopInvite: desktopInvite && !blocked, oppref: allowed ? input.oppref : undefined },
       utm,
       ...onboarding,
@@ -817,6 +842,10 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     sent = mail.sent === true;
   } catch {
     sent = false;
+  }
+  if (onboarding.onboardingPaid && !blocked && !testAddress) {
+    await deskCall(env, "recordSignupStep", { tokenHash, step: sent ? "email_sent" : "email_failed", now: Date.now() })
+      .catch(() => console.log(JSON.stringify({event:"guild.signup_step", result:"unavailable"})));
   }
   if (!sent && !dev) {
     console.log(JSON.stringify({ event: "guild.join", result: "mail" }));
@@ -1245,6 +1274,7 @@ async function onboardingRequest(request, env, ctx, path) {
   if (action === "handoff" || action === "progress") {
     if (ready.input.accountId !== accountId) return json({ error: "Refresh this page to continue." }, 409);
     if (action === "handoff") return sendDesktopHandoff(request, env, ready.member, ready.input);
+    if (privacySignal(request)) return json({ ok: true });
     const tracked = await deskCall(env, "trackSetup", { memberId, step: ready.input.step,
       desktopHandoff: ready.member.desktopHandoff === true, now: Date.now() });
     return tracked.ok ? json({ ok: true }) : json({ error: "Unknown setup step." }, 400);
@@ -2705,7 +2735,29 @@ export function retryGuildAnalytics(env) {
   });
 }
 
+// Mainline deploy check. The runner holds a disposable random proof. The
+// Worker receives only its digest and expiry. No owner access, member input,
+// event creation, forced resend or customer data in the response.
+async function checkConversionDelivery(request, env) {
+  const [expiry, digest] = String(env.GUILD_DEPLOY_CHECK || "").split(".");
+  const proof = request.headers.get("x-guild-deploy-check") || "";
+  const remaining = Number(expiry) - Date.now();
+  if (request.method !== "POST" || !Number.isFinite(remaining) || remaining <= 0 || remaining > 600000 ||
+      !/^[a-f0-9]{64}$/.test(proof) || !/^[a-f0-9]{64}$/.test(digest || "") ||
+      !await sameSecret(await sha256(proof), digest)) return json({ error: "Not found." }, 404);
+  const call = (name, args) => deskCall(env, name, args);
+  try {
+    const before = await call("verificationHealth", { now: Date.now() });
+    if (before !== "accepted" && before !== "empty") await dispatchConversions(env, call, null, true);
+    const after = await call("verificationHealth", { now: Date.now() });
+    return json({ before, after });
+  } catch {
+    return json({ error: "Delivery check unavailable" }, 503);
+  }
+}
+
 export async function handleGuild(request, env, ctx) {
+  if (new URL(request.url).pathname === "/guild/deploy-check") return checkConversionDelivery(request, env);
   if (new URL(request.url).pathname === "/guild/hourly-review") return runHourlyReview(request, env);
   try {
     return await handleGuildRequest(request, env, ctx);
@@ -2742,7 +2794,18 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/switch") return switchAccount(request, env, ctx);
   if (path === "/guild/enter") {
     if (request.method === "HEAD") return new Response(null, { headers: { "cache-control": "no-store" } });
-    if (request.method === "GET") return html(renderSigninConfirmation(new URL(request.url).searchParams.get("desktop") === "1"));
+    if (request.method === "GET") {
+      const params = new URL(request.url).searchParams;
+      const token = params.get("token") || "";
+      // A scanner can open the link. Only a successful confirmation POST verifies it.
+      if (/^[A-Za-z0-9_-]{43}$/.test(token) && !privacySignal(request) && !request.headers.has("sec-purpose")) {
+        const seen = deskCall(env, "recordSignupStep", { tokenHash: await sha256(token), step: "link_view", now: Date.now() })
+          .catch(() => {});
+        if (ctx?.waitUntil) ctx.waitUntil(seen);
+        else await seen;
+      }
+      return html(renderSigninConfirmation(params.get("desktop") === "1"));
+    }
     if (request.method !== "POST") return json({ error: "method" }, 405);
     if (!originOk(request)) return fail(request, "That request came from the wrong site.", 403);
     return enterGuild(request, env, ctx);

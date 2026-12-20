@@ -30,6 +30,7 @@ export function campaignCapture(win) {
   let incoming = Object.fromEntries(tags.filter(key => url.searchParams.has(key))
     .map(key => [key, url.searchParams.get(key).slice(0, 200)]));
   // The email link can open in another tab or on another device.
+  const arm = win.document.querySelector("#onboarding[data-landing]")?.dataset?.landing;
   const confirmed = win.document.querySelector("#guild-success[data-signup-attribution]")?.dataset.signupAttribution;
   if (confirmed) {
     const saved = JSON.parse(confirmed);
@@ -57,6 +58,7 @@ export function campaignCapture(win) {
       ...(acquisition ? sourceTags(acquisition) : visit.attribution),
       $current_url: url.origin + url.pathname,
       $host: url.host,
+      ...(["A", "B"].includes(arm) ? { guild_landing: arm } : {}),
       $session_id: visit.session,
       $pathname: url.pathname,
       $process_person_profile: false,

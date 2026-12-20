@@ -316,7 +316,7 @@ export function renderOnboarding({ signedIn, variant = "", setup = "", accountId
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/guild-onboarding.css?v=14">
-  <script type="module" src="/guild-onboarding.js?v=15"></script>
+  <script type="module" src="/guild-onboarding.js?v=16"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}"${compact ? ' class="compact-signup"' : ""}>
   <a class="skip-link" href="#onboarding">Skip to content</a>
@@ -326,7 +326,7 @@ export function renderOnboarding({ signedIn, variant = "", setup = "", accountId
       <div class="bar-actions">${preview ? '<span class="preview-label">Onboarding preview</span>' : ""}${signedIn ? '<a class="text-button" href="/guild">Guild desk</a>' : ""}</div>
     </div>
   </header>
-  <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${signedIn && accountId ? ` data-account-id="${escape(accountId)}"` : ""}${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
+  <main id="onboarding" tabindex="-1" data-pair="${escape(pair)}" data-onboarding-path="${path}"${!signedIn && path === PAID_ONBOARDING_PATH && ["A","B"].includes(variant) ? ` data-landing="${variant}"` : ""}${signedIn && accountId ? ` data-account-id="${escape(accountId)}"` : ""}${agentAddedEventId ? ` data-agent-added-event-id="${escape(agentAddedEventId)}"` : ""}>
     ${attribution}
     ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
     ${stepTrack(signedIn ? 2 : 1)}

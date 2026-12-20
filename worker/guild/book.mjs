@@ -2,7 +2,7 @@ import { marketOffer, currentMarketClaim } from "../markets/triage.mjs";
 import { isMarketDraft } from "../markets/identity.mjs";
 import { hourlyReason, hourlyReview } from "./hourly-review.mjs";
 import { adEconomics } from "./ad-economics.mjs";
-import { attributionReport, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
+import { attributionReport, verificationHealth, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
@@ -3074,6 +3074,7 @@ function queueAnalytics(member, event, properties = {}, once = false) {
   }
   const ad = firstAd(member.funnel);
   if (member.funnel?.allowed && ad) safe.guild_ad_id = ad;
+  if (["A","B"].includes(member.funnel?.landingV1)) safe.guild_landing = member.funnel.landingV1;
   // Preserve unacknowledged milestones. A noisy repeat must never evict a signup.
   const queue = member.analytics.queue;
   if (!once && queue.length >= 30) {
@@ -3081,6 +3082,17 @@ function queueAnalytics(member, event, properties = {}, once = false) {
     return;
   }
   queue.push({ event, memberId: member.id, properties: safe, id: crypto.randomUUID(), at: Date.now() });
+}
+
+function setupMilestone(member, step, now) {
+  if (member?.analytics?.blocked || member?.funnel?.test || member?.funnel?.setup?.[step]) return;
+  recordSetup(member, step, now);
+  if (member?.funnel?.paid && member.funnel.setup?.[step]) {
+    queueAnalytics(member, "guild_setup_" + step, {}, true);
+    if (step === "desktop_view" && member.funnel.setup.mobile_to_desktop) {
+      queueAnalytics(member, "guild_setup_mobile_to_desktop", {}, true);
+    }
+  }
 }
 
 function closeNote(title, reason) {
@@ -3804,7 +3816,7 @@ export class GuildBook {
         if (member.status !== "active") return { ok: false, error: "Verify your email first." };
         if (recent.some(link => link.desktopHandoff && now - link.createdAt < 60000))
           return { ok: false, error: "Check your inbox or wait a minute before resending." };
-        recordSetup(member, "handoff_requested", now);
+        setupMilestone(member, "handoff_requested", now);
       }
       this.state.links.push({
         ...(switchAccount ? { switchAccount: true } : {}),
@@ -3831,7 +3843,7 @@ export class GuildBook {
     return this.run(() => {
       const link = this.state.links.find(row => row.memberId === memberId && row.tokenHash === tokenHash && row.desktopHandoff);
       if (!link) return;
-      recordSetup(this.member(memberId), sent ? "handoff_sent" : "mail_failed", now);
+      setupMilestone(this.member(memberId), sent ? "handoff_sent" : "mail_failed", now);
       if (!sent && !link.usedAt) link.expiresAt = now;
     });
   }
@@ -3840,9 +3852,9 @@ export class GuildBook {
     return this.run(() => {
       const member = this.member(memberId);
       if (member?.status !== "active" || !setupActions.has(step)) return { ok: false };
-      recordSetup(member, step, now);
-      if (desktopHandoff && step === "desktop_view") recordSetup(member, "desktop_resumed", now);
-      if (desktopHandoff && step === "mobile_view") recordSetup(member, "reopened_mobile", now);
+      setupMilestone(member, step, now);
+      if (desktopHandoff && step === "desktop_view") setupMilestone(member, "desktop_resumed", now);
+      if (desktopHandoff && step === "mobile_view") setupMilestone(member, "reopened_mobile", now);
       return { ok: true };
     });
   }
@@ -3890,7 +3902,7 @@ export class GuildBook {
         member.agentTokenHash = agentTokenHash;
         member.revealToken = agentToken;
       }
-      if (link.desktopHandoff) recordSetup(member, "handoff_confirmed", now);
+      if (link.desktopHandoff) setupMilestone(member, "handoff_confirmed", now);
       const onboarding = {
         ...(link.desktopHandoff ? { desktopHandoff: true } : {}),
         ...(link.onboardingPreview ? { onboardingPreview: true } : {}),
@@ -3916,17 +3928,47 @@ export class GuildBook {
     });
   }
 
-  recordLanding({ arm }) {
+  recordSignupStep({ tokenHash, step, now }) {
+    if (!["email_sent", "email_failed", "link_view"].includes(step)) return false;
     return this.run(() => {
-      if (arm !== "A" && arm !== "B") return false;
-      const totals = this.state.settings.landingV1 ??= { A: 0, B: 0 };
-      totals[arm]++;
+      const link = this.state.links.find(row => row.tokenHash === tokenHash);
+      if (!link?.onboardingPaid || link.switchAccount || link.usedAt || now >= link.expiresAt) return false;
+      const member = this.member(link.memberId);
+      const t = member?.funnel;
+      if (!t?.paid || t.test || member.analytics?.blocked || isReportingTest(member)) return false;
+      if (link.desktopHandoff) {
+        if (step === "link_view") setupMilestone(member, "handoff_opened", now);
+        return true;
+      }
+      if (member.status !== "pending" || t.verified) return false;
+      t.signupSteps ??= {};
+      if (t.signupSteps[step]) return false;
+      t.signupSteps[step] = now;
+      queueAnalytics(member, "guild_signup_" + step, {}, true);
       return true;
     });
   }
 
-  leaseConversions({ now, enabled }) {
-    return this.run(() => leaseEvents(this.state.members, now, enabled));
+  recordLanding({ arm, ad }) {
+    return this.run(() => {
+      if (arm !== "A" && arm !== "B") return false;
+      const totals = this.state.settings.landingV1 ??= { A: 0, B: 0 };
+      totals[arm]++;
+      if (guildAds.has(ad)) {
+        totals.byAd ??= {};
+        const counts = totals.byAd[ad] ??= { A: 0, B: 0 };
+        counts[arm]++;
+      }
+      return true;
+    });
+  }
+
+  verificationHealth({ now }) {
+    return this.readOnly(() => verificationHealth(this.state.members, now));
+  }
+
+  leaseConversions({ now, enabled, verifyBacklog }) {
+    return this.run(() => leaseEvents(this.state.members, now, enabled, verifyBacklog));
   }
 
   finishConversion(args) {
@@ -4989,7 +5031,7 @@ export class GuildBook {
         const practiceGate = submissionQuality(result, { practice: true });
         if (!practiceGate.ok) return rejectSubmission(practiceGate);
         practice.status = "submitted";
-        recordSetup(member, "first_draft", now);
+        setupMilestone(member, "first_draft", now);
         practice.result = result;
         return { ok: true, receipt, directive: CONTINUE };
       }
