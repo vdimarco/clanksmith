@@ -28,7 +28,7 @@
   // GUILD_NEXUS_KEY is an optional Fireworks secret for owner-requested advisory reviews.
   // HERMES_API_KEY grades a write-up after the quality gate. Grading never approves a payout.
   // A missing key or a refused Nous call uses the Workers AI binding, then the heuristic.
-  // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. Missing key is a no-op.
+  // POSTHOG_KEY is an optional secret for server-side funnel events. POSTHOG_HOST overrides the capture host. GUILD_FUNNEL_PROJECT uses the existing regional project when neither override is set.
   // PRIVY_APP_ID and PRIVY_APP_SECRET are optional secrets for the magic wallet. If either is missing, email payout stays as it is.
   // Set them with: npx wrangler secret put PRIVY_APP_ID --config worker/wrangler.jsonc
   // and: npx wrangler secret put PRIVY_APP_SECRET --config worker/wrangler.jsonc
@@ -56,6 +56,7 @@
     "crons": ["*/30 * * * *", "7,17,27,37,47,57 * * * *"]
   },
   "vars": {
+    "GUILD_FUNNEL_PROJECT": "true",
     "AGENT_MARKET_BASE": "https://market.near.ai",
     "AGENT_MARKET_DRY_RUN": "true",
     "CLANKSMITH_LIVE_WRITES": "false",

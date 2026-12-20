@@ -69,6 +69,11 @@ export function milestone(member, stage, now, id = crypto.randomUUID()) {
   };
 }
 
+function eligibleMember(member, stage) {
+  return member.status === "active" ||
+    (stage === "lead" && member.status === "pending" && member.funnel.matching);
+}
+
 // All leases and receipts are updated inside the same serialized GuildBook as the milestones.
 export function leaseEvents(members, now, enabled) {
   const batch = [];
@@ -80,8 +85,7 @@ export function leaseEvents(members, now, enabled) {
     for (const [stage, row] of Object.entries(touch.events)) {
       if (!open(row)) continue;
       if (now - row.at >= 7 * DAY) { row.state = "expired"; continue; }
-      const pendingLead = stage === "lead" && member.status === "pending" && touch.matching;
-      if (!enabled || !touch.allowed || (!pendingLead && member.status !== "active") || row.next > now || batch.length >= 10) continue;
+      if (!enabled || !touch.allowed || !eligibleMember(member, stage) || row.next > now || batch.length >= 10) continue;
       row.attempts++;
       row.state = "sending";
       row.next = now + 120000;
@@ -129,8 +133,29 @@ export function recordSetup(member, step, now) {
   if (step === "desktop_view" && t.setup.mobile_view) t.setup.mobile_to_desktop ??= now;
 }
 
+// Only the owner Ads view requests this breakdown. Use bounded labels rather
+// than returning any event data, member keys, identifiers or exact timestamps.
+function deliveryLabel(member, stage, row, now) {
+  const name = stage === "lead" ? "Signup request" : stage === "verified" ? "Verified signup" :
+    stage === "agent_added" ? "Agent added" : "Other";
+  const code = row.httpStatus;
+  const receipt = Number.isInteger(code) && code >= 100 && code <= 599 ? "HTTP " + code :
+    code === 0 ? "no HTTP response" : row.attempts ? "no receipt recorded" : "no attempt yet";
+  const age = now - row.at;
+  let next;
+  if (row.state === "invalid") next = "rejected, retries stopped";
+  else if (row.state === "expired" || age >= 7 * DAY) next = "retry window closed";
+  else if (!member.funnel.allowed || member.status === "removed") next = "reporting disabled";
+  else if (!eligibleMember(member, stage)) next = "waiting for account activation";
+  else if (row.state === "sending" && row.next > now) next = "delivery in progress";
+  else if (row.next >= row.at + 7 * DAY) next = "next retry falls outside the 7-day window";
+  else if (row.next > now) next = row.next - now > 3600000 ? "retry in 1–6 hours" : "retry within an hour";
+  else next = now - row.next > 3600000 ? "over an hour past due" : "due for dispatch";
+  return [name, receipt, next].join(" · ");
+}
+
 // Owner-only rollup. External receipts and member ledger payouts are different cash flows.
-export function attributionReport({ members, claims, ledger }, sum) {
+export function attributionReport({ members, claims, ledger }, sum, deliveryNow) {
   const groups = new Map(), byMember = new Map();
   for (const member of members) {
     const t = member.funnel;
@@ -143,6 +168,19 @@ export function attributionReport({ members, claims, ledger }, sum) {
       receipts: [], guildSplit: [], membersPaid: [], reporting: {}, setup: {},
     });
     const group = groups.get(key);
+    if (Number.isFinite(deliveryNow) && member.analytics) {
+      const a = member.analytics;
+      const stats = group.analytics ??= { accepted: 0, pending: 0, rejected: 0, overflow: 0, errors: {} };
+      stats.accepted += a.accepted || 0;
+      stats.overflow += a.overflow || 0;
+      for (const row of a.queue || []) {
+        stats[row.failed ? "rejected" : "pending"]++;
+        if (row.httpStatus != null) {
+          const label = Number.isInteger(row.httpStatus) && row.httpStatus > 0 ? "HTTP " + row.httpStatus : "network error";
+          stats.errors[label] = (stats.errors[label] || 0) + 1;
+        }
+      }
+    }
     byMember.set(member.id, group);
     group.requested++;
     if (t.verified != null) group.verified++;
@@ -159,9 +197,14 @@ export function attributionReport({ members, claims, ledger }, sum) {
     }
     if (steps.desktop_resumed && t.agent_added >= steps.desktop_resumed) count("connected_after_resume");
     if (steps.mobile_view && t.agent_added >= steps.mobile_view) count("connected_after_mobile");
-    for (const item of Object.values(t.events)) {
+    for (const [stage, item] of Object.entries(t.events)) {
       const k = item.state;
       group.reporting[k] = (group.reporting[k] || 0) + 1;
+      if (Number.isFinite(deliveryNow) && t.paid && (open(item) || k === "invalid" || k === "expired")) {
+        const label = deliveryLabel(member, stage, item, deliveryNow);
+        group.delivery ??= {};
+        group.delivery[label] = (group.delivery[label] || 0) + 1;
+      }
     }
   }
   for (const claim of claims) {
