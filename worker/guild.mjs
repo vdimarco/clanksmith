@@ -384,7 +384,7 @@ async function nextAuthenticatedWork(env, member, args) {
       if (value) tags[key] = value;
     }
     const response = await fetch(config.host + "/i/v0/e/", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(2500),
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(2500),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ api_key: config.token, event: "guild_worker_first_checkin", uuid: event.uuid,
         timestamp: event.timestamp, distinct_id: event.visit,
@@ -2750,7 +2750,9 @@ async function checkConversionDelivery(request, env) {
     const before = await call("verificationHealth", { now: Date.now() });
     if (before !== "accepted" && before !== "empty") await dispatchConversions(env, call, null, true);
     const after = await call("verificationHealth", { now: Date.now() });
-    return json({ before, after });
+    const analytics = await flushGuildAnalytics(env, call, undefined, true);
+    return json({ before, after, analytics: !analytics.attempted ? "empty" :
+      analytics.sent === analytics.attempted ? "accepted" : "pending" });
   } catch {
     return json({ error: "Delivery check unavailable" }, 503);
   }

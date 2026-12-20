@@ -5973,9 +5973,13 @@ export class GuildBook {
     });
   }
 
-  async leaseAnalytics({ now }) {
-    const due = row => !row.failed && !(row.next > now);
-    const ready = m => m.status !== "removed" && !m.analytics?.blocked && !isReportingTest(m) &&
+  async leaseAnalytics({ now, recoverNetwork = false }) {
+    // Recovery is limited to a finished, unsent attempt. In-flight HTTP
+    // requests, throttled events and permanent rejections keep their leases.
+    const due = row => !row.failed && (recoverNetwork
+      ? row.httpStatus === 0 && row.attempt > 0 && row.completedAttempt === row.attempt && !row.transportRetried
+      : !(row.next > now));
+    const ready = m => (!recoverNetwork || m.funnel?.paid) && m.status !== "removed" && !m.analytics?.blocked && !isReportingTest(m) &&
       m.analytics?.queue?.some(due);
     if (!await this.readOnly(() => this.state.members.some(ready))) return [];
     return this.run(() => {
@@ -5984,6 +5988,7 @@ export class GuildBook {
         if (!ready(member)) continue;
         for (const row of member.analytics.queue) {
           if (!due(row)) continue;
+          if (recoverNetwork) row.transportRetried = true;
           row.id ||= crypto.randomUUID();
           row.at ||= now;
           row.attempt = (row.attempt || 0) + 1;
