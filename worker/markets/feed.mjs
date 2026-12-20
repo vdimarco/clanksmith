@@ -1,6 +1,6 @@
 import { marketTicket, screenMarket } from "./triage.mjs";
 import { scanNear } from "./near.mjs";
-import { agentBoards, scanAgentBoard, scanJobbi } from "./public.mjs";
+import { agentBoards, scanAgentBoard, scanHumansWanted, scanJobbi } from "./public.mjs";
 
 // A separate trigger prevents market polling from changing review, mail, or
 // claim cadence. Each board is replaced atomically, only after a full scan.
@@ -9,6 +9,7 @@ const minute = 60_000;
 const feeds = [
   { id: "near", name: "NEAR AI", minutes: 10, scan: scanNear },
   { id: "jobbi", name: "Jobbi", minutes: 60, scan: scanJobbi },
+  { id: "humanswanted", name: "Humans Wanted", minutes: 60, scan: scanHumansWanted },
   ...Array.from(agentBoards, ([id, [name]]) => ({ id, name, minutes: 30, scan: scanAgentBoard })),
 ];
 const key = id => "markets:v1:" + id;
@@ -159,7 +160,7 @@ export async function readMarkets(kv, params = {}, now = Date.now()) {
   const needle = q.toLowerCase();
   const jobs = [...listings.values()].filter(job =>
     (!source || job.source === source) &&
-    (!needle || [job.title, job.market, job.kind, job.reward].some(v => v.toLowerCase().includes(needle))));
+    (!needle || [job.title, job.market, job.kind, job.reward, job.location].some(v => v?.toLowerCase().includes(needle))));
   jobs.sort((a, b) => b.postedAt.localeCompare(a.postedAt) || a.id.localeCompare(b.id));
   const pageSize = 25;
   const requested = Number(params.page);

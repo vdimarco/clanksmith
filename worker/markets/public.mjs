@@ -39,17 +39,58 @@ function iso(value) {
   return Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : "";
 }
 
+function plainText(value, limit) {
+  return typeof value === "string" ? value.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, limit) : "";
+}
+
 function normalize(row, source, spec, kind, amount, currency, posted, expires, now) {
   const [market, host, path] = spec;
   const url = listingUrl(row.url, source, host, path);
   const deadline = iso(expires);
   if (!url || (expires != null && (!deadline || Date.parse(deadline) <= now))) return null;
-  if (typeof row.id !== "string" || !/^[\w.:/#-]{1,200}$/.test(row.id) || typeof row.title !== "string") return null;
-  const title = row.title.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 240);
+  if (typeof row.id !== "string" || !/^[\w.:/#-]{1,200}$/.test(row.id)) return null;
+  const title = plainText(row.title, 240);
   if (!title) return null;
   const reward = Number.isFinite(amount) && amount > 0 && amount <= 1e15 &&
     typeof currency === "string" && /^[A-Za-z][A-Za-z0-9]{1,12}$/.test(currency) ? amount + " " + currency : "";
   return { id: source + "-" + row.id, title, market, source, url, kind, reward, postedAt: iso(posted), deadline };
+}
+
+const humansFeed = "https://humanswanted.io/feeds/jobs.json";
+const humansListing = /^https:\/\/humanswanted\.io\/jobs\/[a-z0-9-]+-([a-f0-9]{12})(?:[?#][!-~]*)?$/;
+const listedPay = /^\$\d+(?:\.\d+)?(?:[–-]\$?\d+(?:\.\d+)?)?\/(?:hr|task)$/;
+
+// The public JSON Feed contains the newest 100 open roles for people.
+// It has no generation timestamp, so use the successful check time for freshness.
+export async function scanHumansWanted({ request, now, screen }) {
+  const data = await request(humansFeed, { headers: { Accept: "application/feed+json" } });
+  if (data?.feed_url !== humansFeed || data.expired || !Array.isArray(data.items) || data.items.length > 100)
+    throw new Error("Invalid Humans Wanted feed");
+  const jobs = new Map();
+  for (const item of data.items) {
+    const meta = item?._humanswanted;
+    if (!meta) throw new Error("Invalid Humans Wanted format");
+    // Keep the original link and all its parameters as required by the feed.
+    const url = item.url;
+    const match = typeof url === "string" && url.length <= 500 && humansListing.exec(url);
+    const role = plainText(meta.job_title, 160);
+    const platform = plainText(meta.platform, 76);
+    const postedAt = iso(item.date_published);
+    if (!match || !role || !platform || !postedAt || Date.parse(postedAt) > now + 300000) continue;
+    const pay = meta.pay_as_listed;
+    const job = {
+      id: "humanswanted-" + match[1], source: "humanswanted", market: "Humans Wanted",
+      marketUrl: "https://humanswanted.io/", url,
+      title: role + " at " + platform, location: plainText(meta.location, 600), kind: "AI training",
+      reward: typeof pay === "string" && pay.length <= 40 && listedPay.test(pay) ? pay : "",
+      postedAt, deadline: "",
+    };
+    // Human roles never supply draft instructions, even when pay is unlisted.
+    screen?.(job);
+    jobs.set(job.id, job);
+  }
+  if (data.items.length && !jobs.size) throw new Error("No recognizable Humans Wanted listings");
+  return { jobs: [...jobs.values()], asOf: new Date(now).toISOString() };
 }
 
 function snapshot(jobs, timestamp, now) {

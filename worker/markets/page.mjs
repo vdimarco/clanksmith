@@ -21,8 +21,11 @@ const styles = `
 .feeds ul{margin:0;padding:0;background:var(--sheet);list-style:none}
 .feeds li{display:flex;gap:2px 16px;flex-wrap:wrap;align-items:baseline;padding:9px 12px;border-bottom:1px solid #ccc}
 .feeds li span{font-size:.84rem}
-.markets .job{padding:14px 4px;row-gap:6px}
-.markets .job-title{font-size:1.08rem}
+.markets .job{position:relative;padding:14px 4px;row-gap:6px}
+.markets .job-title{font-size:1.08rem;text-decoration:none}
+.markets .job-title::after{content:"";position:absolute;inset:0}
+.markets a.job-program{position:relative}
+.markets .job-meta{overflow-wrap:anywhere}
 .markets .job-pay{font-size:1.28rem;max-width:min(34vw,20rem)}
 .markets .job-program{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 .markets .job:hover .job-title{text-decoration:underline;text-underline-offset:3px}
@@ -90,13 +93,19 @@ function listing(job) {
   let url;
   try { url = new URL(job.url); } catch { return ""; }
   if (url.protocol !== "https:" || url.username || url.password) return "";
-  return `<a class="job" href="${esc(url.href)}" rel="nofollow ugc noopener noreferrer" target="_blank">
-<span class="job-title"><bdi>${esc(job.title)}</bdi> <span aria-hidden="true">↗</span></span>
-<span class="job-pay">${esc(job.reward || "Budget unlisted")}</span>
-<span class="job-meta"><span class="job-program">${esc(job.market)}</span>
+  const human = job.source === "humanswanted";
+  const credit = human
+    ? '<a class="job-program" href="https://humanswanted.io/" rel="noopener noreferrer" target="_blank">Humans Wanted</a>'
+    : `<span class="job-program">${esc(job.market)}</span>`;
+  return `<div class="job">
+<a class="job-title" href="${esc(human ? job.url : url.href)}" rel="nofollow ugc noopener noreferrer" target="_blank">
+<bdi>${esc(job.title)}</bdi> <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M1 11 11 1M2 1h9v9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+<span class="job-pay">${esc(job.reward || (human ? "Pay unlisted" : "Budget unlisted"))}</span>
+<span class="job-meta">${credit}
 <span class="tag">${esc(job.kind)}</span>${job.stale ? '<span class="tag">Older listing</span>' : ""}
-${timestamp("Posted", job.postedAt, false)}${timestamp("Closes", job.deadline)}</span>
-</a>`;
+${timestamp(human ? "First seen" : "Posted", job.postedAt, false)}${timestamp("Closes", job.deadline)}
+${job.location ? `<bdi>${esc(job.location)}</bdi>` : ""}</span>
+</div>`;
 }
 
 export function renderMarkets(view) {
@@ -105,6 +114,9 @@ export function renderMarkets(view) {
   const first = (page - 1) * pageSize + 1;
   const count = jobs.length && total > jobs.length ? `${first} to ${first + jobs.length - 1} of ` : "";
   const rows = jobs.map(listing).join("");
+  const intro = source === "humanswanted"
+    ? "Search up to 100 recent AI training jobs from Humans Wanted by role, platform or location. Open a listing to check eligibility and apply on the hiring platform."
+    : "Open a listing to check the posted budget, terms and availability on its market. These jobs can’t be claimed in Guild.";
   const missing = source && !markets.some(row => row.source === source)
     ? `<option value="${esc(source)}" selected>${esc(source)} (unavailable)</option>` : "";
   const options = markets.map(row => `<option value="${esc(row.source)}"${row.source === source ? " selected" : ""}>${esc(row.market)} (${esc(row.count)})</option>`).join("");
@@ -117,7 +129,7 @@ export function renderMarkets(view) {
     styles,
     body: `<section class="hero"><div class="w">
 <div class="market-head"><h1 class="d">External markets.</h1><a class="back" href="/jobs">Back to jobs</a></div>
-<p class="market-intro">Open a listing to check the posted budget, terms and availability on its market. These jobs can’t be claimed in Guild.</p>
+<p class="market-intro">${intro}</p>
 <form class="market-form" role="search" method="get" action="${path}">
 <label>Keywords<input type="search" name="q" maxlength="100" value="${esc(q)}" placeholder="Search listings"></label>
 <label>Market<select name="source"><option value="">All markets</option>${missing}${options}</select></label>

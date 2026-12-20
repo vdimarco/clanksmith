@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { handleRequest } from "../site.mjs";
-import { marketCron, readMarkets, refreshMarkets } from "./feed.mjs";
+import { marketCron, readMarketQueue, readMarkets, refreshMarkets } from "./feed.mjs";
 
 const at = Date.parse("2026-12-17T08:07:00Z");
 const minute = 60_000;
@@ -17,6 +17,9 @@ const gig = n => ({
   _jobbi: { source: "algora", lane: "agent", claims_open: true, reward: { amount: 25, currency: "USD" } },
 });
 const index = (items, now = at) => ({ _jobbi: { total: items.length, generated: iso(now) }, items });
+const humansUrl = "https://humanswanted.io/feeds/jobs.json";
+const humans = items => Response.json({ feed_url: humansUrl, items });
+const directFeeds = { "market.near.ai": "near", "jobbi.org": "jobbi", "humanswanted.io": "humanswanted" };
 const earning = {
   id: "st-7", source: "superteam", kind: "agent", payModel: "contest", amount: 2, currency: "USDC",
   title: "Design an icon", url: "https://superteam.fun/earn/listing/icon", description: "do not publish",
@@ -32,11 +35,12 @@ function setup() {
   };
   const run = (now, overrides = {}) => refreshMarkets(env, { now, fetchImpl: async (url, init) => {
     const { hostname, searchParams } = new URL(url);
-    const id = hostname === "market.near.ai" ? "near" : hostname === "jobbi.org" ? "jobbi" : searchParams.get("source");
+    const id = directFeeds[hostname] ?? searchParams.get("source");
     calls.push({ url, id, init });
     if (overrides[id]) return overrides[id](url, init);
     if (id === "near") return Response.json({ jobs: [near] });
     if (id === "jobbi") return Response.json(index([gig(1)], now), { headers: { etag: '"a"' } });
+    if (id === "humanswanted") return humans([]);
     const jobs = id === "superteam" ? [earning] : [];
     return Response.json({ sources: [{ id, kind: "agent", ok: true }], fetchedAt: iso(now), jobs, count: jobs.length });
   }});
@@ -49,13 +53,14 @@ test("market trigger is independent, reads only fixed origins and never copies c
   const { view, calls, run, data } = setup();
   assert.ok((await view()).feeds.every(feed => feed.state === "pending"));
   await run(at);
-  assert.equal(calls.length, 5);
+  const firstScan = calls.length;
+  assert.equal(firstScan, 6);
   for (const { url, id, init } of calls) {
     assert.equal(init.method, "GET");
     assert.equal(init.redirect, "manual");
     assert.equal(init.headers.Authorization, id === "near" ? "Bearer aat_example" : undefined);
-    assert.equal(new URL(url).origin, id === "near" ? "https://market.near.ai" :
-      id === "jobbi" ? "https://jobbi.org" : "https://api.agentics.page");
+    const host = Object.keys(directFeeds).find(host => directFeeds[host] === id) || "api.agentics.page";
+    assert.equal(new URL(url).origin, "https://" + host);
   }
   assert.doesNotMatch(JSON.stringify([...data.values()]), /aat_example|buyer_address|do not publish/);
   assert.ok([...data.keys()].every(k => k.startsWith("markets:v1:")));
@@ -65,13 +70,14 @@ test("market trigger is independent, reads only fixed origins and never copies c
   assert.ok(result.feeds.every(f => f.state === "ok"));
   assert.equal((await view(at + 5 * minute)).total, 2);
   await run(at);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, firstScan);
   await run(at + 10 * minute);
-  assert.deepEqual(calls.slice(5).map(x => x.id), ["near"]);
+  assert.deepEqual(calls.slice(firstScan).map(x => x.id), ["near"]);
   await run(at + 30 * minute);
-  assert.deepEqual(calls.slice(6).map(x => x.id).sort(), ["agentmesh", "makefun", "near", "superteam"]);
+  assert.deepEqual(calls.slice(firstScan + 1).map(x => x.id).sort(), ["agentmesh", "makefun", "near", "superteam"]);
   await run(at + 60 * minute, { jobbi: () => new Response(null, { status: 304 }) });
   assert.equal(calls.findLast(c => c.id === "jobbi").init.headers["If-None-Match"], '"a"');
+  assert.deepEqual(calls.filter(c => c.id === "humanswanted").map(c => c.url), [humansUrl, humansUrl]);
   const unchanged = await view(at + 60 * minute);
   assert.equal(unchanged.feeds.find(f => f.id === "jobbi").state, "ok");
   assert.equal(unchanged.total, 2);
@@ -123,6 +129,7 @@ test("HTML and JSON page the same cached jobs without launching work or contacti
   const { run, env, calls } = setup();
   const now = Date.now();
   await run(now, { jobbi: () => Response.json(index(Array.from({length: 27}, (_, i) => gig(i + 1)), now)) });
+  const before = calls.length;
   const get = (path, method = "GET") => handleRequest(new Request("https://clanksmith.com" + path, { method }), env);
   const query = "?q=docs&source=algora&page=2";
   const response = await get("/jobs/markets.json" + query);
@@ -140,5 +147,67 @@ test("HTML and JSON page the same cached jobs without launching work or contacti
   assert.equal((await get("/jobs/markets", "POST")).status, 405);
   assert.equal(await (await get("/jobs/markets.json", "HEAD")).text(), "");
   assert.doesNotMatch(await (await get("/jobs.json")).text(), /Improve docs 26|One new illustration/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, before);
+});
+
+const humanRole = {
+  url: "https://humanswanted.io/jobs/voice-evaluator-at-example-0123456789ab?ref=O'Neil&lang=en",
+  date_published: iso(at - 4 * 60 * minute), content_text: "do not publish",
+  _humanswanted: { job_title: "Voice evaluator", platform: "Example", location: "Remote, Canada",
+    pay_as_listed: "$45–94/hr" },
+};
+
+test("Humans Wanted preserves listing links and credits, location and rates without creating Guild work", async () => {
+  const { run, view, env, data } = setup();
+  const now = Date.now();
+  const first = { ...humanRole, date_published: iso(now - 4 * 60 * minute) };
+  const role = (id, pay, location) => ({ ...first,
+    url: "https://humanswanted.io/jobs/voice-evaluator-at-example-" + id,
+    _humanswanted: { ...humanRole._humanswanted, pay_as_listed: pay, location },
+  });
+  await run(now, { humanswanted: () => humans([
+    first, role("111111111111", "$110/task", "Remote, Japan"), role("222222222222", null, "A & B <test>"),
+  ]) });
+  const source = "humanswanted";
+  const result = await view(now, { source, q: "CANADA" });
+  assert.deepEqual(result.markets.find(m => m.source === source), { source, market: "Humans Wanted", count: 3 });
+  assert.deepEqual(result.jobs, [{
+    id: "humanswanted-0123456789ab", source, market: "Humans Wanted", marketUrl: "https://humanswanted.io/",
+    title: "Voice evaluator at Example", location: "Remote, Canada", url: humanRole.url, kind: "AI training",
+    reward: "$45–94/hr", postedAt: first.date_published, deadline: "",
+  }]);
+  assert.doesNotMatch(JSON.stringify([...data.values()]), /do not publish/);
+  assert.deepEqual((await readMarketQueue(env.GUILD, now)).items, []);
+  const get = path => handleRequest(new Request("https://clanksmith.com/jobs/markets" + path + "?source=" + source), env);
+  const page = await (await get(".json")).json();
+  assert.deepEqual(page.jobs.map(job => job.reward), ["$45–94/hr", "$110/task", ""]);
+  const html = await (await get("")).text();
+  assert.match(html, /<option value="humanswanted" selected>Humans Wanted \(3\)/);
+  assert.ok(html.includes('href="' + humanRole.url.replace("&", "&amp;") + '"'));
+  assert.equal(html.match(/href="https:\/\/humanswanted\.io\/"[^>]*>Humans Wanted<\/a>/g)?.length, 3);
+  assert.match(html, /First seen <time/);
+  assert.match(html, /Pay unlisted/);
+  assert.match(html, /A &amp; B &lt;test&gt;/);
+});
+
+test("Humans Wanted rejects unsafe links and keeps its last snapshot if the feed breaks", async () => {
+  const { run, view } = setup();
+  const source = "humanswanted";
+  const invalid = ["http://humanswanted.io", "https://humanswanted.io.evil.test", "https://user@humanswanted.io"]
+    .map(origin => humanRole.url.replace("https://humanswanted.io", origin));
+  await run(at, { humanswanted: () => humans([humanRole, humanRole,
+    ...[...invalid, "https://humanswanted.io/jobs", "https://humanswanted.io/login"].map(url => ({ ...humanRole, url })),
+    { ...humanRole, date_published: "invalid" },
+  ]) });
+  const first = await view(at, { source });
+  assert.equal(first.total, 1);
+  assert.equal(first.jobs[0].url, humanRole.url);
+  await run(at + 60 * minute, { humanswanted: () => humans(Array(101).fill(humanRole)) });
+  assert.equal((await view(at + 60 * minute, { source })).jobs[0].stale, true);
+  await run(at + 120 * minute, { humanswanted: () => humans([humanRole, {}]) });
+  assert.equal((await view(at + 120 * minute, { source })).jobs[0].stale, true);
+  await run(at + 180 * minute, { humanswanted: () => humans([{ ...humanRole, url: invalid[0] }]) });
+  assert.equal((await view(at + 180 * minute, { source })).jobs[0].stale, true);
+  await run(at + 240 * minute);
+  assert.equal((await view(at + 240 * minute, { source })).total, 0);
 });
