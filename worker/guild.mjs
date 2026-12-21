@@ -20,7 +20,7 @@ import { loadProximityJobs, PROXIMITY_RESULT_MAX, PROXIMITY_SEED_KEY, proximityE
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
-import { MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
+import { AUTO_REGRADE_BATCH, MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
@@ -422,6 +422,59 @@ async function gradeSubmission(env, claimId, result, text, brief) {
   } catch {
     console.log(JSON.stringify({ event: "guild.grade", result: "error" }));
   }
+}
+
+export async function sweepAutoRegrade(env, options = {}) {
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const counts = { checked: 0, upgraded: 0, skipped: 0, failed: 0 };
+  let claims = [];
+  try {
+    const loaded = await deskCall(env, "leaseAutoRegrade", { now, limit: AUTO_REGRADE_BATCH });
+    claims = Array.isArray(loaded?.claims) ? loaded.claims : [];
+  } catch {
+    console.log(JSON.stringify({ event: "guild.auto_regrade", result: "error" }));
+    return { ok: false, ...counts };
+  }
+  counts.checked = claims.length;
+  for (const claim of claims) {
+    const text = String(claim?.proof ? claim.writeup || "" : claim?.workResult || "").trim();
+    if (!text) {
+      counts.skipped += 1;
+      continue;
+    }
+    let graded;
+    try {
+      graded = await gradeWriteup(text, env, env?.GUILD_FETCH || fetch, { brief: claim.gradeBrief });
+    } catch {
+      counts.failed += 1;
+      continue;
+    }
+    if (graded?.source !== "model") {
+      counts.skipped += 1;
+      continue;
+    }
+    try {
+      const saved = await deskCall(env, "saveGrade", {
+        claimId: claim.id,
+        grade: graded,
+        submissionRevision: claim.submissionRevision,
+        keepHistory: true,
+        now,
+      });
+      if (saved?.ok) counts.upgraded += 1;
+      else counts.failed += 1;
+    } catch {
+      counts.failed += 1;
+    }
+  }
+  console.log(JSON.stringify({
+    event: "guild.auto_regrade",
+    checked: counts.checked,
+    upgraded: counts.upgraded,
+    skipped: counts.skipped,
+    failed: counts.failed,
+  }));
+  return { ok: true, ...counts };
 }
 
 export async function sweepAutoReview(env, options = {}) {

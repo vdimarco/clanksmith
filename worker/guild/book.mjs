@@ -82,6 +82,10 @@ const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 // Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
 const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
+// Scheduled maintenance retries heuristic grades in small batches. The stamp is
+// written before the model call, so a provider outage cannot retry inside this window.
+export const AUTO_REGRADE_BATCH = 3;
+export const AUTO_REGRADE_COOLDOWN_MS = 6 * HOUR_MS;
 
 export function emptyBook() {
   return {
@@ -104,7 +108,28 @@ export function emptyBook() {
     // short codes already on the claim. Briefs, drafts, and secrets stay out.
     drops: { declines: [], releases: [] },
     settings: { memberBps: DEFAULT_MEMBER_BPS },
+    // Last automatic regrade attempt per claim id. Timestamps only, so a restart
+    // still honors the cooldown. Write-ups stay on the claim.
+    autoRegrade: {},
   };
+}
+
+function autoRegradeKey(id) {
+  const key = String(id || "");
+  if (!key || key.length > 80 || key === "__proto__" || key === "prototype" || key === "constructor") return "";
+  return key;
+}
+
+function normalizeAutoRegrade(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  for (const [id, at] of Object.entries(value)) {
+    const key = autoRegradeKey(id);
+    const stamp = Number(at);
+    if (!key || !Number.isFinite(stamp) || stamp <= 0) continue;
+    out[key] = stamp;
+  }
+  return out;
 }
 
 function normalize(state) {
@@ -121,6 +146,7 @@ function normalize(state) {
     liveTargets: state.liveTargets && typeof state.liveTargets === "object" && !Array.isArray(state.liveTargets) ? state.liveTargets : {},
     serving: normalizeServing(state.serving),
     drops: normalizeDrops(state.drops),
+    autoRegrade: normalizeAutoRegrade(state.autoRegrade),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
       ...(state.settings?.landingV1 ? { landingV1: state.settings.landingV1 } : {}),
@@ -1150,6 +1176,11 @@ function regradeBrief(claim) {
     proof: Boolean(claim.proof),
     grade: claim.grade ? { score: claim.grade.score, source: claim.grade.source } : null,
   };
+}
+
+function submittedWriteup(claim) {
+  const text = claim?.proof ? claim.proof.writeup : claim?.workResult;
+  return typeof text === "string" ? text : "";
 }
 
 export function loadBook(sql) {
@@ -6499,6 +6530,42 @@ export class GuildBook {
         };
       }
       return { ok: true, found, hashMatch, sent: false };
+    });
+  }
+
+  // Submitted heuristic grades only. Records the attempt before the caller grades,
+  // and returns at most AUTO_REGRADE_BATCH claims. Prize plans and other private
+  // work stay on owner review. A non-model result leaves the stored grade alone.
+  leaseAutoRegrade({ now, limit } = {}) {
+    return this.run(() => {
+      const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      const requested = Number(limit);
+      const take = Math.min(
+        AUTO_REGRADE_BATCH,
+        Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : AUTO_REGRADE_BATCH,
+      );
+      const stamps = this.state.autoRegrade && typeof this.state.autoRegrade === "object" ? this.state.autoRegrade : {};
+      const cooling = (id) => {
+        const stamp = Number(stamps[id]);
+        return Number.isFinite(stamp) && at - stamp < AUTO_REGRADE_COOLDOWN_MS;
+      };
+      const fresh = {};
+      for (const [id, stamp] of Object.entries(stamps)) {
+        const key = autoRegradeKey(id);
+        const seen = Number(stamp);
+        if (!key || !Number.isFinite(seen) || seen <= 0 || at - seen >= AUTO_REGRADE_COOLDOWN_MS) continue;
+        fresh[key] = seen;
+      }
+      const rows = this.state.claims
+        .filter((row) => autoRegradeKey(row.id) && row.status === "submitted" && !row.prizeProject && allowsModelReview(row))
+        .filter((row) => row.grade?.source === "heuristic" && submittedWriteup(row).trim())
+        .filter((row) => !cooling(row.id))
+        .slice()
+        .sort((a, b) => (Number(a.submittedAt) || 0) - (Number(b.submittedAt) || 0) || String(a.id).localeCompare(String(b.id)));
+      const chosen = rows.slice(0, take);
+      for (const row of chosen) fresh[row.id] = at;
+      this.state.autoRegrade = fresh;
+      return { ok: true, claims: chosen.map(regradeBrief), capped: rows.length > take };
     });
   }
 
