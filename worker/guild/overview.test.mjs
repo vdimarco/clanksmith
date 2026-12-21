@@ -1393,3 +1393,101 @@ test("overview review queue hides externally closed submitted paid claims and ke
   assert.equal(overview.action.review, 2);
   assert.equal(overview.reviewQueue.closedUpstream, 2);
 });
+
+test("overview review queue hides no-finding and no-deliverable drafts and keeps counts.submitted", () => {
+  const claims = [
+    {
+      id: "payable-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      jobId: "draft-gh-expensify-live",
+      sourceJobId: "gh-expensify-live",
+      submittedAt: NOW - 1000,
+      grade: { score: 80, source: "model", rationale: "Confirmed a reentrancy bug in withdraw().", flags: ["reentrancy"] },
+    },
+    {
+      id: "f75c97cf",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 2000,
+      grade: { score: 80, source: "model", rationale: "Audit complete. No bugs found.", flags: ["no bugs found"] },
+    },
+    {
+      id: "bd3664ef",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 3000,
+      grade: { score: 88, source: "model", rationale: "No bugs confirmed.", flags: ["reviewed"] },
+    },
+    {
+      id: "243ce235",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 4000,
+      grade: { score: 80, source: "model", rationale: "No finding.", flags: ["no finding"] },
+    },
+    {
+      id: "3099991c",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 5000,
+      grade: { score: 85, source: "model", rationale: "Known issue only.", flags: ["known issue only"] },
+    },
+    {
+      id: "94ba2c3a",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 6000,
+      grade: { score: 10, source: "model", rationale: "The worker did not deliver.", flags: ["submission failed", "no external work"] },
+    },
+    {
+      id: "test-no-finding",
+      status: "submitted",
+      memberId: "qa",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 7000,
+      ev: 0,
+      evBasis: "priced",
+      evNote: "test_work",
+      grade: { score: 80, source: "model", rationale: "No valid findings.", flags: ["no valid findings"] },
+    },
+  ];
+  const members = [
+    { id: "real", handle: "ada", status: "active" },
+    { id: "qa", handle: "clanksmith_qa", status: "active" },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ members, claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.equal(overview.counts.submitted, 7);
+  assert.equal(overview.reviewQueue.count, 1);
+  assert.deepEqual(overview.reviewQueue.top.map((row) => row.id), ["payable-review"]);
+  assert.equal(overview.counts.needsVaughn, 1);
+  assert.equal(overview.action.review, 1);
+  assert.equal(overview.reviewQueue.closedUpstream, 0);
+  assert.equal(overview.reviewQueue.noPayableFinding, 5);
+  assert.equal(overview.reviewQueue.noDeliverable, 1);
+  assert.equal(claims.find((claim) => claim.id === "f75c97cf").status, "submitted");
+  assert.equal(claims.find((claim) => claim.id === "94ba2c3a").status, "submitted");
+  assert.equal(claims.find((claim) => claim.id === "test-no-finding").evNote, "test_work");
+});

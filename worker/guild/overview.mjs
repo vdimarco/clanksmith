@@ -6,7 +6,7 @@ import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
-import { annotateExpectedValues, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
 import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
@@ -295,9 +295,21 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   const ownerSubmitted = submitted.filter(ownerReview);
   const ownerOpen = [];
   let reviewClosedUpstream = 0;
+  let reviewNoPayableFinding = 0;
+  let reviewNoDeliverable = 0;
   for (const claim of ownerSubmitted) {
     if (externallyClosed.has(deliveryJobId(claim))) {
       reviewClosedUpstream += 1;
+      continue;
+    }
+    // Inspect the stored grade. Test work overwrites evNote, so the forecast
+    // note cannot decide whether the owner queue should keep this draft.
+    if (isNoPayableFinding(claim)) {
+      reviewNoPayableFinding += 1;
+      continue;
+    }
+    if (isNoDeliverable(claim)) {
+      reviewNoDeliverable += 1;
       continue;
     }
     ownerOpen.push(claim);
@@ -308,6 +320,8 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   const reviewQueue = {
     ...reviewQueueSummary(ownerOpen.map((claim) => valued.get(claim.id) || claim)),
     closedUpstream: reviewClosedUpstream,
+    noPayableFinding: reviewNoPayableFinding,
+    noDeliverable: reviewNoDeliverable,
   };
   const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));

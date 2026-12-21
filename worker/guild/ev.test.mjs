@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, reviewQueueSummary } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -147,6 +147,8 @@ test("expected value prices a claim, falls back to the program median, and ranks
       { id: "tie-high-grade", ev: 10, grade: 80 },
     ],
     closedUpstream: 0,
+    noPayableFinding: 0,
+    noDeliverable: 0,
   });
 
   const html = renderAdmin({ state: view, notice: "", page: "claims" });
@@ -260,6 +262,8 @@ test("a program maximum is a cap, not the expected payout", async () => {
       { id: "cap-grade-25", ev: 0, grade: 25 },
     ],
     closedUpstream: 0,
+    noPayableFinding: 0,
+    noDeliverable: 0,
   });
 
   const tied = [
@@ -816,12 +820,19 @@ test("a grade with no payable finding prices that claim at zero", async () => {
   assert.deepEqual([...NO_PAYABLE_FINDING_PHRASES], [
     "no vulnerability",
     "no bug found",
+    "no bugs found",
+    "no bugs confirmed",
     "no confirmed vulnerability",
+    "no confirmed bug",
     "no exploitable bug",
     "no findings",
+    "no finding",
+    "no valid findings",
+    "no valid finding",
     "no payout",
     "already fixed",
     "bounty assigned",
+    "known issue only",
   ]);
 
   const job = {
@@ -886,14 +897,42 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     assert.equal(byRationale.evNote, "no_payable_finding", phrase);
   }
 
-  for (const phrase of ["no issue found", "limited scope", "no PoC", "no tests run", "no finding"]) {
+  for (const phrase of ["no issue found", "limited scope", "no PoC", "no tests run"]) {
     const kept = annotateExpectedValues([{
       ...draft,
       grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: [phrase] },
     }], [job])[0];
     assert.equal(kept.ev, 4375, phrase);
     assert.equal(kept.evNote, undefined, phrase);
+    assert.equal(isNoPayableFinding({ ...draft, grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: [phrase] } }), false, phrase);
   }
+
+  for (const phrase of ["no bugs found", "no bugs confirmed", "no confirmed bug", "no finding", "no valid findings", "no valid finding", "known issue only"]) {
+    const flagged = { ...draft, grade: { score: 88, rationale: "Audit complete.", flags: [phrase.toUpperCase()] } };
+    assert.equal(isNoPayableFinding(flagged), true, phrase);
+    const zeroedPhrase = annotateExpectedValues([flagged], [job])[0];
+    assert.equal(zeroedPhrase.ev, 0, phrase);
+    assert.equal(zeroedPhrase.evNote, "no_payable_finding", phrase);
+  }
+
+  const realFinding = {
+    ...draft,
+    grade: {
+      score: 88,
+      rationale: "Confirmed a reentrancy bug in withdraw() with a local PoC.",
+      flags: ["reentrancy", "needs owner review"],
+    },
+  };
+  assert.equal(isNoPayableFinding(realFinding), false);
+  assert.equal(annotateExpectedValues([realFinding], [job])[0].evNote, undefined);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 10, flags: ["submission failed", "no external work"] },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 80, flags: ["limited scope"] },
+  }), false);
 
   const numbered = annotateExpectedValues([{
     ...draft,
@@ -972,7 +1011,10 @@ test("owner estimate omits QA and failed submissions but preserves real work and
   }
   for (const id of ["genuine", "open-results", "unpriced"]) assert.equal(row(id).ev, 50, id);
   assert.equal(view.overview.reviewQueue.totalEv, 150);
-  assert.equal(view.overview.reviewQueue.count, 9);
+  assert.equal(view.overview.reviewQueue.count, 7);
+  assert.equal(view.overview.reviewQueue.noDeliverable, 2);
+  assert.equal(view.overview.reviewQueue.noPayableFinding, 0);
+  assert.equal(view.overview.counts.submitted, 9);
   assert.equal(view.outcomes.pending, 2);
   assert.equal(view.outcomes.paid, 1);
   assert.equal(view.outcomes.paidUsdTotal, 50);
