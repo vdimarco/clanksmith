@@ -1116,6 +1116,33 @@ test("unexecuted proposal-only drafts leave the review queue and keep real work"
     grade: { score: 10, flags: ["submission failed", "no external work"] },
   }), true);
   assert.equal(isNoDeliverable({ reviewScope: "triage" }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: {
+      score: 42,
+      flags: ["no commit SHA recorded", "no source file path identified", "no executed command output", "reproduction unverified", "proposed commands only", "observed result missing"],
+    },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: {
+      score: 42,
+      flags: ["commit SHA unverified", "no verified file path", "reproduction not executed", "no observed command output", "requested outcome not recorded", "submission channel not stated"],
+    },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["proposed commands only"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["reproduction unverified"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    commissioned: true,
+    grade: { score: 42, flags: ["no commit SHA recorded", "no executed command output", "proposed commands only"] },
+  }), false);
 
   const hyphenated = {
     id: "hyphen-finding",

@@ -25,6 +25,14 @@ function flagsFrom(value) {
     .slice(0, 6);
 }
 
+// Empty Immunefi hold memos name a disposition and no defect. They are not
+// payable findings, even when the write-up is long enough to score well.
+const HOLD_MEMO = /\b(?:no reportable vulnerability|no reproducible security finding|no specific vulnerability|no specific defect|insufficient evidence for a vulnerability|hold for evidence|hold submission|not ready for submission|unverified candidate)\b/i;
+
+function hasCommitSha(body) {
+  return /\bcommit\b[:*\s`]*[0-9a-f]{7,40}\b/i.test(body);
+}
+
 export function heuristicGrade(text) {
   const body = String(text || "");
   let score = 58;
@@ -34,9 +42,11 @@ export function heuristicGrade(text) {
     flags.push("short write-up");
   }
   if (body.length > 1800) score += 4;
-  if (hasWorkPath(body)) score += 12;
+  const workPath = hasWorkPath(body);
+  const commitSha = hasCommitSha(body);
+  if (workPath) score += 12;
   else flags.push("no file path");
-  if (/\bcommit\b[:*\s`]*[0-9a-f]{7,40}\b/i.test(body)) score += 10;
+  if (commitSha) score += 10;
   else flags.push("no commit");
   if (/\b(?:repro|steps to reproduce|reproduction steps)\b/i.test(body)) score += 8;
   if (/\b(?:forge test|npm test|cargo test|pytest)\b/i.test(body) || /\b\d+\s+(?:passed|failed)\b/i.test(body)) score += 8;
@@ -48,6 +58,14 @@ export function heuristicGrade(text) {
   } else if (!hasCommand(body) && !hasOutput(body)) {
     score = Math.min(score, 50);
     flags.push("no command or output");
+  }
+  // Cap empty hold memos. A write-up that already names a file, a commit, and
+  // executed output keeps its score so a genuine finding is not rewritten.
+  if (HOLD_MEMO.test(body) && !(workPath && commitSha && hasOutput(body))) {
+    score = Math.min(score, 40);
+    flags.push("no finding");
+    flags.push("hold memo");
+    if (!workPath || !commitSha) flags.push("no technical evidence");
   }
   score = clampScore(score);
   const rationale = flags.length
