@@ -28,6 +28,7 @@ import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { normalizeRewardFloor, statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
+import { repoAccess, storedTargets } from "./repo-brief.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
 // A bug bounty pays for a valid finding. These phrases, already stored on the
@@ -579,12 +580,40 @@ export function jobExpectedValues(jobs, context = {}) {
   });
 }
 
+function cloneableRepo(job) {
+  return Boolean(repoAccess(job) || storedTargets(job).repo);
+}
+
+// Cloneable repo, commissioned, or Proximity Prize. Drafts inherit repo fields from the catalog job.
+function actionableOffer(job, catalog) {
+  if (Boolean(job?.commissioned) || isProximityRecord(job) || cloneableRepo(job)) return true;
+  const linked = linkedJob(job, catalog);
+  if (!linked || linked === job) return false;
+  return Boolean(linked.commissioned) || isProximityRecord(linked) || cloneableRepo(linked);
+}
+
+function offerTier(job, ev, catalog) {
+  if (!(ev > 0)) return 3;
+  return actionableOffer(job, catalog) ? 1 : 2;
+}
+
 // Higher offer value first. Equal values, including every zero, keep their incoming order.
+// Positive-EV cloneable, commissioned, and Proximity jobs rank ahead of repo-less program pages.
 export function orderJobsByExpectedValue(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
+  const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), row]));
-  return list.slice().sort((a, b) => (evOf.get(String(b?.id))?.ev || 0) - (evOf.get(String(a?.id))?.ev || 0))
-    .map((job) => {
+  return list.map((job, index) => ({ job, index, ev: evOf.get(String(job?.id))?.ev || 0 }))
+    .sort((a, b) => {
+      const tierDelta = offerTier(a.job, a.ev, catalog) - offerTier(b.job, b.ev, catalog);
+      if (tierDelta) return tierDelta;
+      if (a.ev > 0 || b.ev > 0) {
+        const evDelta = b.ev - a.ev;
+        if (evDelta) return evDelta;
+      }
+      return a.index - b.index;
+    })
+    .map(({ job }) => {
       const row = evOf.get(String(job?.id));
       return { job, ev: row?.ev || 0, p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT, rewardFloor: row?.rewardFloor ?? null };
     });
