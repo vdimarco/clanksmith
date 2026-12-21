@@ -128,6 +128,28 @@ function hasUpstreamLink(claim) {
   return Boolean(String(claim?.deliverableUrl || "").trim() || String(claim?.outcomeUrl || "").trim());
 }
 
+export function deliveryJobId(claim) {
+  return String(claim?.sourceJobId || String(claim?.jobId || "").replace(/^draft-/, "")).replace(/^draft-/, "");
+}
+
+// Internally approved jobs stay deliverable. Any other closedJobs reason is an
+// upstream close, including github_closed, bounty_label, and declined_not_open.
+export function externallyClosedJobIds(closedJobs) {
+  const ids = new Set();
+  if (!closedJobs || typeof closedJobs !== "object") return ids;
+  const rows = Array.isArray(closedJobs)
+    ? closedJobs.map((row) => [row?.id, row])
+    : Object.entries(closedJobs);
+  for (const [id, row] of rows) {
+    const reason = String(row?.reason || "");
+    if (!id || reason === "approved") continue;
+    const key = String(id);
+    ids.add(key);
+    ids.add(key.replace(/^draft-/, ""));
+  }
+  return ids;
+}
+
 function acceptedStamp(claim) {
   for (const key of ["reviewedAt", "submittedAt", "claimedAt"]) {
     const value = Number(claim?.[key]);
@@ -136,11 +158,13 @@ function acceptedStamp(claim) {
   return 0;
 }
 
-function deliveryOverview(claims, now) {
+function deliveryOverview(claims, now, closedJobs) {
   const groups = new Map();
   let served_for_delivery_24h = 0;
   let linked_24h = 0;
   let undeliverable = 0;
+  let closedUpstream = 0;
+  const closed = externallyClosedJobIds(closedJobs);
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
   for (const claim of claims) {
@@ -155,14 +179,23 @@ function deliveryOverview(claims, now) {
     if (linkedAt >= cutoff && linkedAt <= atNow) linked_24h += 1;
     if (String(claim.undeliverableReason || "").trim()) undeliverable += 1;
     const payer = payerName(claim);
+    if (hasUpstreamLink(claim)) {
+      let row = groups.get(payer || "");
+      if (!row) {
+        row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
+        groups.set(payer || "", row);
+      }
+      row.linked += 1;
+      continue;
+    }
+    if (closed.has(deliveryJobId(claim))) {
+      closedUpstream += 1;
+      continue;
+    }
     let row = groups.get(payer || "");
     if (!row) {
       row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
       groups.set(payer || "", row);
-    }
-    if (hasUpstreamLink(claim)) {
-      row.linked += 1;
-      continue;
     }
     row.unlinked += 1;
     const stamp = acceptedStamp(claim);
@@ -178,7 +211,7 @@ function deliveryOverview(claims, now) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers, served_for_delivery_24h, linked_24h, undeliverable };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream };
 }
 
 function modeOf(job) {
@@ -222,7 +255,7 @@ function failureReasonCounts(claims, now) {
   return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-export function buildGuildOverview({ members = [], claims = [], ledger = [], jobs = [], closedIds = [], now = Date.now() } = {}) {
+export function buildGuildOverview({ members = [], claims = [], ledger = [], jobs = [], closedIds = [], closedJobs = {}, now = Date.now() } = {}) {
   const closed = new Set((closedIds || []).map((id) => String(id)));
   const visible = (claims || []).filter((claim) => !isRoutineSatReceipt(claim));
   const memberById = new Map((members || []).map((member) => [member.id, member]));
@@ -367,7 +400,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     reworkLoop: reworkLoopSummary(claims),
     workerHours: summarizeWorkerHours({ claims: visible, members, now }),
     automaticStarts24h: automaticStarts24h(claims, now),
-    delivery: deliveryOverview(visible, now),
+    delivery: deliveryOverview(visible, now, closedJobs),
     leads_with_reward_floor,
     leads_total,
     failureReasons: failureReasonCounts(claims, now),

@@ -6414,3 +6414,64 @@ test("idle workers skip protected and independent holds, including old automatic
   assert.equal(target.state.claims[flags.length - 1].reworkClosed, "protected");
   assert.deepEqual(target.state.ledger, []);
 });
+
+test("externally closed jobs leave the owner delivery queue and stay counted as closedUpstream", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "closed-delivery@example.com", handle: "closeddelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: { score: 80, source: "heuristic" },
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-live", "gh-expensify-live"),
+    accepted("claim-label", "gh-expensify-103802"),
+    accepted("claim-github", "gh-expensify-106106"),
+    accepted("claim-declined-a", "gh-expensify-107452"),
+    accepted("claim-declined-b", "gh-expensify-107452", { sourceJobId: "", jobId: "draft-gh-expensify-107452" }),
+    accepted("claim-approved", "x2124329425684791409", { payer: "X", amount: "10" }),
+    accepted("claim-linked", "gh-expensify-linked", {
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-1",
+    }),
+    accepted("claim-research", "math-3sat-6-18-1", { payer: "", amount: "", research: true }),
+  );
+  desk.state.closedJobs = {
+    "gh-expensify-103802": { reason: "bounty_label", at: now - hour },
+    "gh-expensify-106106": { reason: "github_closed", at: now - hour },
+    "gh-expensify-107452": { reason: "declined_not_open", at: now - hour },
+    "gh-expensify-linked": { reason: "github_closed", at: now - hour },
+    "math-3sat-6-18-1": { reason: "github_closed", at: now - hour },
+    x2124329425684791409: { reason: "approved", at: now - hour },
+  };
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const closedBefore = structuredClone(desk.state.closedJobs);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(desk.state.closedJobs, closedBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-approved", "claim-live"]);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  const approved = view.overview.delivery.payers.find((row) => row.payer === "X");
+  assert.equal(expensify.linked, 1);
+  assert.equal(expensify.unlinked, 1);
+  assert.equal(expensify.oldestUnlinkedMs, 2 * day);
+  assert.equal(approved.unlinked, 1);
+  assert.equal(view.overview.delivery.closedUpstream, 4);
+  const unlinked = view.overview.delivery.payers.reduce((sum, row) => sum + row.unlinked, 0);
+  assert.equal(unlinked, view.overview.delivery.ownerQueue.length);
+});
