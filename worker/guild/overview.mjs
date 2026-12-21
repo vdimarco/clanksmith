@@ -13,7 +13,7 @@ import { summarizeWorkerHours } from "./hours.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
 const SCALE = 100000000n;
-export const RESEARCH_CAP = 8;
+export const RESEARCH_CAP = 24;
 
 const WAITING = {
   no_jobs: "Waiting. No jobs are open.",

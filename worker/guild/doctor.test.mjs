@@ -94,7 +94,7 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
   member.workLimit = 3;
   member.allowResearch = true;
   member.lastWait = { reason: "no_eligible_work", message: "Nothing is eligible right now." };
-  for (let index = 0; index < 8; index += 1) {
+  for (let index = 0; index < 24; index += 1) {
     book.state.claims.push({
       id: "research-" + index,
       memberId: member.id,
@@ -125,14 +125,14 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
   assert.equal(body.payoutSource, "external");
   assert.equal(body.email, undefined);
   assert.equal(body.payout, undefined);
-  assert.equal(body.work.research.cap, 8);
-  assert.equal(body.work.research.used, 8);
+  assert.equal(body.work.research.cap, 24);
+  assert.equal(body.work.research.used, 24);
   assert.equal(body.work.research.capped, true);
   assert.equal(body.work.wait.message, "Nothing is eligible right now.");
   assert.ok(Array.isArray(body.work.reasonLines));
   assert.equal(body.capacity.set, false);
   assert.equal(body.capacity.openSlots, 0);
-  assert.equal(body.capacity.activeClaims, 8);
+  assert.equal(body.capacity.activeClaims, 24);
   assert.equal(body.capacity.agentState, "busy");
   assert.equal(body.capacity.online, false);
   assert.equal(member.doctorHeartbeat, undefined);

@@ -104,7 +104,7 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.equal(overview.action.regrade, 1);
   assert.equal(overview.people[0].paused, true);
   assert.equal(overview.people[0].researchToday, 1);
-  assert.equal(overview.people[0].researchCap, 8);
+  assert.equal(overview.people[0].researchCap, RESEARCH_DAILY_CAP);
   assert.deepEqual(overview.people[0].researchCounted, [{
     id: "c-research",
     jobId: "math-3sat-6-18-1",
@@ -146,7 +146,7 @@ test("the overview names a stuck hold, the busy worker, money, and lead jobs", (
   assert.match(ledger, /Sponsor receipts and forecasts are separate/);
   assert.doesNotMatch(ledger, /\bOwed\b/i);
   const members = renderAdmin({ ...shared, page: "members" });
-  assert.match(members, /Research 1 of 8/);
+  assert.match(members, /Research 1 of 24/);
   assert.match(members, /frees 2026-12-11 00:00 UTC/);
   assert.match(members, /Paused/);
   assert.match(members, /New/);
@@ -723,6 +723,10 @@ test("research_cap counts today's automatic research starts and frees at midnigh
   push(mix.id, { id: "manual-research", sourceJobId: "math-3sat-6-18-6", status: "submitted", claimedAt: today, submittedAt: today, automatic: false });
   push(mix.id, { id: "job-id-only", jobId: "draft-math-3sat-6-18-7", status: "submitted", claimedAt: today, submittedAt: today });
 
+  // The eight rows above cover each status that counts. Fill the rest of the cap.
+  for (let i = 9; i <= RESEARCH_DAILY_CAP; i += 1) {
+    push(mix.id, { id: "fill-" + i, sourceJobId: "math-3sat-8-36-" + i, status: "accepted", claimedAt: today, submittedAt: today });
+  }
   for (let i = 1; i <= RESEARCH_DAILY_CAP; i += 1) {
     push(review.id, {
       id: "awaiting-" + i,
@@ -784,8 +788,9 @@ test("research_cap counts today's automatic research starts and frees at midnigh
     "released-again",
     "expired-batch",
     "declined-batch",
+    ...Array.from({ length: RESEARCH_DAILY_CAP - 8 }, (_, i) => "fill-" + (i + 9)),
   ]);
-  assert.equal(person("mix").researchToday, 8);
+  assert.equal(person("mix").researchToday, RESEARCH_DAILY_CAP);
   assert.equal(person("mix").researchCounted[0].status, "open");
   assert.equal(person("mix").researchCounted[0].jobId, "math-proof-append-nil");
   assert.equal(person("mix").researchCounted[1].status, "submitted");
@@ -836,7 +841,7 @@ test("research_cap counts today's automatic research starts and frees at midnigh
     view: "",
     page: "members",
   });
-  assert.match(html, /Research 8 of 8/);
+  assert.match(html, /Research 24 of 24/);
   assert.match(html, /frees 2026-12-13 00:00 UTC/);
   assert.equal(html.includes("\u2014") || html.includes("\u2013"), false);
 });
