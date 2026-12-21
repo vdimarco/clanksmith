@@ -5879,7 +5879,8 @@ test("a paused worker is not served a draft priced only from the source job, inc
     memberId: member.id, workerId, now: now + 5, draftOnly: true, jobs: [spare, submittedJob],
   });
   assert.equal(withheld.state, "waiting");
-  assert.equal(withheld.reason, "no_eligible_work");
+  assert.equal(withheld.reason, "paid_draft_pause");
+  assert.equal(withheld.cooldownUntil, now - 28 + PAID_DRAFT_PAUSE_MS);
   assert.equal(desk.state.claims.find((row) => row.id === "rework-submitted").status, "submitted");
 
   const plainJob = local({
@@ -5927,6 +5928,128 @@ test("a paused worker is not served a draft priced only from the source job, inc
   assert.equal(kept.overview.paidDraftPauses[0].skipped, PAID_DRAFT_SKIP_CAP);
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
+});
+
+test("paid draft pause waits with cooldownUntil when paid work is the only eligible work", async () => {
+  const now = Date.parse("2026-12-16T16:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const latestFail = now - 1000;
+  const until = latestFail + PAID_DRAFT_PAUSE_MS;
+  const workerId = "8836d75b-pause-wait";
+  const desk = book();
+  const member = await activeMember(desk, { email: "pause-wait@example.com", handle: "pausewait", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const local = (job) => ({
+    workBrief: "Draft a private proposal for " + job.title + ". Stay on a local checkout.",
+    validUntil: now + day,
+    testMode: "local",
+    draftCompatible: true,
+    currency: "USD",
+    ...job,
+  });
+  for (let index = 0; index < 3; index += 1) {
+    desk.state.claims.push({
+      id: "pause-fail-" + index,
+      memberId: member.id,
+      workerId,
+      automatic: true,
+      status: "failed",
+      jobId: "draft-x-pause-fail-" + index,
+      sourceJobId: "x-pause-fail-" + index,
+      title: "Failed draft " + index,
+      claimedAt: latestFail - (2 - index) * 1000,
+      failedAt: latestFail - (2 - index) * 1000,
+      failReason: "quality:no_evidence",
+      note: "quality_failed",
+      payLine: "Private draft for review",
+      amount: "",
+    });
+  }
+  const paid = local({
+    id: "x-pause-paid",
+    title: "Pause target",
+    payLine: "1000 USD posted reward",
+    amount: "1000",
+    payerName: "Immunefi",
+  });
+  const research = local({
+    id: "math-3sat-8-22-4",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 8, clauses: 22, seed: 4 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  });
+  const held = await desk.nextWork({
+    memberId: member.id, workerId, now, draftOnly: true, jobs: [paid],
+  });
+  assert.equal(held.state, "waiting");
+  assert.equal(held.reason, "paid_draft_pause");
+  assert.equal(held.cause, "paid_draft_pause");
+  assert.equal(held.cooldownUntil, until);
+  assert.match(held.message, new RegExp(new Date(until).toISOString()));
+  assert.match(held.message, /cooldownUntil/);
+  assert.match(held.directive, /Do not poll/);
+  assert.match(held.directive, /cooldownUntil/);
+  assert.equal(desk.state.claims.some((row) => row.sourceJobId === paid.id), false);
+  assert.ok(desk.state.serving.paidDraftSkips.length > 0);
+  const view = await desk.adminState({ now, jobs: [paid] });
+  assert.equal(view.overview.serving.last24h.cooldown, 1);
+  assert.equal(view.overview.serving.last24h.no_eligible, undefined);
+  assert.equal(view.overview.serving.recent[0].outcome, "cooldown");
+  assert.equal(view.overview.serving.recent[0].reason, "paid_draft_pause");
+  assert.equal(view.overview.serving.recent[0].cooldownUntil, until);
+  assert.match(view.overview.people.find((row) => row.id === member.id).waiting, /Paid drafts are paused/);
+
+  const researchWork = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 1, draftOnly: true, jobs: [paid, research],
+  });
+  assert.equal(researchWork.state, "assigned");
+  assert.equal(researchWork.job.id, research.id);
+  assert.equal(desk.state.claims.some((row) => row.sourceJobId === paid.id && row.status === "open"), false);
+
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: researchWork.claimId,
+    reason: "interrupted", detail: "", now: now + 2,
+  })).ok, true);
+  const reworkJob = local({
+    id: "x-pause-rework",
+    title: "Pause rework",
+    payLine: "500 USD posted reward",
+    amount: "500",
+    payerName: "Immunefi",
+  });
+  desk.state.claims.push({
+    id: "pause-rework-open",
+    memberId: member.id,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "open",
+    jobId: "draft-" + reworkJob.id,
+    sourceJobId: reworkJob.id,
+    title: "Proposal draft: " + reworkJob.title,
+    payLine: "Private draft for review",
+    amount: "",
+    currency: "",
+    claimedAt: now - 5000,
+    expiresAt: now + day,
+    reworkAt: now - 1000,
+    note: "Returned for rework. Grade 20 is below 40.",
+    reviewBrief: reworkJob.workBrief,
+    workResult: "Reviewed the local checkout. The note names a file.",
+  });
+  const reworkHeld = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 3, draftOnly: true, jobs: [reworkJob],
+  });
+  assert.equal(reworkHeld.state, "waiting");
+  assert.equal(reworkHeld.reason, "paid_draft_pause");
+  assert.equal(reworkHeld.cooldownUntil, until);
+  assert.equal(desk.state.claims.find((row) => row.id === "pause-rework-open").status, "open");
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
 });
 
 test("two tool_unavailable outcomes in a day hold that job for every worker", async () => {

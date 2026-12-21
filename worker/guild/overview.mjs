@@ -22,6 +22,7 @@ const WAITING = {
   research_daily_cap: "Research cap reached.",
   all_claimed: "Waiting. Eligible jobs are taken.",
   no_eligible_work: "Waiting. Nothing is eligible.",
+  paid_draft_pause: "Waiting. Paid drafts are paused.",
 };
 
 function heldLabel(ms) {
