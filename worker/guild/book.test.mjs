@@ -5190,8 +5190,8 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   assert.equal(withAnvil.job.id, anvil.id);
 
   const high = paid("x-variational", "Variational", "3500");
-  const mid = paid("x-folks", "Folks Finance", "2500");
-  const fork = paid("x-onre", "OnRe", "2000", { requiredTool: "anvil" });
+  const mid = paid("x-folks", "Folks Finance", "2500", { requiredTool: "anvil" });
+  const fork = paid("x-onre", "OnRe", "2000");
   const nextPaid = paid("x-lido", "Lido Lend", "1000");
   const github = {
     id: "gh-expensify-900",
@@ -5238,13 +5238,13 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   };
 
   const first = await pull(now);
-  assert.equal(first.job.id, high.id);
+  assert.equal(first.job.id, github.id);
   await fail(first, "quality_failed", "no_evidence", now + 1);
   const second = await pull(now + 2);
-  assert.equal(second.job.id, mid.id);
+  assert.equal(second.job.id, high.id);
   await fail(second, "model_failed", "timeout", now + 3);
   const third = await pull(now + 4);
-  assert.equal(third.job.id, fork.id);
+  assert.equal(third.job.id, mid.id);
   await fail(third, "quality_failed", "tool_unavailable", now + 5);
 
   const pausedAt = now + 6;
@@ -5284,12 +5284,12 @@ test("three failed drafts pause paid listings for that worker and keep other wor
     memberId: other.id, workerId: "a15c7f99-next", now: pausedAt + 4, draftOnly: true, jobs,
   });
   assert.equal(handed.state, "assigned");
-  assert.equal(handed.job.id, high.id);
+  assert.equal(handed.job.id, github.id);
 
   const later = now + 5 + 6 * hour;
   const expired = await pull(later);
   assert.equal(expired.state, "assigned");
-  assert.equal(expired.job.id, nextPaid.id);
+  assert.equal(expired.job.id, fork.id);
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
 

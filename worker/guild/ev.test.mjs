@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
+import { repoAccess, storedTargets } from "./repo-brief.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -1200,4 +1201,200 @@ test("unexecuted proposal-only drafts leave the review queue and keep real work"
   assert.deepEqual(desk.state.claims, before);
   assert.deepEqual(desk.state.ledger, []);
   assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
+});
+
+test("repo-backed paid jobs rank ahead of higher-EV repo-less program pages", async () => {
+  const repoBacked = {
+    id: "gh-expensify-108189",
+    title: "[$250] Sort expenses",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/108189",
+  };
+  const repoLess = {
+    id: "x2127809834158604789-4",
+    title: "OnRe Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/onre/information",
+    url: "https://immunefi.com/bug-bounty/onre/information",
+  };
+  const githubLead = {
+    id: "lead-github-repo",
+    title: "Widget repo bounty",
+    payLine: "$100 posted reward",
+    amount: "100",
+    currency: "USD",
+    sourceUrl: "https://github.com/widget/app/issues/4",
+  };
+  const draft = {
+    id: "draft-lead-widget-repo",
+    sourceJobId: "lead-widget-repo",
+    title: "Proposal draft: Widget repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+  };
+  const catalogRepo = {
+    id: "lead-widget-repo",
+    title: "Widget repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    sourceUrl: "https://github.com/widget/app/issues/9",
+  };
+
+  assert.ok(repoAccess(repoBacked) || storedTargets(repoBacked).repo);
+  assert.equal(Boolean(repoAccess(repoLess) || storedTargets(repoLess).repo), false);
+  assert.ok(storedTargets(githubLead).repo);
+  assert.equal(Boolean(repoAccess(draft) || storedTargets(draft).repo), false);
+  assert.ok(repoAccess(catalogRepo) || storedTargets(catalogRepo).repo);
+
+  const ranked = orderJobsByExpectedValue([repoLess, repoBacked, githubLead]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [repoBacked.id, githubLead.id, repoLess.id]);
+  assert.ok(ranked[0].ev < ranked[2].ev);
+  assert.ok(ranked[1].ev < ranked[2].ev);
+  assert.equal(jobExpectedValues([repoLess, repoBacked])[0].ev, 1000);
+  assert.equal(jobExpectedValues([repoLess, repoBacked])[1].ev, 125);
+
+  const inherited = orderJobsByExpectedValue([repoLess, draft], { jobs: [catalogRepo, repoLess] });
+  assert.deepEqual(inherited.map((row) => row.job.id), [draft.id, repoLess.id]);
+
+  const evMod = await import("./ev.mjs");
+  const briefMod = await import("./repo-brief.mjs");
+  assert.equal(typeof evMod.orderJobsByExpectedValue, "function");
+  assert.equal(typeof briefMod.repoAccess, "function");
+});
+
+test("higher EV still wins within repo-backed jobs and within repo-less program pages", () => {
+  const lowRepo = {
+    id: "gh-expensify-106782",
+    title: "[$80] Low repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const highRepo = {
+    id: "gh-expensify-105153",
+    title: "[$250] High repo bounty",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const lowPage = {
+    id: "lead-sky-page",
+    title: "Sky Immunefi",
+    payLine: "$400 posted reward",
+    amount: "400",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const highPage = {
+    id: "lead-lido-page",
+    title: "Lido Immunefi",
+    payLine: "$900 posted reward",
+    amount: "900",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/lido/information",
+  };
+  const ranked = orderJobsByExpectedValue([lowRepo, lowPage, highPage, highRepo]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [highRepo.id, lowRepo.id, highPage.id, lowPage.id]);
+  assert.ok(ranked[0].ev > ranked[1].ev);
+  assert.ok(ranked[2].ev > ranked[3].ev);
+  assert.ok(ranked[1].ev < ranked[2].ev);
+});
+
+test("commissioned jobs and Proximity Prize jobs stay ranked with repo-backed jobs", () => {
+  const repoBacked = {
+    id: "gh-expensify-108189",
+    title: "[$250] Sort expenses",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const commissioned = {
+    id: "commission-owner-1",
+    title: "Owner commission",
+    commissioned: true,
+    payLine: "800 USD agreed fee",
+    amount: "800",
+    currency: "USD",
+  };
+  const proximity = {
+    id: "prox-upper-family-search-1",
+    title: "Proximity Prize search",
+    research: true,
+    researchKind: "proximity",
+    proximityKind: "upper-family-search",
+    proximityEvUsd: 300,
+  };
+  const repoLess = {
+    id: "lead-zama-page",
+    title: "Zama Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/zama/information",
+  };
+  assert.equal(Boolean(repoAccess(commissioned) || storedTargets(commissioned).repo), false);
+  assert.equal(Boolean(repoAccess(proximity) || storedTargets(proximity).repo), false);
+
+  const ranked = orderJobsByExpectedValue([repoLess, repoBacked, proximity, commissioned]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    commissioned.id,
+    proximity.id,
+    repoBacked.id,
+    repoLess.id,
+  ]);
+  assert.ok(ranked[3].ev > ranked[0].ev);
+});
+
+test("zero-EV jobs remain after all positive-EV jobs in their incoming order", () => {
+  const zeroFirst = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const repoLess = {
+    id: "lead-cosmos-page",
+    title: "Cosmos Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/cosmos/information",
+  };
+  const zeroSecond = {
+    id: "math-3sat-6-18-2",
+    title: "3-SAT benchmark 2",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const repoBacked = {
+    id: "gh-expensify-106782",
+    title: "[$80] Invalidate sign-on",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const ranked = orderJobsByExpectedValue([zeroFirst, repoLess, zeroSecond, repoBacked]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    repoBacked.id,
+    repoLess.id,
+    zeroFirst.id,
+    zeroSecond.id,
+  ]);
+  assert.equal(ranked[2].ev, 0);
+  assert.equal(ranked[3].ev, 0);
 });
