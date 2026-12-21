@@ -68,10 +68,14 @@ export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 // Paid listing drafts only. Three quality_failed, model_failed, automatic
 // no-deliverable drafts, or abandoned automatic drafts that already missed the
 // quality gate in a day withhold those listings for 6 hours after the latest
+// failure. Six of those in 7 days withhold them for 24 hours after the latest
 // failure. The count is read from claims. It is not a new stored section.
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
+export const PAID_DRAFT_FAIL_LONG_LIMIT = 6;
+export const PAID_DRAFT_FAIL_LONG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const PAID_DRAFT_PAUSE_LONG_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_SKIP_CAP = 50;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
@@ -2774,7 +2778,7 @@ function recentDraftFailures(claims, workerId, now) {
   const id = String(workerId || "");
   const at = Number(now);
   if (!PAUSE_WORKER_ID.test(id) || !Number.isFinite(at)) return [];
-  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
   const rows = [];
   for (const claim of claims || []) {
     if (String(claim?.workerId || "") !== id) continue;
@@ -2786,12 +2790,44 @@ function recentDraftFailures(claims, workerId, now) {
   return rows;
 }
 
+function paidDraftPauseState(rows, now) {
+  const at = Number(now);
+  if (!Number.isFinite(at)) return { until: 0, rows: [] };
+  const shortCutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const longCutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
+  const shortRows = [];
+  const longRows = [];
+  let latestShort = 0;
+  let latestLong = 0;
+  for (const row of rows || []) {
+    const stamp = Number(row?.at);
+    if (!Number.isFinite(stamp) || stamp > at || stamp < longCutoff) continue;
+    longRows.push(row);
+    if (stamp > latestLong) latestLong = stamp;
+    if (stamp >= shortCutoff) {
+      shortRows.push(row);
+      if (stamp > latestShort) latestShort = stamp;
+    }
+  }
+  let shortUntil = 0;
+  let longUntil = 0;
+  if (shortRows.length >= PAID_DRAFT_FAIL_LIMIT) {
+    const until = latestShort + PAID_DRAFT_PAUSE_MS;
+    if (until > at) shortUntil = until;
+  }
+  if (longRows.length >= PAID_DRAFT_FAIL_LONG_LIMIT) {
+    const until = latestLong + PAID_DRAFT_PAUSE_LONG_MS;
+    if (until > at) longUntil = until;
+  }
+  const until = Math.max(shortUntil, longUntil);
+  return {
+    until: until > at ? until : 0,
+    rows: longUntil > at ? longRows : shortRows,
+  };
+}
+
 function paidDraftPauseUntil(rows, now) {
-  if (!rows || rows.length < PAID_DRAFT_FAIL_LIMIT) return 0;
-  let latest = 0;
-  for (const row of rows) if (row.at > latest) latest = row.at;
-  const until = latest + PAID_DRAFT_PAUSE_MS;
-  return until > now ? until : 0;
+  return paidDraftPauseState(rows, now).until;
 }
 
 // A supervisor can authorize a single already-returned private proposal. Bind
@@ -2829,7 +2865,7 @@ function paidDraftSkipCount(skips, workerId, now) {
 function paidDraftPauses(claims, jobs, now, serving) {
   const at = Number(now);
   if (!Number.isFinite(at)) return [];
-  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
   const byWorker = new Map();
   for (const claim of claims || []) {
     const workerId = String(claim?.workerId || "");
@@ -2848,8 +2884,10 @@ function paidDraftPauses(claims, jobs, now, serving) {
   }
   const skips = normalizePaidDraftSkips(serving?.paidDraftSkips);
   const pauses = [];
-  for (const [workerId, rows] of byWorker) {
-    const until = paidDraftPauseUntil(rows, at);
+  for (const [workerId, collected] of byWorker) {
+    const pause = paidDraftPauseState(collected, at);
+    const until = pause.until;
+    const rows = pause.rows;
     if (!until) continue;
     const grouped = new Map();
     for (const row of rows) {

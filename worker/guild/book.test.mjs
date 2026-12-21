@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS, PAID_DRAFT_PAUSE_LONG_MS, PAID_DRAFT_FAIL_LONG_LIMIT, PAID_DRAFT_FAIL_LONG_WINDOW_MS } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
@@ -6860,6 +6860,175 @@ test("abandoned automatic quality-miss drafts count toward paid pauses and job f
   assert.equal(kept.overview.failureHolds.find((item) => item.jobId === holdJob.id).holdUntil, now + 5 + day);
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
+});
+
+test("repeat paid-draft failures escalate the worker pause from 6 hours to 24 hours", async () => {
+  const now = Date.parse("2026-12-21T20:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const paid = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const failed = (id, source, workerId, memberId, at) => ({
+    id,
+    memberId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: "quality_failed",
+    failReason: "quality:no_evidence",
+    submittedAt: 0,
+  });
+  const jobs = [
+    paid("x-repeat-a", "3500"),
+    paid("x-repeat-b", "2500"),
+    paid("x-repeat-c", "2000"),
+    paid("x-repeat-d", "1800"),
+    paid("x-repeat-e", "1600"),
+    paid("x-repeat-f", "1400"),
+    paid("x-repeat-open", "1000"),
+  ];
+  const research = {
+    id: "math-3sat-6-18-9",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 9 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+    validUntil: now + day,
+    testMode: "local",
+    draftCompatible: true,
+  };
+
+  assert.equal(PAID_DRAFT_FAIL_LONG_LIMIT, 6);
+  assert.equal(PAID_DRAFT_FAIL_LONG_WINDOW_MS, 7 * day);
+  assert.equal(PAID_DRAFT_PAUSE_LONG_MS, day);
+
+  const shortDesk = book();
+  const shortMember = await activeMember(shortDesk, { email: "repeat-short@example.com", handle: "repeatshort", skills: "" });
+  await shortDesk.setWorkLimit({ memberId: shortMember.id, limit: "continuous", research: true, now });
+  const shortWorker = "8836d75b-repeat-short";
+  shortDesk.state.claims.push(
+    failed("short-1", jobs[0].id, shortWorker, shortMember.id, now + 1),
+    failed("short-2", jobs[1].id, shortWorker, shortMember.id, now + 2),
+    failed("short-3", jobs[2].id, shortWorker, shortMember.id, now + 3),
+  );
+  const shortPausedAt = now + 4;
+  const shortView = await shortDesk.adminState({ now: shortPausedAt, jobs: [...jobs, research] });
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.deepEqual(shortView.overview.paidDraftPauses, [{
+    workerId: shortWorker,
+    until: now + 3 + PAID_DRAFT_PAUSE_MS,
+    failures: 3,
+    reasons: [{ reason: "quality:no_evidence", count: 3 }],
+    skipped: 0,
+  }]);
+  const shortHeld = await shortDesk.nextWork({
+    memberId: shortMember.id, workerId: shortWorker, now: shortPausedAt, draftOnly: true, jobs: [...jobs, research],
+  });
+  assert.equal(shortHeld.state, "assigned");
+  assert.equal(shortHeld.job.id, research.id);
+  assert.equal((await shortDesk.updateWorkerDraft({
+    action: "failed", memberId: shortMember.id, workerId: shortWorker, claimId: shortHeld.claimId,
+    reason: "interrupted", detail: "", now: shortPausedAt + 1,
+  })).ok, true);
+  const shortCleared = await shortDesk.nextWork({
+    memberId: shortMember.id, workerId: shortWorker, now: now + 3 + PAID_DRAFT_PAUSE_MS, draftOnly: true, jobs,
+  });
+  assert.equal(shortCleared.state, "assigned");
+  assert.equal(shortCleared.job.id, jobs[3].id);
+
+  const longDesk = book();
+  const longMember = await activeMember(longDesk, { email: "repeat-long@example.com", handle: "repeatlong", skills: "" });
+  await longDesk.setWorkLimit({ memberId: longMember.id, limit: "continuous", research: true, now });
+  const longWorker = "8836d75b-repeat-long";
+  const latestLong = now - hour;
+  longDesk.state.claims.push(
+    failed("long-1", jobs[0].id, longWorker, longMember.id, now - 6 * day),
+    failed("long-2", jobs[1].id, longWorker, longMember.id, now - 5 * day),
+    failed("long-3", jobs[2].id, longWorker, longMember.id, now - 4 * day),
+    failed("long-4", jobs[3].id, longWorker, longMember.id, now - 3 * day),
+    failed("long-5", jobs[4].id, longWorker, longMember.id, now - 2 * day),
+    failed("long-6", jobs[5].id, longWorker, longMember.id, latestLong),
+  );
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const longView = await longDesk.adminState({ now, jobs: [...jobs, research] });
+  assert.equal(longView.overview.paidDraftPauses.length, 1);
+  assert.equal(longView.overview.paidDraftPauses[0].workerId, longWorker);
+  assert.equal(longView.overview.paidDraftPauses[0].failures, 6);
+  assert.equal(longView.overview.paidDraftPauses[0].until, latestLong + PAID_DRAFT_PAUSE_LONG_MS);
+  assert.deepEqual(longView.overview.paidDraftPauses[0].reasons, [
+    { reason: "quality:no_evidence", count: 6 },
+  ]);
+  const longHeld = await longDesk.nextWork({
+    memberId: longMember.id, workerId: longWorker, now, draftOnly: true, jobs: [...jobs, research],
+  });
+  assert.equal(longHeld.state, "assigned");
+  assert.equal(longHeld.job.id, research.id);
+  assert.equal((await longDesk.updateWorkerDraft({
+    action: "failed", memberId: longMember.id, workerId: longWorker, claimId: longHeld.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+  const stillLong = await longDesk.adminState({ now: latestLong + PAID_DRAFT_PAUSE_LONG_MS - 1, jobs });
+  assert.equal(stillLong.overview.paidDraftPauses[0].until, latestLong + PAID_DRAFT_PAUSE_LONG_MS);
+  const longCleared = await longDesk.nextWork({
+    memberId: longMember.id, workerId: longWorker, now: latestLong + PAID_DRAFT_PAUSE_LONG_MS, draftOnly: true, jobs,
+  });
+  assert.equal(longCleared.state, "assigned");
+  assert.equal(jobs.some((job) => job.id === longCleared.job.id), true);
+  assert.equal((await longDesk.adminState({ now: latestLong + PAID_DRAFT_PAUSE_LONG_MS, jobs })).overview.paidDraftPauses.length, 0);
+
+  const underDesk = book();
+  const underMember = await activeMember(underDesk, { email: "repeat-under@example.com", handle: "repeatunder", skills: "" });
+  await underDesk.setWorkLimit({ memberId: underMember.id, limit: "continuous", now });
+  const underWorker = "8836d75b-repeat-under";
+  underDesk.state.claims.push(
+    failed("under-1", jobs[0].id, underWorker, underMember.id, now - 6 * day),
+    failed("under-2", jobs[1].id, underWorker, underMember.id, now - 5 * day),
+    failed("under-3", jobs[2].id, underWorker, underMember.id, now - 4 * day),
+    failed("under-4", jobs[3].id, underWorker, underMember.id, now - 2 * day),
+    failed("under-5", jobs[4].id, underWorker, underMember.id, now - hour),
+  );
+  const underView = await underDesk.adminState({ now, jobs });
+  assert.equal(underView.overview.paidDraftPauses.length, 0);
+  const underOffered = await underDesk.nextWork({
+    memberId: underMember.id, workerId: underWorker, now, draftOnly: true, jobs,
+  });
+  assert.equal(underOffered.state, "assigned");
+  assert.equal(jobs.some((job) => job.id === underOffered.job.id), true);
+
+  store.save(longDesk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now, jobs: [...jobs, research] });
+  assert.equal(kept.overview.paidDraftPauses[0].workerId, longWorker);
+  assert.equal(kept.overview.paidDraftPauses[0].failures, 6);
+  assert.equal(kept.overview.paidDraftPauses[0].until, latestLong + PAID_DRAFT_PAUSE_LONG_MS);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+  assert.equal(longDesk.state.ledger.length, 0);
+  assert.equal(longDesk.state.settings.memberBps, 8000);
 });
 
 function stickyPaidJob(now) {
