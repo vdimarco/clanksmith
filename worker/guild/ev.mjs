@@ -599,23 +599,57 @@ function actionableOffer(job, catalog) {
 }
 
 function offerTier(job, ev, catalog) {
-  if (!(ev > 0)) return 3;
-  return actionableOffer(job, catalog) ? 1 : 2;
+  const actionable = actionableOffer(job, catalog);
+  if (ev > 0) return actionable ? 1 : 2;
+  return actionable ? 3 : 4;
 }
 
-// Higher offer value first. Equal values, including every zero, keep their incoming order.
-// Positive-EV cloneable, commissioned, and Proximity jobs rank ahead of repo-less program pages.
+// Ranking-only USD cap. Never used as the offer amount or claim price.
+function rankingCapUsd(record) {
+  const reading = rewardReading(record);
+  if (reading.maxReward == null) return null;
+  const rate = USD_RATE[String(reading.currency || "").toUpperCase()];
+  if (rate == null) return null;
+  const usd = reading.maxReward * rate;
+  return Number.isFinite(usd) && usd > 0 ? usd : null;
+}
+
+function offerMaxRewardUsd(job, catalog) {
+  const own = rankingCapUsd(job);
+  if (own != null) return own;
+  const linked = linkedJob(job, catalog);
+  if (!linked || linked === job) return 0;
+  return rankingCapUsd(linked) ?? 0;
+}
+
+// Higher offer value first. Positive-EV jobs keep higher ev, then incoming order.
+// Zero-EV jobs rank by p_win, then USD maxReward, then incoming order.
+// Cloneable, verified-repo, commissioned, and Proximity jobs rank ahead of repo-less program pages.
 export function orderJobsByExpectedValue(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), row]));
-  return list.map((job, index) => ({ job, index, ev: evOf.get(String(job?.id))?.ev || 0 }))
+  return list.map((job, index) => {
+    const row = evOf.get(String(job?.id));
+    return {
+      job,
+      index,
+      ev: row?.ev || 0,
+      p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT,
+      maxRewardUsd: offerMaxRewardUsd(job, catalog),
+    };
+  })
     .sort((a, b) => {
       const tierDelta = offerTier(a.job, a.ev, catalog) - offerTier(b.job, b.ev, catalog);
       if (tierDelta) return tierDelta;
       if (a.ev > 0 || b.ev > 0) {
         const evDelta = b.ev - a.ev;
         if (evDelta) return evDelta;
+      } else {
+        const winDelta = b.p_win - a.p_win;
+        if (winDelta) return winDelta;
+        const capDelta = b.maxRewardUsd - a.maxRewardUsd;
+        if (capDelta) return capDelta;
       }
       return a.index - b.index;
     })
