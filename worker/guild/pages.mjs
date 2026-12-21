@@ -1334,9 +1334,13 @@ function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
   const outcomes = state.outcomes;
   if (!queue.length && !outcomes?.paid && !outcomes?.rejected && !outcomes?.pending) return "";
-  const items = queue.map((claim) =>
-    `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))}</li>`
-  ).join("");
+  const items = queue.map((claim) => {
+    const extras = [];
+    if (claim.payer) extras.push(esc(claim.payer));
+    if (Number.isFinite(claim.ev)) extras.push("EV $" + esc(claim.ev));
+    extras.push(Number.isFinite(claim.grade) ? "grade " + esc(claim.grade) : "ungraded");
+    return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
+  }).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
 ${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
 ${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)} Pending includes internally accepted commercial work even when no external submission has been recorded.</p>` : ""}

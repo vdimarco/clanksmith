@@ -7412,7 +7412,7 @@ test("externally closed jobs leave the owner delivery queue and stay counted as 
   assert.deepEqual(desk.state.claims, claimsBefore);
   assert.deepEqual(desk.state.ledger, ledgerBefore);
   assert.deepEqual(desk.state.closedJobs, closedBefore);
-  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-approved", "claim-live"]);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-live", "claim-approved"]);
   const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   const approved = view.overview.delivery.payers.find((row) => row.payer === "X");
   assert.equal(expensify.linked, 1);
@@ -7475,6 +7475,131 @@ test("no-payable-finding claims leave the owner delivery queue and stay counted"
   assert.equal(expensify.unlinked, 1);
   assert.equal(view.overview.delivery.noPayableFinding, 1);
   assert.equal(view.claims.find((claim) => claim.id === "claim-no-finding").status, "accepted");
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
+test("no-deliverable claims leave the owner delivery queue and stay counted", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "no-deliverable-delivery@example.com", handle: "nodeliverabledelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade || { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-payable", "gh-expensify-payable"),
+    accepted("claim-no-deliverable", "gh-expensify-nodeliverable", {
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+    accepted("claim-linked-no-deliverable", "gh-expensify-linked-nd", {
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-4",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+    accepted("claim-outcome-linked", "gh-expensify-outcome", {
+      outcome: "pending",
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-payable"]);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(expensify.linked, 2);
+  assert.equal(expensify.unlinked, 1);
+  assert.equal(view.overview.delivery.noDeliverable, 1);
+  assert.equal(view.claims.find((claim) => claim.id === "claim-no-deliverable").status, "accepted");
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
+test("owner delivery queue ranks higher EV and grade ahead of older lower-grade work", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "rank-delivery@example.com", handle: "rankdelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: "",
+    outcomeUrl: "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-ungraded-old", "gh-expensify-ungraded", {
+      reviewedAt: now - 14 * day,
+    }),
+    accepted("claim-low-35", "gh-expensify-low-35", {
+      reviewedAt: now - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+    }),
+    accepted("claim-low-45", "gh-expensify-low-45", {
+      reviewedAt: now - 8 * day,
+      grade: { score: 45, source: "heuristic", rationale: "Partial unverified notes.", flags: ["limited scope"] },
+    }),
+    accepted("claim-high-80", "ubiquity-os-marketplace", {
+      title: "Verified marketplace finding",
+      payer: "Ubiquity",
+      amount: "250",
+      reviewedAt: now - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    }),
+    accepted("claim-same-ev-high-grade", "gh-expensify-same-ev-high", {
+      amount: "100",
+      reviewedAt: now - 3 * day,
+      grade: { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    }),
+    accepted("claim-same-ev-low-grade", "gh-expensify-same-ev-low", {
+      amount: "160",
+      reviewedAt: now - 12 * day,
+      grade: { score: 50, source: "heuristic", rationale: "Partial finding.", flags: ["reproduced"] },
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  const queue = view.overview.delivery.ownerQueue;
+  assert.deepEqual(queue.map((row) => row.id), [
+    "claim-high-80",
+    "claim-low-45",
+    "claim-low-35",
+    "claim-same-ev-high-grade",
+    "claim-same-ev-low-grade",
+    "claim-ungraded-old",
+  ]);
+  const top = queue[0];
+  assert.equal(top.payer, "Ubiquity");
+  assert.equal(top.grade, 80);
+  assert.equal(typeof top.ev, "number");
+  assert.ok(top.ev > queue[1].ev);
+  assert.equal(queue.find((row) => row.id === "claim-ungraded-old").grade, null);
+  assert.equal(queue.find((row) => row.id === "claim-same-ev-high-grade").ev, queue.find((row) => row.id === "claim-same-ev-low-grade").ev);
+  assert.ok(queue.find((row) => row.id === "claim-same-ev-high-grade").grade > queue.find((row) => row.id === "claim-same-ev-low-grade").grade);
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 

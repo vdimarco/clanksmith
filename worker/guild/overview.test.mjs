@@ -1043,6 +1043,7 @@ test("overview.delivery counts accepted links and a member records one only on t
     undeliverable: 0,
     closedUpstream: 0,
     noPayableFinding: 0,
+    noDeliverable: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
@@ -1406,6 +1407,124 @@ test("overview.delivery hides no-payable-finding claims and keeps payable or alr
   ]);
   assert.equal(overview.delivery.noPayableFinding, 1);
   assert.equal(overview.delivery.closedUpstream, 0);
+});
+
+test("overview.delivery hides no-deliverable claims and keeps payable or already linked work", () => {
+  const minute = 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 15 * minute,
+      grade: { score: 88, source: "model", rationale: "Confirmed XSS in the report preview.", flags: ["reproduced"] },
+    },
+    {
+      id: "no-deliverable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-nodeliverable",
+      sourceJobId: "gh-expensify-nodeliverable",
+      reviewedAt: NOW - 20 * minute,
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    },
+    {
+      id: "linked-no-deliverable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-nd",
+      sourceJobId: "gh-expensify-linked-nd",
+      reviewedAt: NOW - 25 * minute,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-4",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    },
+    {
+      id: "outcome-linked",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-outcome-nd",
+      sourceJobId: "gh-expensify-outcome-nd",
+      reviewedAt: NOW - 30 * minute,
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+  ]);
+  assert.equal(overview.delivery.noDeliverable, 1);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
+test("owner delivery queue ranks higher EV and grade and drops no-deliverable accepted claims", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const book = new GuildBook();
+  book.state.members.push({ id: "ada", email: "ada@example.com", handle: "ada", status: "active" });
+  const accepted = (id, extra = {}) => ({
+    id,
+    memberId: "ada",
+    status: "accepted",
+    jobId: "draft-" + id,
+    sourceJobId: id,
+    title: extra.title || id,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    ...extra,
+  });
+  book.state.claims.push(
+    accepted("claim-ungraded-old", { reviewedAt: now - 14 * day }),
+    accepted("claim-low-35", {
+      reviewedAt: now - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+    }),
+    accepted("claim-high-80", {
+      title: "Verified marketplace finding",
+      payer: "Ubiquity",
+      reviewedAt: now - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    }),
+    accepted("claim-no-deliverable", {
+      reviewedAt: now - 9 * day,
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+    accepted("claim-linked-no-deliverable", {
+      reviewedAt: now - 11 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-4",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+  );
+  const view = await book.adminState({ now, jobs: [] });
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
+    "claim-high-80",
+    "claim-low-35",
+    "claim-ungraded-old",
+  ]);
+  const top = view.overview.delivery.ownerQueue[0];
+  assert.equal(top.payer, "Ubiquity");
+  assert.equal(top.grade, 80);
+  assert.equal(typeof top.ev, "number");
+  assert.ok(top.ev > view.overview.delivery.ownerQueue[1].ev);
+  assert.equal(view.overview.delivery.ownerQueue[2].grade, null);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(expensify.linked, 1);
+  assert.equal(expensify.unlinked, 2);
+  assert.equal(view.overview.delivery.noDeliverable, 1);
 });
 
 test("overview review queue hides externally closed submitted paid claims and keeps approved closures", () => {

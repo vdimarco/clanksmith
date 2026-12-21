@@ -3414,15 +3414,39 @@ function payerDeliveryClaim(claim) {
   return Boolean(price.payer || price.amount);
 }
 
+function ownerQueueGrade(claim) {
+  const score = claim?.grade?.score;
+  return Number.isFinite(score) ? score : null;
+}
+
+// Accepted claims keep the grade flags from review. isNoDeliverable still
+// requires status "submitted", so re-check the stored grade as submitted.
+function ownerNoDeliverable(claim) {
+  return isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" });
+}
+
 // Only the owner can submit accepted work externally. The admin queue is
 // read-only and never participates in member polling or work allocation.
-function ownerDeliveryQueue(claims, now, closedJobs) {
+function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
   const closed = externallyClosedJobIds(closedJobs);
-  return claims
-    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !closed.has(deliveryJobId(claim)))
-    .map((claim) => ({ id: claim.id, title: claim.title || claim.jobId || claim.id, acceptedAt: acceptedAt(claim) }))
+  const rows = Array.isArray(claims) ? claims : [];
+  // Stored claims keep historical outcome links that the public payout view can hide.
+  const valued = annotateExpectedValues(rows, jobs);
+  return valued
+    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !closed.has(deliveryJobId(claim)))
+    .map((claim) => ({
+      id: claim.id,
+      title: claim.title || claim.jobId || claim.id,
+      acceptedAt: acceptedAt(claim),
+      payer: quotedBounty(claim).payer,
+      ev: Number(claim.ev) || 0,
+      grade: ownerQueueGrade(claim),
+    }))
     .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
-    .sort((a, b) => a.acceptedAt - b.acceptedAt || String(a.id).localeCompare(String(b.id)));
+    .sort((a, b) => (b.ev - a.ev)
+      || ((Number.isFinite(b.grade) ? b.grade : -1) - (Number.isFinite(a.grade) ? a.grade : -1))
+      || (a.acceptedAt - b.acceptedAt)
+      || String(a.id).localeCompare(String(b.id)));
 }
 
 // A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
@@ -7085,7 +7109,7 @@ export class GuildBook {
       overview.nextJobOrder = eligibility.nextJobOrder;
       overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
-      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs);
+      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs, catalog);
       overview.serving = servingOverview(this.state.serving, now);
       const dropView = dropsOverview(this.state.drops, now);
       overview.declines24h = dropView.declines24h;
