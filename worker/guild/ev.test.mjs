@@ -1446,7 +1446,7 @@ test("commissioned jobs and Proximity Prize jobs stay ranked with repo-backed jo
   assert.ok(ranked[3].ev > ranked[0].ev);
 });
 
-test("zero-EV jobs remain after all positive-EV jobs in their incoming order", () => {
+test("zero-EV jobs remain after all positive-EV jobs, including a high-cap zero-EV offer", () => {
   const zeroFirst = {
     id: "math-3sat-6-18-1",
     title: "3-SAT benchmark",
@@ -1488,6 +1488,207 @@ test("zero-EV jobs remain after all positive-EV jobs in their incoming order", (
   ]);
   assert.equal(ranked[2].ev, 0);
   assert.equal(ranked[3].ev, 0);
+
+  const highCap = {
+    id: "lead-sky-cap",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const smallPosted = {
+    id: "gh-expensify-small",
+    title: "[$80] Small posted reward",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const ahead = orderJobsByExpectedValue([highCap, smallPosted]);
+  assert.deepEqual(ahead.map((row) => row.job.id), [smallPosted.id, highCap.id]);
+  assert.ok(ahead[0].ev > 0);
+  assert.equal(ahead[1].ev, 0);
+  assert.equal(jobExpectedValues([highCap])[0].ev, 0);
+  assert.equal(jobExpectedValues([highCap])[0].evBasis, "program_max");
+});
+
+test("zero-EV actionable offers rank ahead of repo-less program pages", () => {
+  const repoLessCap = {
+    id: "lead-sky-page",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const verifiedRepo = {
+    id: "lead-282b31ca9230c8fe",
+    title: "Mezzanine bug bounty on Sherlock",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    repo: "https://github.com/mezzanine-finance/smart-contracts",
+    sourceUrl: "https://github.com/mezzanine-finance/smart-contracts",
+  };
+  const commissioned = {
+    id: "commission-zero-1",
+    title: "Owner commission",
+    commissioned: true,
+    payLine: "Unpaid owner commission",
+    amount: "",
+    currency: "",
+  };
+  const proximity = {
+    id: "prox-upper-family-search-zero",
+    title: "Proximity Prize search",
+    research: true,
+    researchKind: "proximity",
+    proximityKind: "upper-family-search",
+    proximityEvUsd: 0,
+  };
+  assert.ok(repoAccess(verifiedRepo) || storedTargets(verifiedRepo).repo);
+  assert.equal(Boolean(repoAccess(repoLessCap) || storedTargets(repoLessCap).repo), false);
+
+  const ranked = orderJobsByExpectedValue([repoLessCap, verifiedRepo, commissioned, proximity]);
+  // Proximity offers keep p_win 1, so they lead other fresh zero-EV actionable jobs.
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    proximity.id,
+    verifiedRepo.id,
+    commissioned.id,
+    repoLessCap.id,
+  ]);
+  for (const row of ranked) assert.equal(row.ev, 0, row.job.id);
+  assert.equal(ranked[0].p_win, 1);
+
+  const draft = {
+    id: "draft-lead-osero",
+    sourceJobId: "lead-0c06eacd40c74bc9",
+    title: "Proposal draft: Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+  };
+  const catalogRepo = {
+    id: "lead-0c06eacd40c74bc9",
+    title: "Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    repo: "https://github.com/osero-io/kit",
+  };
+  assert.equal(Boolean(repoAccess(draft) || storedTargets(draft).repo), false);
+  const inherited = orderJobsByExpectedValue([repoLessCap, draft], { jobs: [catalogRepo, repoLessCap] });
+  assert.deepEqual(inherited.map((row) => row.job.id), [draft.id, repoLessCap.id]);
+  assert.equal(inherited[0].ev, 0);
+  assert.equal(inherited[1].ev, 0);
+});
+
+test("zero-EV offers rank a fresh p_win ahead of a prior miss", () => {
+  const missed = {
+    id: "lead-osero-missed",
+    title: "Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    repo: "https://github.com/osero-io/kit",
+  };
+  const fresh = {
+    id: "lead-mezzanine-fresh",
+    title: "Mezzanine bug bounty on Sherlock",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    repo: "https://github.com/mezzanine-finance/smart-contracts",
+  };
+  const claims = [{ jobId: "draft-" + missed.id, sourceJobId: missed.id, status: "released" }];
+  const priced = Object.fromEntries(jobExpectedValues([missed, fresh], { claims }).map((row) => [row.id, row]));
+  assert.equal(priced[missed.id].ev, 0);
+  assert.equal(priced[fresh.id].ev, 0);
+  assert.equal(priced[missed.id].p_win, 0.25);
+  assert.equal(priced[fresh.id].p_win, 0.5);
+
+  const ranked = orderJobsByExpectedValue([missed, fresh], { claims });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[1].p_win, 0.25);
+});
+
+test("zero-EV offers with equal tier and p_win rank by USD maxReward, then incoming order", () => {
+  const missing = {
+    id: "lead-unpriced-page",
+    title: "Unpriced program page",
+    payLine: "thanks for looking",
+    amount: "",
+    currency: "",
+    programUrl: "https://immunefi.com/bug-bounty/unpriced/information",
+  };
+  const lowCap = {
+    id: "lead-low-cap",
+    title: "Low cap program",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/low/information",
+  };
+  const highCap = {
+    id: "lead-high-cap",
+    title: "High cap program",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/high/information",
+  };
+  const cadCap = {
+    id: "lead-cad-cap",
+    title: "CAD cap program",
+    payLine: "up to $20,000 CAD",
+    amount: "20000",
+    currency: "CAD",
+    programUrl: "https://immunefi.com/bug-bounty/cad/information",
+  };
+  const tiedFirst = {
+    id: "lead-tied-a",
+    title: "Tied cap A",
+    payLine: "up to $50,000",
+    amount: "50000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/tied-a/information",
+  };
+  const tiedSecond = {
+    id: "lead-tied-b",
+    title: "Tied cap B",
+    payLine: "up to $50,000",
+    amount: "50000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/tied-b/information",
+  };
+  const ranked = orderJobsByExpectedValue([missing, lowCap, cadCap, highCap, tiedSecond, tiedFirst]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    highCap.id,
+    tiedSecond.id,
+    tiedFirst.id,
+    lowCap.id,
+    cadCap.id,
+    missing.id,
+  ]);
+  for (const row of ranked) {
+    assert.equal(row.ev, 0, row.job.id);
+    assert.equal(row.p_win, 0.5, row.job.id);
+  }
+
+  const inherited = {
+    id: "draft-lead-high-cap",
+    sourceJobId: highCap.id,
+    title: "Proposal draft: High cap program",
+    payLine: "",
+    amount: "",
+    currency: "",
+  };
+  const fromCatalog = orderJobsByExpectedValue([lowCap, inherited], { jobs: [highCap, lowCap] });
+  assert.deepEqual(fromCatalog.map((row) => row.job.id), [inherited.id, lowCap.id]);
+  assert.equal(jobExpectedValues([highCap])[0].ev, 0);
+  assert.equal(jobExpectedValues([cadCap])[0].ev, 0);
 });
 
 test("failed, expired, and rejected attempts halve offer p_win so a fresh job ranks first", () => {

@@ -1871,8 +1871,8 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   const preview = await target.adminState({ now, jobs });
   assert.deepEqual(preview.overview.nextJobOrder, [
     { id: posted.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null },
     { id: cap.id, ev: 0, p_win: 0.5, rewardFloor: null },
+    { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null },
   ]);
   const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
   assert.equal(first.state, "assigned");
