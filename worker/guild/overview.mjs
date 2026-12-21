@@ -117,14 +117,14 @@ function hasExternalPayout(claim) {
 
 // Owner delivery tracks payable accepted work. Unpaid proofs, 3-SAT batches,
 // and other research claims have no external payer and cannot be delivered upstream.
-function unpaidResearchClaim(claim) {
+export function unpaidResearchClaim(claim) {
   if (!claim || claim.prizeProject) return true;
   if (hasExternalPayout(claim)) return false;
   if (claim.research === true || claim.researchKind === "proof" || claim.researchKind === "proximity") return true;
   return isCappedResearchId(claim.sourceJobId) || isCappedResearchId(claim.jobId);
 }
 
-function hasUpstreamLink(claim) {
+export function hasUpstreamLink(claim) {
   return Boolean(String(claim?.deliverableUrl || "").trim() || String(claim?.outcomeUrl || "").trim());
 }
 

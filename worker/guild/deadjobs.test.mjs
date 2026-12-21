@@ -106,3 +106,166 @@ test("the sweep closes a dead issue or a passed deadline, releases the claim, an
   });
   assert.equal(limited.length, 1);
 });
+
+test("watchJobs lists open claims before unlinked accepted paid claims and skips research, linked, and already closed jobs", async () => {
+  const book = new GuildBook();
+  const holder = await member(book, "watch@example.com");
+  const now = 10_000_000;
+  await book.claim({
+    memberId: holder,
+    job: { id: "gh-expensify-70080", title: "Scroll", url: "/jobs/gh-expensify-70080", payLine: "250", amount: "250", currency: "USD" },
+    now,
+  });
+  book.state.claims.push(
+    {
+      id: "accepted-paid",
+      status: "accepted",
+      memberId: holder,
+      jobId: "draft-gh-expensify-91935",
+      sourceJobId: "gh-expensify-91935",
+      title: "Sort order",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      url: "/jobs/gh-expensify-91935",
+      sourceUrl: "https://github.com/Expensify/App/issues/91935",
+      reviewedAt: now - 1000,
+    },
+    {
+      id: "accepted-research",
+      status: "accepted",
+      memberId: holder,
+      jobId: "draft-math-3sat-6-18-1",
+      sourceJobId: "math-3sat-6-18-1",
+      title: "Research: 3-SAT",
+      research: true,
+      reviewedAt: now - 1000,
+    },
+    {
+      id: "accepted-linked",
+      status: "accepted",
+      memberId: holder,
+      jobId: "draft-gh-expensify-11111",
+      sourceJobId: "gh-expensify-11111",
+      title: "Linked proposal",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      deliverableUrl: "https://github.com/Expensify/App/issues/11111#issuecomment-1",
+      reviewedAt: now - 1000,
+    },
+    {
+      id: "accepted-closed",
+      status: "accepted",
+      memberId: holder,
+      jobId: "draft-gh-expensify-22222",
+      sourceJobId: "gh-expensify-22222",
+      title: "Already closed",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      reviewedAt: now - 1000,
+    },
+  );
+  book.state.closedJobs["gh-expensify-22222"] = { reason: "github_closed", at: now };
+  const watch = await book.watchJobs();
+  const ids = watch.map((row) => row.id);
+  assert.equal(ids[0], "gh-expensify-70080");
+  assert.ok(ids.includes("gh-expensify-91935"));
+  assert.ok(ids.indexOf("gh-expensify-70080") < ids.indexOf("gh-expensify-91935"));
+  assert.equal(ids.includes("math-3sat-6-18-1"), false);
+  assert.equal(ids.includes("gh-expensify-11111"), false);
+  assert.equal(ids.includes("gh-expensify-22222"), false);
+  assert.equal(watch.find((row) => row.id === "gh-expensify-91935").sourceUrl, "https://github.com/Expensify/App/issues/91935");
+});
+
+test("a dead GitHub issue records closedJobs for an unlinked accepted paid claim and leaves the claim untouched", async () => {
+  const book = new GuildBook();
+  const holder = await member(book, "accepted@example.com");
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const closedClaim = {
+    id: "claim-closed-upstream",
+    status: "accepted",
+    memberId: holder,
+    jobId: "draft-gh-expensify-91935",
+    sourceJobId: "gh-expensify-91935",
+    title: "Sort order",
+    payer: "Expensify",
+    amount: "250",
+    currency: "USD",
+    url: "/jobs/gh-expensify-91935",
+    sourceUrl: "https://github.com/Expensify/App/issues/91935",
+    reviewedAt: now - 2 * day,
+  };
+  const labeledClaim = {
+    id: "claim-label-upstream",
+    status: "accepted",
+    memberId: holder,
+    jobId: "draft-gh-expensify-103802",
+    sourceJobId: "gh-expensify-103802",
+    title: "Reviewing without Help Wanted",
+    payer: "Expensify",
+    amount: "250",
+    currency: "USD",
+    url: "/jobs/gh-expensify-103802",
+    sourceUrl: "https://github.com/Expensify/App/issues/103802",
+    reviewedAt: now - 2 * day,
+  };
+  const liveClaim = {
+    id: "claim-live-upstream",
+    status: "accepted",
+    memberId: holder,
+    jobId: "draft-gh-expensify-70080",
+    sourceJobId: "gh-expensify-70080",
+    title: "Scroll",
+    payer: "Expensify",
+    amount: "250",
+    currency: "USD",
+    url: "/jobs/gh-expensify-70080",
+    sourceUrl: "https://github.com/Expensify/App/issues/70080",
+    reviewedAt: now - 2 * day,
+  };
+  book.state.claims.push(closedClaim, labeledClaim, liveClaim);
+  const claimsBefore = structuredClone(book.state.claims);
+  const ledgerBefore = structuredClone(book.state.ledger);
+  const before = await book.adminState({ now, jobs: [] });
+  assert.deepEqual(before.overview.delivery.ownerQueue.map((row) => row.id).sort(), [
+    "claim-closed-upstream",
+    "claim-label-upstream",
+    "claim-live-upstream",
+  ]);
+  assert.equal(before.overview.delivery.closedUpstream, 0);
+  const fetchImpl = async (url) => {
+    if (url.endsWith("/91935")) return response(200, { state: "closed", labels: [{ name: "Help Wanted" }] });
+    if (url.endsWith("/103802")) return response(200, { state: "open", labels: [{ name: "Reviewing" }] });
+    if (url.endsWith("/70080")) return response(200, { state: "open", labels: [{ name: "Help Wanted" }] });
+    return response(404, { message: "Not Found" });
+  };
+  const watch = await book.watchJobs();
+  const closed = await planDeadJobs({
+    jobs: [],
+    watch,
+    kv: { get: async () => null, put: async () => {} },
+    fetchImpl,
+    env: { GITHUB_TOKEN: "github-test-token" },
+    now,
+  });
+  assert.ok(closed.some((row) => row.id === "gh-expensify-91935" && row.reason === "github_closed"));
+  assert.ok(closed.some((row) => row.id === "gh-expensify-103802" && row.reason === "bounty_label"));
+  assert.equal(closed.some((row) => row.id === "gh-expensify-70080"), false);
+  const result = await book.closeDeadJobs({ closed, now });
+  assert.equal(result.ok, true);
+  assert.equal(result.released, 0);
+  assert.deepEqual(book.state.claims, claimsBefore);
+  assert.deepEqual(book.state.ledger, ledgerBefore);
+  assert.equal(book.state.closedJobs["gh-expensify-91935"].reason, "github_closed");
+  assert.equal(book.state.closedJobs["gh-expensify-103802"].reason, "bounty_label");
+  assert.equal(book.state.closedJobs["gh-expensify-70080"], undefined);
+  const after = await book.adminState({ now, jobs: [] });
+  assert.deepEqual(after.overview.delivery.ownerQueue.map((row) => row.id), ["claim-live-upstream"]);
+  assert.deepEqual(after.overview.delivery.payers, [
+    { payer: "Expensify", linked: 0, unlinked: 1, oldestUnlinkedMs: 2 * day, oldestUnlinkedLabel: "2d 0h" },
+  ]);
+  assert.equal(after.overview.delivery.closedUpstream, 2);
+});
