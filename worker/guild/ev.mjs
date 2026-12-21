@@ -42,6 +42,7 @@ export const NO_PAYABLE_FINDING_PHRASES = Object.freeze([
   "no exploitable bug",
   "no findings",
   "no finding",
+  "no-finding",
   "no valid findings",
   "no valid finding",
   "no payout",
@@ -261,6 +262,46 @@ export function isNoPayableFinding(claim) {
   return NO_PAYABLE_FINDING.test(parts.join("\n"));
 }
 
+// Unexecuted proposal-only, hold-memo, and no-reproduction drafts. Match grade
+// flags only. The short quality note "no tests run" stays reviewable when it is
+// the only extra flag beside "no poc" on a possible finding.
+const UNEXECUTED_DRAFT_FLAG = Object.freeze([
+  /proposal-only/,
+  /intake-only/,
+  /hold memo/,
+  /no technical evidence/,
+  /no poc files/,
+  /poc files not supplied/,
+  /no local fork poc/,
+  /no executed proof of concept/,
+  /no executed tests?/,
+  /no reproduction/,
+  /no commands? (?:executed|recorded)/,
+  /no command transcript/,
+  /no command or result/,
+  /no files or command/,
+  /no file paths or command/,
+  /no observed (?:results?|outcomes?|evidence|symptoms?)/,
+  /no execution result/,
+  /no code changes?/,
+  /no patch or diff/,
+  /no tests executed/,
+  /repository not cloned/,
+  /proposed steps only/,
+  /all evidence proposed only/,
+  /missing (?:commit )?sha/,
+  /commit sha not recorded/,
+  /no repository changes/,
+]);
+
+function corroboratesUnexecutedDraft(flag) {
+  if (typeof flag !== "string") return false;
+  const text = flag.trim().toLowerCase();
+  if (!text || text === "no tests run") return false;
+  if (text.includes("no poc") || text.includes("no tests run")) return true;
+  return UNEXECUTED_DRAFT_FLAG.some((pattern) => pattern.test(text));
+}
+
 // A private draft normally has no external work yet. Require corroborating
 // flags on the current grade, never a substring of the worker's submission.
 export function isNoDeliverable(claim) {
@@ -268,8 +309,18 @@ export function isNoDeliverable(claim) {
   const flags = claim?.grade?.flags;
   if (!Array.isArray(flags) || claim.status !== "submitted" || claim.commissioned) return false;
   const set = new Set(flags.filter(f => typeof f === "string").map(f => f.trim().toLowerCase()));
-  return (set.has("submission failed") && set.has("no external work")) ||
-    (set.has("already assigned") && set.has("correct skip recommendation"));
+  if ((set.has("submission failed") && set.has("no external work")) ||
+    (set.has("already assigned") && set.has("correct skip recommendation"))) return true;
+  const seen = new Set();
+  let corroborating = 0;
+  for (const flag of flags) {
+    if (typeof flag !== "string") continue;
+    const text = flag.trim().toLowerCase();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    if (corroboratesUnexecutedDraft(flag)) corroborating += 1;
+  }
+  return corroborating >= 2;
 }
 
 // Keep the price basis and review status even when a forecast is excluded.
