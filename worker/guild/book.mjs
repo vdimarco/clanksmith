@@ -3869,11 +3869,12 @@ export class GuildBook {
     }
   }
 
-  blocker(jobId, now, memberId = "") {
+  blocker(jobId, now, memberId = "", shareDraftId = false) {
     let emptyDraft = null;
     const emptyMembers = new Set();
+    const draftId = shareDraftId ? "draft-" + jobId : "";
     for (const claim of this.state.claims) {
-      if (claim.jobId !== jobId) continue;
+      if (claim.jobId !== jobId && !(shareDraftId && claim.jobId === draftId)) continue;
       if (claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return claim;
       if (claim.status === "open" && claim.expiresAt > now) return claim;
       if (claim.status !== "submitted") continue;
@@ -4593,7 +4594,7 @@ export class GuildBook {
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
     if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
     if (this.isClosedJob(jobId)) return "closed";
-    if (this.blocker(jobId, now, memberId) || this.blocker("draft-" + jobId, now, memberId)) return "already_claimed";
+    if (this.blocker(jobId, now, memberId, true)) return "already_claimed";
     if (stillHeld.some(claim => claim.sourceJobId === jobId)) return "already_claimed";
     return "";
   }
