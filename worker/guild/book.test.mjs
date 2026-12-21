@@ -6323,6 +6323,125 @@ test("graded automatic no-deliverable drafts count toward job failure holds", as
   assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
 });
 
+test("rejected automatic no-deliverable drafts still count toward job failure holds", async () => {
+  const now = Date.parse("2026-12-21T18:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const emptyGrade = {
+    score: 10,
+    source: "model",
+    flags: ["reproduction not executed", "no command executed", "no observed result"],
+  };
+  const genuineGrade = { score: 80, source: "model", flags: ["limited scope"], rationale: "Possible issue in the report parser." };
+  const pair = job("gh-expensify-110193", "2000");
+  const bothRejected = job("gh-expensify-108189", "1800");
+  const thrice = job("gh-expensify-105153", "1500");
+  const genuine = job("gh-expensify-nd-rej-genuine", "1200");
+  const manual = job("gh-expensify-nd-rej-manual", "1100");
+  const fallback = job("gh-expensify-nd-rej-fallback", "1000");
+  const next = job("gh-expensify-nd-rej-next", "900");
+  const draft = (id, source, workerId, at, grade, extra = {}) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: extra.automatic !== false,
+    draftCompatible: true,
+    status: extra.status || "submitted",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: extra.claimedAt === undefined ? at - 1000 : extra.claimedAt,
+    submittedAt: extra.submittedAt === undefined ? at : extra.submittedAt,
+    rejectedAt: extra.rejectedAt,
+    expiresAt: at + 30 * 60 * 1000,
+    workResult: extra.workResult || "Proposal only.",
+    grade,
+    ...extra,
+  });
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "nd-reject-hold@example.com", handle: "ndrejecthold", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  desk.state.claims.push(
+    draft("pair-1", pair.id, "worker-a", now + 1, emptyGrade),
+    draft("pair-2", pair.id, "worker-b", now + 2, emptyGrade, { status: "rejected", rejectedAt: now + 20 }),
+    draft("both-1", bothRejected.id, "worker-a", now + 3, emptyGrade, { status: "rejected", rejectedAt: now + 21 }),
+    draft("both-2", bothRejected.id, "worker-b", now + 4, emptyGrade, { status: "rejected", rejectedAt: now + 22 }),
+    draft("three-1", thrice.id, "worker-a", now + 5, emptyGrade, { status: "rejected", rejectedAt: now + 23 }),
+    draft("three-2", thrice.id, "worker-a", now + 6, emptyGrade, { status: "rejected", rejectedAt: now + 24 }),
+    draft("three-3", thrice.id, "worker-a", now + 7, emptyGrade, { status: "rejected", rejectedAt: now + 25 }),
+    draft("genuine-1", genuine.id, "worker-a", now + 8, genuineGrade, { status: "rejected", rejectedAt: now + 26 }),
+    draft("genuine-2", genuine.id, "worker-b", now + 9, genuineGrade, { status: "rejected", rejectedAt: now + 27 }),
+    draft("manual-1", manual.id, "worker-a", now + 10, emptyGrade, { automatic: false, status: "rejected", rejectedAt: now + 28 }),
+    draft("manual-2", manual.id, "worker-b", now + 11, emptyGrade, { automatic: false, status: "rejected", rejectedAt: now + 29 }),
+    draft("fallback-1", fallback.id, "worker-a", now + 12, emptyGrade, {
+      status: "rejected", submittedAt: 0, rejectedAt: now + 40, claimedAt: now + 11,
+    }),
+    draft("fallback-2", fallback.id, "worker-b", now + 13, emptyGrade, {
+      status: "rejected", submittedAt: 0, rejectedAt: now + 50, claimedAt: now + 12,
+    }),
+  );
+  const jobs = [pair, bothRejected, thrice, genuine, manual, fallback, next];
+  const view = await desk.adminState({ now: now + 60, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === genuine.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === manual.id), false);
+
+  const pairHold = view.overview.failureHolds.find((item) => item.jobId === pair.id);
+  assert.equal(pairHold.count, 2);
+  assert.equal(pairHold.workers, 2);
+  assert.equal(pairHold.holdUntil, now + 2 + day);
+
+  const bothHold = view.overview.failureHolds.find((item) => item.jobId === bothRejected.id);
+  assert.equal(bothHold.count, 2);
+  assert.equal(bothHold.workers, 2);
+  assert.equal(bothHold.holdUntil, now + 4 + day);
+
+  const threeHold = view.overview.failureHolds.find((item) => item.jobId === thrice.id);
+  assert.equal(threeHold.count, 3);
+  assert.equal(threeHold.workers, 1);
+  assert.equal(threeHold.holdUntil, now + 7 + day);
+
+  const fallbackHold = view.overview.failureHolds.find((item) => item.jobId === fallback.id);
+  assert.equal(fallbackHold.count, 2);
+  assert.equal(fallbackHold.workers, 2);
+  assert.equal(fallbackHold.holdUntil, now + 50 + day);
+
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 4);
+  const skipped = await desk.nextWork({
+    memberId: member.id, workerId: "worker-c", now: now + 61, draftOnly: true, jobs: [pair, next],
+  });
+  assert.equal(skipped.state, "assigned");
+  assert.equal(skipped.job.id, next.id);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: now + 60, jobs });
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === pair.id).holdUntil, now + 2 + day);
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === fallback.id).holdUntil, now + 50 + day);
+  assert.equal(kept.overview.eligibility.reasons.failure_hold, 4);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});
+
 test("three automatic no-deliverable paid drafts pause that worker", async () => {
   const now = Date.parse("2026-12-21T16:00:00Z");
   const hour = 60 * 60 * 1000;

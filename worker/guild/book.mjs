@@ -2628,13 +2628,6 @@ function addFailureEvent(byJob, jobId, stamp, workerId, now) {
   byJob.set(id, list);
 }
 
-function noDeliverableHoldStamp(claim) {
-  const submittedAt = Number(claim?.submittedAt);
-  if (submittedAt > 0 && Number.isFinite(submittedAt)) return submittedAt;
-  const claimedAt = Number(claim?.claimedAt);
-  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
-}
-
 function noDeliverablePauseStamp(claim) {
   const submittedAt = Number(claim?.submittedAt);
   if (submittedAt > 0 && Number.isFinite(submittedAt)) return submittedAt;
@@ -2676,8 +2669,10 @@ function failureEvents(state, now) {
       addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
       continue;
     }
-    if (claim?.status !== "submitted" || claim.automatic !== true || !isNoDeliverable(claim)) continue;
-    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverableHoldStamp(claim), claim.workerId, at);
+    if (claim?.automatic !== true) continue;
+    if (claim.status !== "submitted" && claim.status !== "rejected") continue;
+    if (!gradedNoDeliverable(claim)) continue;
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverablePauseStamp(claim), claim.workerId, at);
   }
   return byJob;
 }
