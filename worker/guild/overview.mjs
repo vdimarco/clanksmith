@@ -133,7 +133,7 @@ export function deliveryJobId(claim) {
 }
 
 // Internally approved jobs stay deliverable. Any other closedJobs reason is an
-// upstream close, including github_closed, bounty_label, and declined_not_open.
+// upstream close, including github_closed, bounty_label, ineligible_label, and declined_not_open.
 export function externallyClosedJobIds(closedJobs) {
   const ids = new Set();
   if (!closedJobs || typeof closedJobs !== "object") return ids;

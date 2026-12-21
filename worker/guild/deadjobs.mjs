@@ -24,6 +24,17 @@ function expensifyLead(target) {
   return target?.isLead && /^expensify$/i.test(target.owner) && /^app$/i.test(target.repo);
 }
 
+function expensifyTarget(target) {
+  return (/^expensify$/i.test(target?.owner) && /^app$/i.test(target?.repo))
+    || /^gh-expensify-/i.test(String(target?.id || ""));
+}
+
+const INELIGIBLE_LABELS = ["internal", "reviewing", "proposal accepted", "hold"];
+
+function ineligibleLabel(labels) {
+  return labels.some((name) => INELIGIBLE_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
 function jobKey(job) {
   return String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
 }
@@ -49,6 +60,9 @@ export function githubDecision(issue, target = {}) {
   if (target?.isLead && !Array.isArray(issue.labels)) return { close: false };
   const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
   const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
+  // Expensify stops taking proposals once Internal, Reviewing, Proposal Accepted,
+  // or HOLD is on the issue, even if Help Wanted is still present.
+  if (expensifyTarget(target) && ineligibleLabel(labels)) return { close: true, reason: "ineligible_label" };
   // Unlike an ordinary GitHub job, a lead can be open without a bounty label.
   // Expensify keeps issues open while paying contributors. Only a dated
   // payment marker plus a confirmed absence of an open offer retires the lead.
