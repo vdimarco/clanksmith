@@ -1491,3 +1491,79 @@ test("overview review queue hides no-finding and no-deliverable drafts and keeps
   assert.equal(claims.find((claim) => claim.id === "94ba2c3a").status, "submitted");
   assert.equal(claims.find((claim) => claim.id === "test-no-finding").evNote, "test_work");
 });
+
+test("overview review queue hides unexecuted proposal-only drafts and keeps real work", () => {
+  const claims = [
+    {
+      id: "genuine-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 1000,
+      grade: { score: 92, source: "model", rationale: "Decision state is integrated.", flags: ["decision state integrated rather than separately labeled"] },
+    },
+    {
+      id: "ungraded-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 2000,
+    },
+    {
+      id: "proposal-only-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 3000,
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only deliverable", "repository not cloned", "no tests executed"] },
+    },
+    {
+      id: "hold-memo-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 4000,
+      grade: { score: 15, source: "model", rationale: "Hold memo.", flags: ["Hold memo, not a submission draft", "No technical evidence supplied"] },
+    },
+    {
+      id: "commissioned-review",
+      status: "submitted",
+      memberId: "real",
+      commissioned: true,
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 5000,
+      grade: { score: 40, source: "model", flags: ["proposal-only", "no executed tests"] },
+    },
+    {
+      id: "hyphen-finding-review",
+      status: "submitted",
+      memberId: "real",
+      payer: "Immunefi",
+      amount: "250",
+      currency: "USD",
+      submittedAt: NOW - 6000,
+      grade: { score: 40, source: "model", rationale: "Closed as a no-finding disposition.", flags: ["reviewed"] },
+    },
+  ];
+  const members = [{ id: "real", handle: "ada", status: "active" }];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ members, claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.equal(overview.counts.submitted, 6);
+  assert.equal(overview.reviewQueue.count, 3);
+  assert.deepEqual(overview.reviewQueue.top.map((row) => row.id).sort(), ["commissioned-review", "genuine-review", "ungraded-review"]);
+  assert.equal(overview.counts.needsVaughn, 3);
+  assert.equal(overview.action.review, 3);
+  assert.equal(overview.reviewQueue.noDeliverable, 2);
+  assert.equal(overview.reviewQueue.noPayableFinding, 1);
+});

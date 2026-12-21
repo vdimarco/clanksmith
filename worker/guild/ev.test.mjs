@@ -827,6 +827,7 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     "no exploitable bug",
     "no findings",
     "no finding",
+    "no-finding",
     "no valid findings",
     "no valid finding",
     "no payout",
@@ -933,6 +934,10 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     status: "submitted",
     grade: { score: 80, flags: ["limited scope"] },
   }), false);
+  assert.equal(isNoPayableFinding({
+    ...draft,
+    grade: { score: 35, rationale: "Closed as a no-finding disposition.", flags: ["limited scope"] },
+  }), true);
 
   const numbered = annotateExpectedValues([{
     ...draft,
@@ -1063,4 +1068,109 @@ test("routine benchmark receipts cannot inflate a pending payer count", async ()
   assert.equal(view.outcomes.paid, 0);
   assert.equal(view.overview.counts.accepted, 1);
   assert.equal(desk.state.claims.length, 166);
+});
+
+test("unexecuted proposal-only drafts leave the review queue and keep real work", async () => {
+  const unexecuted = [
+    ["Hold memo, not a submission draft", "No technical evidence supplied"],
+    ["no PoC files or results", "no reproduction command executed"],
+    ["proposal-only status", "no PoC files or command"],
+    ["proposal-only deliverable", "no code change performed", "no executed tests or lint/build results"],
+    ["proposal-only deliverable", "repository not cloned", "no code changes made", "no tests executed", "no observed results"],
+    ["no reproduction performed", "missing commit SHA", "no command transcript", "no observed outcome"],
+    ["no reproduction performed", "missing SHA and commands", "all evidence proposed only"],
+    ["no PoC files recorded", "no command recorded", "no observed result"],
+    ["PoC files not supplied", "no command executed or recorded", "no execution result"],
+    ["no executed proof of concept", "no file paths or command recorded", "no observed symptom or result"],
+    ["proposal-only write-up", "no patch or diff provided", "no executed test results"],
+    ["proposal-only", "no executed tests", "no repository changes applied"],
+    ["commit SHA not recorded", "no commands executed", "no observed results", "proposed steps only"],
+  ];
+  for (const flags of unexecuted) {
+    assert.equal(isNoDeliverable({ status: "submitted", grade: { score: 40, flags } }), true, flags.join(" | "));
+  }
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 92, flags: ["decision state integrated rather than separately labeled"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 35, flags: ["limited scope", "no PoC", "no tests run"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 40, flags: ["no PoC"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 40, flags: ["no PoC", "proposal-only"] },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    commissioned: true,
+    grade: { score: 40, flags: ["proposal-only", "no executed tests"] },
+  }), false);
+  assert.equal(isNoDeliverable({ status: "submitted" }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 10, flags: ["submission failed", "no external work"] },
+  }), true);
+  assert.equal(isNoDeliverable({ reviewScope: "triage" }), true);
+
+  const hyphenated = {
+    id: "hyphen-finding",
+    status: "submitted",
+    amount: "250",
+    currency: "USD",
+    grade: { score: 40, rationale: "Closed as a no-finding disposition.", flags: ["reviewed"] },
+  };
+  assert.equal(isNoPayableFinding(hyphenated), true);
+  assert.equal(annotateExpectedValues([hyphenated], [])[0].ev, 0);
+  assert.equal(annotateExpectedValues([hyphenated], [])[0].evNote, "no_payable_finding");
+
+  const desk = new GuildBook();
+  const now = Date.parse("2026-12-21T11:00:00Z");
+  desk.state.members.push({ id: "real", handle: "ada", status: "active", email: "ada@example.org" });
+  const draft = {
+    status: "submitted",
+    memberId: "real",
+    submittedAt: now - 100,
+    payer: "Widget",
+    amount: "250",
+    currency: "USD",
+  };
+  desk.state.claims.push(
+    { ...draft, id: "proposal", grade: { score: 40, flags: ["proposal-only deliverable", "no code change performed", "no executed tests"] } },
+    { ...draft, id: "hold-memo", grade: { score: 20, flags: ["Hold memo, not a submission draft", "No technical evidence supplied"] } },
+    { ...draft, id: "no-repro", grade: { score: 30, flags: ["no reproduction performed", "missing commit SHA", "no observed outcome"] } },
+    { ...draft, id: "genuine", grade: { score: 92, flags: ["decision state integrated rather than separately labeled"] } },
+    { ...draft, id: "quality-notes", grade: { score: 35, rationale: "Possible issue in the report parser.", flags: ["limited scope", "no PoC", "no tests run"] } },
+    { ...draft, id: "commissioned", commissioned: true, grade: { score: 40, flags: ["proposal-only", "no executed tests"] } },
+    { ...draft, id: "ungraded" },
+    hyphenated,
+  );
+  const before = structuredClone(desk.state.claims);
+  const view = await desk.adminState({ jobs: [], now });
+  const row = (id) => view.claims.find((claim) => claim.id === id);
+  for (const id of ["proposal", "hold-memo", "no-repro"]) {
+    assert.equal(row(id).ev, 0, id);
+    assert.equal(row(id).evNote, "no_deliverable", id);
+  }
+  assert.equal(row("genuine").ev, 57.5);
+  assert.equal(row("genuine").evNote, undefined);
+  assert.ok(row("quality-notes").ev > 0);
+  assert.equal(row("quality-notes").evNote, undefined);
+  assert.equal(row("commissioned").evNote, undefined);
+  assert.equal(row("ungraded").evNote, undefined);
+  assert.equal(row("hyphen-finding").ev, 0);
+  assert.equal(row("hyphen-finding").evNote, "no_payable_finding");
+  assert.equal(view.overview.counts.submitted, 8);
+  assert.equal(view.overview.reviewQueue.count, 4);
+  assert.deepEqual(view.overview.reviewQueue.top.map((item) => item.id).sort(), ["commissioned", "genuine", "quality-notes", "ungraded"]);
+  assert.equal(view.overview.reviewQueue.noDeliverable, 3);
+  assert.equal(view.overview.reviewQueue.noPayableFinding, 1);
+  assert.equal(view.overview.counts.needsVaughn, 4);
+  assert.deepEqual(desk.state.claims, before);
+  assert.deepEqual(desk.state.ledger, []);
+  assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
 });
