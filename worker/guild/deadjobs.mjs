@@ -9,15 +9,18 @@ const MAX_FETCHES = 6;
 export function issueTarget(job) {
   const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
   const expensify = id.match(/^gh-expensify-(\d+)$/);
-  if (expensify) return { id, owner: "Expensify", repo: "App", number: expensify[1] };
+  if (expensify) return { id, owner: "Expensify", repo: "App", number: expensify[1], isLead: false };
   const url = [job?.issueUrl, job?.sourceUrl, job?.programUrl].map((value) => String(value || "")).join(" ");
   const match = url.match(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)/i);
-  if (match && id.startsWith("gh-")) return { id, owner: match[1], repo: match[2].replace(/\.git$/i, ""), number: match[3] };
+  if (match && (id.startsWith("gh-") || id.startsWith("lead-"))) {
+    return { id, owner: match[1], repo: match[2].replace(/\.git$/i, ""), number: match[3], isLead: id.startsWith("lead-") };
+  }
   return null;
 }
 
-export function githubDecision(issue) {
+export function githubDecision(issue, target = {}) {
   if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
+  if (target?.isLead) return { close: false };
   const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
   const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
   if (!bounty) return { close: true, reason: "bounty_label" };
@@ -61,13 +64,23 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   let fetches = 0;
   let remaining = Infinity;
   const token = String(env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+  const listedById = new Map();
+  for (const listed of jobs) {
+    const listedId = String(listed?.sourceJobId || listed?.id || "").replace(/^draft-/, "");
+    if (listedId && !listedById.has(listedId)) listedById.set(listedId, listed);
+  }
   for (const job of [...watch, ...jobs]) {
-    const target = issueTarget(job);
+    let target = issueTarget(job);
+    if (!target) {
+      const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
+      const listed = listedById.get(id);
+      if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
+    }
     if (!target || seen.has(target.id)) continue;
     const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
     const cached = await readCache(kv, cacheKey);
     if (cached && Number.isFinite(cached.at) && now - cached.at < CACHE_MS && cached.issue) {
-      const decision = githubDecision(cached.issue);
+      const decision = githubDecision(cached.issue, target);
       if (decision.close) consider(target.id, decision.reason);
       continue;
     }
@@ -99,7 +112,7 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     if (!issue) continue;
     const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
     await writeCache(kv, cacheKey, { at: now, issue: stored });
-    const decision = githubDecision(stored);
+    const decision = githubDecision(stored, target);
     if (decision.close) consider(target.id, decision.reason);
   }
   return closures;
