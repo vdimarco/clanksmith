@@ -133,7 +133,7 @@ test("a private draft survives a disconnected upload and an empty next scan, wit
       assert.match(brief, /private text proposal/);
       assert.doesNotMatch(brief, /More source data/);
       drafts++;
-      return "Proposed steps to reproduce: choose the first tab, then move focus. Expected: one active tab. No tests were run.";
+      return "Fixture: a form with two tabs.\n1) Press Tab. Focus stays on the selected tab.\n2) Click Cancel. The dialog disappears.";
     },
     request: async (url, init) => {
       const path = new URL(url).pathname.slice("/guild/".length);
@@ -160,7 +160,7 @@ test("a private draft survives a disconnected upload and an empty next scan, wit
   assert.equal(drafts, 1);
   assert.equal(book.state.claims.length, 1);
   assert.equal(book.state.ledger.length, 0);
-  assert.doesNotMatch(logs.join(" "), /More source data|Proposed steps/);
+  assert.doesNotMatch(logs.join(" "), /More source data|form with two tabs/);
   assert.equal(network.mock.callCount(), 0);
 });
 
@@ -213,7 +213,7 @@ test("only the owner can request a fixed internal plan, bound to the configured 
   assert.equal(a.fairGame, undefined);
   assert.notEqual((await poll(other)).claimId, a.claimId);
   const finish = { memberId, claimId: a.claimId, workerId: id, attemptId: a.attemptId, now: Date.now(),
-    result: "Proposed steps to reproduce: start two readers at minute 30 with delayed KV. Expected: one read. No tests were run." };
+    result: "Proposed tests with a fake clock and delayed KV. No tests were run.\n1. At 30 min, poll and cron race. One fetch, primary visible.\n2. At 45 min, poll again. Standby visible and no new calls." };
   assert.equal((await book.finishWork(finish)).ok, false);
   const submitted = await book.finishWork({ ...finish, pairedWorker: true, author: "openai-responses" });
   assert.equal(submitted.receipt.status, "submitted");
@@ -267,7 +267,7 @@ test("a paid quality pause still withholds a qualified bounty before and after t
   assert.equal(plan.fairGame, undefined);
   const delivery = await book.finishWork({ memberId, workerId: id, claimId: plan.claimId, attemptId: plan.attemptId,
     now: Date.now(), pairedWorker: true, author: "openai-responses",
-    result: "Proposed steps to reproduce: start two readers at minute 30 with delayed KV. Expected: one read. No tests were run." });
+    result: "Proposed tests with a fake clock and delayed KV. No tests were run.\n1. At 30 min, poll and cron race. One fetch, primary visible.\n2. At 45 min, poll again. Standby visible and no new calls." });
   assert.equal(delivery.receipt.status, "submitted");
   assert.equal((await poll()).state, "waiting");
   assert.equal(book.state.claims.filter(row => row.status === "failed").length, 3);
@@ -324,7 +324,7 @@ test("one owner-requested compact delivery retains the original claim, brief, de
   assert.equal(next.attemptId, duplicate.attemptId);
   assert.equal((await (await call("work/failed", worker, failed)).json()).code, "obsolete_attempt");
   const body = { worker_id: id, claim_id: first.claimId, attempt_id: first.attemptId, author: "openai-responses",
-    result: "Proposed steps to reproduce: request a backup in two regions at minute 30. Expected: one lease and one read. No tests were run." };
+    result: "Proposed tests with a fake clock and delayed KV. No tests were run.\n1. At 30 min, poll and cron race. One fetch, primary visible.\n2. At 45 min, poll again. Standby visible and no new calls." };
   assert.equal((await (await call("work/finish", worker, body)).json()).code, "obsolete_attempt");
   body.attempt_id = next.attemptId;
   env.AI.run = async () => ({ response: JSON.stringify({ score: 85, rationale: "The plan describes controls.", flags: [] }) });

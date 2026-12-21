@@ -87,6 +87,45 @@ test("local paths, positive repro steps, and executed test runners still pass", 
   }
 });
 
+test("proposal-only repro, test-runner, and Actual mentions are not evidence", () => {
+  for (const text of [
+    "Hold memo for the paid bounty review. Proposed steps to reproduce: open the form and submit.",
+    "Hold memo for the paid bounty review. Unexecuted reproduction steps: click save, then reload.",
+    "Hold memo for the paid bounty review. Planned command: npm test. No checkout was performed.",
+    "Hold memo for the paid bounty review. Suggested pytest (unexecuted) would confirm the failure.",
+    "Hold memo for the paid bounty review. I would run npm test after implementing the patch.",
+    "Hold memo for the paid bounty review. Plan to run cargo test once the repo is cloned.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: not yet observed.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: proposed.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: unexecuted.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: not observed.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: not yet run.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: not yet executed.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: not reproduced.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: pending execution.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: cannot observe.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: unable to observe.",
+    "The save control stays disabled after submit. Expected: the button re-enables. Actual: would be disabled.",
+  ]) {
+    const gate = submissionQuality(text);
+    assert.equal(gate.ok, false, text);
+    assert.match(gate.reason, /concrete|evidence/i);
+  }
+});
+
+test("executed repro steps, test commands, and observed Actual values still pass", () => {
+  for (const text of [
+    "The save button stays disabled after submit. Repro: click save, then reload the form.",
+    "Reproduction steps: open the funded account, submit the form, and watch the button.",
+    "I ran npm test on the local checkout. The suite finished with the handler still failing.",
+    "pytest output from the local run shows the auth case still failing on reload.",
+    "The save control stays disabled after a successful submit. Expected: the button re-enables. Actual: the button stays disabled.",
+    "Reviewed worker/guild/quality.mjs at commit abc1234. function hasEvidence still accepts a real path.",
+  ]) {
+    assert.equal(submissionQuality(text).ok, true, text);
+  }
+});
+
 test("planRequested drafts still pass through hasPlanEvidence", () => {
   const plan = [
     "Proposed checks only, not run. Use a fake clock, delayed KV and a read counter.",
