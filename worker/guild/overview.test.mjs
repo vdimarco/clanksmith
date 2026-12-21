@@ -526,6 +526,147 @@ test("admin eligibility counts each exclusion and keeps the same accept decision
   assert.equal(taken.job.id, "lead-open");
 });
 
+function combinedReasons(left, right) {
+  const keys = new Set([...Object.keys(left || {}), ...Object.keys(right || {})]);
+  const reasons = {};
+  for (const key of keys) {
+    const count = (left?.[key] || 0) + (right?.[key] || 0);
+    if (count) reasons[key] = count;
+  }
+  return reasons;
+}
+
+test("overview eligibility splits paid and research supply without changing combined counts", async () => {
+  const now = Date.parse("2026-12-21T08:00:00.000Z");
+  const day = 86_400_000;
+  const book = new GuildBook();
+  const ada = await joinedMember(book, { email: "ada-split@example.com", handle: "ada-split" });
+  await book.setWorkLimit({ memberId: ada.id, limit: "continuous", research: true, now });
+
+  const job = (id, extra) => ({ id, title: id, workBrief: "Review the local patch.", testMode: "local", validUntil: now + day, ...extra });
+  const jobs = [
+    job("lead-open"),
+    job("lead-x", { testMode: "unresolved" }),
+    job("lead-held"),
+    job("lead-fail"),
+    job("lead-nobrief", { workBrief: "" }),
+    job("lead-closed"),
+    job("lead-expired", { validUntil: now - 1 }),
+    job("lead-live", { testMode: "live", programUrl: "https://app.example.com" }),
+    job("math-3sat-6-18-1", { title: "Research open", research: true, workBrief: "Derive the bound." }),
+    job("math-3sat-6-18-2", { title: "Research unresolved", research: true, workBrief: "Derive the bound.", testMode: "unresolved" }),
+    job("math-3sat-6-18-3", { title: "Research blank", research: true, workBrief: "" }),
+  ];
+  book.state.closedJobs["lead-closed"] = { reason: "deadline", at: now };
+  book.state.claims.push({
+    id: "held-open", memberId: ada.id, workerId: "worker-ada", automatic: true, status: "open",
+    jobId: "draft-lead-held", sourceJobId: "lead-held", claimedAt: now - 500, expiresAt: now + day,
+    servedAt: now - 500, submittedAt: 0,
+  });
+  const failed = (id, workerId, at) => ({
+    id, memberId: "member-" + workerId, workerId, automatic: true, status: "failed",
+    jobId: "draft-lead-fail", sourceJobId: "lead-fail", claimedAt: at - 1000, failedAt: at,
+    expiresAt: at + 30 * 60 * 1000, note: "quality_failed", failReason: "quality:no_evidence", submittedAt: 0,
+  });
+  book.state.claims.push(
+    failed("fail-1", "worker-a", now - 3000),
+    failed("fail-2", "worker-b", now - 2000),
+    failed("fail-3", "worker-c", now - 1000),
+  );
+
+  const mixed = await book.adminState({ now, jobs });
+  const board = mixed.overview.eligibility;
+  assert.equal(board.total, jobs.length);
+  assert.equal(board.eligible, 2);
+  assert.deepEqual(board.paid, {
+    total: 8,
+    eligible: 1,
+    reasons: {
+      no_work_brief: 1,
+      unresolved: 1,
+      live: 1,
+      closed: 1,
+      expired: 1,
+      failure_hold: 1,
+      already_claimed: 1,
+    },
+  });
+  assert.deepEqual(board.research, {
+    total: 3,
+    eligible: 1,
+    reasons: { no_work_brief: 1, unresolved: 1 },
+  });
+  assert.equal(board.paid.total + board.research.total, board.total);
+  assert.equal(board.paid.eligible + board.research.eligible, board.eligible);
+  assert.deepEqual(board.reasons, combinedReasons(board.paid.reasons, board.research.reasons));
+  assert.equal(board.reasons.unresolved, 2);
+  assert.equal(board.reasons.already_claimed, 1);
+  assert.equal(board.reasons.failure_hold, 1);
+  assert.equal(board.reasons.research_cap, undefined);
+
+  for (let i = 0; i < RESEARCH_DAILY_CAP; i += 1) {
+    book.state.claims.push({
+      id: "cap-" + i, memberId: ada.id, workerId: "worker-ada", automatic: true, status: "released",
+      jobId: "draft-math-3sat-6-18-9", sourceJobId: "math-3sat-6-18-9", claimedAt: now - 1000,
+      expiresAt: now - 100, releasedAt: now - 100, submittedAt: now - 800,
+    });
+  }
+  const capped = await book.adminState({ now: now + 1, jobs });
+  const cappedBoard = capped.overview.eligibility;
+  assert.equal(cappedBoard.total, jobs.length);
+  assert.equal(cappedBoard.eligible, 1);
+  assert.deepEqual(cappedBoard.paid, board.paid);
+  assert.deepEqual(cappedBoard.research, {
+    total: 3,
+    eligible: 0,
+    reasons: { no_work_brief: 1, unresolved: 1, research_cap: 1 },
+  });
+  assert.equal(cappedBoard.paid.total + cappedBoard.research.total, cappedBoard.total);
+  assert.equal(cappedBoard.paid.eligible + cappedBoard.research.eligible, cappedBoard.eligible);
+  assert.deepEqual(cappedBoard.reasons, combinedReasons(cappedBoard.paid.reasons, cappedBoard.research.reasons));
+  assert.equal(cappedBoard.reasons.research_cap, 1);
+
+  const starvedJobs = [
+    job("lead-x", { testMode: "unresolved" }),
+    job("lead-held"),
+    job("lead-fail"),
+    job("math-3sat-6-18-1", { title: "Research open", research: true, workBrief: "Derive the bound." }),
+    job("math-3sat-6-18-2", { title: "Research open two", research: true, workBrief: "Check the witness." }),
+  ];
+  const starvedBook = new GuildBook();
+  const bee = await joinedMember(starvedBook, { email: "bee-split@example.com", handle: "bee-split" });
+  await starvedBook.setWorkLimit({ memberId: bee.id, limit: "continuous", research: true, now });
+  starvedBook.state.claims.push({
+    id: "held-starved", memberId: bee.id, workerId: "worker-bee", automatic: true, status: "open",
+    jobId: "draft-lead-held", sourceJobId: "lead-held", claimedAt: now - 500, expiresAt: now + day,
+    servedAt: now - 500, submittedAt: 0,
+  });
+  starvedBook.state.claims.push(
+    failed("starved-fail-1", "worker-a", now - 3000),
+    failed("starved-fail-2", "worker-b", now - 2000),
+    failed("starved-fail-3", "worker-c", now - 1000),
+  );
+  const starved = await starvedBook.adminState({ now, jobs: starvedJobs });
+  const starvedBoard = starved.overview.eligibility;
+  assert.equal(starvedBoard.total, starvedJobs.length);
+  assert.equal(starvedBoard.eligible, 2);
+  assert.deepEqual(starvedBoard.paid, {
+    total: 3,
+    eligible: 0,
+    reasons: { unresolved: 1, failure_hold: 1, already_claimed: 1 },
+  });
+  assert.deepEqual(starvedBoard.research, {
+    total: 2,
+    eligible: 2,
+    reasons: {},
+  });
+  assert.equal(starvedBoard.paid.eligible, 0);
+  assert.ok(starvedBoard.research.eligible > 0);
+  assert.equal(starvedBoard.paid.total + starvedBoard.research.total, starvedBoard.total);
+  assert.equal(starvedBoard.paid.eligible + starvedBoard.research.eligible, starvedBoard.eligible);
+  assert.deepEqual(starvedBoard.reasons, combinedReasons(starvedBoard.paid.reasons, starvedBoard.research.reasons));
+});
+
 // A start is an automatic claim whose sourceJobId is a proof target or a 3-SAT batch
 // and whose claimedAt falls on the current UTC day. Open, accepted, rejected, released,
 // expired, and a submission still inside the review hold all count. A submitted draft

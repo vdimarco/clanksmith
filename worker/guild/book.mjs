@@ -6741,14 +6741,29 @@ export class GuildBook {
       failureHeld,
     };
     const boardBag = {};
+    const paidBag = {};
+    const researchBag = {};
     let eligible = 0;
+    let paidTotal = 0;
+    let paidEligible = 0;
+    let researchTotal = 0;
+    let researchEligible = 0;
     const eligibleJobs = [];
     for (const job of pool) {
+      const research = Boolean(job?.research);
+      if (research) researchTotal += 1;
+      else paidTotal += 1;
       const reasons = working.map((member) => eligibilityReason(job, contexts.get(member.id).ctx));
       if (reasons.some((reason) => reason === "")) {
         eligible += 1;
+        if (research) researchEligible += 1;
+        else paidEligible += 1;
         eligibleJobs.push(job);
-      } else tallyReason(working.length ? majorityReason(reasons) : (eligibilityReason(job, neutral) || "no_working_member"), boardBag);
+      } else {
+        const reason = working.length ? majorityReason(reasons) : (eligibilityReason(job, neutral) || "no_working_member");
+        tallyReason(reason, boardBag);
+        tallyReason(reason, research ? researchBag : paidBag);
+      }
     }
     const byMember = new Map();
     for (const member of active) {
@@ -6787,7 +6802,18 @@ export class GuildBook {
         missing: missingBriefPiece(job),
       }];
     }).sort((a, b) => a.id.localeCompare(b.id) || a.reason.localeCompare(b.reason));
-    return { byMember, summary: { total: pool.length, eligible, reasons: packReasons(boardBag) }, nextJobOrder, briefGaps };
+    return {
+      byMember,
+      summary: {
+        total: pool.length,
+        eligible,
+        reasons: packReasons(boardBag),
+        paid: { total: paidTotal, eligible: paidEligible, reasons: packReasons(paidBag) },
+        research: { total: researchTotal, eligible: researchEligible, reasons: packReasons(researchBag) },
+      },
+      nextJobOrder,
+      briefGaps,
+    };
   }
 
   signupRoster() {
