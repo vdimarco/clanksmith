@@ -19,7 +19,7 @@ import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
+import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, ownerNoDeliverable, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -3417,12 +3417,6 @@ function payerDeliveryClaim(claim) {
 function ownerQueueGrade(claim) {
   const score = claim?.grade?.score;
   return Number.isFinite(score) ? score : null;
-}
-
-// Accepted claims keep the grade flags from review. isNoDeliverable still
-// requires status "submitted", so re-check the stored grade as submitted.
-function ownerNoDeliverable(claim) {
-  return isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" });
 }
 
 // Only the owner can submit accepted work externally. The admin queue is
