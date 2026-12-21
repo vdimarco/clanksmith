@@ -19,7 +19,7 @@ import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, shownFailReason } from "./overview.mjs";
+import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -6618,12 +6618,20 @@ export class GuildBook {
     return this.run(() => {
       const rows = [];
       const seen = new Set();
+      const closed = this.state.closedJobs || {};
       for (const claim of this.state.claims) {
         if (claim.status !== "open") continue;
         const id = String(claim.sourceJobId || claim.jobId || "").replace(/^draft-/, "");
         if (!id || seen.has(id)) continue;
         seen.add(id);
         rows.push({ id, sourceUrl: claim.url || "" });
+      }
+      for (const claim of this.state.claims) {
+        if (claim.status !== "accepted" || unpaidResearchClaim(claim) || hasUpstreamLink(claim)) continue;
+        const id = deliveryJobId(claim);
+        if (!id || seen.has(id) || closed[id] || closed["draft-" + id]) continue;
+        seen.add(id);
+        rows.push({ id, sourceUrl: claim.sourceUrl || claim.url || "" });
       }
       for (const row of this.state.commissions) {
         rows.push({ id: row.id, deadline: row.expiresAt });
