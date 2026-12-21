@@ -111,6 +111,19 @@ function payerName(claim) {
   return name ? name.slice(0, 80) : null;
 }
 
+function hasExternalPayout(claim) {
+  return Boolean(payerName(claim) || String(claim?.amount || "").trim() || claim?.commissioned);
+}
+
+// Owner delivery tracks payable accepted work. Unpaid proofs, 3-SAT batches,
+// and other research claims have no external payer and cannot be delivered upstream.
+function unpaidResearchClaim(claim) {
+  if (!claim || claim.prizeProject) return true;
+  if (hasExternalPayout(claim)) return false;
+  if (claim.research === true || claim.researchKind === "proof" || claim.researchKind === "proximity") return true;
+  return isCappedResearchId(claim.sourceJobId) || isCappedResearchId(claim.jobId);
+}
+
 function hasUpstreamLink(claim) {
   return Boolean(String(claim?.deliverableUrl || "").trim() || String(claim?.outcomeUrl || "").trim());
 }
@@ -131,7 +144,7 @@ function deliveryOverview(claims, now) {
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
   for (const claim of claims) {
-    if (claim?.status !== "accepted" || claim.prizeProject) continue;
+    if (claim?.status !== "accepted" || unpaidResearchClaim(claim)) continue;
     if (Array.isArray(claim.deliveryServes)) {
       for (const stamp of claim.deliveryServes) {
         const at = Number(stamp);

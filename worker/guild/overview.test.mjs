@@ -1003,3 +1003,93 @@ test("overview.delivery counts accepted links and a member records one only on t
   assert.equal(row.oldestUnlinkedMs, null);
   assert.equal(view.claims.find((claim) => claim.id === "claim-ada").status, "accepted");
 });
+
+test("overview.delivery excludes unpaid research claims and keeps payable accepted claims", () => {
+  const minute = 60 * 1000;
+  const claims = [
+    {
+      id: "paid",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-1",
+      sourceJobId: "gh-expensify-1",
+      reviewedAt: NOW - 15 * minute,
+    },
+    {
+      id: "unpriced",
+      status: "accepted",
+      payer: null,
+      jobId: "draft-lead-unpriced",
+      sourceJobId: "lead-unpriced",
+      reviewedAt: NOW - 10 * minute,
+    },
+    {
+      id: "proof-source",
+      status: "accepted",
+      researchKind: "proof",
+      jobId: "draft-math-proof-double-add",
+      sourceJobId: "math-proof-double-add",
+      title: "Research: Double add",
+      reviewedAt: NOW - 20 * minute,
+    },
+    {
+      id: "proof-job",
+      status: "accepted",
+      jobId: "draft-math-proof-append-nil",
+      reviewedAt: NOW - 12 * minute,
+    },
+    {
+      id: "sat",
+      status: "accepted",
+      jobId: "draft-math-3sat-6-18-1",
+      sourceJobId: "math-3sat-6-18-1",
+      experiment: { variables: 6, clauses: 18, seed: 1 },
+      reviewedAt: NOW - 8 * minute,
+    },
+    {
+      id: "flagged-research",
+      status: "accepted",
+      research: true,
+      jobId: "draft-custom-research",
+      sourceJobId: "custom-research",
+      reviewedAt: NOW - 5 * minute,
+    },
+    {
+      id: "prize",
+      status: "accepted",
+      prizeProject: "letters",
+      research: true,
+      reviewedAt: NOW - 4 * minute,
+    },
+    {
+      id: "commissioned",
+      status: "accepted",
+      commissioned: true,
+      payer: "Sponsor",
+      amount: "80",
+      jobId: "commission-brief",
+      reviewedAt: NOW - 3 * minute,
+    },
+    {
+      id: "paid-research",
+      status: "accepted",
+      research: true,
+      researchKind: "proof",
+      payer: "Lab",
+      amount: "40",
+      jobId: "draft-math-proof-paid",
+      sourceJobId: "math-proof-paid",
+      reviewedAt: NOW - 2 * minute,
+    },
+  ];
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 0, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+    { payer: "Lab", linked: 0, unlinked: 1, oldestUnlinkedMs: 2 * minute, oldestUnlinkedLabel: "2m" },
+    { payer: "Sponsor", linked: 0, unlinked: 1, oldestUnlinkedMs: 3 * minute, oldestUnlinkedLabel: "3m" },
+    { payer: null, linked: 0, unlinked: 1, oldestUnlinkedMs: 10 * minute, oldestUnlinkedLabel: "10m" },
+  ]);
+  assert.equal(overview.delivery.payers.some((row) => row.payer == null && row.unlinked > 1), false);
+  assert.equal(overview.counts.accepted, claims.length);
+});
