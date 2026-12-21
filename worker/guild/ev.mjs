@@ -495,15 +495,17 @@ function duplicativeClaim(claim) {
   return /duplicat/i.test([flags, grade.rationale, claim?.note, claim?.releaseReason, reasons].join("\n"));
 }
 
-// A released Guild draft on this issue, or a grade that calls the work duplicative.
-// A decline is the member's choice. A release caused by removing the member is not
-// about the issue. Those two do not change the offer.
+// A released Guild draft on this issue, a failed, expired, or rejected attempt,
+// or a grade that calls the work duplicative. A decline is the member's choice.
+// A release caused by removing the member is not about the issue. Those two do
+// not change the offer. A submitted draft alone does not either.
 function priorMiss(job, claims) {
   const jobId = issueKey(job?.id);
   if (!jobId) return false;
   for (const claim of claims || []) {
     if (!claimOnIssue(claim, jobId)) continue;
     if (duplicativeClaim(claim)) return true;
+    if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
     if (claim?.status !== "released" || claim.declined === true) continue;
     if (/member was removed/i.test(String(claim?.note || ""))) continue;
     return true;
