@@ -528,3 +528,26 @@ test("Expensify imports stop offering work marked due for payment, including cac
   assert.equal((await book.claim({ memberId: holder, job, now: now + 2 })).ok, false);
   assert.equal((await book.closeDeadJobs({ closed: expected, now: now + 3 })).released, 0);
 });
+
+test("payment checks reach imported leads behind a full sweep without increasing the request limit", async () => {
+  const watch = Array.from({ length: 8 }, (_, i) => ({ id: "gh-expensify-" + (70080 + i) }));
+  const jobs = [107808, 106793].map(n => ({
+    id: "lead-" + n, programUrl: "https://github.com/Expensify/App/issues/" + n,
+  }));
+  const checked = [];
+  for (const slot of [100, 101]) {
+    const calls = [];
+    const closed = await planDeadJobs({ watch, jobs, now: slot * 30 * 60 * 1000, fetchImpl: async url => {
+      const n = Number(url.split("/").at(-1));
+      calls.push(n);
+      return response(200, n === 106793
+        ? { state: "open", title: "[Due for payment 2026-12-26] Travel card", labels: ["External"] }
+        : { state: "open", labels: ["Help Wanted"] });
+    } });
+    assert.equal(calls.length, 6);
+    assert.deepEqual(calls.slice(1), [70080, 70081, 70082, 70083, 70084]);
+    checked.push(calls[0]);
+    assert.deepEqual(closed, calls[0] === 106793 ? [{ id: "lead-106793", reason: "payment_due" }] : []);
+  }
+  assert.deepEqual(checked.sort(), [106793, 107808]);
+});
