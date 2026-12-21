@@ -1042,6 +1042,7 @@ test("overview.delivery counts accepted links and a member records one only on t
     linked_24h: 0,
     undeliverable: 0,
     closedUpstream: 0,
+    noPayableFinding: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
@@ -1333,6 +1334,78 @@ test("overview.delivery drops externally closed unlinked claims and keeps approv
     { payer: "X", linked: 0, unlinked: 1, oldestUnlinkedMs: 12 * minute, oldestUnlinkedLabel: "12m" },
   ]);
   assert.equal(overview.delivery.closedUpstream, 4);
+});
+
+test("overview.delivery hides no-payable-finding claims and keeps payable or already linked work", () => {
+  const minute = 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 15 * minute,
+      grade: { score: 88, source: "model", rationale: "Confirmed XSS in the report preview.", flags: ["reproduced"] },
+    },
+    {
+      id: "no-finding",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-nofinding",
+      sourceJobId: "gh-expensify-nofinding",
+      reviewedAt: NOW - 20 * minute,
+      grade: {
+        score: 80,
+        source: "model",
+        rationale: "Detailed evidence-based review confirming no payout-worthy issues via tests and PoC.",
+        flags: ["no vulnerability"],
+      },
+    },
+    {
+      id: "linked-no-finding",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-nf",
+      sourceJobId: "gh-expensify-linked-nf",
+      reviewedAt: NOW - 25 * minute,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-3",
+      grade: { score: 80, source: "model", rationale: "No vulnerability found.", flags: ["no vulnerability"] },
+    },
+    {
+      id: "outcome-linked",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-outcome",
+      sourceJobId: "gh-expensify-outcome",
+      reviewedAt: NOW - 30 * minute,
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "paid-closed",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-paid",
+      sourceJobId: "gh-expensify-paid",
+      reviewedAt: NOW - 40 * minute,
+      outcome: "paid",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+  ]);
+  assert.equal(overview.delivery.noPayableFinding, 1);
+  assert.equal(overview.delivery.closedUpstream, 0);
 });
 
 test("overview review queue hides externally closed submitted paid claims and keeps approved closures", () => {

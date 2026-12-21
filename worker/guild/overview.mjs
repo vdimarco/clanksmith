@@ -6,7 +6,7 @@ import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
-import { annotateExpectedValues, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
 import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
@@ -165,6 +165,7 @@ function deliveryOverview(claims, now, closedJobs) {
   let linked_24h = 0;
   let undeliverable = 0;
   let closedUpstream = 0;
+  let noPayableFinding = 0;
   const closed = externallyClosedJobIds(closedJobs);
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
@@ -193,6 +194,11 @@ function deliveryOverview(claims, now, closedJobs) {
       closedUpstream += 1;
       continue;
     }
+    if (closedForCollection(claim)) continue;
+    if (isNoPayableFinding(claim)) {
+      noPayableFinding += 1;
+      continue;
+    }
     let row = groups.get(payer || "");
     if (!row) {
       row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
@@ -212,7 +218,7 @@ function deliveryOverview(claims, now, closedJobs) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding };
 }
 
 function modeOf(job) {
