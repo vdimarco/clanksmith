@@ -31,7 +31,80 @@ test("github decisions close a shut issue or a removed bounty label", () => {
   assert.equal(githubDecision({ state: "open", labels: [{ name: "External" }] }).reason, "bounty_label");
   assert.equal(githubDecision({ state: "open", labels: ["Help Wanted"] }).close, false);
   assert.equal(issueTarget({ id: "gh-expensify-91935" }).number, "91935");
+  assert.equal(issueTarget({ id: "gh-expensify-91935" }).isLead, false);
   assert.equal(issueTarget({ id: "x2121989097954697556", sourceUrl: "https://github.com/aktionariat/contracts" }), null);
+});
+
+test("issueTarget matches GitHub-issue lead jobs and ignores non-issue URLs", () => {
+  const fromSource = issueTarget({
+    id: "lead-3ea2919b943443ce",
+    sourceUrl: "https://github.com/Expensify/App/issues/91935",
+  });
+  assert.deepEqual(fromSource, {
+    id: "lead-3ea2919b943443ce",
+    owner: "Expensify",
+    repo: "App",
+    number: "91935",
+    isLead: true,
+  });
+  const fromProgram = issueTarget({
+    id: "lead-065f3ce8af049cba",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/42",
+  });
+  assert.equal(fromProgram.owner, "ubiquity");
+  assert.equal(fromProgram.repo, "ubiquity-dollar");
+  assert.equal(fromProgram.number, "42");
+  assert.equal(fromProgram.isLead, true);
+  const fromIssue = issueTarget({
+    id: "draft-lead-58e2d0177aa91417",
+    issueUrl: "https://github.com/Javelin-Finance/javelin/issues/7",
+  });
+  assert.equal(fromIssue.id, "lead-58e2d0177aa91417");
+  assert.equal(fromIssue.number, "7");
+  assert.equal(fromIssue.isLead, true);
+  assert.equal(issueTarget({ id: "lead-repo-only", sourceUrl: "https://github.com/aktionariat/contracts" }), null);
+  assert.equal(issueTarget({ id: "lead-offsite", programUrl: "https://immunefi.com/bug-bounty/sky/information" }), null);
+  const ghIssue = issueTarget({
+    id: "gh-example-12",
+    sourceUrl: "https://github.com/Example/Board/issues/12",
+  });
+  assert.equal(ghIssue.isLead, false);
+  assert.equal(ghIssue.number, "12");
+});
+
+test("githubDecision closes shut lead issues and keeps open leads without bounty labels", () => {
+  const lead = { id: "lead-3ea2919b943443ce", isLead: true };
+  const gh = { id: "gh-expensify-91935", isLead: false };
+  assert.equal(githubDecision({ state: "closed", labels: [{ name: "💎 Bounty" }] }, lead).reason, "github_closed");
+  assert.equal(githubDecision({ message: "Not Found" }, lead).reason, "github_closed");
+  assert.equal(githubDecision(null, lead).reason, "github_closed");
+  assert.equal(githubDecision({ state: "open", labels: [{ name: "💎 Bounty" }] }, lead).close, false);
+  assert.equal(githubDecision({ state: "open", labels: [] }, lead).close, false);
+  assert.equal(githubDecision({ state: "open", labels: [{ name: "External" }] }, gh).reason, "bounty_label");
+  assert.equal(githubDecision({ state: "open", labels: [{ name: "External" }] }).reason, "bounty_label");
+});
+
+test("planDeadJobs closes a watched lead claim from the matching jobs GitHub URL", async () => {
+  const lead = {
+    id: "lead-c3ba394e1d3ee7ca",
+    title: "Closed upstream lead",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/99",
+    sourceUrl: "https://x.com/example/status/1",
+  };
+  const calls = [];
+  const closed = await planDeadJobs({
+    jobs: [lead],
+    watch: [{ id: "lead-c3ba394e1d3ee7ca", sourceUrl: "/jobs/lead-c3ba394e1d3ee7ca" }],
+    kv: { get: async () => null, put: async () => {} },
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return response(200, { state: "closed", labels: [{ name: "💎 Bounty" }] });
+    },
+    now: 10_000_000,
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /ubiquity\/ubiquity-dollar\/issues\/99$/);
+  assert.ok(closed.some((row) => row.id === "lead-c3ba394e1d3ee7ca" && row.reason === "github_closed"));
 });
 
 test("the sweep closes a dead issue or a passed deadline, releases the claim, and tells my_status", async () => {
