@@ -19,7 +19,7 @@ import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview, shownFailReason } from "./overview.mjs";
+import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, shownFailReason } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -3272,9 +3272,10 @@ function payerDeliveryClaim(claim) {
 
 // Only the owner can submit accepted work externally. The admin queue is
 // read-only and never participates in member polling or work allocation.
-function ownerDeliveryQueue(claims, now) {
+function ownerDeliveryQueue(claims, now, closedJobs) {
+  const closed = externallyClosedJobIds(closedJobs);
   return claims
-    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim))
+    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !closed.has(deliveryJobId(claim)))
     .map((claim) => ({ id: claim.id, title: claim.title || claim.jobId || claim.id, acceptedAt: acceptedAt(claim) }))
     .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
     .sort((a, b) => a.acceptedAt - b.acceptedAt || String(a.id).localeCompare(String(b.id)));
@@ -6862,6 +6863,7 @@ export class GuildBook {
         ledger: this.state.ledger,
         jobs: catalog,
         closedIds: Object.keys(this.state.closedJobs || {}),
+        closedJobs: this.state.closedJobs,
         now,
       });
       for (const claim of claims) delete claim.workHolds;
@@ -6874,7 +6876,7 @@ export class GuildBook {
       overview.nextJobOrder = eligibility.nextJobOrder;
       overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
-      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now);
+      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs);
       overview.serving = servingOverview(this.state.serving, now);
       const dropView = dropsOverview(this.state.drops, now);
       overview.declines24h = dropView.declines24h;

@@ -895,6 +895,7 @@ test("overview.delivery counts accepted links and a member records one only on t
     served_for_delivery_24h: 0,
     linked_24h: 0,
     undeliverable: 0,
+    closedUpstream: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
@@ -1092,4 +1093,98 @@ test("overview.delivery excludes unpaid research claims and keeps payable accept
   ]);
   assert.equal(overview.delivery.payers.some((row) => row.payer == null && row.unlinked > 1), false);
   assert.equal(overview.counts.accepted, claims.length);
+});
+
+test("overview.delivery drops externally closed unlinked claims and keeps approved or already linked work", () => {
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const claims = [
+    {
+      id: "live",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-live",
+      sourceJobId: "gh-expensify-live",
+      reviewedAt: NOW - 10 * minute,
+    },
+    {
+      id: "label",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-103802",
+      sourceJobId: "gh-expensify-103802",
+      reviewedAt: NOW - 40 * minute,
+    },
+    {
+      id: "github",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-106106",
+      sourceJobId: "gh-expensify-106106",
+      reviewedAt: NOW - 30 * minute,
+    },
+    {
+      id: "declined-a",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-107452",
+      sourceJobId: "gh-expensify-107452",
+      reviewedAt: NOW - 20 * minute,
+    },
+    {
+      id: "declined-b",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-107452",
+      reviewedAt: NOW - 18 * minute,
+    },
+    {
+      id: "approved",
+      status: "accepted",
+      payer: "X",
+      amount: "10",
+      jobId: "draft-x2124329425684791409",
+      sourceJobId: "x2124329425684791409",
+      reviewedAt: NOW - 12 * minute,
+    },
+    {
+      id: "linked-closed",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked",
+      sourceJobId: "gh-expensify-linked",
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-1",
+      reviewedAt: NOW - 2 * hour,
+    },
+    {
+      id: "research-closed",
+      status: "accepted",
+      research: true,
+      jobId: "draft-math-3sat-6-18-1",
+      sourceJobId: "math-3sat-6-18-1",
+      reviewedAt: NOW - 8 * minute,
+    },
+  ];
+  const closedJobs = {
+    "gh-expensify-103802": { reason: "bounty_label", at: NOW - hour },
+    "gh-expensify-106106": { reason: "github_closed", at: NOW - hour },
+    "gh-expensify-107452": { reason: "declined_not_open", at: NOW - hour },
+    "gh-expensify-linked": { reason: "github_closed", at: NOW - hour },
+    "math-3sat-6-18-1": { reason: "github_closed", at: NOW - hour },
+    x2124329425684791409: { reason: "approved", at: NOW - hour },
+  };
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, closedJobs, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 1, unlinked: 1, oldestUnlinkedMs: 10 * minute, oldestUnlinkedLabel: "10m" },
+    { payer: "X", linked: 0, unlinked: 1, oldestUnlinkedMs: 12 * minute, oldestUnlinkedLabel: "12m" },
+  ]);
+  assert.equal(overview.delivery.closedUpstream, 4);
 });
