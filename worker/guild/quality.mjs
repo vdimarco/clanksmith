@@ -102,6 +102,24 @@ export function isLiveScopeReview(text) {
   return liveOnly && noSource;
 }
 
+const EXPECTED_LABEL = /\bExpected(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
+const ACTUAL_LABEL = /\bActual(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
+const PLACEHOLDER_ACTUAL = /^(?:unavailable|unverified|none|n\/a|not run|not executed|pending|unknown|missing|no observation|no independent local observation|tbd|todo)$/i;
+
+function labeledActualValue(text) {
+  const match = ACTUAL_LABEL.exec(text);
+  if (!match) return "";
+  return text.slice(match.index + match[0].length).split(/\r?\n/, 1)[0].split("|")[0].replace(/[`*_]/g, "").trim();
+}
+
+function hasExpectedActualEvidence(text) {
+  if (!EXPECTED_LABEL.test(text) || !ACTUAL_LABEL.test(text)) return false;
+  const value = labeledActualValue(text);
+  if (!value) return false;
+  const first = value.split(/[.;]/, 1)[0].trim();
+  return !PLACEHOLDER_ACTUAL.test(first);
+}
+
 function hasEvidence(text) {
   if (/no issue found/i.test(text) && /review/i.test(text) && (hasPath(text) || /\bcommit\s+[0-9a-f]{7,40}\b/i.test(text))) return true;
   if (hasPath(text)) return true;
@@ -109,7 +127,7 @@ function hasEvidence(text) {
   if (/\bfunction\s+[A-Za-z_][\w]*/.test(text)) return true;
   if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(text)) return true;
   if (/\b(?:repro|steps to reproduce|reproduction steps)\b/i.test(text)) return true;
-  if (/\bexpected\b/i.test(text) && /\bactual\b/i.test(text)) return true;
+  if (hasExpectedActualEvidence(text)) return true;
   if (/\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(text)) return true;
   if (/\b(?:npm test|cargo test|pytest|vitest|jest)\b/i.test(text)) return true;
   if (/\btests?\s+(?:passed|failed)\b/i.test(text)) return true;
