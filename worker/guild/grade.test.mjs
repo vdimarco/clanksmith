@@ -3,6 +3,7 @@ import test from "node:test";
 import { GuildBook } from "./book.mjs";
 import { FALLBACK_REPLY_MODEL, HERMES_URL } from "../x/compose.mjs";
 import { gradeWriteup, heuristicGrade } from "./grade.mjs";
+import { isNoDeliverable, isNoPayableFinding } from "./ev.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 function captureLogs(fn) {
@@ -430,6 +431,49 @@ test("primary and fallback models receive the same redacted saved brief and draf
   const denied = await gradeWriteup(draft, {AI:{run(){inputs.push("unexpected");}}}, undefined, {brief:"Do not disclose. Bearer example12345"});
   assert.equal(denied.restricted,true);
   assert.equal(inputs.includes("unexpected"),false);
+});
+
+test("heuristic grades cap empty hold memos and keep genuine findings", () => {
+  const pad = " Background notes from the listing without a file path or commit. ".repeat(28);
+  const memos = [
+    "**Status:** Unverified candidate. Not ready for submission. No specific vulnerability, affected component, source code, or impact is established. Expected a finding. Actual: none observed.",
+    "**Disposition:** No reportable vulnerability established. Recommended action: Hold submission pending new evidence. Expected a finding. Actual: none established.",
+    "**Disposition — Hold for evidence.** The supplied material establishes a bounty opportunity but contains no reproducible security finding. Expected a defect. Actual: none named.",
+    "**Status:** Incomplete — not ready for submission. The draft restates the listing and names no defect. Expected a finding. Actual: incomplete notes.",
+    "**Review disposition — HOLD: insufficient evidence for a vulnerability submission** The supplied notes do not establish a defect. Expected a claim. Actual: insufficient evidence.",
+    "**Status:** Insufficient evidence for a vulnerability submission. This memo records that the packet does not support a claim. Expected a named issue. Actual: the write-up remains a hold.",
+    "**Disposition — Insufficient evidence for a vulnerability claim** This write-up identifies no specific defect. Expected a defect. Actual: none identified.",
+  ];
+  for (const memo of memos) {
+    const body = memo + pad;
+    assert.ok(body.length > 1800, body.slice(0, 48));
+    const grade = heuristicGrade(body);
+    assert.equal(grade.source, "heuristic", memo);
+    assert.ok(grade.score <= 40, memo + " scored " + grade.score);
+    assert.ok(grade.flags.includes("no finding"), memo);
+    assert.ok(grade.flags.includes("hold memo"), memo);
+    assert.ok(grade.flags.includes("no technical evidence"), memo);
+    assert.equal(isNoPayableFinding({ grade }), true, memo);
+    assert.equal(isNoDeliverable({ status: "submitted", grade }), true, memo);
+  }
+
+  const genuine = heuristicGrade("Reviewed worker/guild/quality.mjs and src/a.ts at commit abc1234. I ran npm test. 12 passed. Expected the gate to reject n/a. Actual: it rejected n/a. This is a specific vulnerability in the gate.");
+  assert.ok(genuine.score > 40);
+  assert.equal(genuine.flags.includes("no finding"), false);
+  assert.equal(genuine.flags.includes("hold memo"), false);
+  assert.equal(genuine.flags.includes("no technical evidence"), false);
+  assert.equal(isNoPayableFinding({ grade: genuine }), false);
+  assert.equal(isNoDeliverable({ status: "submitted", grade: genuine }), false);
+
+  const evidencedHold = heuristicGrade("No issue found after reviewing contracts/Token.sol at commit abc1234. I ran forge test. 12 passed. Expected effect: the balance stays. Actual effect: the balance stays.");
+  assert.ok(evidencedHold.score > 40);
+  assert.equal(evidencedHold.flags.includes("hold memo"), false);
+  assert.equal(evidencedHold.flags.includes("no technical evidence"), false);
+
+  const ready = heuristicGrade("Reviewed worker/guild/grade.mjs at commit abc1234. I ran npm test. 12 passed. Expected a named defect. Actual: withdraw pays the caller. Ready for submission.");
+  assert.ok(ready.score > 40);
+  assert.equal(ready.flags.includes("hold memo"), false);
+  assert.equal(ready.flags.includes("no finding"), false);
 });
 
 test("a malformed, refused or unfinished response cannot cause a zero or perfect score", async () => {

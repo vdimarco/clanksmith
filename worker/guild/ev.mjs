@@ -288,9 +288,16 @@ const UNEXECUTED_DRAFT_FLAG = Object.freeze([
   /no tests executed/,
   /repository not cloned/,
   /proposed steps only/,
+  /proposed commands? only/,
   /all evidence proposed only/,
   /missing (?:commit )?sha/,
   /commit sha not recorded/,
+  /no commit sha recorded/,
+  /commit sha unverified/,
+  /no executed command/,
+  /no observed command output/,
+  /observed results? missing/,
+  /reproduction (?:unverified|not executed|pending)/,
   /no repository changes/,
 ]);
 
