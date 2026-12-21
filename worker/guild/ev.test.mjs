@@ -1489,3 +1489,74 @@ test("zero-EV jobs remain after all positive-EV jobs in their incoming order", (
   assert.equal(ranked[2].ev, 0);
   assert.equal(ranked[3].ev, 0);
 });
+
+test("failed, expired, and rejected attempts halve offer p_win so a fresh job ranks first", () => {
+  const job = (id) => ({
+    id,
+    title: "[$250] " + id,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  });
+  const fresh = job("gh-expensify-fresh");
+  const failed = job("gh-expensify-108189");
+  const expired = job("gh-expensify-expired");
+  const rejected = job("gh-expensify-105153");
+  const submitted = job("gh-expensify-submitted");
+  const declined = job("gh-expensify-declined");
+  const removed = job("gh-expensify-removed");
+  const claim = (target, extra) => ({
+    jobId: "draft-" + target.id,
+    sourceJobId: target.id,
+    ...extra,
+  });
+  const claims = [
+    claim(failed, { status: "failed" }),
+    claim(expired, { status: "expired" }),
+    claim(rejected, { status: "rejected" }),
+    claim(submitted, { status: "submitted" }),
+    claim(declined, { status: "released", declined: true, note: "Released. The worker declined: Not this one." }),
+    claim(removed, { status: "released", note: "Released because the member was removed." }),
+  ];
+  const priced = Object.fromEntries(jobExpectedValues(
+    [fresh, failed, expired, rejected, submitted, declined, removed],
+    { claims },
+  ).map((row) => [row.id, row]));
+
+  assert.equal(priced[fresh.id].p_win, 0.5);
+  assert.equal(priced[fresh.id].ev, 125);
+  for (const id of [failed.id, expired.id, rejected.id]) {
+    assert.equal(priced[id].p_win, 0.25, id);
+    assert.equal(priced[id].ev, 62.5, id);
+  }
+  for (const id of [submitted.id, declined.id, removed.id]) {
+    assert.equal(priced[id].p_win, 0.5, id);
+    assert.equal(priced[id].ev, 125, id);
+  }
+
+  const draftFailed = jobExpectedValues([failed], {
+    claims: [{ jobId: "draft-" + failed.id, status: "failed" }],
+  })[0];
+  assert.equal(draftFailed.p_win, 0.25);
+  assert.equal(draftFailed.ev, 62.5);
+  const sourceExpired = jobExpectedValues([expired], {
+    claims: [{ sourceJobId: expired.id, status: "expired" }],
+  })[0];
+  assert.equal(sourceExpired.p_win, 0.25);
+  assert.equal(sourceExpired.ev, 62.5);
+  const draftRejected = jobExpectedValues([rejected], {
+    claims: [{ jobId: "draft-" + rejected.id, sourceJobId: rejected.id, status: "rejected" }],
+  })[0];
+  assert.equal(draftRejected.p_win, 0.25);
+  assert.equal(draftRejected.ev, 62.5);
+
+  const ranked = orderJobsByExpectedValue([failed, expired, rejected, fresh], { claims });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, failed.id, expired.id, rejected.id]);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[0].p_win, 0.5);
+  for (const row of ranked.slice(1)) {
+    assert.equal(row.ev, 62.5, row.job.id);
+    assert.equal(row.p_win, 0.25, row.job.id);
+  }
+});
