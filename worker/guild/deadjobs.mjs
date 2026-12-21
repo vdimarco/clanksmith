@@ -24,6 +24,26 @@ function expensifyLead(target) {
   return target?.isLead && /^expensify$/i.test(target.owner) && /^app$/i.test(target.repo);
 }
 
+function jobKey(job) {
+  return String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
+}
+
+function listedGithubTarget(job, listedById) {
+  let target = issueTarget(job);
+  if (!target) {
+    const id = jobKey(job);
+    const listed = listedById.get(id);
+    if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
+  }
+  return target;
+}
+
+function rotateJobs(jobs, offset) {
+  if (jobs.length < 2) return jobs.slice();
+  const start = ((Math.floor(offset) % jobs.length) + jobs.length) % jobs.length;
+  return start ? jobs.slice(start).concat(jobs.slice(0, start)) : jobs.slice();
+}
+
 export function githubDecision(issue, target = {}) {
   if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
   if (target?.isLead && !Array.isArray(issue.labels)) return { close: false };
@@ -124,20 +144,30 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     return "hit";
   };
   // The cache expires at the cron interval. A fixed six-request prefix can
-  // otherwise starve imported issues forever. Rotate one lead to the front
-  // and preserve the existing watch order for the remaining budget.
+  // otherwise starve watched claims and imported issues forever. Rotate the
+  // deduplicated GitHub-target queue by cache bucket, then keep one Expensify
+  // lead at the front so payment checks still share the same fetch budget.
+  const bucket = Math.floor(now / CACHE_MS);
+  const githubJobs = [];
+  const githubIds = new Set();
+  for (const job of [...watch, ...jobs]) {
+    const target = listedGithubTarget(job, listedById);
+    if (!target || githubIds.has(target.id)) continue;
+    githubIds.add(target.id);
+    githubJobs.push(job);
+  }
   const leads = jobs.filter(job => expensifyLead(issueTarget(job)) && !seen.has(job.id));
-  const priority = leads.length ? leads[Math.floor(now / CACHE_MS) % leads.length] : null;
-  const queue = [...watch, ...jobs];
-  if (priority) queue.unshift(priority);
+  const priority = leads.length ? leads[bucket % leads.length] : null;
+  const priorityId = priority ? jobKey(priority) : "";
+  const queue = [];
+  if (priority) queue.push(priority);
+  for (const job of rotateJobs(githubJobs, bucket)) {
+    if (priorityId && jobKey(job) === priorityId) continue;
+    queue.push(job);
+  }
   const checked = new Set();
   for (const job of queue) {
-    let target = issueTarget(job);
-    if (!target) {
-      const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
-      const listed = listedById.get(id);
-      if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
-    }
+    const target = listedGithubTarget(job, listedById);
     if (!target || seen.has(target.id) || checked.has(target.id)) continue;
     checked.add(target.id);
     const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
