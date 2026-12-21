@@ -6442,6 +6442,94 @@ test("rejected automatic no-deliverable drafts still count toward job failure ho
   assert.equal(kept.settings.memberBps, 8000);
 });
 
+test("repeat failures across days escalate a job hold from 24 hours to 7 days", async () => {
+  const now = Date.parse("2026-12-21T12:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const week = 7 * day;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const failed = (id, source, workerId, at) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: "quality_failed",
+    failReason: "quality:no_evidence",
+    submittedAt: 0,
+  });
+  const dayHold = job("gh-expensify-day-hold", "2000");
+  const twoWorkers = job("gh-expensify-week-pair", "1800");
+  const oneWorker = job("gh-expensify-week-solo", "1600");
+  const threeSpread = job("gh-expensify-week-three", "1400");
+  const desk = book();
+  desk.state.claims.push(
+    failed("day-1", dayHold.id, "worker-a", now - 2_000),
+    failed("day-2", dayHold.id, "worker-b", now - 1_000),
+    failed("pair-1", twoWorkers.id, "worker-a", now - 5 * day),
+    failed("pair-2", twoWorkers.id, "worker-b", now - 3 * day),
+    failed("pair-3", twoWorkers.id, "worker-a", now - day - 1_000),
+    failed("pair-4", twoWorkers.id, "worker-b", now),
+    failed("solo-1", oneWorker.id, "worker-a", now - 6 * day),
+    failed("solo-2", oneWorker.id, "worker-a", now - 4 * day),
+    failed("solo-3", oneWorker.id, "worker-a", now - 2 * day),
+    failed("solo-4", oneWorker.id, "worker-a", now - day - 2_000),
+    failed("solo-5", oneWorker.id, "worker-a", now),
+    failed("three-1", threeSpread.id, "worker-a", now - 4 * day),
+    failed("three-2", threeSpread.id, "worker-b", now - 2 * day),
+    failed("three-3", threeSpread.id, "worker-a", now),
+  );
+  const jobs = [dayHold, twoWorkers, oneWorker, threeSpread];
+  const view = await desk.adminState({ now, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  const short = view.overview.failureHolds.find((item) => item.jobId === dayHold.id);
+  assert.equal(short.count, 2);
+  assert.equal(short.workers, 2);
+  assert.equal(short.holdUntil, now - 1_000 + day);
+  const pair = view.overview.failureHolds.find((item) => item.jobId === twoWorkers.id);
+  assert.equal(pair.count, 4);
+  assert.equal(pair.workers, 2);
+  assert.equal(pair.holdUntil, now + week);
+  const solo = view.overview.failureHolds.find((item) => item.jobId === oneWorker.id);
+  assert.equal(solo.count, 5);
+  assert.equal(solo.workers, 1);
+  assert.equal(solo.holdUntil, now + week);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === threeSpread.id), false);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 3);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  const stillHeld = await desk.adminState({ now: now + week - 1, jobs });
+  assert.equal(stillHeld.overview.failureHolds.find((item) => item.jobId === twoWorkers.id).holdUntil, now + week);
+  assert.equal(stillHeld.overview.failureHolds.find((item) => item.jobId === oneWorker.id).holdUntil, now + week);
+
+  const cleared = await desk.adminState({ now: now + week + 1, jobs });
+  assert.equal((cleared.overview.failureHolds || []).some((item) => item.jobId === twoWorkers.id), false);
+  assert.equal((cleared.overview.failureHolds || []).some((item) => item.jobId === oneWorker.id), false);
+  assert.equal(cleared.overview.eligibility.reasons.failure_hold, undefined);
+  assert.equal(cleared.ledger.length, 0);
+  assert.equal(cleared.settings.memberBps, 8000);
+});
+
 test("three automatic no-deliverable paid drafts pause that worker", async () => {
   const now = Date.parse("2026-12-21T16:00:00Z");
   const hour = 60 * 60 * 1000;
