@@ -2606,10 +2606,11 @@ function toolHoldRows(holds) {
   return rows.slice(0, TOOL_HOLD_LIST_CAP);
 }
 
-// Two quality_failed or model_failed outcomes in 24 hours from two workers, or
-// three of either from any workers, hold that job for 24 hours after the later
-// one. Death cooldown misses these while expiresAt is still ahead. The records
-// already exist. Nothing new is stored, and failure counts stay as they are.
+// Two quality_failed, model_failed, or graded automatic no-deliverable outcomes
+// in 24 hours from two workers, or three of those from any workers, hold that
+// job for 24 hours after the later one. Death cooldown misses these while
+// expiresAt is still ahead. The records already exist. Nothing new is stored,
+// and failure counts stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const FAILURE_HOLD_LIST_CAP = 20;
 
@@ -2627,14 +2628,25 @@ function addFailureEvent(byJob, jobId, stamp, workerId, now) {
   byJob.set(id, list);
 }
 
+function noDeliverableHoldStamp(claim) {
+  const submittedAt = Number(claim?.submittedAt);
+  if (submittedAt > 0 && Number.isFinite(submittedAt)) return submittedAt;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
+}
+
 function failureEvents(state, now) {
   const byJob = new Map();
   const at = Number(now);
   if (!Number.isFinite(at)) return byJob;
   for (const claim of state?.claims || []) {
     const reason = draftFailureReason(claim);
-    if (!failureHoldReason(reason)) continue;
-    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+    if (failureHoldReason(reason)) {
+      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+      continue;
+    }
+    if (claim?.status !== "submitted" || claim.automatic !== true || !isNoDeliverable(claim)) continue;
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverableHoldStamp(claim), claim.workerId, at);
   }
   return byJob;
 }
