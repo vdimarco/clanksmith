@@ -207,7 +207,7 @@ function classifyServeResult(result, fallbackJobId = "") {
     if (until) extra.cooldownUntil = until;
     const cause = clipServe(result.cause || "");
     if (cause) extra.cause = cause;
-    if (reason === "draft_cooldown" || reason === "death_cooldown") return { outcome: "cooldown", reason, jobId: "", ...extra };
+    if (reason === "draft_cooldown" || reason === "death_cooldown" || reason === "paid_draft_pause") return { outcome: "cooldown", reason, jobId: "", ...extra };
     if (reason === "research_daily_cap" || reason === "research_cap") return { outcome: "per_member_cap", reason, jobId: "" };
     if (reason === "all_claimed" || reason === "already_claimed") return { outcome: "already_claimed", reason, jobId: "" };
     return { outcome: "no_eligible", reason, jobId: "" };
@@ -1271,6 +1271,7 @@ const WAITING_COPY = {
   all_claimed: "Every eligible job is already taken or already submitted.",
   no_eligible_work: "Nothing is eligible right now.",
   draft_cooldown: "This worker let several claims go back to the queue without submitting. It will not take a new draft or proof until the cooldown ends. Call next_guild_work again later.",
+  paid_draft_pause: "Paid drafts are paused for this worker after repeated draft failures. It will not take a new paid draft until the pause ends. Call next_guild_work again later.",
 };
 
 // Plain-English lines for the same reason keys nextWork and buildEligibility already use.
@@ -1290,6 +1291,7 @@ export const ELIGIBILITY_TEXT = {
   failure_hold: "This job failed quality or model checks across workers in a day. The Guild holds it for 24 hours, so your worker does not get stuck on it and can move on to other open jobs.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
+  paid_draft_pause: WAITING_COPY.paid_draft_pause,
   capacity_full: WAITING_COPY.capacity_full,
   no_working_member: "Work is paused or a daily or concurrent job limit has been reached.",
   no_jobs: WAITING_COPY.no_jobs,
@@ -1329,6 +1331,22 @@ function draftCooldownWait(member, workerId) {
     cooldownUntil: until,
     message,
     directive: "This worker let several claims go back to the queue without submitting. Do not poll. Call next_guild_work again at or after cooldownUntil.",
+  };
+}
+
+// Repeated paid-draft failures. Unpaid research stays available. Poll again at cooldownUntil.
+function paidDraftPauseWait(member, until) {
+  const when = new Date(until).toISOString();
+  const message = "Paid drafts are paused for this worker after repeated draft failures. It will not take a new paid draft until " + when + ". Call next_guild_work again at or after cooldownUntil.";
+  member.lastWait = { reason: "paid_draft_pause", message };
+  return {
+    ok: true,
+    state: "waiting",
+    reason: "paid_draft_pause",
+    cause: "paid_draft_pause",
+    cooldownUntil: until,
+    message,
+    directive: "Paid drafts are paused for this worker after repeated draft failures. Do not poll. Call next_guild_work again at or after cooldownUntil.",
   };
 }
 
@@ -4853,7 +4871,9 @@ export class GuildBook {
         return denied;
       }
       rememberWorkerTools(member, tools);
-      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
+      const paidPauseUntil = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now);
+      const paidPaused = paidPauseUntil > 0;
+      let pausedPaidSkipped = false;
       const subscriptions = subscribedProjects(member);
       const acceptsPlan = id => subscriptions.includes(id) && !paidPaused && !workerOnDraftCooldown(member, workerId, now);
       const plans = prizePlans(memberId, subscriptions.filter(acceptsPlan), this.state.claims);
@@ -4942,6 +4962,7 @@ export class GuildBook {
         if (!reworkHandoff(row) || !pausedPaidDraft(row)) return false;
         if (pairedWorker && draftOnly && workerId === row.workerId && supervisedAttempt(row, now)) return false;
         notePauseSkip("rework", row.id);
+        if (compatibleClaim(row) && !(row.workerId && row.workerId !== workerId && holderIsFresh(row, member, now))) pausedPaidSkipped = true;
         return true;
       };
       const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
@@ -5126,6 +5147,7 @@ export class GuildBook {
         if (repeatFail(row)) return false;
         if (skipPaidDraft(row)) {
           notePauseSkip("job", row.id);
+          if (!lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id)) pausedPaidSkipped = true;
           return false;
         }
         if (lacksTool(row)) return false;
@@ -5202,6 +5224,8 @@ export class GuildBook {
             if (!candidate) break;
             if (pausedPaidDraft(candidate)) {
               notePauseSkip("rework", candidate.id);
+              const sourceId = candidate.sourceJobId || candidate.jobId;
+              if (!toolHeld(sourceId) && !failureHeld(sourceId)) pausedPaidSkipped = true;
               passedRework.add(candidate.id);
               continue;
             }
@@ -5254,6 +5278,9 @@ export class GuildBook {
             }
           }
         }
+        // Draft cooldown already returned above. A paid-draft pause is the wait
+        // only when it skipped eligible paid work and nothing else can be assigned.
+        if (pausedPaidSkipped && !cooled && reason !== "draft_cooldown") return answer(paidDraftPauseWait(member, paidPauseUntil));
         return answer(waiting(member, reason));
       }
       clearWait(member);
