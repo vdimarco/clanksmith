@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { WORK_CAP_MS, WORK_IDLE_MS, claimWorkHours } from "./hours.mjs";
+import { WORK_CAP_MS, WORK_IDLE_MS, claimWorkHours, claimWorkMs, summarizeWorkerHours } from "./hours.mjs";
 
 const HOUR = 60 * 60 * 1000;
 const MIN = 60 * 1000;
@@ -74,6 +74,90 @@ test("work hours follow the serve, the close, the cap, and recorded idle gaps", 
 
   const unserved = { status: "open", claimedAt: NOW - 15 * MIN, expiresAt: NOW + HOUR };
   assert.equal(claimWorkHours(unserved, NOW), 0.25);
+});
+
+test("a failed claim ends at failedAt and counts as released, not expired", () => {
+  const servedAt = NOW - 40 * MIN;
+  const failedFast = {
+    status: "failed",
+    workerId: "fast-fail",
+    memberId: "m-fast",
+    claimedAt: servedAt,
+    servedAt,
+    failedAt: servedAt + 15 * 1000,
+    expiresAt: servedAt + 30 * MIN,
+    submittedAt: 0,
+  };
+  // 15 seconds of real work. The 30 minute window must not count.
+  assert.equal(claimWorkMs(failedFast, NOW), 15 * 1000);
+  assert.equal(claimWorkHours(failedFast, NOW), 0);
+
+  const failedShort = {
+    status: "failed",
+    workerId: "short-fail",
+    memberId: "m-short",
+    claimedAt: servedAt,
+    servedAt,
+    failedAt: servedAt + 3 * MIN,
+    expiresAt: servedAt + 30 * MIN,
+    submittedAt: 0,
+  };
+  assert.equal(claimWorkMs(failedShort, NOW), 3 * MIN);
+  assert.equal(claimWorkHours(failedShort, NOW), 0.05);
+
+  const failedUnstamped = {
+    status: "failed",
+    workerId: "unstamped-fail",
+    memberId: "m-unstamped",
+    claimedAt: NOW - 30 * MIN,
+    servedAt: NOW - 30 * MIN,
+    expiresAt: NOW,
+    submittedAt: 0,
+  };
+  assert.equal(claimWorkHours(failedUnstamped, NOW), 0.5);
+
+  const expired = {
+    status: "expired",
+    workerId: "expired-claim",
+    memberId: "m-expired",
+    claimedAt: NOW - 90 * MIN,
+    servedAt: NOW - 90 * MIN,
+    expiresAt: NOW - 30 * MIN,
+    submittedAt: 0,
+  };
+  const lapsed = {
+    status: "open",
+    workerId: "lapsed-claim",
+    memberId: "m-lapsed",
+    claimedAt: NOW - 2 * HOUR,
+    servedAt: NOW - 2 * HOUR,
+    expiresAt: NOW - HOUR,
+  };
+  assert.equal(claimWorkHours(expired, NOW), 1);
+  assert.equal(claimWorkHours(lapsed, NOW), 1);
+
+  const summary = summarizeWorkerHours({
+    claims: [failedFast, failedShort, failedUnstamped, expired, lapsed],
+    now: NOW,
+  });
+  const row = (id) => summary.workers.find((worker) => worker.workerId === id);
+
+  const fast = row("fast-fail");
+  assert.equal(fast.hours24h, 0);
+  assert.equal(fast.hours24hByEnd.released, 0);
+  assert.equal(fast.hours24hByEnd.expired, 0);
+
+  const short = row("short-fail");
+  assert.equal(short.hours24h, 0.05);
+  assert.equal(short.hours7d, 0.05);
+  assert.deepEqual(short.hours24hByEnd, { submitted: 0, rework_restored: 0, released: 0.05, expired: 0, open: 0 });
+
+  const unstamped = row("unstamped-fail");
+  assert.equal(unstamped.hours24h, 0.5);
+  assert.deepEqual(unstamped.hours24hByEnd, { submitted: 0, rework_restored: 0, released: 0.5, expired: 0, open: 0 });
+
+  assert.deepEqual(row("expired-claim").hours24hByEnd, { submitted: 0, rework_restored: 0, released: 0, expired: 1, open: 0 });
+  assert.deepEqual(row("lapsed-claim").hours24hByEnd, { submitted: 0, rework_restored: 0, released: 0, expired: 1, open: 0 });
 });
 
 test("admin JSON reports work hours, the 7 day cohort, and ev per hour", async () => {

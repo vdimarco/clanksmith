@@ -3,8 +3,10 @@
 // or a payout.
 //
 // Start is the first serve (servedAt). A claim that was never served starts at
-// claimedAt. End is the hand-in (submittedAt), otherwise the release, otherwise
-// the expiry once the window has closed, otherwise now while the claim is open.
+// claimedAt. End is the hand-in (submittedAt), otherwise the release (releasedAt),
+// otherwise the failure (failedAt), otherwise the expiry once the window has
+// closed, otherwise now while the claim is open. A failed claim is a release,
+// including one that never stored failedAt. It is not an expiry.
 //
 // Rework replaces those stamps, and restoring the previous submission puts the
 // old ones back. The span that is about to disappear is kept on claim.workHolds.
@@ -70,6 +72,10 @@ function workEnd(claim, now) {
   if (submitted) return submitted;
   const released = stamp(claim?.releasedAt);
   if (released) return released;
+  // A fast quality or model failure stores failedAt and still has expiresAt.
+  // Stop at the failure. Falling through would count the whole window.
+  const failed = stamp(claim?.failedAt);
+  if (failed) return failed;
   const expires = stamp(claim?.expiresAt);
   if (expires && (claim?.status !== "open" || expires <= now)) return expires;
   return now;
@@ -102,14 +108,16 @@ function emptyEnds() {
   return { submitted: 0, rework_restored: 0, released: 0, expired: 0, open: 0 };
 }
 
-// The label matches the end workEnd uses, so the split adds up to the same hours.
+// Each span gets one label, so the split adds up to the same hours.
+// Failure is a release. Every claim stores expiresAt, so this has to be decided
+// before the expiry fallback. Otherwise a fast failure is labeled expired.
 function holdOutcome(claim, now) {
   const at = clock(now);
   if (stamp(claim?.submittedAt)) return "submitted";
   if (stamp(claim?.releasedAt)) return "released";
+  if (stamp(claim?.failedAt) || claim?.status === "released" || claim?.status === "failed" || claim?.declined === true) return "released";
   const expires = stamp(claim?.expiresAt);
   if (expires && (claim?.status !== "open" || expires <= at)) return "expired";
-  if (claim?.status === "released" || claim?.status === "failed" || claim?.declined === true) return "released";
   if (claim?.status === "expired") return "expired";
   if (claim?.status === "submitted" || claim?.status === "accepted" || claim?.status === "rejected") return "submitted";
   return "open";
