@@ -65,9 +65,9 @@ export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
-// Paid listing drafts only. Three quality_failed or model_failed drafts in a day
-// withhold those listings for 6 hours after the latest failure. The count is read
-// from claims. It is not a new stored section.
+// Paid listing drafts only. Three quality_failed, model_failed, or automatic
+// no-deliverable drafts in a day withhold those listings for 6 hours after the
+// latest failure. The count is read from claims. It is not a new stored section.
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -2635,6 +2635,37 @@ function noDeliverableHoldStamp(claim) {
   return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
 }
 
+function noDeliverablePauseStamp(claim) {
+  const submittedAt = Number(claim?.submittedAt);
+  if (submittedAt > 0 && Number.isFinite(submittedAt)) return submittedAt;
+  const rejectedAt = Number(claim?.rejectedAt);
+  if (rejectedAt > 0 && Number.isFinite(rejectedAt)) return rejectedAt;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
+}
+
+// isNoDeliverable currently requires status "submitted". A later reject keeps
+// the grade flags, so grade a rejected automatic draft as submitted.
+function gradedNoDeliverable(claim) {
+  if (isNoDeliverable(claim)) return true;
+  if (claim?.status !== "rejected") return false;
+  return isNoDeliverable({ ...claim, status: "submitted" });
+}
+
+// Paid-draft pause events. Quality/model failures stay first. Automatic
+// submitted or rejected no-deliverable drafts count the same way, including
+// unpaid research drafts, matching the existing pause and failure-hold counts.
+function paidDraftFailureEvent(claim) {
+  const reason = draftFailureReason(claim);
+  if (reason) return { reason, at: draftFailureStamp(claim) };
+  if (claim?.automatic !== true) return null;
+  if (claim.status !== "submitted" && claim.status !== "rejected") return null;
+  if (!gradedNoDeliverable(claim)) return null;
+  const at = noDeliverablePauseStamp(claim);
+  if (!(at > 0)) return null;
+  return { reason: "grade:no_deliverable", at };
+}
+
 function failureEvents(state, now) {
   const byJob = new Map();
   const at = Number(now);
@@ -2702,11 +2733,10 @@ function recentDraftFailures(claims, workerId, now) {
   const rows = [];
   for (const claim of claims || []) {
     if (String(claim?.workerId || "") !== id) continue;
-    const reason = draftFailureReason(claim);
-    if (!reason) continue;
-    const stamp = draftFailureStamp(claim);
-    if (!(stamp >= cutoff && stamp <= at)) continue;
-    rows.push({ claim, reason, at: stamp });
+    const event = paidDraftFailureEvent(claim);
+    if (!event) continue;
+    if (!(event.at >= cutoff && event.at <= at)) continue;
+    rows.push({ claim, reason: event.reason, at: event.at });
   }
   return rows;
 }
@@ -2759,12 +2789,11 @@ function paidDraftPauses(claims, jobs, now, serving) {
   for (const claim of claims || []) {
     const workerId = String(claim?.workerId || "");
     if (!PAUSE_WORKER_ID.test(workerId)) continue;
-    const reason = draftFailureReason(claim);
-    if (!reason) continue;
-    const stamp = draftFailureStamp(claim);
-    if (!(stamp >= cutoff && stamp <= at)) continue;
+    const event = paidDraftFailureEvent(claim);
+    if (!event) continue;
+    if (!(event.at >= cutoff && event.at <= at)) continue;
     const list = byWorker.get(workerId) || [];
-    list.push({ claim, reason, at: stamp });
+    list.push({ claim, reason: event.reason, at: event.at });
     byWorker.set(workerId, list);
   }
   const jobById = new Map();
