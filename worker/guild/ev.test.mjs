@@ -146,6 +146,7 @@ test("expected value prices a claim, falls back to the program median, and ranks
       { id: "median-claim", ev: 25, grade: 50 },
       { id: "tie-high-grade", ev: 10, grade: 80 },
     ],
+    closedUpstream: 0,
   });
 
   const html = renderAdmin({ state: view, notice: "", page: "claims" });
@@ -258,6 +259,7 @@ test("a program maximum is a cap, not the expected payout", async () => {
       { id: "cap-grade-80", ev: 0, grade: 80 },
       { id: "cap-grade-25", ev: 0, grade: 25 },
     ],
+    closedUpstream: 0,
   });
 
   const tied = [
