@@ -28,7 +28,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, isNoDeliverable, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -3419,7 +3419,7 @@ function payerDeliveryClaim(claim) {
 function ownerDeliveryQueue(claims, now, closedJobs) {
   const closed = externallyClosedJobIds(closedJobs);
   return claims
-    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !closed.has(deliveryJobId(claim)))
+    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !closed.has(deliveryJobId(claim)))
     .map((claim) => ({ id: claim.id, title: claim.title || claim.jobId || claim.id, acceptedAt: acceptedAt(claim) }))
     .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
     .sort((a, b) => a.acceptedAt - b.acceptedAt || String(a.id).localeCompare(String(b.id)));

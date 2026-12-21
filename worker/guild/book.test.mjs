@@ -7424,6 +7424,60 @@ test("externally closed jobs leave the owner delivery queue and stay counted as 
   assert.equal(unlinked, view.overview.delivery.ownerQueue.length);
 });
 
+test("no-payable-finding claims leave the owner delivery queue and stay counted", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "no-finding-delivery@example.com", handle: "nofindingdelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade || { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-payable", "gh-expensify-payable"),
+    accepted("claim-no-finding", "gh-expensify-nofinding", {
+      grade: {
+        score: 80,
+        source: "model",
+        rationale: "Detailed evidence-based review confirming no payout-worthy issues via tests and PoC.",
+        flags: ["no vulnerability"],
+      },
+    }),
+    accepted("claim-linked-no-finding", "gh-expensify-linked-nf", {
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-3",
+      grade: { score: 80, source: "model", rationale: "No vulnerability found.", flags: ["no vulnerability"] },
+    }),
+    accepted("claim-outcome-linked", "gh-expensify-outcome", {
+      outcome: "pending",
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-payable"]);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(expensify.linked, 2);
+  assert.equal(expensify.unlinked, 1);
+  assert.equal(view.overview.delivery.noPayableFinding, 1);
+  assert.equal(view.claims.find((claim) => claim.id === "claim-no-finding").status, "accepted");
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
 test("watchJobs includes submitted paid claims and skips submitted research and already closed jobs", async () => {
   const book = new GuildBook();
   const holder = await activeMember(book, { email: "watch-submitted@example.com", handle: "watchsubmitted", skills: "" });
