@@ -6051,6 +6051,161 @@ test("two tool_unavailable outcomes in a day hold that job for every worker", as
   assert.equal(kept.settings.memberBps, 8000);
 });
 
+test("two quality_failed outcomes in a day across two workers hold that job", async () => {
+  const now = Date.parse("2026-12-21T06:15:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const paid = (id, title, amount) => ({
+    id,
+    title,
+    workBrief: "Draft a private proposal for " + title + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/" + id.replace(/^gh-expensify-/, ""),
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const held = paid("gh-expensify-110384", "Broken evidence draft", "3500");
+  const next = paid("gh-expensify-110001", "Workable paid draft", "1000");
+  const jobs = [held, next];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const join = (email, handle) => activeMember(desk, { email, handle, skills: "" });
+  const first = await join("one@example.com", "one");
+  const second = await join("two@example.com", "two");
+  const third = await join("three@example.com", "three");
+  for (const member of [first, second, third]) {
+    await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  }
+  const pull = (member, workerId, at, list = jobs) => desk.nextWork({
+    memberId: member.id, workerId, now: at, draftOnly: true, jobs: list,
+  });
+  const fail = (member, workerId, taken, at) => desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: taken.claimId,
+    reason: "quality_failed", detail: "no_evidence", now: at,
+  });
+
+  const opened = await pull(first, "worker-a", now);
+  assert.equal(opened.job.id, held.id);
+  assert.equal((await fail(first, "worker-a", opened, now + 12_000)).ok, true);
+  assert.equal(desk.state.claims.find((row) => row.id === opened.claimId).failReason, "quality:no_evidence");
+
+  const again = await pull(second, "worker-b", now + 13_000);
+  assert.equal(again.job.id, held.id);
+  assert.equal((await fail(second, "worker-b", again, now + 25_000)).ok, true);
+
+  const skipped = await pull(third, "worker-c", now + 26_000);
+  assert.equal(skipped.state, "assigned");
+  assert.equal(skipped.job.id, next.id);
+
+  const view = await desk.adminState({ now: now + 26_000, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  const row = view.overview.failureHolds.find((item) => item.jobId === held.id);
+  assert.equal(row.count, 2);
+  assert.equal(row.workers, 2);
+  assert.equal(row.holdUntil, now + 25_000 + day);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 1);
+  assert.equal(view.overview.nextJobOrder.some((item) => item.id === held.id), false);
+  assert.equal(view.overview.paidDraftPauses.length, 0);
+  assert.equal(view.overview.failureReasons["quality:no_evidence"], 2);
+
+  const expired = await desk.adminState({ now: row.holdUntil + 1, jobs });
+  assert.equal((expired.overview.failureHolds || []).some((item) => item.jobId === held.id), false);
+  assert.equal(expired.overview.eligibility.reasons.failure_hold, undefined);
+
+  // Death cooldown counts these failures from expiresAt, which is later than failedAt.
+  // After that existing window also ends, the job can be served again.
+  const deathUntil = Math.max(...desk.state.claims
+    .filter((claim) => claim.sourceJobId === held.id)
+    .map((claim) => Number(claim.expiresAt))) + day;
+  const later = await pull(third, "worker-c", Math.max(row.holdUntil, deathUntil) + 1, [held]);
+  assert.equal(later.state, "assigned");
+  assert.equal(later.job.id, held.id);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: now + 26_000, jobs });
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === held.id).holdUntil, now + 25_000 + day);
+  assert.equal(kept.overview.eligibility.reasons.failure_hold, 1);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});
+
+test("three quality or model failures hold a job, and two from one worker do not", async () => {
+  const now = Date.parse("2026-12-21T07:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const once = job("gh-expensify-105153", "2000");
+  const thrice = job("gh-expensify-108736", "1500");
+  const mixed = job("gh-expensify-110350", "1000");
+  const failed = (id, source, workerId, at, failReason) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: failReason.startsWith("model") ? "model_failed" : "quality_failed",
+    failReason,
+    submittedAt: 0,
+  });
+  const desk = book();
+  const member = await activeMember(desk, { email: "hold@example.com", handle: "hold" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  desk.state.claims.push(
+    failed("same-1", once.id, "worker-a", now + 1, "quality:no_evidence"),
+    failed("same-2", once.id, "worker-a", now + 2, "quality:no_evidence"),
+    failed("three-1", thrice.id, "worker-a", now + 3, "quality:no_evidence"),
+    failed("three-2", thrice.id, "worker-a", now + 4, "model:unspecified"),
+    failed("three-3", thrice.id, "worker-a", now + 5, "quality:no_evidence"),
+    failed("mix-1", mixed.id, "worker-a", now + 6, "quality:no_evidence"),
+    failed("mix-2", mixed.id, "worker-b", now + 7, "model:unspecified"),
+  );
+  const view = await desk.adminState({ now: now + 8, jobs: [once, thrice, mixed] });
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === once.id), false);
+  const three = view.overview.failureHolds.find((item) => item.jobId === thrice.id);
+  assert.equal(three.count, 3);
+  assert.equal(three.workers, 1);
+  assert.equal(three.holdUntil, now + 5 + day);
+  const pair = view.overview.failureHolds.find((item) => item.jobId === mixed.id);
+  assert.equal(pair.count, 2);
+  assert.equal(pair.workers, 2);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 2);
+  const taken = await desk.nextWork({
+    memberId: member.id, workerId: "worker-c", now: now + 9, draftOnly: true, jobs: [once, thrice, mixed],
+  });
+  assert.equal(taken.state, "assigned");
+  assert.equal(taken.job.id, once.id);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
 function stickyPaidJob(now) {
   return {
     id: "lead-paid-draft",

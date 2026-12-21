@@ -1251,6 +1251,7 @@ export const ELIGIBILITY_TEXT = {
   no_compatible_work: WAITING_COPY.no_compatible_work,
   death_cooldown: "An earlier attempt on this job did not finish. The Guild pauses it for a short cooldown, so your worker does not get stuck on it and can move on to other open jobs.",
   tool_hold: "A tool this job needs was unavailable twice in a day. The Guild holds the job for 24 hours, so your worker does not get stuck on it and can move on to other open jobs.",
+  failure_hold: "This job failed quality or model checks across workers in a day. The Guild holds it for 24 hours, so your worker does not get stuck on it and can move on to other open jobs.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
   capacity_full: WAITING_COPY.capacity_full,
@@ -2574,6 +2575,82 @@ function toolHoldRows(holds) {
   return rows.slice(0, TOOL_HOLD_LIST_CAP);
 }
 
+// Two quality_failed or model_failed outcomes in 24 hours from two workers, or
+// three of either from any workers, hold that job for 24 hours after the later
+// one. Death cooldown misses these while expiresAt is still ahead. The records
+// already exist. Nothing new is stored, and failure counts stay as they are.
+const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
+const FAILURE_HOLD_LIST_CAP = 20;
+
+function failureHoldReason(reason) {
+  return reason === "quality_failed" || reason === "model_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
+}
+
+function addFailureEvent(byJob, jobId, stamp, workerId, now) {
+  const id = bareJobId(jobId);
+  const at = Number(stamp);
+  if (!id || !Number.isFinite(at) || !Number.isFinite(now)) return;
+  if (at < now - 2 * FAILURE_HOLD_MS || at > now) return;
+  const list = byJob.get(id) || [];
+  list.push({ at, workerId: String(workerId || "") });
+  byJob.set(id, list);
+}
+
+function failureEvents(state, now) {
+  const byJob = new Map();
+  const at = Number(now);
+  if (!Number.isFinite(at)) return byJob;
+  for (const claim of state?.claims || []) {
+    const reason = draftFailureReason(claim);
+    if (!failureHoldReason(reason)) continue;
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+  }
+  return byJob;
+}
+
+function activeFailureHold(events, now) {
+  const rows = (events || []).filter((row) => Number.isFinite(row?.at) && row.at <= now).sort((a, b) => a.at - b.at);
+  let holdUntil = 0;
+  let count = 0;
+  let workers = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const seen = new Set();
+    let n = 0;
+    for (let j = i; j >= 0; j -= 1) {
+      if (rows[i].at - rows[j].at > FAILURE_HOLD_MS) break;
+      n += 1;
+      if (rows[j].workerId) seen.add(rows[j].workerId);
+    }
+    if (n < 3 && !(n >= 2 && seen.size >= 2)) continue;
+    const until = rows[i].at + FAILURE_HOLD_MS;
+    if (until > holdUntil) {
+      holdUntil = until;
+      count = n;
+      workers = seen.size;
+    }
+  }
+  if (!(holdUntil > now)) return null;
+  return { count, workers, holdUntil };
+}
+
+function failureHoldsByJob(state, now) {
+  const holds = new Map();
+  for (const [jobId, events] of failureEvents(state, now)) {
+    const hold = activeFailureHold(events, now);
+    if (hold) holds.set(jobId, hold);
+  }
+  return holds;
+}
+
+function failureHoldRows(holds) {
+  const rows = [];
+  for (const [jobId, hold] of holds) {
+    rows.push({ jobId, count: hold.count, workers: hold.workers, holdUntil: hold.holdUntil });
+  }
+  rows.sort((a, b) => b.count - a.count || b.workers - a.workers || a.holdUntil - b.holdUntil || a.jobId.localeCompare(b.jobId));
+  return rows.slice(0, FAILURE_HOLD_LIST_CAP);
+}
+
 function recentDraftFailures(claims, workerId, now) {
   const id = String(workerId || "");
   const at = Number(now);
@@ -3197,7 +3274,7 @@ function withResearchGeneration(jobs, claims) {
 
 const ELIGIBILITY_REASONS = [
   "no_work_brief", "unresolved", "live", "closed", "expired", "research_opt_out", "declined",
-  "research_cap", "no_compatible_work", "death_cooldown", "tool_hold", "already_claimed", "draft_cooldown", "capacity_full", "no_working_member",
+  "research_cap", "no_compatible_work", "death_cooldown", "tool_hold", "failure_hold", "already_claimed", "draft_cooldown", "capacity_full", "no_working_member",
 ];
 
 // The same gates nextWork uses, in the same order. An empty string means the job can be assigned.
@@ -3214,6 +3291,7 @@ export function eligibilityReason(job, {
   startReason = null,
   cooled = false,
   toolHeld = null,
+  failureHeld = null,
 } = {}) {
   if (!job?.workBrief) return "no_work_brief";
   if (job.testMode === "unresolved") return "unresolved";
@@ -3227,6 +3305,7 @@ export function eligibilityReason(job, {
   if (job.research && researchCapped) return "research_cap";
   if (draftOnly && !compatible?.(job)) return "no_compatible_work";
   if (typeof toolHeld === "function" && (toolHeld(job.id) || toolHeld(bare))) return "tool_hold";
+  if (typeof failureHeld === "function" && (failureHeld(job.id) || failureHeld(bare))) return "failure_hold";
   const blocked = startReason?.(job.id) || "";
   if (blocked) return blocked;
   if (cooled && isCooldownJob(job)) return "draft_cooldown";
@@ -4849,7 +4928,9 @@ export class GuildBook {
       const lacksTool = (row) => workerLacksBriefTool(member, row, this.state.claims, workerId, now);
       const toolHolds = toolHoldsByJob(this.state, now);
       const toolHeld = (id) => toolHolds.has(bareJobId(id));
-      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id);
+      const failureHolds = failureHoldsByJob(this.state, now);
+      const failureHeld = (id) => failureHolds.has(bareJobId(id));
+      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id);
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const paidBeforePlan = plans.length && ranked.some(({ job }) => (job.commissioned || paidBoardJob(job)) && canTake(job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
@@ -4867,6 +4948,7 @@ export class GuildBook {
         }
         if (lacksTool(row)) return false;
         if (toolHeld(row.id)) return false;
+        if (failureHeld(row.id)) return false;
         if (paidReady && isResearchOffer(row) && !(offerEv.get(String(row.id)) > 0)) return false;
         return true;
       });
@@ -4875,13 +4957,13 @@ export class GuildBook {
       // an idle paired worker and all normal capacity checks above.
       if (!job && routed && feedEnabled && !cooled) {
         const saved = savedPlan && claims.find(row => row.workerId === workerId && row.savedCheckAt && canCheckSaved(row, now));
-        if (saved && !this.isClosedJob(saved.sourceJobId) && !liveIds.has(saved.sourceJobId) && !toolHeld(saved.sourceJobId)) {
+        if (saved && !this.isClosedJob(saved.sourceJobId) && !liveIds.has(saved.sourceJobId) && !toolHeld(saved.sourceJobId) && !failureHeld(saved.sourceJobId)) {
           // No new lease or model prompt. This worker can resend an existing
           // response for the original delivery attempt, until its deadline.
           return answer({ ok: true, state: "recheck_saved", claimId: saved.id, workerId, attemptId: saved.attemptId });
         }
         const retry = claims.find(row => row.workerId === workerId && row.compactRequestedAt && canShorten(row, now));
-        if (retry && !this.isClosedJob(retry.sourceJobId) && !liveIds.has(retry.sourceJobId) && !toolHeld(retry.sourceJobId)) {
+        if (retry && !this.isClosedJob(retry.sourceJobId) && !liveIds.has(retry.sourceJobId) && !toolHeld(retry.sourceJobId) && !failureHeld(retry.sourceJobId)) {
           clearWait(member);
           retry.status = "open";
           retry.compactAttemptAt = now;
@@ -4916,6 +4998,7 @@ export class GuildBook {
             startReason: (id) => this.startBlock(id, now, todaysClaims, memberId),
             cooled,
             toolHeld,
+            failureHeld,
             neutralStart: (id) => this.startBlock(id, now, [], ""),
           });
           if (reason === "no_eligible_work") serveReasons = refusal.reasons;
@@ -4940,7 +5023,7 @@ export class GuildBook {
               passedRework.add(candidate.id);
               continue;
             }
-            if (toolHeld(candidate.sourceJobId || candidate.jobId)) {
+            if (toolHeld(candidate.sourceJobId || candidate.jobId) || failureHeld(candidate.sourceJobId || candidate.jobId)) {
               passedRework.add(candidate.id);
               continue;
             }
@@ -6538,6 +6621,8 @@ export class GuildBook {
     const isClosed = (id) => this.isClosedJob(id);
     const toolHolds = toolHoldsByJob(this.state, now);
     const toolHeld = (id) => toolHolds.has(bareJobId(id));
+    const failureHolds = failureHoldsByJob(this.state, now);
+    const failureHeld = (id) => failureHolds.has(bareJobId(id));
     const active = this.state.members.filter((member) => member.status === "active");
     const day = Math.floor(Number(now) / 86400000);
     const contexts = new Map();
@@ -6564,6 +6649,7 @@ export class GuildBook {
           startReason: (id) => this.startBlock(id, now, todays, member.id),
           cooled: workerOnDraftCooldown(member, workerId, now),
           toolHeld,
+          failureHeld,
         },
       });
     }
@@ -6572,6 +6658,7 @@ export class GuildBook {
       liveIds, isClosed, allowResearch: true, now, researchCapped: false, draftOnly: false, cooled: false,
       startReason: (id) => this.startBlock(id, now, [], ""),
       toolHeld,
+      failureHeld,
     };
     const boardBag = {};
     let eligible = 0;
@@ -6736,6 +6823,8 @@ export class GuildBook {
       overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
       // Computed for this read from failures and no-progress releases. Nothing is written.
       overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
+      // Computed for this read from quality and model failures. Nothing is written.
+      overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now));
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
