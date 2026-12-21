@@ -1,4 +1,5 @@
 // Owner-only attribution by first paid request. No identity or claim details leave this reducer.
+import { deliveryJobId, externallyClosedJobIds } from "./overview.mjs";
 import { firstAd, guildAds } from "./attribution.mjs";
 import { isReportingTest } from "./signup-audience.mjs";
 import { USD_RATE, closedForCollection } from "./ev.mjs";
@@ -39,15 +40,16 @@ function hasExternalRecord(claim) {
 }
 
 export function adEconomics(state, claims, dates, now) {
-  const report = cohortEconomics(state, claims, dates, now);
+  const closed = externallyClosedJobIds(state.closedJobs);
+  const report = cohortEconomics(state, claims, dates, now, closed);
   const counts = state.settings.landingV1;
   if (!counts || dates.invalid) return report;
   // Use the original population to resolve competing claims, even when one
   // arm has no claims. A single job cannot contribute to both forecasts.
   report.landing = ["A", "B"].map(arm => {
-    const { rows } = cohortEconomics(state, claims, { start: "1970-01-01", end: dayOf(now) }, now, arm);
+    const { rows } = cohortEconomics(state, claims, { start: "1970-01-01", end: dayOf(now) }, now, closed, arm);
     const totals = { arm, visitors: counts[arm] };
-    for (const field of ["requested","verified","connected","requesting","receipts","paid","owed","forecast","incomplete","unpriced"]) {
+    for (const field of ["requested","verified","connected","requesting","receipts","paid","owed","forecast","incomplete","unpriced","closedUnlinked"]) {
       totals[field] = rows.reduce((total, row) => total + row[field], 0);
     }
     if (counts.byAd) totals.enrollments = [...guildAds].map(([ad, name]) => ({
@@ -69,11 +71,11 @@ export function adEconomics(state, claims, dates, now) {
   return report;
 }
 
-function cohortEconomics({ members, ledger, settings }, claims, dates, now, arm) {
+function cohortEconomics({ members, ledger, settings }, claims, dates, now, closed, arm) {
   if (dates.invalid) return dates;
   const ads = new Map([...guildAds].map(([id, name]) => [id, {
     name, requested: 0, verified: 0, connected: 0, requesting: 0, unknownRequests: 0, developing: 0, submitted: 0, accepted: 0,
-    receipts: 0, paid: 0, owed: 0, forecast: 0, linkedForecast: 0, incomplete: 0, unpriced: 0,
+    receipts: 0, paid: 0, owed: 0, forecast: 0, linkedForecast: 0, incomplete: 0, unpriced: 0, closedUnlinked: 0,
   }]));
   const cohorts = new Map(), excluded = new Set();
   for (const member of members) {
@@ -108,8 +110,9 @@ function cohortEconomics({ members, ledger, settings }, claims, dates, now, arm)
   for (const claim of claims) {
     // QA rows must not win a shared reward or mark real work as already paid.
     if (excluded.has(claim.memberId)) continue;
-    const job = claim.sourceJobId || claim.jobId || claim.id;
-    if (claim.jobId === "guild-onboarding-practice" || claim.sourceJobId === "guild-onboarding-practice" || claim.currency === "TESTFAKE" ||
+    // A private draft and its source compete for the same reward.
+    const job = deliveryJobId(claim) || claim.id;
+    if (claim.jobId === "guild-onboarding-practice" || job === "guild-onboarding-practice" || claim.currency === "TESTFAKE" ||
         claim.paidCurrency === "TESTFAKE" || byClaim.get(claim.id)?.currency === "TESTFAKE") continue;
     const cohort = cohorts.get(claim.memberId);
     const group = cohort?.within(claim.claimedAt) ? cohort.group : null;
@@ -131,6 +134,13 @@ function cohortEconomics({ members, ledger, settings }, claims, dates, now, arm)
       }
     }
     if (closedForCollection(claim) || !["open", "submitted", "accepted", "verified"].includes(claim.status)) continue;
+    // Keep receipts and committed costs above. Once the job closes upstream,
+    // only work with a recorded external submission or outcome can still collect.
+    const linked = hasExternalRecord(claim);
+    if (closed.has(job) && !linked) {
+      if (group) group.closedUnlinked++;
+      continue;
+    }
     if (claim.evBasis === "unpriced" || !Number.isFinite(claim.ev)) {
       if (group) group.unpriced++;
       continue;
@@ -139,7 +149,7 @@ function cohortEconomics({ members, ledger, settings }, claims, dates, now, arm)
     const gross = claim.ev / CAD_TO_USD;
     if (gross > (outstanding.get(job)?.gross || 0)) {
       outstanding.set(job, {
-        group, gross, linked: hasExternalRecord(claim),
+        group, gross, linked,
         retained: row ? gross : gross * (10000 - settings.memberBps) / 10000,
       });
     }

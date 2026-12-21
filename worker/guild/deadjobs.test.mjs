@@ -482,3 +482,72 @@ test("core 429 still stops the sweep without a Search API fallback", async () =>
   assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
 });
 
+
+test("Expensify imports stop offering work marked due for payment, including cached and search results", async () => {
+  const now = 10_000_000;
+  const job = { id: "lead-c3ba394e1d3ee7ca", title: "Travel card", payLine: "$250 USD",
+    amount: "250", currency: "USD", url: "/jobs/lead-c3ba394e1d3ee7ca",
+    programUrl: "https://github.com/Expensify/App/issues/106793" };
+  const issue = { number: 106793, title: "[Due for payment 2026-12-26] [$250] Travel card",
+    state: "open", labels: [{ name: "External" }, { name: "Weekly" }, { name: "Bug" }] };
+  const target = issueTarget(job);
+  const expected = [{ id: job.id, reason: "payment_due" }];
+  for (const search of [false, true]) {
+    let calls = 0;
+    const kv = new Map();
+    const fetchImpl = async url => {
+      calls++;
+      if (search && !url.includes("/search/issues")) return response(403, {}, "0");
+      return response(200, search ? { items: [issue] } : issue);
+    };
+    const opts = { jobs: [job], fetchImpl, now, kv: { get: key => kv.get(key), put: (key, value) => kv.set(key, value) } };
+    assert.deepEqual(await planDeadJobs(opts), expected);
+    assert.deepEqual(await planDeadJobs(opts), expected);
+    assert.equal(calls, search ? 2 : 1);
+  }
+  for (const change of [
+    { title: "[$250] Fix due for payment text" },
+    { title: "[$250] Travel card", labels: [{ name: "Reviewing" }] },
+    { title: undefined },
+    { labels: ["Help Wanted"] },
+    { labels: ["Bounty"] },
+    { labels: undefined },
+  ]) assert.equal(githubDecision({ ...issue, ...change }, target).close, false);
+  assert.equal(githubDecision(issue, { ...target, owner: "Other" }).close, false);
+  assert.equal(githubDecision(issue, { ...target, repo: "Other" }).close, false);
+  const book = new GuildBook();
+  const holder = await member(book, "holder@example.com");
+  const first = await book.claim({ memberId: holder, job, now });
+  assert.equal(first.ok, true);
+  book.state.claims.push({ ...book.state.claims[0], id: "already-delivered", status: "accepted" });
+  const accepted = structuredClone(book.state.claims[1]);
+  const result = await book.closeDeadJobs({ closed: expected, now: now + 1 });
+  assert.equal(result.released, 1);
+  assert.match(book.state.claims[0].note, /marked the issue due for payment/);
+  assert.deepEqual(book.state.claims[1], accepted);
+  assert.equal((await book.claim({ memberId: holder, job, now: now + 2 })).ok, false);
+  assert.equal((await book.closeDeadJobs({ closed: expected, now: now + 3 })).released, 0);
+});
+
+test("payment checks reach imported leads behind a full sweep without increasing the request limit", async () => {
+  const watch = Array.from({ length: 8 }, (_, i) => ({ id: "gh-expensify-" + (70080 + i) }));
+  const jobs = [107808, 106793].map(n => ({
+    id: "lead-" + n, programUrl: "https://github.com/Expensify/App/issues/" + n,
+  }));
+  const checked = [];
+  for (const slot of [100, 101]) {
+    const calls = [];
+    const closed = await planDeadJobs({ watch, jobs, now: slot * 30 * 60 * 1000, fetchImpl: async url => {
+      const n = Number(url.split("/").at(-1));
+      calls.push(n);
+      return response(200, n === 106793
+        ? { state: "open", title: "[Due for payment 2026-12-26] Travel card", labels: ["External"] }
+        : { state: "open", labels: ["Help Wanted"] });
+    } });
+    assert.equal(calls.length, 6);
+    assert.deepEqual(calls.slice(1), [70080, 70081, 70082, 70083, 70084]);
+    checked.push(calls[0]);
+    assert.deepEqual(closed, calls[0] === 106793 ? [{ id: "lead-106793", reason: "payment_due" }] : []);
+  }
+  assert.deepEqual(checked.sort(), [106793, 107808]);
+});

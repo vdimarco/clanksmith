@@ -1199,6 +1199,11 @@ function signupSteps(s = {}) {
     ${s.check_started || 0} checks started · ${s.check_again || 0} rechecks · ${s.connection_seen || 0} saw a ready connection · ${s.setup_failed || 0} automatic setup failures</p>`;
 }
 
+function closedForecastNote(count) {
+  if (!count) return "";
+  return `<p class="meta">${count} ${count === 1 ? "claim" : "claims"} excluded because the job closed without a recorded external submission or outcome link. Receipts and member obligations still count.</p>`;
+}
+
 function landingTestSection(data, active) {
   if (!data?.landing && !active) return "";
   const money = value => value.toLocaleString("en-CA", { style:"currency", currency:"CAD" });
@@ -1213,6 +1218,7 @@ function landingTestSection(data, active) {
       <div class="row"><span>Sponsor receipts</span><strong>${money(r.receipts)}</strong></div>
       <div class="row"><span>Member payouts and unpaid shares</span><strong>${money(r.paid + r.owed)}</strong></div>
       <div class="row"><span>Expected from open work</span><strong>${money(r.forecast)}</strong></div>
+      ${closedForecastNote(r.closedUnlinked)}
       ${r.incomplete || r.unpriced ? '<p class="notice">Some work or payments could not be priced.</p>' : ""}
     </article>`;
   }).join("");
@@ -1239,6 +1245,7 @@ function economicsSection(data) {
     <div class="row"><span>Member payouts</span><strong>${money(row.paid)}</strong></div>
     <div class="row"><span>Unpaid member shares</span><strong>${money(row.owed)}</strong></div>
     <div class="row"><span>Expected from open work</span><strong>${money(row.forecast)}</strong></div>
+    ${closedForecastNote(row.closedUnlinked)}
     ${row.forecast > row.linkedForecast ? `<p class="meta">${money(row.forecast - row.linkedForecast)} of this forecast lacks a recorded external submission or outcome link.</p>` : ""}
     ${row.incomplete ? '<p class="notice">Unreconciled receipt or payout. Check the ledger before estimating profit.</p>' : ""}
     ${row.unpriced ? '<p class="meta">' + row.unpriced + ' unpriced claims excluded from projections</p>' : ""}

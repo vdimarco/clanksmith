@@ -18,11 +18,27 @@ export function issueTarget(job) {
   return null;
 }
 
+const PAYMENT_PREFIX = /^\[due for payment \d{4}-\d{2}-\d{2}\]/i;
+
+function expensifyLead(target) {
+  return target?.isLead && /^expensify$/i.test(target.owner) && /^app$/i.test(target.repo);
+}
+
 export function githubDecision(issue, target = {}) {
   if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
-  if (target?.isLead) return { close: false };
+  if (target?.isLead && !Array.isArray(issue.labels)) return { close: false };
   const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
   const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
+  // Unlike an ordinary GitHub job, a lead can be open without a bounty label.
+  // Expensify keeps issues open while paying contributors. Only a dated
+  // payment marker plus a confirmed absence of an open offer retires the lead.
+  if (target?.isLead) {
+    if (expensifyLead(target) && issue.state === "open" && !bounty &&
+        PAYMENT_PREFIX.test(String(issue.title || ""))) {
+      return { close: true, reason: "payment_due" };
+    }
+    return { close: false };
+  }
   if (!bounty) return { close: true, reason: "bounty_label" };
   return { close: false };
 }
@@ -75,6 +91,9 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   }
   const remember = async (cacheKey, target, issue) => {
     const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
+    // Keep the signal across cache hits and aliases, without storing the task text.
+    const marker = String(issue.title || "").match(PAYMENT_PREFIX);
+    if (marker && Array.isArray(issue.labels)) stored.title = marker[0];
     await writeCache(kv, cacheKey, { at: now, issue: stored });
     const decision = githubDecision(stored, target);
     if (decision.close) consider(target.id, decision.reason);
@@ -104,14 +123,23 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     await remember(cacheKey, target, issue);
     return "hit";
   };
-  for (const job of [...watch, ...jobs]) {
+  // The cache expires at the cron interval. A fixed six-request prefix can
+  // otherwise starve imported issues forever. Rotate one lead to the front
+  // and preserve the existing watch order for the remaining budget.
+  const leads = jobs.filter(job => expensifyLead(issueTarget(job)) && !seen.has(job.id));
+  const priority = leads.length ? leads[Math.floor(now / CACHE_MS) % leads.length] : null;
+  const queue = [...watch, ...jobs];
+  if (priority) queue.unshift(priority);
+  const checked = new Set();
+  for (const job of queue) {
     let target = issueTarget(job);
     if (!target) {
       const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
       const listed = listedById.get(id);
       if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
     }
-    if (!target || seen.has(target.id)) continue;
+    if (!target || seen.has(target.id) || checked.has(target.id)) continue;
+    checked.add(target.id);
     const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
     const cached = await readCache(kv, cacheKey);
     if (cached && Number.isFinite(cached.at) && now - cached.at < CACHE_MS && cached.issue) {

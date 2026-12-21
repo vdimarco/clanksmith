@@ -849,3 +849,67 @@ test("landing arms partition first-touch outcomes and a shared forecast is count
   assert.ok(b.forecast>0);
   assert.equal(rows[0].forecast,b.forecast);
 });
+
+test("closed jobs cannot earn forecast credit for undelivered work in an ad or landing arm", () => {
+  const now = Date.parse("2026-12-21T10:00Z");
+  const at = now - DAY;
+  const [first, second] = guildAds.keys();
+  const members = [first, second].map((ad, i) => ({
+    id: i ? "B" : "A", funnel: { requested: at, paid: true, ad, landingV1: i ? "B" : "A" },
+  }));
+  const claim = (id, extra = {}) => ({
+    id, memberId: "A", claimedAt: at + 1, status: "accepted", jobId: id, ev: 73, ...extra,
+  });
+  const claims = [
+    claim("submitted", { status: "submitted", jobId: "draft-dead" }),
+    claim("undelivered", { sourceJobId: "withdrawn", deliverableUrl: "https://example.org/private" }),
+    claim("delivered", { memberId: "B", sourceJobId: "dead", upstreamLinkedAt: at + 2,
+      deliverableUrl: "https://example.org/upstream", ev: 36.5 }),
+    claim("confirmed", { outcomeUrl: "https://example.org/record", outcome: "pending" }),
+    claim("internal"),
+    claim("paid", { outcome: "paid", paidCurrency: "CAD", paidAmount: 50 }),
+    claim("other", { jobId: "draft-paid", status: "open" }),
+  ];
+  const state = {
+    members, settings: { memberBps: 8000, landingV1: { A: 3, B: 2 } },
+    closedJobs: { dead: { reason: "github_closed" }, "draft-withdrawn": { reason: "bounty_label" },
+      confirmed: { reason: "github_closed" }, internal: { reason: "approved" } },
+    ledger: [{ claimId: "undelivered", currency: "CAD", memberAmount: 10, status: "owed" },
+      { claimId: "paid", currency: "CAD", memberAmount: 40, status: "paid" }],
+  };
+  const before = structuredClone({ state, claims });
+  const read = () => adEconomics(state, claims, cohortDates(new URLSearchParams(), now), now);
+  const economics = read();
+  const [a, b] = economics.rows;
+  assert.deepEqual([a.forecast, b.forecast], [40, 10]);
+  assert.deepEqual([a.linkedForecast, b.linkedForecast], [20, 10]);
+  assert.deepEqual([a.receipts, a.paid, a.owed], [50, 40, 10]);
+  assert.deepEqual(economics.landing.map(r => [r.forecast, r.closedUnlinked]), [[40, 2], [10, 0]]);
+  assert.equal(economicsMetrics(a, 50, 0).ratio, -0.2);
+  const page = renderAdmin({ state: { economics }, page: "attribution" });
+  assert.equal(page.match(/2 claims excluded because the job closed/g)?.length, 2);
+  assert.deepEqual({ state, claims }, before);
+  delete state.closedJobs["draft-withdrawn"];
+  assert.equal(read().rows[0].forecast, 140);
+});
+
+test("the owner report reads closures outside the 40 most recent rows and reprices on reopening", async () => {
+  const { book } = world();
+  const now = Date.now();
+  const at = now - DAY;
+  book.member("new").funnel.requested = at;
+  book.state.claims.push({ id: "work", memberId: "new", claimedAt: at + 1, jobId: "draft-older",
+    status: "accepted", amount: "100", currency: "USD", grade: { score: 90 } });
+  const opts = { now, jobs: [], cohort: cohortDates(new URLSearchParams(), now) };
+  const read = async () => (await book.adminState({ ...opts, attributionOnly: true })).economics.rows[0];
+  const live = await read();
+  assert.ok(live.forecast > 0);
+  book.state.closedJobs.older = { at: at + 2, reason: "github_closed" };
+  for (let i = 0; i < 41; i++) book.state.closedJobs["newer-" + i] = { at: now - i, reason: "approved" };
+  const hidden = await read();
+  assert.equal(hidden.forecast, 0);
+  assert.equal(hidden.closedUnlinked, 1);
+  assert.deepEqual((await book.adminState(opts)).economics.rows[0], hidden);
+  delete book.state.closedJobs.older;
+  assert.deepEqual(await read(), live);
+});
