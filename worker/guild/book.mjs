@@ -3797,6 +3797,15 @@ export class GuildBook {
         if (measurement?.blocked || (onboardingPreview && !onboardingPaid && !onboardingOrganic)) {
           member.analytics = { blocked: true, queue: [], sent: {} };
         }
+        // Only the first eligible request can claim a visit. This check runs
+        // inside the serialized book, including simultaneous submits from two tabs.
+        const visitId = measurement?.visitId;
+        if (onboardingPaid && member.funnel?.allowed && !measurement.blocked && !isReportingTest(member) &&
+            typeof visitId === "string" && /^gv1_[0-9a-f]{32}$/.test(visitId) &&
+            !this.state.members.some(other => other.analytics?.visitId === visitId)) {
+          member.analytics ??= { sent: {}, queue: [] };
+          member.analytics.visitId = visitId;
+        }
         queueAnalytics(member, "signup_started", {}, true);
       } else if (member.status === "pending" && (measurement?.blocked || (onboardingPaid && !measurement?.allowed))) {
         suppressReporting(member);
@@ -5994,7 +6003,10 @@ export class GuildBook {
           row.attempt = (row.attempt || 0) + 1;
           row.next = now + 120000;
           if (!member.funnel?.allowed && row.properties) delete row.properties.guild_ad_id;
-          batch.push({ ...row, memberId: member.id });
+          // Resolve at send time so a revoked visit never leaves on a queued retry.
+          const visitId = member.funnel?.allowed && member.analytics.visitId;
+          batch.push({ ...row, memberId: member.id,
+            ...(visitId ? { properties: { ...row.properties, guild_visit_id: visitId } } : {}) });
           if (batch.length === 5) return batch;
         }
       }

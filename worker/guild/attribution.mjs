@@ -9,7 +9,7 @@ export const guildAds = new Map([
   [cappedShiftAd, "Put spare agent time to work"],
 ]);
 
-function isPaidCampaign(utm) {
+export function isPaidCampaign(utm) {
   return utm?.source === "chatgpt" && utm.medium === "paid" && utm.campaign === "guild_d";
 }
 
@@ -58,6 +58,7 @@ export function suppressReporting(member) {
   const touch = member.funnel;
   if (!touch) return;
   touch.allowed = false;
+  if (member.analytics) delete member.analytics.visitId;
   delete touch.matching;
   delete touch.oppref;
   for (const row of Object.values(touch.events)) if (open(row)) row.state = "suppressed";

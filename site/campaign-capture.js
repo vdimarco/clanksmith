@@ -31,6 +31,8 @@ export function campaignCapture(win) {
     .map(key => [key, url.searchParams.get(key).slice(0, 200)]));
   // The email link can open in another tab or on another device.
   const arm = win.document.querySelector("#onboarding[data-landing]")?.dataset?.landing;
+  const candidate = win.document.querySelector('input[name="guild_visit_id"]')?.value;
+  const guildVisit = /^gv1_[0-9a-f]{32}$/.test(candidate) ? candidate : "";
   const confirmed = win.document.querySelector("#guild-success[data-signup-attribution]")?.dataset.signupAttribution;
   if (confirmed) {
     const saved = JSON.parse(confirmed);
@@ -59,6 +61,7 @@ export function campaignCapture(win) {
       $current_url: url.origin + url.pathname,
       $host: url.host,
       ...(["A", "B"].includes(arm) ? { guild_landing: arm } : {}),
+      ...(guildVisit ? { guild_visit_id: guildVisit } : {}),
       $session_id: visit.session,
       $pathname: url.pathname,
       $process_person_profile: false,
@@ -66,7 +69,7 @@ export function campaignCapture(win) {
     };
     win.fetch(config.phHost + "/i/v0/e/", {
       method: "POST",
-      body: JSON.stringify({ api_key: config.phToken, distinct_id: visit.id, event, properties, timestamp: milestone?.timestamp }),
+      body: JSON.stringify({ api_key: config.phToken, distinct_id: guildVisit || visit.id, event, properties, timestamp: milestone?.timestamp }),
       headers: { "Content-Type": "application/json" },
       credentials: "omit",
       referrerPolicy: "no-referrer",

@@ -771,3 +771,121 @@ test("repair retries failed Worker transports once with the same occurrence IDs,
   assert.equal(body(calls[1]).timestamp,new Date(at).toISOString());
   assert.deepEqual(m.analytics.queue.map(r=>r.id),["live","limited"]);
 });
+
+const visitEnv = { ...paidEnv, GUILD_LANDING_TEST: "v1", POSTHOG_KEY: "phc_TestVisit",
+  POSTHOG_PROJECT_TOKEN: "phc_TestVisit", POSTHOG_REGION: "us" };
+const visitTags = { utm_source: "chatgpt", utm_medium: "paid", utm_campaign: "guild_d", utm_content: adIds[0] };
+const visitUrl = origin + "/guild?" + new URLSearchParams(visitTags);
+const visitField = html => html.match(/name="guild_visit_id" value="(gv1_[0-9a-f]{32})"/)?.[1];
+
+function visitor(env = visitEnv) {
+  const { book, calls, env: config } = harness({ env });
+  const bg = background();
+  async function request(url, cookie = "", fields, headers = {}) {
+    const result = await handleRequest(new Request(url, {
+      method: fields ? "POST" : "GET", headers: { cookie, origin, accept:"application/json", "content-type":"application/json", ...headers },
+      body: fields ? JSON.stringify(fields) : undefined,
+    }), config, bg);
+    await bg.drain();
+    return result;
+  }
+  const join = (cookie, id, fields = {}) => request(origin+"/guild/onboarding/paid/join", cookie, {
+    email:"member@visits.localhost", ads_consent:"yes", ads_scope:"matching_v2", guild_visit_id:id, ...fields,
+  });
+  return { request, join, book, calls, events: () => calls.filter(c => c.url.includes("i.posthog.com")).map(body) };
+}
+
+test("paid visits link browser, signup, email on a second device and first agent on both arms", async () => {
+  const { campaignCapture } = await import("../../site/campaign-capture.js");
+  for (const arm of ["A","B"]) {
+    const { request, join, book, calls, events } = visitor();
+    const saved = "guild_signup_v1="+arm;
+    const landing = await request(visitUrl+"&oppref=private-click",saved);
+    const cookies = landing.headers.getSetCookie();
+    const cookie = [saved,...cookies.map(c=>c.split(";")[0])].join("; ");
+    assert.match(cookies.find(c=>c.startsWith("__Host-guild_visit_v1=")), /HttpOnly; SameSite=Lax; Path=\/; Max-Age=2592000; Secure/);
+    const html = await landing.text(), id = visitField(html);
+    assert.ok(id);
+    assert.match(html,/oaiq\.js\?v=4/);
+    assert.equal(landing.headers.get("cache-control"),"no-store");
+    const browser = [];
+    const capture = campaignCapture({ document: { querySelector: key =>
+      key.includes("data-ph-token") ? {dataset:{phToken:"phc_TestVisit", phHost:"https://us.i.posthog.com"}} :
+      key.includes("guild_visit_id") ? {value:id} : key.includes("data-landing") ? {dataset:{landing:arm}} : null },
+      navigator:{}, crypto, location:{href:visitUrl+"&oppref=private-click"}, fetch:async (_,init)=>browser.push(JSON.parse(init.body)) });
+    capture("$pageview");
+    capture("guild_signup_submit");
+    for (const path of ["/guild","/guild/onboarding/paid"]) {
+      assert.equal(visitField(await (await request(origin+path,cookie)).text()),id);
+    }
+    const other = visitField(await (await request(visitUrl.replace(adIds[0],adIds[1]),cookie)).text());
+    assert.ok(other && other !== id);
+    const signup = await join(cookie,id);
+    assert.match(signup.headers.get("set-cookie"),/__Host-guild_visit_v1=;.*Max-Age=0/);
+    const link = (await signup.json()).devLink;
+    const member = book.state.members[0];
+    assert.equal(member.analytics.visitId,id);
+    assert.equal(member.funnel.recovered,true);
+    await request(link);
+    const session = (await request(link,"",{})).headers.get("set-cookie").match(/guild_session=[^;]+/)[0];
+    const { accountId } = await (await request(origin+"/guild/onboarding/status",session)).json();
+    await request(origin+"/guild/onboarding/progress",session,{accountId,step:"selected_codex"});
+    for (let n=0;n<2;n++) {
+      const pair = await request(origin+"/guild/onboarding/pair",session,{accountId,connection:"gwc_"+"4".repeat(64)});
+      assert.equal(pair.status,200);
+    }
+    assert.deepEqual(events().map(x=>x.event),["signup_started","guild_signup_email_sent","guild_signup_link_view",
+      "signin_completed","guild_setup_selected_codex","guild_agent_added"]);
+    for (const event of [...browser,...events()]) {
+      assert.equal(event.distinct_id,id);
+      assert.equal(event.properties.guild_visit_id,id);
+      assert.equal(event.properties.guild_landing,arm);
+    }
+    assert.ok(events().every(e=>e.properties.member_id===member.id && e.properties.guild_ad_id===adIds[0]));
+    assert.doesNotMatch(JSON.stringify([...events(),...browser]),/@visits|private-click|token=/);
+    assert.ok(calls.filter(c=>!c.url.includes("i.posthog.com")).every(c=>!c.init.body.includes(id)));
+    assert.ok(!link.includes(id));
+  }
+});
+
+test("visits cannot be forged, assigned to two accounts, reassigned on resend or joined without consent", async () => {
+  for (const mode of ["no-cookie","tamper","other-ad","opt-out","blocked","test","replay"]) {
+    const {request,join,book,events} = visitor();
+    const page = await request(visitUrl);
+    const cookie = page.headers.getSetCookie().map(c=>c.split(";")[0]).join("; ");
+    const id = visitField(await page.text());
+    assert.ok(id);
+    const fields = { ...visitTags };
+    if(mode==="other-ad") fields.utm_content=adIds[1];
+    if(mode==="opt-out") fields.ads_consent="";
+    if(mode==="blocked") fields.measurement_blocked="1";
+    if(mode==="test") fields.email="v@ug.hn";
+    await join(mode==="no-cookie"?"":cookie,mode==="tamper"?"gv1_"+"2".repeat(32):id,fields);
+    const first = book.state.members[0];
+    if(mode==="replay"){
+      assert.equal(first.analytics.visitId,id);
+      await join(cookie,id,{...fields,email:"second@visits.localhost"});
+      assert.ok(!book.state.members[1].analytics?.visitId);
+      await join(cookie,id,{...fields,utm_content:adIds[1]});
+      assert.equal(first.analytics.visitId,id);
+      await join(cookie,id,{...fields,ads_consent:""});
+      assert.ok(!first.analytics.visitId);
+    }else{
+      assert.ok(!first.analytics?.visitId);
+      assert.ok(events().every(e=>!e.properties.guild_visit_id && e.distinct_id===first.id));
+    }
+  }
+});
+
+test("no visitor identifier on private, preview, organic, blocked or mismatched projects", async () => {
+  const {request} = visitor();
+  for(const [url,cookie,headers] of [[visitUrl,"",{dnt:"1"}],[visitUrl,"",{"sec-gpc":"1"}],
+    [visitUrl,"guild_admin=1"],[visitUrl,"",{purpose:"prefetch"}],[origin+"/guild/onboarding/start"],
+    [origin+"/guild/onboarding"],[visitUrl,"",{authorization:"Bearer fixture"}]]){
+    const response=await request(url,cookie,null,headers);
+    assert.doesNotMatch(await response.text(),/guild_visit_id/);
+    assert.ok(!response.headers.get("set-cookie")?.includes("__Host-guild_visit_v1="));
+  }
+  const mismatch=visitor({...visitEnv,POSTHOG_KEY:"phc_Other"});
+  assert.ok(!visitField(await (await mismatch.request(visitUrl)).text()));
+});

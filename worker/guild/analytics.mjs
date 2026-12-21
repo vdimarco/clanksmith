@@ -2,7 +2,7 @@
 import { postHogConfig } from "../ads.mjs";
 // Properties stay on member id. Emails and tokens are not copied in.
 
-const ALLOWED = new Set(["job_id", "claim_id", "guild_ad_id", "guild_landing"]);
+const ALLOWED = new Set(["job_id", "claim_id", "guild_ad_id", "guild_landing", "guild_visit_id"]);
 
 export function posthogHost(env) {
   const raw = String(env?.POSTHOG_HOST || "").trim().replace(/\/$/, "");
@@ -24,6 +24,7 @@ function safeProperties(memberId, properties) {
     if (value == null || value === "") continue;
     if (typeof value !== "string" && typeof value !== "number") continue;
     const text = String(value);
+    if (key === "guild_visit_id" && !/^gv1_[0-9a-f]{32}$/.test(text)) continue;
     if (key === "guild_landing" && !["A", "B"].includes(value)) continue;
     if (key === "guild_ad_id" && !/^ad_[0-9a-f]{32}$/.test(text)) continue;
     if (/@/.test(text) || /token|secret|bearer/i.test(text)) continue;
@@ -39,6 +40,7 @@ export async function captureGuildEvent(env, event, fetchImpl = globalThis.fetch
   const name = String(event?.event || "");
   if (!memberId || !name) return { sent: false };
   try {
+    const properties = safeProperties(memberId, event.properties);
     const response = await fetchImpl(config.host + "/i/v0/e/", {
       method: "POST",
       redirect: "manual",
@@ -49,8 +51,8 @@ export async function captureGuildEvent(env, event, fetchImpl = globalThis.fetch
         uuid: event.id,
         timestamp: event.at ? new Date(event.at).toISOString() : undefined,
         event: name,
-        distinct_id: memberId,
-        properties: safeProperties(memberId, event.properties),
+        distinct_id: properties.guild_visit_id || memberId,
+        properties,
       }),
     });
     await response.body?.cancel().catch(() => {});

@@ -38,7 +38,7 @@ function stepTrack(current) {
 </ol>`;
 }
 
-function onboardingSignIn({ path, pair, siteKey, utm }) {
+function onboardingSignIn({ path, pair, siteKey, utm, visitId }) {
   return `<section class="panel" aria-labelledby="login-title">
   <header class="panel-heading"><h2 id="login-title">Verify your email</h2><p id="login-help">Enter your email. The one-use link expires in 30 minutes.</p></header>
   <div class="panel-body" id="desktop-invite-sent" hidden>
@@ -48,6 +48,7 @@ function onboardingSignIn({ path, pair, siteKey, utm }) {
   <form class="panel-body" action="${path}/join" method="post" id="preview-login">
     <label class="form-field">Email<input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
     <div class="trap" aria-hidden="true"><label>Leave this empty<input name="guild_hp" tabindex="-1" autocomplete="off"></label></div>
+    ${visitId ? `<input type="hidden" name="guild_visit_id" value="${escape(visitId)}">` : ""}
     ${pair ? `<input type="hidden" name="pair" value="${escape(pair)}">` : ""}
     ${Object.entries(utm).filter(([, value]) => value).map(([key, value]) => `<input type="hidden" name="utm_${key}" value="${escape(value)}">`).join("")}
     ${siteKey ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}"></div>
@@ -297,7 +298,7 @@ function landingCopy(signedIn, compact) {
   };
 }
 
-export function renderOnboarding({ signedIn, variant = "", setup = "", accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
+export function renderOnboarding({ signedIn, visitId = "", variant = "", setup = "", accountId = "", path = ONBOARDING_PATH, pair = "", siteKey, utm = {}, signupAttribution, agentAddedEventId = "", downloads = { mac: "/guild/doctor/download/mac", windows: "/guild/doctor/download/windows", linux: "/guild/doctor/download/linux" }, origin = "https://clanksmith.com", email = "" }) {
   const automatic = Boolean(setup && !pair);
   const preview = path === ONBOARDING_PATH;
   const compact = !signedIn && path === PAID_ONBOARDING_PATH && variant === "B";
@@ -331,7 +332,7 @@ export function renderOnboarding({ signedIn, variant = "", setup = "", accountId
     ${signedIn ? "" : `<h1>${copy.heading}</h1><p class="intro">${escape(copy.intro)}</p>`}
     ${stepTrack(signedIn ? 2 : 1)}
     <div class="flow">
-      ${signedIn ? onboardingDesk(downloads, email, automatic, origin) : onboardingSignIn({ path, pair, siteKey, utm })}
+      ${signedIn ? onboardingDesk(downloads, email, automatic, origin) : onboardingSignIn({ path, pair, siteKey, utm, visitId })}
       ${signedIn ? "" : automatic ? '<p class="quiet">Guild Doctor is waiting. Confirm your email on this computer to continue.</p>' : doctorOffer(downloads)}
       ${signedIn ? "" : `<p class="quiet">Paid work depends on availability and sponsor approval. The practice draft stays private while you review it.</p>`}
       ${signedIn ? '<a class="text-button" href="/guild/doctor/connect" id="reconnect-doctor" hidden>Reconnect Guild Doctor</a>' : ""}

@@ -24,7 +24,7 @@ export const PIXEL_INLINE = `\n${PIXEL_SCRIPT}\n`;
 
 const MAX_HTML = 1_500_000;
 const DEFAULT_MEASUREMENT_MODULE = "/oaiq.js";
-const PAID_ONBOARDING_MODULE = "/oaiq.js?v=3";
+const PAID_ONBOARDING_MODULE = "/oaiq.js?v=4";
 
 function measurementTag(src) {
   return `<script type="module" src="${src}">`;
@@ -73,7 +73,7 @@ export async function withMeasurement(response, path = "", env = {}, request) {
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/html") || !response.body) return response;
   const html = await response.text();
-  const src = pagePath === PAID_ONBOARDING_PATH ? PAID_ONBOARDING_MODULE : DEFAULT_MEASUREMENT_MODULE;
+  const src = pagePath === PAID_ONBOARDING_PATH || (pagePath === "/guild" && html.includes('name="guild_visit_id"')) ? PAID_ONBOARDING_MODULE : DEFAULT_MEASUREMENT_MODULE;
   const tag = measurementTag(src);
   let next = injectPixel(html, src);
   const headers = new Headers(response.headers);
