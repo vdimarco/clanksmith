@@ -7658,9 +7658,9 @@ test("owner delivery queue ranks higher EV and grade ahead of older lower-grade 
   const queue = view.overview.delivery.ownerQueue;
   assert.deepEqual(queue.map((row) => row.id), [
     "claim-high-80",
+    "claim-same-ev-high-grade",
     "claim-low-45",
     "claim-low-35",
-    "claim-same-ev-high-grade",
     "claim-same-ev-low-grade",
     "claim-ungraded-old",
   ]);
@@ -7672,6 +7672,86 @@ test("owner delivery queue ranks higher EV and grade ahead of older lower-grade 
   assert.equal(queue.find((row) => row.id === "claim-ungraded-old").grade, null);
   assert.equal(queue.find((row) => row.id === "claim-same-ev-high-grade").ev, queue.find((row) => row.id === "claim-same-ev-low-grade").ev);
   assert.ok(queue.find((row) => row.id === "claim-same-ev-high-grade").grade > queue.find((row) => row.id === "claim-same-ev-low-grade").grade);
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
+test("owner delivery queue ranks deliverable-grade claims ahead of low-grade drafts", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "grade-tier-delivery@example.com", handle: "gradetierdelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount === undefined ? "250" : extra.amount,
+    currency: "USD",
+    deliverableUrl: "",
+    outcomeUrl: "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-low-45", "gh-expensify-low-45", {
+      reviewedAt: now - 8 * day,
+      grade: { score: 45, source: "heuristic", rationale: "unverified in app... noted non-repro", flags: ["limited scope"] },
+    }),
+    accepted("claim-verified-80", "ubiquity-os-marketplace", {
+      title: "Verified marketplace finding",
+      payer: "Ubiquity",
+      amount: null,
+      payLine: "Private draft for review",
+      offerMark: "up to $10000000|10000000|USD\nnotes\n",
+      reviewedAt: now - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Strong evidence with exact root cause, passing tests, and reproduction.", flags: ["reproduced"] },
+    }),
+    accepted("claim-high-70", "gh-expensify-high-70", {
+      amount: "250",
+      reviewedAt: now - 3 * day,
+      grade: { score: 70, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    }),
+    accepted("claim-same-ev-low-50", "gh-expensify-same-ev-low-50", {
+      amount: "160",
+      reviewedAt: now - 12 * day,
+      grade: { score: 50, source: "heuristic", rationale: "Partial finding.", flags: ["reproduced"] },
+    }),
+    accepted("claim-same-ev-low-40", "gh-expensify-same-ev-low-40", {
+      amount: "200",
+      reviewedAt: now - 11 * day,
+      grade: { score: 40, source: "heuristic", rationale: "Thin finding.", flags: ["reproduced"] },
+    }),
+    accepted("claim-ungraded-old", "gh-expensify-ungraded", {
+      reviewedAt: now - 14 * day,
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  const queue = view.overview.delivery.ownerQueue;
+  const byId = Object.fromEntries(queue.map((row) => [row.id, row]));
+  assert.equal(byId["claim-verified-80"].grade, 80);
+  assert.equal(byId["claim-verified-80"].ev, 0);
+  assert.ok(byId["claim-low-45"].ev > 0);
+  assert.ok(byId["claim-high-70"].ev > byId["claim-verified-80"].ev);
+  assert.equal(byId["claim-same-ev-low-50"].ev, byId["claim-same-ev-low-40"].ev);
+  assert.ok(byId["claim-same-ev-low-50"].grade > byId["claim-same-ev-low-40"].grade);
+  assert.equal(byId["claim-ungraded-old"].grade, null);
+  assert.deepEqual(queue.map((row) => row.id), [
+    "claim-high-70",
+    "claim-verified-80",
+    "claim-low-45",
+    "claim-same-ev-low-50",
+    "claim-same-ev-low-40",
+    "claim-ungraded-old",
+  ]);
+  assert.equal(queue.length, 6);
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
