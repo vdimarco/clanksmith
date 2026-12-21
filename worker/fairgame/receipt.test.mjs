@@ -25,7 +25,7 @@ test("Railway receipt matches the saved private draft on the owner dashboard, in
   const logs = [];
   const api = createClient({ token, log: line => logs.push(line),
     request: (url, options) => handleGuild(new Request(url, options), env) });
-  const result = "  Proposed steps to reproduce: open Préférences, then press <Tab>.\nExpected: only one focus ring.  ";
+  const result = "  Repro: open Préférences, then press <Tab>. Expected: only one focus ring. Actual: two focus rings appear.  ";
   const submit = async text => {
     const assignment = await api("next", { worker_id: workerId });
     assert.equal(assignment.state, "assigned");

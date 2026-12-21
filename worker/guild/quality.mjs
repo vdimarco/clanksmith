@@ -64,8 +64,8 @@ function withoutHttpUrls(text) {
   return String(text || "").replace(/https?:\/\/[^\s<>"'`]+/gi, " ");
 }
 
-const NEGATED_BEFORE = /\b(?:no|not|never|without|cannot|can't|cant|couldn't|could not|did not|didn't|didnt|unable to|skipped|skip)\b(?:\s+[\w'-]+){0,4}\s*$/i;
-const NEGATED_AFTER = /^\s*(?:(?:was|were|is|are|been)\s+)?(?:(?:not|never)\s+(?:run|executed|performed|reproduced|completed)|skipped|unexecuted)\b|^\s*(?:not executed|not run)\b/i;
+const NEGATED_BEFORE = /\b(?:no|not|never|without|cannot|can't|cant|couldn't|could not|did not|didn't|didnt|unable to|skipped|skip|proposed|propose|planned|plan to|unexecuted|suggested|suggest|intended|hypothetical|candidate|would run|should run|to run|once implemented|after implementing|not yet)\b(?:[\s,:()/-]+[\w'-]+){0,4}[\s,:()/-]*$/i;
+const NEGATED_AFTER = /^\s*(?:(?:was|were|is|are|been)\s+)?(?:(?:not|never)\s+(?:run|executed|performed|reproduced|completed)|skipped|unexecuted)\b|^\s*(?:not executed|not run)\b|^\s*[\(\[\{,:/-]*\s*(?:proposed|planned|unexecuted|suggested|intended|hypothetical|candidate|not yet|would run|should run|once implemented|after implementing|pending execution)\b/i;
 
 function hasPositiveMention(text, pattern) {
   const source = String(text || "");
@@ -125,7 +125,7 @@ export function isLiveScopeReview(text) {
 
 const EXPECTED_LABEL = /\bExpected(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
 const ACTUAL_LABEL = /\bActual(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
-const PLACEHOLDER_ACTUAL = /^(?:unavailable|unverified|none|n\/a|not run|not executed|pending|unknown|missing|no observation|no independent local observation|tbd|todo)$/i;
+const PLACEHOLDER_ACTUAL = /^(?:unavailable|unverified|none|n\/a|not run|not executed|pending|unknown|missing|no observation|no independent local observation|tbd|todo|proposed|unexecuted|not observed|not yet run|not yet executed|not yet observed|not reproduced|pending execution|cannot observe|unable to observe|would be\b.*)$/i;
 
 function labeledActualValue(text) {
   const match = ACTUAL_LABEL.exec(text);
