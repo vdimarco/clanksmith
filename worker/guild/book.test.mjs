@@ -7527,6 +7527,78 @@ test("no-deliverable claims leave the owner delivery queue and stay counted", as
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
+test("ungraded no-tests proposal drafts leave the owner delivery queue and stay counted", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "ungraded-proposal-delivery@example.com", handle: "ungradedproposal", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    workResult: extra.workResult || "",
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-payable", "gh-expensify-payable", {
+      grade: { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    }),
+    accepted("claim-grade-35", "gh-expensify-grade-35", {
+      reviewedAt: now - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    }),
+    accepted("claim-ungraded-proposal", "gh-expensify-103875", {
+      reviewedAt: now - 14 * day,
+      grade: null,
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    }),
+    accepted("claim-ungraded-manual", "gh-expensify-91935", {
+      reviewedAt: now - 15 * day,
+      workResult: "**Status** — Proposed manual checks for private review. No tests were run.",
+    }),
+    accepted("claim-ungraded-evidence", "gh-expensify-ungraded-evidence", {
+      reviewedAt: now - 3 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    }),
+    accepted("claim-linked-proposal", "gh-expensify-linked-proposal", {
+      reviewedAt: now - 16 * day,
+      grade: null,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-5",
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
+    "claim-payable",
+    "claim-grade-35",
+    "claim-ungraded-evidence",
+  ]);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(expensify.linked, 1);
+  assert.equal(expensify.unlinked, 3);
+  assert.equal(expensify.oldestUnlinkedMs, 10 * day);
+  assert.equal(view.overview.delivery.noDeliverable, 2);
+  assert.equal(view.claims.find((claim) => claim.id === "claim-ungraded-proposal").status, "accepted");
+  assert.equal(view.claims.find((claim) => claim.id === "claim-ungraded-proposal").grade, null);
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
 test("owner delivery queue ranks higher EV and grade ahead of older lower-grade work", async () => {
   const day = 24 * 60 * 60 * 1000;
   const now = Date.parse("2026-12-21T08:00:00Z");

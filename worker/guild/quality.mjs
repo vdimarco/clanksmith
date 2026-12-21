@@ -141,7 +141,7 @@ function hasExpectedActualEvidence(text) {
   return !PLACEHOLDER_ACTUAL.test(first);
 }
 
-function hasEvidence(text) {
+export function hasEvidence(text) {
   if (/no issue found/i.test(text) && /review/i.test(text) && (hasPath(text) || /\bcommit\s+[0-9a-f]{7,40}\b/i.test(text))) return true;
   if (hasPath(text)) return true;
   if (/\blines?\s+\d+\b/i.test(text)) return true;

@@ -7,6 +7,7 @@ import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
+import { hasEvidence } from "./quality.mjs";
 import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
@@ -159,6 +160,25 @@ function acceptedStamp(claim) {
   return 0;
 }
 
+// Legacy accepted drafts can be ungraded. A private test-plan that only
+// proposes checks, with no file, commit, or executed result, is not deliverable.
+const UNEXECUTED_PROPOSAL = /\bno tests?(?: were| was)? run\b|\b(?:all )?checks are proposed\b|\bproposed manual checks\b|\bproposed checks only\b|\bproposal-only\b/i;
+
+function ungradedProposalDraft(claim) {
+  if (Number.isFinite(claim?.grade?.score)) return false;
+  const text = String(claim?.workResult || "");
+  if (!text.trim() || !UNEXECUTED_PROPOSAL.test(text)) return false;
+  return !hasEvidence(text);
+}
+
+// Accepted claims keep the grade flags from review. isNoDeliverable still
+// requires status "submitted", so re-check the stored grade as submitted.
+// Ungraded proposal-only drafts have no flags, so inspect the write-up.
+export function ownerNoDeliverable(claim) {
+  if (isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" })) return true;
+  return ungradedProposalDraft(claim);
+}
+
 function deliveryOverview(claims, now, closedJobs) {
   const groups = new Map();
   let served_for_delivery_24h = 0;
@@ -200,9 +220,7 @@ function deliveryOverview(claims, now, closedJobs) {
       noPayableFinding += 1;
       continue;
     }
-    // Accepted claims keep the grade flags from review. isNoDeliverable still
-    // requires status "submitted", so re-check the stored grade as submitted.
-    if (isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" })) {
+    if (ownerNoDeliverable(claim)) {
       noDeliverable += 1;
       continue;
     }

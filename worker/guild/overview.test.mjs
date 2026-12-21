@@ -1466,6 +1466,86 @@ test("overview.delivery hides no-deliverable claims and keeps payable or already
   assert.equal(overview.delivery.closedUpstream, 0);
 });
 
+test("overview.delivery hides ungraded no-tests proposal drafts and keeps graded or evidenced work", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 2 * day,
+      grade: { score: 80, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "grade-35",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-grade-35",
+      sourceJobId: "gh-expensify-grade-35",
+      reviewedAt: NOW - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+    {
+      id: "ungraded-proposal",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-103875",
+      sourceJobId: "gh-expensify-103875",
+      reviewedAt: NOW - 14 * day,
+      grade: null,
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+    {
+      id: "ungraded-manual",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-91935",
+      sourceJobId: "gh-expensify-91935",
+      reviewedAt: NOW - 15 * day,
+      workResult: "**Status** — Proposed manual checks for private review. No tests were run.",
+    },
+    {
+      id: "ungraded-evidence",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ungraded-evidence",
+      sourceJobId: "gh-expensify-ungraded-evidence",
+      reviewedAt: NOW - 3 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    },
+    {
+      id: "linked-proposal",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-proposal",
+      sourceJobId: "gh-expensify-linked-proposal",
+      reviewedAt: NOW - 16 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-5",
+      grade: null,
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 1, unlinked: 3, oldestUnlinkedMs: 10 * day, oldestUnlinkedLabel: "10d 0h" },
+  ]);
+  assert.equal(overview.delivery.noDeliverable, 2);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
 test("owner delivery queue ranks higher EV and grade and drops no-deliverable accepted claims", async () => {
   const day = 24 * 60 * 60 * 1000;
   const now = Date.parse("2026-12-21T08:00:00Z");
