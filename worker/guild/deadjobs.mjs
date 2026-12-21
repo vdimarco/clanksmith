@@ -63,12 +63,47 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   }
   let fetches = 0;
   let remaining = Infinity;
+  let searchRemaining = Infinity;
+  let coreBlocked = false;
   const token = String(env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+  const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
+  if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
   const listedById = new Map();
   for (const listed of jobs) {
     const listedId = String(listed?.sourceJobId || listed?.id || "").replace(/^draft-/, "");
     if (listedId && !listedById.has(listedId)) listedById.set(listedId, listed);
   }
+  const remember = async (cacheKey, target, issue) => {
+    const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
+    await writeCache(kv, cacheKey, { at: now, issue: stored });
+    const decision = githubDecision(stored, target);
+    if (decision.close) consider(target.id, decision.reason);
+  };
+  const lookupSearch = async (target, cacheKey) => {
+    if (searchRemaining < 2) return "stop";
+    if (fetches >= MAX_FETCHES) return "skip";
+    fetches += 1;
+    let response;
+    try {
+      response = await fetchImpl(
+        "https://api.github.com/search/issues?q=" + encodeURIComponent("repo:" + target.owner + "/" + target.repo + " is:issue " + target.number) + "&per_page=5",
+        { headers, signal: AbortSignal.timeout(8000) },
+      );
+    } catch {
+      return "miss";
+    }
+    const left = Number(response.headers?.get?.("x-ratelimit-remaining"));
+    if (Number.isFinite(left)) searchRemaining = left;
+    if (response.status === 403 || response.status === 429) return "stop";
+    if (!response.ok) return "miss";
+    let body = null;
+    try { body = await response.json(); } catch { body = null; }
+    const items = Array.isArray(body?.items) ? body.items : [];
+    const issue = items.find((item) => Number(item?.number) === Number(target.number));
+    if (!issue) return "miss";
+    await remember(cacheKey, target, issue);
+    return "hit";
+  };
   for (const job of [...watch, ...jobs]) {
     let target = issueTarget(job);
     if (!target) {
@@ -84,10 +119,13 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
       if (decision.close) consider(target.id, decision.reason);
       continue;
     }
-    if (fetches >= MAX_FETCHES || remaining < 8) continue;
+    if (fetches >= MAX_FETCHES) continue;
+    if (coreBlocked || remaining < 8) {
+      const searched = await lookupSearch(target, cacheKey);
+      if (searched === "stop") break;
+      continue;
+    }
     fetches += 1;
-    const headers = { "User-Agent": "Clanksmith-Guild", Accept: "application/vnd.github+json" };
-    if (token && !/\s/.test(token)) headers.Authorization = "Bearer " + token;
     let response;
     try {
       response = await fetchImpl("https://api.github.com/repos/" + target.owner + "/" + target.repo + "/issues/" + target.number, {
@@ -99,7 +137,13 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     }
     const left = Number(response.headers?.get?.("x-ratelimit-remaining"));
     if (Number.isFinite(left)) remaining = left;
-    if (response.status === 403 || response.status === 429) break;
+    if (response.status === 429) break;
+    if (response.status === 403) {
+      coreBlocked = true;
+      const searched = await lookupSearch(target, cacheKey);
+      if (searched === "stop") break;
+      continue;
+    }
     if (response.status === 404) {
       const issue = { state: "closed", labels: [] };
       await writeCache(kv, cacheKey, { at: now, issue });
@@ -110,10 +154,7 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     let issue = null;
     try { issue = await response.json(); } catch { issue = null; }
     if (!issue) continue;
-    const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
-    await writeCache(kv, cacheKey, { at: now, issue: stored });
-    const decision = githubDecision(stored, target);
-    if (decision.close) consider(target.id, decision.reason);
+    await remember(cacheKey, target, issue);
   }
   return closures;
 }

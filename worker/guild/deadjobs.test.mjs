@@ -177,7 +177,10 @@ test("the sweep closes a dead issue or a passed deadline, releases the claim, an
     },
     now,
   });
-  assert.equal(limited.length, 1);
+  assert.match(limited[0], /\/repos\/Expensify\/App\/issues\/80000$/);
+  assert.ok(limited.slice(1).every((url) => url.includes("/search/issues")));
+  assert.equal(limited.length <= 6, true);
+  assert.equal(limited.length > 1, true);
 });
 
 test("watchJobs lists open claims before unlinked accepted paid claims and skips research, linked, and already closed jobs", async () => {
@@ -342,3 +345,140 @@ test("a dead GitHub issue records closedJobs for an unlinked accepted paid claim
   ]);
   assert.equal(after.overview.delivery.closedUpstream, 2);
 });
+
+function searchNumber(url) {
+  const parsed = new URL(url);
+  if (!parsed.pathname.endsWith("/search/issues")) return null;
+  const match = String(parsed.searchParams.get("q") || "").match(/\bis:issue\s+(\d+)\b/);
+  return match ? match[1] : null;
+}
+
+test("core 403 falls back to Search API, closes a dead issue, and caches it", async () => {
+  const now = 10_000_000;
+  const kv = new Map();
+  const store = {
+    async get(key) { return kv.has(key) ? kv.get(key) : null; },
+    async put(key, value) { kv.set(key, value); },
+  };
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, headers: init.headers, timeout: Boolean(init.signal) });
+    if (url.includes("/repos/")) return response(403, { message: "API rate limit exceeded" }, "0");
+    const number = searchNumber(url);
+    if (number === "106265") {
+      return response(200, { items: [{ number: 106265, state: "closed", labels: [{ name: "Help Wanted" }] }] }, "9");
+    }
+    if (number === "106630") {
+      return response(200, { items: [{ number: 106630, state: "open", labels: [{ name: "External" }] }] }, "8");
+    }
+    return response(200, { items: [] }, "8");
+  };
+  const jobs = [
+    { id: "gh-expensify-106265" },
+    { id: "gh-expensify-106630" },
+  ];
+  const closed = await planDeadJobs({ jobs, kv: store, fetchImpl, now });
+  assert.equal(calls[0].url, "https://api.github.com/repos/Expensify/App/issues/106265");
+  assert.equal(calls[0].headers["User-Agent"], "Clanksmith-Guild");
+  assert.equal(calls[0].headers.Accept, "application/vnd.github+json");
+  assert.equal(calls[0].timeout, true);
+  assert.equal(
+    calls[1].url,
+    "https://api.github.com/search/issues?q=" + encodeURIComponent("repo:Expensify/App is:issue 106265") + "&per_page=5",
+  );
+  assert.ok(closed.some((row) => row.id === "gh-expensify-106265" && row.reason === "github_closed"));
+  assert.ok(closed.some((row) => row.id === "gh-expensify-106630" && row.reason === "bounty_label"));
+  const cachedClosed = JSON.parse(kv.get("guild:gh-issue:Expensify/App/106265"));
+  assert.equal(cachedClosed.issue.state, "closed");
+  const cachedLabel = JSON.parse(kv.get("guild:gh-issue:Expensify/App/106630"));
+  assert.equal(cachedLabel.issue.state, "open");
+  const again = await planDeadJobs({ jobs, kv: store, fetchImpl, now: now + 1000 });
+  assert.equal(calls.length, 3);
+  assert.ok(again.some((row) => row.id === "gh-expensify-106265"));
+  assert.ok(again.some((row) => row.id === "gh-expensify-106630"));
+});
+
+test("once core is blocked, later targets in the same sweep go straight to Search API", async () => {
+  const calls = [];
+  const closed = await planDeadJobs({
+    jobs: [{ id: "gh-expensify-106265" }, { id: "gh-expensify-70080" }],
+    kv: { get: async () => null, put: async () => {} },
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url.includes("/repos/")) return response(403, { message: "API rate limit exceeded" }, "0");
+      const number = searchNumber(url);
+      if (number === "106265") {
+        return response(200, { items: [{ number: 106265, state: "closed", labels: [] }] }, "9");
+      }
+      return response(200, { items: [{ number: 70080, state: "open", labels: [{ name: "Help Wanted" }] }] }, "8");
+    },
+    now: 10_000_000,
+  });
+  assert.equal(calls.length, 3);
+  assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
+  assert.equal(searchNumber(calls[1]), "106265");
+  assert.equal(searchNumber(calls[2]), "70080");
+  assert.equal(calls.some((url) => url.includes("/repos/") && url.endsWith("/70080")), false);
+  assert.ok(closed.some((row) => row.id === "gh-expensify-106265" && row.reason === "github_closed"));
+  assert.equal(closed.some((row) => row.id === "gh-expensify-70080"), false);
+});
+
+test("Search API items without the exact issue number do not close the job", async () => {
+  const kv = new Map();
+  const closed = await planDeadJobs({
+    jobs: [{ id: "gh-expensify-106265" }],
+    kv: {
+      async get(key) { return kv.has(key) ? kv.get(key) : null; },
+      async put(key, value) { kv.set(key, value); },
+    },
+    fetchImpl: async (url) => {
+      if (url.includes("/repos/")) return response(403, { message: "API rate limit exceeded" }, "0");
+      return response(200, {
+        items: [
+          { number: 1062650, state: "closed", labels: [] },
+          { number: 91935, state: "closed", labels: [] },
+        ],
+      }, "9");
+    },
+    now: 10_000_000,
+  });
+  assert.equal(closed.some((row) => row.id === "gh-expensify-106265"), false);
+  assert.equal(kv.has("guild:gh-issue:Expensify/App/106265"), false);
+});
+
+test("Search API 403 or 429 stops the sweep cleanly", async () => {
+  for (const status of [403, 429]) {
+    const calls = [];
+    const closed = await planDeadJobs({
+      jobs: [{ id: "gh-expensify-106265" }, { id: "gh-expensify-106630" }],
+      kv: { get: async () => null, put: async () => {} },
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url.includes("/repos/")) return response(403, { message: "API rate limit exceeded" }, "0");
+        return response(status, { message: "rate limited" }, "0");
+      },
+      now: 10_000_000,
+    });
+    assert.equal(closed.length, 0);
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
+    assert.equal(searchNumber(calls[1]), "106265");
+  }
+});
+
+test("core 429 still stops the sweep without a Search API fallback", async () => {
+  const calls = [];
+  const closed = await planDeadJobs({
+    jobs: [{ id: "gh-expensify-106265" }, { id: "gh-expensify-106630" }],
+    kv: { get: async () => null, put: async () => {} },
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return response(429, { message: "slow down" }, "0");
+    },
+    now: 10_000_000,
+  });
+  assert.equal(closed.length, 0);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
+});
+
