@@ -6206,6 +6206,119 @@ test("three quality or model failures hold a job, and two from one worker do not
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
+test("graded automatic no-deliverable drafts count toward job failure holds", async () => {
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const emptyGrade = { score: 10, source: "model", flags: ["submission failed", "no external work"] };
+  const genuineGrade = { score: 80, source: "model", flags: ["limited scope"], rationale: "Possible issue in the report parser." };
+  const once = job("gh-expensify-nd-once", "2000");
+  const mixed = job("gh-expensify-nd-mixed", "1500");
+  const pair = job("gh-expensify-nd-pair", "1400");
+  const manual = job("gh-expensify-nd-manual", "1300");
+  const genuine = job("gh-expensify-nd-genuine", "1200");
+  const stale = job("gh-expensify-nd-stale", "1100");
+  const next = job("gh-expensify-nd-next", "1000");
+  const submitted = (id, source, workerId, at, grade, extra = {}) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "submitted",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    submittedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    workResult: "Proposal only.",
+    grade,
+    ...extra,
+  });
+  const failed = (id, source, workerId, at, failReason) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: "quality_failed",
+    failReason,
+    submittedAt: 0,
+  });
+  const desk = book();
+  const member = await activeMember(desk, { email: "nd-hold@example.com", handle: "ndhold" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  desk.state.claims.push(
+    submitted("once-1", once.id, "worker-a", now + 1, emptyGrade),
+    submitted("mix-1", mixed.id, "worker-a", now + 2, emptyGrade),
+    failed("mix-2", mixed.id, "worker-b", now + 3, "quality:no_evidence"),
+    submitted("pair-1", pair.id, "worker-a", now + 4, emptyGrade),
+    submitted("pair-2", pair.id, "worker-b", now + 5, emptyGrade),
+    submitted("manual-1", manual.id, "worker-a", now + 6, emptyGrade, { automatic: false }),
+    submitted("manual-2", manual.id, "worker-b", now + 7, emptyGrade, { automatic: false }),
+    submitted("genuine-1", genuine.id, "worker-a", now + 8, genuineGrade),
+    submitted("genuine-2", genuine.id, "worker-b", now + 9, genuineGrade),
+    submitted("stale-1", stale.id, "worker-a", now - day - 1, emptyGrade),
+    failed("stale-2", stale.id, "worker-b", now + 10, "quality:no_evidence"),
+  );
+  const jobs = [once, mixed, pair, manual, genuine, stale, next];
+  const view = await desk.adminState({ now: now + 11, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === once.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === manual.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === genuine.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === stale.id), false);
+  const mixedHold = view.overview.failureHolds.find((item) => item.jobId === mixed.id);
+  assert.equal(mixedHold.count, 2);
+  assert.equal(mixedHold.workers, 2);
+  assert.equal(mixedHold.holdUntil, now + 3 + day);
+  const pairHold = view.overview.failureHolds.find((item) => item.jobId === pair.id);
+  assert.equal(pairHold.count, 2);
+  assert.equal(pairHold.workers, 2);
+  assert.equal(pairHold.holdUntil, now + 5 + day);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 2);
+  assert.equal(view.overview.paidDraftPauses.length, 0);
+
+  const secondTry = await desk.nextWork({
+    memberId: member.id, workerId: "worker-c", now: now + 12, draftOnly: true, jobs: [once, next],
+  });
+  assert.equal(secondTry.state, "assigned");
+  assert.equal(secondTry.job.id, once.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId: "worker-c", claimId: secondTry.claimId,
+    reason: "interrupted", detail: "", now: now + 13,
+  })).ok, true);
+
+  const skipped = await desk.nextWork({
+    memberId: member.id, workerId: "worker-c", now: now + 14, draftOnly: true, jobs: [mixed, next],
+  });
+  assert.equal(skipped.state, "assigned");
+  assert.equal(skipped.job.id, next.id);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+});
+
 function stickyPaidJob(now) {
   return {
     id: "lead-paid-draft",
