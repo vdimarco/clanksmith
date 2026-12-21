@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
@@ -6297,7 +6297,11 @@ test("graded automatic no-deliverable drafts count toward job failure holds", as
   assert.equal(pairHold.workers, 2);
   assert.equal(pairHold.holdUntil, now + 5 + day);
   assert.equal(view.overview.eligibility.reasons.failure_hold, 2);
-  assert.equal(view.overview.paidDraftPauses.length, 0);
+  // worker-a has three automatic no-deliverable drafts; worker-b has one
+  // no-deliverable draft plus two quality failures. Both now trip the paid pause.
+  assert.equal(view.overview.paidDraftPauses.length, 2);
+  assert.equal(view.overview.paidDraftPauses.some((row) => row.workerId === "worker-a"), true);
+  assert.equal(view.overview.paidDraftPauses.some((row) => row.workerId === "worker-b"), true);
 
   const secondTry = await desk.nextWork({
     memberId: member.id, workerId: "worker-c", now: now + 12, draftOnly: true, jobs: [once, next],
@@ -6317,6 +6321,171 @@ test("graded automatic no-deliverable drafts count toward job failure holds", as
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
   assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+});
+
+test("three automatic no-deliverable paid drafts pause that worker", async () => {
+  const now = Date.parse("2026-12-21T16:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const paid = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const emptyGrade = { score: 42, source: "model", flags: ["proposal-only", "no executed tests"] };
+  const genuineGrade = { score: 80, source: "model", flags: ["limited scope"], rationale: "Possible issue in the report parser." };
+  const jobs = [
+    paid("x-nd-pause-a", "3500"),
+    paid("x-nd-pause-b", "2500"),
+    paid("x-nd-pause-c", "2000"),
+    paid("x-nd-pause-next", "1000"),
+    paid("x-nd-pause-open", "900"),
+  ];
+  const research = {
+    id: "math-3sat-6-18-9",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 9 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+    validUntil: now + day,
+    testMode: "local",
+    draftCompatible: true,
+  };
+  const draft = (id, source, workerId, at, grade, extra = {}) => ({
+    id,
+    memberId: extra.memberId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: extra.status || "submitted",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    submittedAt: extra.submittedAt === undefined ? at : extra.submittedAt,
+    expiresAt: at + 30 * 60 * 1000,
+    workResult: extra.workResult || "Proposal only.",
+    grade,
+    payLine: "Private draft for review",
+    amount: "",
+    ...extra,
+  });
+  const failed = (id, source, workerId, memberId, at) => ({
+    id,
+    memberId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: "quality_failed",
+    failReason: "quality:no_evidence",
+    submittedAt: 0,
+  });
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "nd-pause@example.com", handle: "ndpause", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const workerId = "8836d75b-nd-pause";
+  desk.state.claims.push(
+    draft("nd-1", jobs[0].id, workerId, now + 1, emptyGrade, { memberId: member.id, status: "submitted" }),
+    draft("nd-2", jobs[1].id, workerId, now + 2, emptyGrade, { memberId: member.id, status: "rejected", reviewedAt: now + 20 }),
+    draft("nd-3", jobs[2].id, workerId, now + 3, emptyGrade, { memberId: member.id, status: "submitted" }),
+  );
+
+  const pausedAt = now + 4;
+  const view = await desk.adminState({ now: pausedAt, jobs: [...jobs, research] });
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.deepEqual(view.overview.paidDraftPauses, [{
+    workerId,
+    until: now + 3 + PAID_DRAFT_PAUSE_MS,
+    failures: 3,
+    reasons: [{ reason: "grade:no_deliverable", count: 3 }],
+    skipped: 0,
+  }]);
+  const held = await desk.nextWork({
+    memberId: member.id, workerId, now: pausedAt, draftOnly: true, jobs: [...jobs, research],
+  });
+  assert.equal(held.state, "assigned");
+  assert.equal(held.job.id, research.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: held.claimId,
+    reason: "interrupted", detail: "", now: pausedAt + 1,
+  })).ok, true);
+  const stillPaid = await desk.nextWork({
+    memberId: member.id, workerId, now: pausedAt + 2, draftOnly: true, jobs,
+  });
+  assert.notEqual(stillPaid.job?.id, jobs[3].id);
+
+  const mixedDesk = book();
+  const mixedMember = await activeMember(mixedDesk, { email: "nd-mix@example.com", handle: "ndmix", skills: "" });
+  await mixedDesk.setWorkLimit({ memberId: mixedMember.id, limit: "continuous", now });
+  const mixedWorker = "8836d75b-nd-mix";
+  mixedDesk.state.claims.push(
+    failed("mix-fail", jobs[0].id, mixedWorker, mixedMember.id, now + 1),
+    draft("mix-nd-1", jobs[1].id, mixedWorker, now + 2, emptyGrade, { memberId: mixedMember.id }),
+    draft("mix-nd-2", jobs[2].id, mixedWorker, now + 3, emptyGrade, { memberId: mixedMember.id, status: "rejected", reviewedAt: now + 30 }),
+  );
+  const mixedView = await mixedDesk.adminState({ now: now + 4, jobs });
+  assert.equal(mixedView.overview.paidDraftPauses.length, 1);
+  assert.equal(mixedView.overview.paidDraftPauses[0].workerId, mixedWorker);
+  assert.equal(mixedView.overview.paidDraftPauses[0].failures, 3);
+  assert.equal(mixedView.overview.paidDraftPauses[0].until, now + 3 + PAID_DRAFT_PAUSE_MS);
+  assert.deepEqual(mixedView.overview.paidDraftPauses[0].reasons, [
+    { reason: "grade:no_deliverable", count: 2 },
+    { reason: "quality:no_evidence", count: 1 },
+  ]);
+
+  const clean = book();
+  const cleanMember = await activeMember(clean, { email: "nd-clean@example.com", handle: "ndclean", skills: "" });
+  await clean.setWorkLimit({ memberId: cleanMember.id, limit: "continuous", now });
+  const cleanWorker = "8836d75b-nd-clean";
+  clean.state.claims.push(
+    draft("manual-1", jobs[0].id, cleanWorker, now + 1, emptyGrade, { memberId: cleanMember.id, automatic: false }),
+    draft("manual-2", jobs[1].id, cleanWorker, now + 2, emptyGrade, { memberId: cleanMember.id, automatic: false, status: "rejected", reviewedAt: now + 40 }),
+    draft("genuine-1", jobs[2].id, cleanWorker, now + 3, genuineGrade, { memberId: cleanMember.id }),
+    draft("genuine-2", jobs[3].id, cleanWorker, now + 4, genuineGrade, { memberId: cleanMember.id, status: "rejected", reviewedAt: now + 50 }),
+    draft("two-nd", jobs[0].id, cleanWorker, now + 5, emptyGrade, { memberId: cleanMember.id }),
+    draft("two-nd-b", jobs[1].id, cleanWorker, now + 6, emptyGrade, { memberId: cleanMember.id, status: "rejected", reviewedAt: now + 60 }),
+  );
+  const cleanView = await clean.adminState({ now: now + 7, jobs });
+  assert.equal(cleanView.overview.paidDraftPauses.length, 0);
+  const offered = await clean.nextWork({
+    memberId: cleanMember.id, workerId: cleanWorker, now: now + 7, draftOnly: true, jobs,
+  });
+  assert.equal(offered.state, "assigned");
+  assert.equal(offered.job.id, jobs[4].id);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: pausedAt, jobs: [...jobs, research] });
+  assert.equal(kept.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(kept.overview.paidDraftPauses[0].until, now + 3 + PAID_DRAFT_PAUSE_MS);
+  assert.equal(kept.overview.paidDraftPauses[0].reasons[0].reason, "grade:no_deliverable");
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
 });
 
 function stickyPaidJob(now) {
