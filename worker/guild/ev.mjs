@@ -35,12 +35,19 @@ export const DEFAULT_PAYER_SCORE = 0.5;
 export const NO_PAYABLE_FINDING_PHRASES = Object.freeze([
   "no vulnerability",
   "no bug found",
+  "no bugs found",
+  "no bugs confirmed",
   "no confirmed vulnerability",
+  "no confirmed bug",
   "no exploitable bug",
   "no findings",
+  "no finding",
+  "no valid findings",
+  "no valid finding",
   "no payout",
   "already fixed",
   "bounty assigned",
+  "known issue only",
 ]);
 const NO_PAYABLE_FINDING = new RegExp(
   "\\b(?:" + NO_PAYABLE_FINDING_PHRASES.map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")\\b",
@@ -241,7 +248,7 @@ function expectedUsd(amount, claim, job) {
   return roundUsd(amount * (gradeScore(claim) / 100) * payerFactor(claim, job) * stage);
 }
 
-function noPayableFinding(claim) {
+export function isNoPayableFinding(claim) {
   const grade = claim?.grade;
   if (!grade || typeof grade !== "object") return false;
   const parts = [];
@@ -256,7 +263,7 @@ function noPayableFinding(claim) {
 
 // A private draft normally has no external work yet. Require corroborating
 // flags on the current grade, never a substring of the worker's submission.
-function noDeliverable(claim) {
+export function isNoDeliverable(claim) {
   if (claim?.reviewScope === "triage") return true;
   const flags = claim?.grade?.flags;
   if (!Array.isArray(flags) || claim.status !== "submitted" || claim.commissioned) return false;
@@ -268,8 +275,8 @@ function noDeliverable(claim) {
 // Keep the price basis and review status even when a forecast is excluded.
 function applyForecastExclusions(annotated, testIds) {
   if (testIds?.has(annotated.memberId)) return { ...annotated, ev: 0, evNote: "test_work" };
-  if (noDeliverable(annotated)) return { ...annotated, ev: 0, evNote: "no_deliverable" };
-  if (!noPayableFinding(annotated)) return annotated;
+  if (isNoDeliverable(annotated)) return { ...annotated, ev: 0, evNote: "no_deliverable" };
+  if (!isNoPayableFinding(annotated)) return annotated;
   return { ...annotated, ev: 0, evNote: "no_payable_finding" };
 }
 
