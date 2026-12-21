@@ -6695,6 +6695,173 @@ test("three automatic no-deliverable paid drafts pause that worker", async () =>
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
+test("abandoned automatic quality-miss drafts count toward paid pauses and job failure holds", async () => {
+  const now = Date.parse("2026-12-21T19:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const abandoned = (id, source, workerId, extra = {}) => ({
+    id,
+    memberId: extra.memberId || ("member-" + workerId),
+    workerId,
+    automatic: extra.automatic !== false,
+    draftCompatible: true,
+    status: extra.status || "released",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: extra.claimedAt ?? (now - 2000),
+    expiresAt: extra.expiresAt ?? (now + 30 * 60 * 1000),
+    submittedAt: 0,
+    ...extra,
+  });
+  const pauseJobs = [job("gh-expensify-qm-pause-a", "2000"), job("gh-expensify-qm-pause-b", "1800"), job("gh-expensify-qm-pause-c", "1600")];
+  const holdJob = job("gh-expensify-qm-hold", "1500");
+  const cleanJob = job("gh-expensify-qm-clean", "1400");
+  const manualJob = job("gh-expensify-qm-manual", "1300");
+  const shortJob = job("gh-expensify-qm-short", "1200");
+  const next = job("gh-expensify-qm-next", "1000");
+  const research = {
+    id: "research-qm-abandon",
+    title: "Unpaid research",
+    workBrief: "Read the public notes and write a short research summary.",
+    research: true,
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  };
+  const jobs = [...pauseJobs, holdJob, cleanJob, manualJob, shortJob, next, research];
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "qm-abandon@example.com", handle: "qmabandon", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const workerId = "8836d75b-qm-abandon";
+  desk.state.claims.push(
+    abandoned("qm-rel-1", pauseJobs[0].id, workerId, {
+      memberId: member.id, status: "released", releasedAt: now + 1, qualityMiss: "no_evidence",
+    }),
+    abandoned("qm-exp-2", pauseJobs[1].id, workerId, {
+      memberId: member.id, status: "expired", expiresAt: now + 2, qualityMiss: "tool_unavailable",
+    }),
+    abandoned("qm-rel-3", pauseJobs[2].id, workerId, {
+      memberId: member.id, status: "released", claimedAt: now + 3, qualityMiss: "no_evidence",
+    }),
+    abandoned("qm-hold-a", holdJob.id, "worker-a", {
+      status: "released", releasedAt: now + 4, qualityMiss: "no_evidence",
+    }),
+    abandoned("qm-hold-b", holdJob.id, "worker-b", {
+      status: "expired", expiresAt: now + 5, qualityMiss: "tool_unavailable",
+    }),
+    abandoned("qm-clean-1", cleanJob.id, "worker-a", { status: "released", releasedAt: now + 6 }),
+    abandoned("qm-clean-2", cleanJob.id, "worker-b", { status: "expired", expiresAt: now + 7 }),
+    abandoned("qm-manual-1", manualJob.id, "worker-a", {
+      automatic: false, status: "released", releasedAt: now + 8, qualityMiss: "no_evidence",
+    }),
+    abandoned("qm-manual-2", manualJob.id, "worker-b", {
+      automatic: false, status: "expired", expiresAt: now + 9, qualityMiss: "tool_unavailable",
+    }),
+    abandoned("qm-short-1", shortJob.id, "worker-a", {
+      status: "released", releasedAt: now + 10, qualityMiss: "too_short",
+    }),
+    abandoned("qm-short-2", shortJob.id, "worker-b", {
+      status: "expired", expiresAt: now + 11, qualityMiss: "too_short",
+    }),
+    {
+      id: "qm-failed-keep",
+      memberId: member.id,
+      workerId,
+      automatic: true,
+      draftCompatible: true,
+      status: "failed",
+      jobId: "draft-" + pauseJobs[0].id,
+      sourceJobId: pauseJobs[0].id,
+      title: "Proposal draft: " + pauseJobs[0].id,
+      claimedAt: now - 1000,
+      failedAt: now + 12,
+      expiresAt: now + 30 * 60 * 1000,
+      note: "quality_failed",
+      failReason: "quality:no_evidence",
+      qualityMiss: "no_evidence",
+      submittedAt: 0,
+    },
+  );
+
+  const pausedAt = now + 13;
+  const view = await desk.adminState({ now: pausedAt, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal(view.overview.paidDraftPauses.length, 1);
+  assert.equal(view.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(view.overview.paidDraftPauses[0].failures, 4);
+  assert.equal(view.overview.paidDraftPauses[0].until, now + 12 + 6 * hour);
+  assert.deepEqual(view.overview.paidDraftPauses[0].reasons, [
+    { reason: "quality:no_evidence", count: 3 },
+    { reason: "quality:tool_unavailable", count: 1 },
+  ]);
+  const hold = view.overview.failureHolds.find((item) => item.jobId === holdJob.id);
+  assert.equal(hold.count, 2);
+  assert.equal(hold.workers, 2);
+  assert.equal(hold.holdUntil, now + 5 + day);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === cleanJob.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === manualJob.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === shortJob.id), false);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 1);
+
+  const held = await desk.nextWork({
+    memberId: member.id, workerId, now: pausedAt, draftOnly: true, jobs,
+  });
+  assert.equal(held.state, "assigned");
+  assert.equal(held.job.id, research.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: held.claimId,
+    reason: "interrupted", detail: "", now: pausedAt + 1,
+  })).ok, true);
+
+  const clean = book();
+  const cleanMember = await activeMember(clean, { email: "qm-clean@example.com", handle: "qmclean", skills: "" });
+  await clean.setWorkLimit({ memberId: cleanMember.id, limit: "continuous", now });
+  const cleanWorker = "8836d75b-qm-clean";
+  clean.state.claims.push(
+    abandoned("clean-rel", pauseJobs[0].id, cleanWorker, { memberId: cleanMember.id, status: "released", releasedAt: now + 1 }),
+    abandoned("clean-exp", pauseJobs[1].id, cleanWorker, { memberId: cleanMember.id, status: "expired", expiresAt: now + 2 }),
+    abandoned("clean-manual", pauseJobs[2].id, cleanWorker, {
+      memberId: cleanMember.id, automatic: false, status: "released", releasedAt: now + 3, qualityMiss: "no_evidence",
+    }),
+  );
+  const cleanView = await clean.adminState({ now: now + 4, jobs });
+  assert.equal(cleanView.overview.paidDraftPauses.length, 0);
+  const offered = await clean.nextWork({
+    memberId: cleanMember.id, workerId: cleanWorker, now: now + 4, draftOnly: true, jobs,
+  });
+  assert.equal(offered.state, "assigned");
+  assert.equal(offered.job.id, holdJob.id);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: pausedAt, jobs });
+  assert.equal(kept.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(kept.overview.paidDraftPauses[0].until, now + 12 + 6 * hour);
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === holdJob.id).holdUntil, now + 5 + day);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});
+
 function stickyPaidJob(now) {
   return {
     id: "lead-paid-draft",

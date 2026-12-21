@@ -65,9 +65,10 @@ export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
-// Paid listing drafts only. Three quality_failed, model_failed, or automatic
-// no-deliverable drafts in a day withhold those listings for 6 hours after the
-// latest failure. The count is read from claims. It is not a new stored section.
+// Paid listing drafts only. Three quality_failed, model_failed, automatic
+// no-deliverable drafts, or abandoned automatic drafts that already missed the
+// quality gate in a day withhold those listings for 6 hours after the latest
+// failure. The count is read from claims. It is not a new stored section.
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -2606,12 +2607,13 @@ function toolHoldRows(holds) {
   return rows.slice(0, TOOL_HOLD_LIST_CAP);
 }
 
-// Two quality_failed, model_failed, or graded automatic no-deliverable outcomes
-// in 24 hours from two workers, or three of those from any workers, hold that
-// job for 24 hours after the later one. Four of those in 7 days from two
-// workers, or five from any workers, escalate the hold to 7 days after the
-// later one. Death cooldown misses these while expiresAt is still ahead. The
-// records already exist. Nothing new is stored, and failure counts stay as they are.
+// Two quality_failed, model_failed, graded automatic no-deliverable, or
+// abandoned automatic quality-miss outcomes in 24 hours from two workers, or
+// three of those from any workers, hold that job for 24 hours after the later
+// one. Four of those in 7 days from two workers, or five from any workers,
+// escalate the hold to 7 days after the later one. Death cooldown misses these
+// while expiresAt is still ahead. The records already exist. Nothing new is
+// stored, and failure counts stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
@@ -2639,6 +2641,24 @@ function noDeliverablePauseStamp(claim) {
   return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
 }
 
+const QUALITY_MISS_HOLD = new Set(["no_evidence", "tool_unavailable"]);
+
+// Automatic drafts that already missed the quality gate, then were released or
+// expired instead of failed. Failed claims keep failReason and drop qualityMiss.
+function abandonedQualityMissReason(claim) {
+  if (claim?.automatic !== true) return "";
+  if (claim.status !== "released" && claim.status !== "expired") return "";
+  const miss = String(claim.qualityMiss || "");
+  return QUALITY_MISS_HOLD.has(miss) ? "quality:" + miss : "";
+}
+
+function abandonedQualityMissStamp(claim) {
+  const primary = claim?.status === "expired" ? Number(claim.expiresAt) : Number(claim?.releasedAt);
+  if (primary > 0 && Number.isFinite(primary)) return primary;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
+}
+
 // isNoDeliverable currently requires status "submitted". A later reject keeps
 // the grade flags, so grade a rejected automatic draft as submitted.
 function gradedNoDeliverable(claim) {
@@ -2647,12 +2667,19 @@ function gradedNoDeliverable(claim) {
   return isNoDeliverable({ ...claim, status: "submitted" });
 }
 
-// Paid-draft pause events. Quality/model failures stay first. Automatic
+// Paid-draft pause events. Quality/model failures stay first. Abandoned
+// automatic drafts that already missed the quality gate count next. Automatic
 // submitted or rejected no-deliverable drafts count the same way, including
 // unpaid research drafts, matching the existing pause and failure-hold counts.
 function paidDraftFailureEvent(claim) {
   const reason = draftFailureReason(claim);
   if (reason) return { reason, at: draftFailureStamp(claim) };
+  const abandoned = abandonedQualityMissReason(claim);
+  if (abandoned) {
+    const at = abandonedQualityMissStamp(claim);
+    if (!(at > 0)) return null;
+    return { reason: abandoned, at };
+  }
   if (claim?.automatic !== true) return null;
   if (claim.status !== "submitted" && claim.status !== "rejected") return null;
   if (!gradedNoDeliverable(claim)) return null;
@@ -2669,6 +2696,11 @@ function failureEvents(state, now) {
     const reason = draftFailureReason(claim);
     if (failureHoldReason(reason)) {
       addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+      continue;
+    }
+    const abandoned = abandonedQualityMissReason(claim);
+    if (failureHoldReason(abandoned)) {
+      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, abandonedQualityMissStamp(claim), claim.workerId, at);
       continue;
     }
     if (claim?.automatic !== true) continue;
@@ -7012,11 +7044,11 @@ export class GuildBook {
       // Computed for this read. The stored grade and claim are unchanged.
       overview.noPayableFinding = countNoPayableFinding(claims);
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
-      // Computed for this read from claim failures. Nothing is written.
+      // Computed for this read from claim failures and abandoned quality misses. Nothing is written.
       overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
       // Computed for this read from failures and no-progress releases. Nothing is written.
       overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
-      // Computed for this read from quality and model failures. Nothing is written.
+      // Computed for this read from quality, model, and abandoned quality-miss failures. Nothing is written.
       overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now));
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
