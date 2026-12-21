@@ -2608,10 +2608,12 @@ function toolHoldRows(holds) {
 
 // Two quality_failed, model_failed, or graded automatic no-deliverable outcomes
 // in 24 hours from two workers, or three of those from any workers, hold that
-// job for 24 hours after the later one. Death cooldown misses these while
-// expiresAt is still ahead. The records already exist. Nothing new is stored,
-// and failure counts stay as they are.
+// job for 24 hours after the later one. Four of those in 7 days from two
+// workers, or five from any workers, escalate the hold to 7 days after the
+// later one. Death cooldown misses these while expiresAt is still ahead. The
+// records already exist. Nothing new is stored, and failure counts stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
+const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
 
 function failureHoldReason(reason) {
@@ -2622,7 +2624,7 @@ function addFailureEvent(byJob, jobId, stamp, workerId, now) {
   const id = bareJobId(jobId);
   const at = Number(stamp);
   if (!id || !Number.isFinite(at) || !Number.isFinite(now)) return;
-  if (at < now - 2 * FAILURE_HOLD_MS || at > now) return;
+  if (at < now - 2 * FAILURE_HOLD_LONG_MS || at > now) return;
   const list = byJob.get(id) || [];
   list.push({ at, workerId: String(workerId || "") });
   byJob.set(id, list);
@@ -2690,12 +2692,28 @@ function activeFailureHold(events, now) {
       n += 1;
       if (rows[j].workerId) seen.add(rows[j].workerId);
     }
-    if (n < 3 && !(n >= 2 && seen.size >= 2)) continue;
-    const until = rows[i].at + FAILURE_HOLD_MS;
-    if (until > holdUntil) {
-      holdUntil = until;
-      count = n;
-      workers = seen.size;
+    if (!(n < 3 && !(n >= 2 && seen.size >= 2))) {
+      const until = rows[i].at + FAILURE_HOLD_MS;
+      if (until > holdUntil) {
+        holdUntil = until;
+        count = n;
+        workers = seen.size;
+      }
+    }
+    const longSeen = new Set();
+    let longN = 0;
+    for (let j = i; j >= 0; j -= 1) {
+      if (rows[i].at - rows[j].at > FAILURE_HOLD_LONG_MS) break;
+      longN += 1;
+      if (rows[j].workerId) longSeen.add(rows[j].workerId);
+    }
+    if (longN >= 5 || (longN >= 4 && longSeen.size >= 2)) {
+      const until = rows[i].at + FAILURE_HOLD_LONG_MS;
+      if (until > holdUntil) {
+        holdUntil = until;
+        count = longN;
+        workers = longSeen.size;
+      }
     }
   }
   if (!(holdUntil > now)) return null;
