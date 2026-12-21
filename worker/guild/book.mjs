@@ -28,7 +28,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -3827,12 +3827,26 @@ export class GuildBook {
     }
   }
 
-  blocker(jobId, now) {
-    return this.state.claims.find((claim) => {
-      if (claim.jobId !== jobId) return false;
-      if (claim.status === "submitted" || claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return true;
-      return claim.status === "open" && claim.expiresAt > now;
-    }) || null;
+  blocker(jobId, now, memberId = "") {
+    let emptyDraft = null;
+    const emptyMembers = new Set();
+    for (const claim of this.state.claims) {
+      if (claim.jobId !== jobId) continue;
+      if (claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return claim;
+      if (claim.status === "open" && claim.expiresAt > now) return claim;
+      if (claim.status !== "submitted") continue;
+      // A graded no-deliverable draft is hidden from owner review, so it cannot
+      // keep the job locked unless this member already submitted one or two
+      // distinct members already tried. Genuine, ungraded, and no-finding
+      // submissions still block everyone.
+      if (!isNoDeliverable(claim)) return claim;
+      emptyMembers.add(claim.memberId);
+      if (!emptyDraft || (memberId && claim.memberId === memberId)) emptyDraft = claim;
+    }
+    if (!emptyDraft) return null;
+    if (emptyMembers.size >= 2) return emptyDraft;
+    if (memberId && emptyMembers.has(memberId)) return emptyDraft;
+    return null;
   }
 
   importWaitlist({ signups } = {}) {
@@ -4353,7 +4367,7 @@ export class GuildBook {
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
       if (mine) return done(claimResult(mine, true));
-      if (this.blocker(job.id, now) || alreadyDraftedByFairGame(this.state.claims)(job)) {
+      if (this.blocker(job.id, now, memberId) || alreadyDraftedByFairGame(this.state.claims)(job)) {
         return done({ ok: false, error: "This job is already claimed." });
       }
       const created = this.createClaim(member, job, now, windowMs);
@@ -4537,7 +4551,7 @@ export class GuildBook {
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
     if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
     if (this.isClosedJob(jobId)) return "closed";
-    if (this.blocker(jobId, now) || this.blocker("draft-" + jobId, now)) return "already_claimed";
+    if (this.blocker(jobId, now, memberId) || this.blocker("draft-" + jobId, now, memberId)) return "already_claimed";
     if (stillHeld.some(claim => claim.sourceJobId === jobId)) return "already_claimed";
     return "";
   }

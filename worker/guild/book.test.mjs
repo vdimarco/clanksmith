@@ -6547,3 +6547,104 @@ test("watchJobs includes submitted paid claims and skips submitted research and 
   assert.equal(ids.includes("gh-expensify-33333"), false);
   assert.equal(watch.find((row) => row.id === "gh-expensify-91935").sourceUrl, "https://github.com/Expensify/App/issues/91935");
 });
+
+test("one no-deliverable draft lets a second member claim, and two such drafts lock the job", async () => {
+  const now = 80_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const job = {
+    id: "gh-expensify-stalled",
+    title: "Stalled expense draft",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/9",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const emptyGrade = { score: 10, flags: ["submission failed", "no external work"] };
+  const findingGrade = { score: 88, flags: ["no bugs found"], rationale: "Audit complete. No bugs found." };
+  const genuineGrade = { score: 80, flags: ["limited scope"], rationale: "Possible issue in the report parser." };
+  const submitted = (id, member, grade) => ({
+    id,
+    memberId: member.id,
+    handle: member.handle,
+    status: "submitted",
+    automatic: true,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    title: "Proposal draft: " + job.title,
+    claimedAt: now - 2_000,
+    submittedAt: now - 1_000,
+    expiresAt: now + day,
+    reviewBrief: job.workBrief,
+    workResult: "Proposal only.",
+    grade,
+    amount: "250",
+    currency: "USD",
+    payer: "Expensify",
+  });
+
+  const openDesk = async () => {
+    const target = book();
+    const first = await activeMember(target, { email: "first-empty@example.com", handle: "firstempty", skills: "" });
+    const second = await activeMember(target, { email: "second-empty@example.com", handle: "secondempty", skills: "" });
+    const third = await activeMember(target, { email: "third-empty@example.com", handle: "thirdempty", skills: "" });
+    for (const member of [first, second, third]) {
+      await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+    }
+    return { target, first, second, third };
+  };
+
+  const one = await openDesk();
+  one.target.state.claims.push(submitted("empty-one", one.first, emptyGrade));
+  assert.equal(one.target.startBlock(job.id, now, [], one.first.id), "already_claimed");
+  assert.equal(one.target.startBlock(job.id, now, [], one.second.id), "");
+  assert.equal(one.target.startBlock(job.id, now, [], ""), "");
+  const oneView = await one.target.adminState({ now, jobs: [job] });
+  assert.equal(oneView.overview.eligibility.paid.eligible, 1);
+  const sameAgain = await one.target.claim({ memberId: one.first.id, job: { ...job, id: "draft-" + job.id }, now, windowMs: 1_000 });
+  assert.equal(sameAgain.ok, false);
+  assert.match(sameAgain.error, /already claimed/i);
+  const secondClaim = await one.target.claim({ memberId: one.second.id, job: { ...job, id: "draft-" + job.id }, now, windowMs: 1_000 });
+  assert.equal(secondClaim.ok, true);
+
+  const retry = await openDesk();
+  retry.target.state.claims.push(submitted("empty-retry", retry.first, emptyGrade));
+  const handed = await retry.target.nextWork({ memberId: retry.second.id, workerId: "hourly-second", now, jobs: [job] });
+  assert.equal(handed.state, "assigned");
+  assert.equal(handed.job.id, job.id);
+
+  const two = await openDesk();
+  two.target.state.claims.push(
+    submitted("empty-a", two.first, emptyGrade),
+    submitted("empty-b", two.second, emptyGrade),
+  );
+  assert.equal(two.target.startBlock(job.id, now, [], two.third.id), "already_claimed");
+  assert.equal(two.target.startBlock(job.id, now, [], ""), "already_claimed");
+  const thirdBlocked = await two.target.claim({ memberId: two.third.id, job: { ...job, id: "draft-" + job.id }, now, windowMs: 1_000 });
+  assert.equal(thirdBlocked.ok, false);
+  const twoView = await two.target.adminState({ now, jobs: [job] });
+  assert.equal(twoView.overview.eligibility.paid.eligible, 0);
+  assert.equal(twoView.overview.eligibility.paid.reasons.already_claimed, 1);
+
+  const genuine = await openDesk();
+  genuine.target.state.claims.push(submitted("genuine-one", genuine.first, genuineGrade));
+  assert.equal(genuine.target.startBlock(job.id, now, [], genuine.second.id), "already_claimed");
+  assert.equal(genuine.target.startBlock(job.id, now, [], ""), "already_claimed");
+  const genuineClaim = await genuine.target.claim({ memberId: genuine.second.id, job: { ...job, id: "draft-" + job.id }, now, windowMs: 1_000 });
+  assert.equal(genuineClaim.ok, false);
+  const genuineView = await genuine.target.adminState({ now, jobs: [job] });
+  assert.equal(genuineView.overview.eligibility.paid.eligible, 0);
+
+  const finding = await openDesk();
+  finding.target.state.claims.push(submitted("finding-one", finding.first, findingGrade));
+  assert.equal(finding.target.startBlock(job.id, now, [], finding.second.id), "already_claimed");
+  assert.equal(finding.target.startBlock(job.id, now, [], ""), "already_claimed");
+  const findingClaim = await finding.target.claim({ memberId: finding.second.id, job: { ...job, id: "draft-" + job.id }, now, windowMs: 1_000 });
+  assert.equal(findingClaim.ok, false);
+  const findingView = await finding.target.adminState({ now, jobs: [job] });
+  assert.equal(findingView.overview.eligibility.paid.eligible, 0);
+});
