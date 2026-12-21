@@ -328,7 +328,7 @@ test("a dead GitHub issue records closedJobs for an unlinked accepted paid claim
     now,
   });
   assert.ok(closed.some((row) => row.id === "gh-expensify-91935" && row.reason === "github_closed"));
-  assert.ok(closed.some((row) => row.id === "gh-expensify-103802" && row.reason === "bounty_label"));
+  assert.ok(closed.some((row) => row.id === "gh-expensify-103802" && row.reason === "ineligible_label"));
   assert.equal(closed.some((row) => row.id === "gh-expensify-70080"), false);
   const result = await book.closeDeadJobs({ closed, now });
   assert.equal(result.ok, true);
@@ -336,7 +336,7 @@ test("a dead GitHub issue records closedJobs for an unlinked accepted paid claim
   assert.deepEqual(book.state.claims, claimsBefore);
   assert.deepEqual(book.state.ledger, ledgerBefore);
   assert.equal(book.state.closedJobs["gh-expensify-91935"].reason, "github_closed");
-  assert.equal(book.state.closedJobs["gh-expensify-103802"].reason, "bounty_label");
+  assert.equal(book.state.closedJobs["gh-expensify-103802"].reason, "ineligible_label");
   assert.equal(book.state.closedJobs["gh-expensify-70080"], undefined);
   const after = await book.adminState({ now, jobs: [] });
   assert.deepEqual(after.overview.delivery.ownerQueue.map((row) => row.id), ["claim-live-upstream"]);
@@ -510,7 +510,6 @@ test("Expensify imports stop offering work marked due for payment, including cac
   }
   for (const change of [
     { title: "[$250] Fix due for payment text" },
-    { title: "[$250] Travel card", labels: [{ name: "Reviewing" }] },
     { title: undefined },
     { labels: ["Help Wanted"] },
     { labels: ["Bounty"] },
@@ -663,4 +662,144 @@ test("dead-job sweep rotates later GitHub targets into the fetch window across c
   assert.ok(closed.some((row) => row.id === lateWatch && row.reason === "github_closed"));
   assert.ok(closed.some((row) => row.id === lateJob && row.reason === "github_closed"));
   assert.ok(closed.some((row) => row.id === unlabeled && row.reason === "bounty_label"));
+});
+
+const EXPENSIFY_INELIGIBLE = ["Internal", "Reviewing", "Proposal Accepted", "HOLD"];
+
+test("githubDecision closes Expensify jobs and leads on ineligible workflow labels", () => {
+  const gh = { id: "gh-expensify-91935", isLead: false };
+  const lead = {
+    id: "lead-3ea2919b943443ce",
+    owner: "Expensify",
+    repo: "App",
+    isLead: true,
+  };
+  const otherLead = {
+    id: "lead-065f3ce8af049cba",
+    owner: "ubiquity",
+    repo: "ubiquity-dollar",
+    isLead: true,
+  };
+  const otherGh = { id: "gh-example-12", owner: "Example", repo: "Board", isLead: false };
+  for (const label of EXPENSIFY_INELIGIBLE) {
+    const withHelp = {
+      state: "open",
+      title: "[$250] Sort order",
+      labels: [{ name: "Help Wanted" }, { name: "External" }, { name: label }],
+    };
+    assert.equal(githubDecision(withHelp, gh).reason, "ineligible_label");
+    assert.equal(githubDecision(withHelp, lead).reason, "ineligible_label");
+    assert.equal(githubDecision({
+      state: "open",
+      title: "[$250] Sort order",
+      labels: [{ name: label.toLowerCase() }],
+    }, gh).reason, "ineligible_label");
+    assert.equal(githubDecision({
+      state: "open",
+      title: "[$250] Sort order",
+      labels: [label.toUpperCase()],
+    }, lead).reason, "ineligible_label");
+    assert.equal(githubDecision(withHelp, otherLead).close, false);
+    assert.equal(githubDecision(withHelp, otherGh).close, false);
+  }
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "Help Wanted" }, { name: "External" }],
+  }, gh).close, false);
+  assert.equal(githubDecision({
+    state: "open",
+    title: "[$250] Sort order",
+    labels: [{ name: "External" }],
+  }, lead).close, false);
+  assert.equal(githubDecision({
+    state: "closed",
+    labels: [{ name: "Help Wanted" }, { name: "Reviewing" }],
+  }, gh).reason, "github_closed");
+});
+
+test("planDeadJobs closes Expensify jobs and leads with ineligible labels, including cache hits", async () => {
+  const now = 10_000_000;
+  const ghJob = { id: "gh-expensify-91935" };
+  const leadJob = {
+    id: "lead-3ea2919b943443ce",
+    programUrl: "https://github.com/Expensify/App/issues/106793",
+  };
+  const otherLead = {
+    id: "lead-065f3ce8af049cba",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/42",
+  };
+  const kv = new Map();
+  const store = {
+    async get(key) { return kv.has(key) ? kv.get(key) : null; },
+    async put(key, value) { kv.set(key, value); },
+  };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.endsWith("/91935")) {
+      return response(200, {
+        state: "open",
+        title: "[$250] Sort order",
+        labels: [{ name: "Help Wanted" }, { name: "External" }, { name: "Proposal Accepted" }],
+      });
+    }
+    if (url.endsWith("/106793")) {
+      return response(200, {
+        state: "open",
+        title: "[$250] Travel card",
+        labels: [{ name: "Help Wanted" }, { name: "hold" }],
+      });
+    }
+    if (url.endsWith("/42")) {
+      return response(200, {
+        state: "open",
+        title: "Other bounty",
+        labels: [{ name: "Reviewing" }, { name: "Help Wanted" }],
+      });
+    }
+    return response(404, { message: "Not Found" });
+  };
+  const closed = await planDeadJobs({
+    jobs: [ghJob, leadJob, otherLead],
+    kv: store,
+    fetchImpl,
+    now,
+  });
+  assert.ok(closed.some((row) => row.id === "gh-expensify-91935" && row.reason === "ineligible_label"));
+  assert.ok(closed.some((row) => row.id === "lead-3ea2919b943443ce" && row.reason === "ineligible_label"));
+  assert.equal(closed.some((row) => row.id === "lead-065f3ce8af049cba"), false);
+  const cachedGh = JSON.parse(kv.get("guild:gh-issue:Expensify/App/91935"));
+  assert.deepEqual(cachedGh.issue.labels, [
+    { name: "Help Wanted" },
+    { name: "External" },
+    { name: "Proposal Accepted" },
+  ]);
+  const cachedLead = JSON.parse(kv.get("guild:gh-issue:Expensify/App/106793"));
+  assert.deepEqual(cachedLead.issue.labels, [{ name: "Help Wanted" }, { name: "hold" }]);
+  const again = await planDeadJobs({
+    jobs: [ghJob, leadJob, otherLead],
+    kv: store,
+    fetchImpl,
+    now: now + 1000,
+  });
+  assert.equal(calls.length, 3);
+  assert.ok(again.some((row) => row.id === "gh-expensify-91935" && row.reason === "ineligible_label"));
+  assert.ok(again.some((row) => row.id === "lead-3ea2919b943443ce" && row.reason === "ineligible_label"));
+  assert.equal(again.some((row) => row.id === "lead-065f3ce8af049cba"), false);
+
+  const book = new GuildBook();
+  const holder = await member(book, "ineligible@example.com");
+  const claimed = await book.claim({
+    memberId: holder,
+    job: { id: ghJob.id, title: "Sort order", url: "/jobs/" + ghJob.id, payLine: "250", amount: "250", currency: "USD" },
+    now,
+  });
+  assert.equal(claimed.ok, true);
+  const result = await book.closeDeadJobs({ closed, now: now + 1 });
+  assert.equal(result.ok, true);
+  assert.equal(result.released, 1);
+  assert.equal(book.state.closedJobs["gh-expensify-91935"].reason, "ineligible_label");
+  assert.equal(book.state.closedJobs["lead-3ea2919b943443ce"].reason, "ineligible_label");
+  assert.equal(book.state.claims.find((row) => row.id === claimed.claim.id).status, "released");
+  assert.match(book.state.claims.find((row) => row.id === claimed.claim.id).note, /no longer accepting proposals/);
 });
