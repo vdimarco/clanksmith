@@ -86,6 +86,8 @@ const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 // Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
 const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
+// Owner delivery queue: a finite grade at or above this is ready to submit.
+const OWNER_DELIVERY_MIN_GRADE = 60;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 // Scheduled maintenance retries heuristic grades in small batches. The stamp is
 // written before the model call, so a provider outage cannot retry inside this window.
@@ -3437,10 +3439,15 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
       grade: ownerQueueGrade(claim),
     }))
     .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
-    .sort((a, b) => (b.ev - a.ev)
-      || ((Number.isFinite(b.grade) ? b.grade : -1) - (Number.isFinite(a.grade) ? a.grade : -1))
-      || (a.acceptedAt - b.acceptedAt)
-      || String(a.id).localeCompare(String(b.id)));
+    .sort((a, b) => {
+      const aReady = Number.isFinite(a.grade) && a.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
+      const bReady = Number.isFinite(b.grade) && b.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
+      return (bReady - aReady)
+        || (b.ev - a.ev)
+        || ((Number.isFinite(b.grade) ? b.grade : -1) - (Number.isFinite(a.grade) ? a.grade : -1))
+        || (a.acceptedAt - b.acceptedAt)
+        || String(a.id).localeCompare(String(b.id));
+    });
 }
 
 // A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
