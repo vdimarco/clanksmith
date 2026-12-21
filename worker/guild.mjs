@@ -38,7 +38,7 @@ import {
 } from "./guild/onboarding.mjs";
 import { dispatchConversions } from "./guild/conversions.mjs";
 import { isTestSignup } from "./guild/signup-audience.mjs";
-import { firstAd, guildAds, privacySignal } from "./guild/attribution.mjs";
+import { firstAd, guildAds, isPaidCampaign, privacySignal } from "./guild/attribution.mjs";
 import { deliverSignupAlerts } from "./guild/signup-alert.mjs";
 import { deliverGuildNudges } from "./guild/nudge.mjs";
 import {
@@ -687,6 +687,43 @@ function landingArm(request, env) {
   return value === "A" || value === "B" ? value : "";
 }
 
+// Keep the random browser nonce out of markup, email links and analytics. The
+// derived ID is specific to one creative and experiment arm, even in parallel tabs.
+const VISIT_COOKIE = "__Host-guild_visit_v1";
+function visitNonce(request) {
+  const nonce = readCookie(request, VISIT_COOKIE);
+  return /^[A-Za-z0-9_-]{43}$/.test(nonce) ? nonce : "";
+}
+
+async function guildVisitId(nonce, utm, arm) {
+  if (!nonce || !isPaidCampaign(utm)) return "";
+  const creative = firstAd({ paid: true, utm }) || "unassigned";
+  return "gv1_" + (await sha256([nonce, creative, arm].join(":"))).slice(0, 32);
+}
+
+function visitEnabled(request, env) {
+  const browser = postHogConfig(env);
+  const server = analyticsConfig(env);
+  return browser && browser.token === server?.token && browser.host === server.host &&
+    !privacySignal(request) && !request.headers.has("authorization") &&
+    !readCookie(request, "guild_admin") && !readCookie(request, "guild_session");
+}
+
+async function paidForm(request, env, utm, variant, options = {}) {
+  const source = paidTags(request, env, utm);
+  const previous = visitNonce(request);
+  const eligible = request.method === "GET" && visitEnabled(request, env) &&
+    !/bot|crawler|spider|preview/i.test(request.headers.get("user-agent") || "") &&
+    !/prefetch|prerender/i.test([request.headers.get("purpose"), request.headers.get("sec-purpose")].join(" "));
+  const nonce = eligible ? previous || randomToken() : "";
+  const visitId = await guildVisitId(nonce, source, variant);
+  const response = html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY,
+    utm, variant, visitId, origin: new URL(request.url).origin, ...options }));
+  if (visitId && !previous) response.headers.append("set-cookie", setCookie(VISIT_COOKIE, nonce, request, PAID_FLOW_TTL_S));
+  if (previous && privacySignal(request)) response.headers.append("set-cookie", setCookie(VISIT_COOKIE, "", request, 0));
+  return response;
+}
+
 async function paidLanding(request, env) {
   const url = new URL(request.url);
   const utm = readUtm({}, request);
@@ -709,8 +746,7 @@ async function paidLanding(request, env) {
       console.log(JSON.stringify({event:"guild.landing", result:"unavailable"}));
     }
   }
-  const response = html(renderOnboarding({ path: PAID_ONBOARDING_PATH, siteKey: env.TURNSTILE_SITE_KEY,
-    utm, origin: url.origin, variant }));
+  const response = await paidForm(request, env, utm, variant);
   if (enroll) response.headers.append("set-cookie", setCookie(LANDING_COOKIE, variant, request, PAID_FLOW_TTL_S));
   if (variant && ad && request.method === "GET" && !readCookie(request, "guild_admin") &&
       (enroll || !savedLandingAd(request, env))) {
@@ -779,6 +815,10 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
   const testAddress = isTestSignup({ email: parsed.value.email, utm }) || /@example\.(?:com|org|net)$|\.(?:test|invalid|example)$/i.test(parsed.value.email);
   const allowed = Boolean(onboarding.onboardingPaid && !blocked && !testAddress && input.ads_consent === "yes");
   const matching = allowed && input.ads_scope === "matching_v2";
+  // A posted value alone must never attach another visitor's history.
+  const expectedVisit = eligible && allowed && visitEnabled(request, env)
+    ? await guildVisitId(visitNonce(request), utm, landingArm(request, env)) : "";
+  const visitId = expectedVisit && input.guild_visit_id === expectedVisit ? expectedVisit : "";
   // This changes the first email's instructions only. It is still a normal signup.
   const desktopInvite = Boolean((onboarding.onboardingPaid || onboarding.onboardingOrganic) &&
     input.desktop_invite === "yes" && !input.pair && input.doctor !== "connect");
@@ -787,7 +827,7 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     await ensureImported(env);
     joined = await deskCall(env, "upsertJoin", {
       ...parsed.value,
-      measurement: { allowed, matching, blocked, testAddress,
+      measurement: { allowed, matching, blocked, testAddress, visitId,
         landingV1: eligible && !testAddress ? landingArm(request, env) : "",
         recovered: tags !== utm,
         enrolledAd: eligible && !testAddress ? savedLandingAd(request, env) : "",
@@ -860,7 +900,12 @@ async function submitJoin(request, env, ctx, onboarding = {}) {
     }
   }
   console.log(JSON.stringify({ event: "guild.join", result: sent ? "sent" : "dev" }));
-  return okJoin(request, { sent, devLink: dev ? link.toString() : "" });
+  const response = okJoin(request, { sent, devLink: dev ? link.toString() : "" });
+  // A second account on this device starts with a fresh ID. Do not reset the A/B arm.
+  if (onboarding.onboardingPaid && visitNonce(request)) {
+    response.headers.append("set-cookie", setCookie(VISIT_COOKIE, "", request, 0));
+  }
+  return response;
 }
 
 function okJoin(request, { sent, devLink }) {
@@ -1240,6 +1285,9 @@ async function onboardingRequest(request, env, ctx, path) {
     const member = await memberFromCookie(request, env);
     const pair = pairingCode(url.searchParams.get("pair"));
     const signedIn = Boolean(member && setupPath(member, env) === landingPath);
+    if (paid && !member && !url.searchParams.has("pair") && !url.searchParams.has("doctor")) {
+      return paidForm(request, env, readUtm({}, request), landingArm(request, env), { downloads: doctorDownloadUrls(env) });
+    }
     const signupAttribution = paid && signedIn && request.method === "GET"
       ? await deskCall(env, "takeSignupAttribution", { memberId: member.id })
       : null;

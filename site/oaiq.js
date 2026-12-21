@@ -1,4 +1,4 @@
-import { campaignCapture } from "./campaign-capture.js";
+import { campaignCapture } from "./campaign-capture.js?v=2";
 
 // Events for the ChatGPT Ads pixel. The boot snippet in the head defines oaiq.
 // Each measure call gets its own event_id so Ads Manager can dedupe.
