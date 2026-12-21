@@ -60,8 +60,29 @@ const SLASH_WORDS = new Set([
   "n/a", "and/or", "yes/no", "a/b", "y/n", "w/o", "i/o", "r/w", "on/off", "in/out", "read/write", "true/false",
 ]);
 
-export function hasWorkPath(text) {
+function withoutHttpUrls(text) {
+  return String(text || "").replace(/https?:\/\/[^\s<>"'`]+/gi, " ");
+}
+
+const NEGATED_BEFORE = /\b(?:no|not|never|without|cannot|can't|cant|couldn't|could not|did not|didn't|didnt|unable to|skipped|skip)\b(?:\s+[\w'-]+){0,4}\s*$/i;
+const NEGATED_AFTER = /^\s*(?:(?:was|were|is|are|been)\s+)?(?:(?:not|never)\s+(?:run|executed|performed|reproduced|completed)|skipped|unexecuted)\b|^\s*(?:not executed|not run)\b/i;
+
+function hasPositiveMention(text, pattern) {
   const source = String(text || "");
+  const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
+  const re = new RegExp(pattern.source, flags);
+  let match;
+  while ((match = re.exec(source))) {
+    const before = source.slice(Math.max(0, match.index - 64), match.index);
+    const after = source.slice(match.index + match[0].length, match.index + match[0].length + 48);
+    if (NEGATED_BEFORE.test(before) || NEGATED_AFTER.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+export function hasWorkPath(text) {
+  const source = withoutHttpUrls(text);
   if (/\b[\w.-]+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|sol|md|json|toml|yml|yaml|html|css|wasm)\b/i.test(source)) return true;
   const re = /(?:^|[\s`'"(])(\.?\/?(?:[\w.-]+\/)+[\w.-]+)/g;
   let match;
@@ -126,10 +147,10 @@ function hasEvidence(text) {
   if (/\blines?\s+\d+\b/i.test(text)) return true;
   if (/\bfunction\s+[A-Za-z_][\w]*/.test(text)) return true;
   if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(text)) return true;
-  if (/\b(?:repro|steps to reproduce|reproduction steps)\b/i.test(text)) return true;
+  if (hasPositiveMention(text, /\b(?:repro|steps to reproduce|reproduction steps)\b/i)) return true;
   if (hasExpectedActualEvidence(text)) return true;
   if (/\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(text)) return true;
-  if (/\b(?:npm test|cargo test|pytest|vitest|jest)\b/i.test(text)) return true;
+  if (hasPositiveMention(text, /\b(?:npm test|cargo test|pytest|vitest|jest)\b/i)) return true;
   if (/\btests?\s+(?:passed|failed)\b/i.test(text)) return true;
   if (satReceipt(text)) return true;
   return false;
