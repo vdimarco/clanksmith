@@ -177,7 +177,7 @@ test("the sweep closes a dead issue or a passed deadline, releases the claim, an
     },
     now,
   });
-  assert.match(limited[0], /\/repos\/Expensify\/App\/issues\/80000$/);
+  assert.match(limited[0], /\/repos\/Expensify\/App\/issues\/8000\d$/);
   assert.ok(limited.slice(1).every((url) => url.includes("/search/issues")));
   assert.equal(limited.length <= 6, true);
   assert.equal(limited.length > 1, true);
@@ -378,13 +378,14 @@ test("core 403 falls back to Search API, closes a dead issue, and caches it", as
     { id: "gh-expensify-106630" },
   ];
   const closed = await planDeadJobs({ jobs, kv: store, fetchImpl, now });
-  assert.equal(calls[0].url, "https://api.github.com/repos/Expensify/App/issues/106265");
+  const firstCore = calls[0].url.match(/\/repos\/Expensify\/App\/issues\/(106265|106630)$/);
+  assert.ok(firstCore);
   assert.equal(calls[0].headers["User-Agent"], "Clanksmith-Guild");
   assert.equal(calls[0].headers.Accept, "application/vnd.github+json");
   assert.equal(calls[0].timeout, true);
   assert.equal(
     calls[1].url,
-    "https://api.github.com/search/issues?q=" + encodeURIComponent("repo:Expensify/App is:issue 106265") + "&per_page=5",
+    "https://api.github.com/search/issues?q=" + encodeURIComponent("repo:Expensify/App is:issue " + firstCore[1]) + "&per_page=5",
   );
   assert.ok(closed.some((row) => row.id === "gh-expensify-106265" && row.reason === "github_closed"));
   assert.ok(closed.some((row) => row.id === "gh-expensify-106630" && row.reason === "bounty_label"));
@@ -415,10 +416,11 @@ test("once core is blocked, later targets in the same sweep go straight to Searc
     now: 10_000_000,
   });
   assert.equal(calls.length, 3);
-  assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
-  assert.equal(searchNumber(calls[1]), "106265");
-  assert.equal(searchNumber(calls[2]), "70080");
-  assert.equal(calls.some((url) => url.includes("/repos/") && url.endsWith("/70080")), false);
+  const firstBlocked = calls[0].match(/\/repos\/Expensify\/App\/issues\/(106265|70080)$/);
+  assert.ok(firstBlocked);
+  assert.equal(searchNumber(calls[1]), firstBlocked[1]);
+  assert.equal(searchNumber(calls[2]), firstBlocked[1] === "106265" ? "70080" : "106265");
+  assert.equal(calls.filter((url) => url.includes("/repos/")).length, 1);
   assert.ok(closed.some((row) => row.id === "gh-expensify-106265" && row.reason === "github_closed"));
   assert.equal(closed.some((row) => row.id === "gh-expensify-70080"), false);
 });
@@ -461,8 +463,9 @@ test("Search API 403 or 429 stops the sweep cleanly", async () => {
     });
     assert.equal(closed.length, 0);
     assert.equal(calls.length, 2);
-    assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
-    assert.equal(searchNumber(calls[1]), "106265");
+    const firstStopped = calls[0].match(/\/repos\/Expensify\/App\/issues\/(106265|106630)$/);
+    assert.ok(firstStopped);
+    assert.equal(searchNumber(calls[1]), firstStopped[1]);
   }
 });
 
@@ -479,7 +482,7 @@ test("core 429 still stops the sweep without a Search API fallback", async () =>
   });
   assert.equal(closed.length, 0);
   assert.equal(calls.length, 1);
-  assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/106265$/);
+  assert.match(calls[0], /\/repos\/Expensify\/App\/issues\/(106265|106630)$/);
 });
 
 
@@ -545,9 +548,119 @@ test("payment checks reach imported leads behind a full sweep without increasing
         : { state: "open", labels: ["Help Wanted"] });
     } });
     assert.equal(calls.length, 6);
-    assert.deepEqual(calls.slice(1), [70080, 70081, 70082, 70083, 70084]);
+    assert.equal(calls[0] === 106793 || calls[0] === 107808, true);
+    assert.equal(calls.slice(1).every((n) => n >= 70080 && n <= 70087), true);
+    assert.equal(new Set(calls.slice(1)).size, 5);
     checked.push(calls[0]);
     assert.deepEqual(closed, calls[0] === 106793 ? [{ id: "lead-106793", reason: "payment_due" }] : []);
   }
   assert.deepEqual(checked.sort(), [106793, 107808]);
+});
+
+test("dead-job sweep rotates later GitHub targets into the fetch window across cache buckets", async () => {
+  const cacheMs = 30 * 60 * 1000;
+  const watch = [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      id: "gh-expensify-" + (71000 + i),
+      sourceUrl: "https://github.com/Expensify/App/issues/" + (71000 + i),
+    })),
+    {
+      id: "gh-expensify-71008",
+      sourceUrl: "https://github.com/Expensify/App/issues/71008",
+    },
+  ];
+  const jobs = Array.from({ length: 5 }, (_, i) => ({
+    id: "gh-expensify-" + (72000 + i),
+    sourceUrl: "https://github.com/Expensify/App/issues/" + (72000 + i),
+  }));
+  const lateWatch = "gh-expensify-71008";
+  const lateJob = "gh-expensify-72004";
+  const unlabeled = "gh-expensify-71007";
+  const deadlineJob = {
+    id: "gh-expensify-72003",
+    sourceUrl: "https://github.com/Expensify/App/issues/72003",
+    deadline: 1,
+  };
+  jobs[3] = deadlineJob;
+  const fetched = new Set();
+  const closed = [];
+  const kv = new Map();
+  const store = {
+    async get(key) { return kv.has(key) ? kv.get(key) : null; },
+    async put(key, value) { kv.set(key, value); },
+  };
+  const fetchImpl = async (url) => {
+    const number = Number(String(url).split("/").at(-1));
+    fetched.add(number);
+    if (number === 71008 || number === 72004) {
+      return response(200, { state: "closed", labels: [{ name: "Help Wanted" }] });
+    }
+    if (number === 71007) {
+      return response(200, { state: "open", labels: [{ name: "External" }] });
+    }
+    return response(200, { state: "open", labels: [{ name: "Help Wanted" }] });
+  };
+
+  const firstNow = 200 * cacheMs;
+  const firstCalls = [];
+  const first = await planDeadJobs({
+    watch,
+    jobs,
+    kv: store,
+    now: firstNow,
+    fetchImpl: async (url) => {
+      firstCalls.push(url);
+      return fetchImpl(url);
+    },
+  });
+  closed.push(...first);
+  assert.ok(first.some((row) => row.id === deadlineJob.id && row.reason === "deadline"));
+  assert.equal(fetched.has(72003), false);
+  const firstWindow = new Set(fetched);
+  assert.equal(firstCalls.length <= 6, true);
+  assert.equal(firstWindow.size <= 6, true);
+  assert.equal(firstWindow.has(71008) && firstWindow.has(72004) && firstWindow.has(71007), false);
+
+  const replayCalls = [];
+  const replay = await planDeadJobs({
+    watch,
+    jobs,
+    kv: store,
+    now: firstNow + 1000,
+    fetchImpl: async (url) => {
+      replayCalls.push(url);
+      return fetchImpl(url);
+    },
+  });
+  closed.push(...replay);
+  assert.equal(replayCalls.length <= 6, true);
+  assert.equal(replayCalls.every((url) => !firstWindow.has(Number(String(url).split("/").at(-1)))), true);
+  for (const row of first) {
+    if (row.reason === "github_closed" || row.reason === "bounty_label") {
+      assert.ok(replay.some((cached) => cached.id === row.id && cached.reason === row.reason));
+    }
+  }
+
+  for (let tick = 1; tick <= 8; tick++) {
+    const calls = [];
+    const result = await planDeadJobs({
+      watch,
+      jobs,
+      kv: store,
+      now: firstNow + tick * cacheMs,
+      fetchImpl: async (url) => {
+        calls.push(url);
+        return fetchImpl(url);
+      },
+    });
+    assert.equal(calls.length <= 6, true);
+    closed.push(...result);
+  }
+
+  assert.equal(fetched.has(71008), true);
+  assert.equal(fetched.has(72004), true);
+  assert.equal(fetched.has(71007), true);
+  assert.ok(closed.some((row) => row.id === lateWatch && row.reason === "github_closed"));
+  assert.ok(closed.some((row) => row.id === lateJob && row.reason === "github_closed"));
+  assert.ok(closed.some((row) => row.id === unlabeled && row.reason === "bounty_label"));
 });
