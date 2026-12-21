@@ -1329,3 +1329,62 @@ test("overview.delivery drops externally closed unlinked claims and keeps approv
   ]);
   assert.equal(overview.delivery.closedUpstream, 4);
 });
+
+test("overview review queue hides externally closed submitted paid claims and keeps approved closures", () => {
+  const claims = [
+    {
+      id: "live-review",
+      status: "submitted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-live",
+      sourceJobId: "gh-expensify-live",
+      submittedAt: NOW - 1000,
+      grade: { score: 80, source: "heuristic" },
+    },
+    {
+      id: "label-review",
+      status: "submitted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-103802",
+      sourceJobId: "gh-expensify-103802",
+      submittedAt: NOW - 2000,
+      grade: { score: 90, source: "heuristic" },
+    },
+    {
+      id: "github-review",
+      status: "submitted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-106106",
+      sourceJobId: "gh-expensify-106106",
+      submittedAt: NOW - 3000,
+      grade: { score: 70, source: "heuristic" },
+    },
+    {
+      id: "approved-review",
+      status: "submitted",
+      payer: "X",
+      amount: "10",
+      jobId: "draft-x2124329425684791409",
+      sourceJobId: "x2124329425684791409",
+      submittedAt: NOW - 4000,
+      grade: { score: 60, source: "heuristic" },
+    },
+  ];
+  const closedJobs = {
+    "gh-expensify-103802": { reason: "bounty_label", at: NOW - 1000 },
+    "gh-expensify-106106": { reason: "github_closed", at: NOW - 1000 },
+    x2124329425684791409: { reason: "approved", at: NOW - 1000 },
+  };
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, closedJobs, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.equal(overview.counts.submitted, 4);
+  assert.equal(overview.reviewQueue.count, 2);
+  assert.deepEqual(overview.reviewQueue.top.map((row) => row.id).sort(), ["approved-review", "live-review"]);
+  assert.equal(overview.counts.needsVaughn, 2);
+  assert.equal(overview.action.review, 2);
+  assert.equal(overview.reviewQueue.closedUpstream, 2);
+});

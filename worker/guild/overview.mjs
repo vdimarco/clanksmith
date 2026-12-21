@@ -291,10 +291,24 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   const submitted = visible.filter((claim) => claim.status === "submitted");
   const ownerReview = (claim) =>
     (claim.reviewStatus || submissionReviewStatus(claim, memberById.get(claim.memberId), now))?.owner === "owner";
-  const ownerCount = submitted.filter(ownerReview).length;
+  const externallyClosed = externallyClosedJobIds(closedJobs);
+  const ownerSubmitted = submitted.filter(ownerReview);
+  const ownerOpen = [];
+  let reviewClosedUpstream = 0;
+  for (const claim of ownerSubmitted) {
+    if (externallyClosed.has(deliveryJobId(claim))) {
+      reviewClosedUpstream += 1;
+      continue;
+    }
+    ownerOpen.push(claim);
+  }
+  const ownerCount = ownerOpen.length;
   const hasValue = visible.length > 0 && visible.every((claim) => typeof claim?.ev === "number" && typeof claim?.evBasis === "string");
   const valued = new Map((hasValue ? visible : annotateExpectedValues(visible, jobs)).map((claim) => [claim.id, claim]));
-  const reviewQueue = reviewQueueSummary(submitted.filter(ownerReview).map((claim) => valued.get(claim.id) || claim));
+  const reviewQueue = {
+    ...reviewQueueSummary(ownerOpen.map((claim) => valued.get(claim.id) || claim)),
+    closedUpstream: reviewClosedUpstream,
+  };
   const openJobs = (jobs || []).filter((job) => offerable(job, closed, now));
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
   const liveTargets = (jobs || [])

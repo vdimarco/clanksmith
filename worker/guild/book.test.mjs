@@ -6475,3 +6475,75 @@ test("externally closed jobs leave the owner delivery queue and stay counted as 
   const unlinked = view.overview.delivery.payers.reduce((sum, row) => sum + row.unlinked, 0);
   assert.equal(unlinked, view.overview.delivery.ownerQueue.length);
 });
+
+test("watchJobs includes submitted paid claims and skips submitted research and already closed jobs", async () => {
+  const book = new GuildBook();
+  const holder = await activeMember(book, { email: "watch-submitted@example.com", handle: "watchsubmitted", skills: "" });
+  const now = 10_000_000;
+  await book.claim({
+    memberId: holder.id,
+    job: { id: "gh-expensify-70080", title: "Scroll", url: "/jobs/gh-expensify-70080", payLine: "250", amount: "250", currency: "USD" },
+    now,
+  });
+  book.state.claims.push(
+    {
+      id: "submitted-paid",
+      status: "submitted",
+      memberId: holder.id,
+      jobId: "draft-gh-expensify-91935",
+      sourceJobId: "gh-expensify-91935",
+      title: "Sort order",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      url: "/jobs/gh-expensify-91935",
+      sourceUrl: "https://github.com/Expensify/App/issues/91935",
+      submittedAt: now - 1000,
+    },
+    {
+      id: "submitted-research",
+      status: "submitted",
+      memberId: holder.id,
+      jobId: "draft-math-3sat-6-18-1",
+      sourceJobId: "math-3sat-6-18-1",
+      title: "Research: 3-SAT",
+      research: true,
+      submittedAt: now - 1000,
+    },
+    {
+      id: "submitted-closed",
+      status: "submitted",
+      memberId: holder.id,
+      jobId: "draft-gh-expensify-22222",
+      sourceJobId: "gh-expensify-22222",
+      title: "Already closed",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      submittedAt: now - 1000,
+    },
+    {
+      id: "submitted-closed-draft",
+      status: "submitted",
+      memberId: holder.id,
+      jobId: "draft-gh-expensify-33333",
+      sourceJobId: "gh-expensify-33333",
+      title: "Closed under draft id",
+      payer: "Expensify",
+      amount: "250",
+      currency: "USD",
+      submittedAt: now - 1000,
+    },
+  );
+  book.state.closedJobs["gh-expensify-22222"] = { reason: "github_closed", at: now };
+  book.state.closedJobs["draft-gh-expensify-33333"] = { reason: "bounty_label", at: now };
+  const watch = await book.watchJobs();
+  const ids = watch.map((row) => row.id);
+  assert.equal(ids[0], "gh-expensify-70080");
+  assert.ok(ids.includes("gh-expensify-91935"));
+  assert.ok(ids.indexOf("gh-expensify-70080") < ids.indexOf("gh-expensify-91935"));
+  assert.equal(ids.includes("math-3sat-6-18-1"), false);
+  assert.equal(ids.includes("gh-expensify-22222"), false);
+  assert.equal(ids.includes("gh-expensify-33333"), false);
+  assert.equal(watch.find((row) => row.id === "gh-expensify-91935").sourceUrl, "https://github.com/Expensify/App/issues/91935");
+});

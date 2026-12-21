@@ -6633,6 +6633,13 @@ export class GuildBook {
         seen.add(id);
         rows.push({ id, sourceUrl: claim.sourceUrl || claim.url || "" });
       }
+      for (const claim of this.state.claims) {
+        if (claim.status !== "submitted" || unpaidResearchClaim(claim)) continue;
+        const id = deliveryJobId(claim);
+        if (!id || seen.has(id) || closed[id] || closed["draft-" + id]) continue;
+        seen.add(id);
+        rows.push({ id, sourceUrl: claim.sourceUrl || claim.url || "" });
+      }
       for (const row of this.state.commissions) {
         rows.push({ id: row.id, deadline: row.expiresAt });
       }
