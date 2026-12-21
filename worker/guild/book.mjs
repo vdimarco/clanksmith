@@ -3206,6 +3206,7 @@ function setupMilestone(member, step, now) {
 function closeNote(title, reason) {
   const name = title || "A claim";
   if (reason === "github_closed") return name + " was closed because the GitHub issue is closed. The claim was released. Do not submit this work.";
+  if (reason === "payment_due") return name + " was closed because Expensify marked the issue due for payment. The claim was released. Do not submit this work.";
   if (reason === "bounty_label") return name + " was closed because the bounty label was removed. The claim was released. Do not submit this work.";
   return name + " was closed because the deadline passed. The claim was released. Do not submit this work.";
 }
@@ -6654,7 +6655,7 @@ export class GuildBook {
       for (const row of closed || []) {
         const id = String(row?.id || "").replace(/^draft-/, "");
         const reason = row?.reason;
-        if (!id || !["github_closed", "bounty_label", "deadline"].includes(reason)) continue;
+        if (!id || !["github_closed", "bounty_label", "payment_due", "deadline"].includes(reason)) continue;
         this.state.closedJobs[id] = { reason, at: now };
         for (const claim of this.state.claims) {
           if (claim.status !== "open") continue;
