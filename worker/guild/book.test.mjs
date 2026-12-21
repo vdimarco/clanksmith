@@ -6930,3 +6930,79 @@ test("one no-deliverable draft lets a second member claim, and two such drafts l
   const findingView = await finding.target.adminState({ now, jobs: [job] });
   assert.equal(findingView.overview.eligibility.paid.eligible, 0);
 });
+
+test("no-deliverable drafts on a job id and its draft id share one two-member cap", async () => {
+  const now = 81_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const job = {
+    id: "gh-expensify-split-empty",
+    title: "Split empty expense draft",
+    workBrief: "Check the public issue on a local checkout.",
+    testMode: "local",
+    validUntil: now + day,
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/10",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+  };
+  const emptyGrade = { score: 10, flags: ["submission failed", "no external work"] };
+  const submitted = (id, member, jobId) => ({
+    id,
+    memberId: member.id,
+    handle: member.handle,
+    status: "submitted",
+    automatic: true,
+    jobId,
+    sourceJobId: job.id,
+    title: "Proposal draft: " + job.title,
+    claimedAt: now - 2_000,
+    submittedAt: now - 1_000,
+    expiresAt: now + day,
+    reviewBrief: job.workBrief,
+    workResult: "Proposal only.",
+    grade: emptyGrade,
+    amount: "250",
+    currency: "USD",
+    payer: "Expensify",
+  });
+
+  const openDesk = async () => {
+    const target = book();
+    const first = await activeMember(target, { email: "first-split@example.com", handle: "firstsplit", skills: "" });
+    const second = await activeMember(target, { email: "second-split@example.com", handle: "secondsplit", skills: "" });
+    const third = await activeMember(target, { email: "third-split@example.com", handle: "thirdsplit", skills: "" });
+    for (const member of [first, second, third]) {
+      await target.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+    }
+    return { target, first, second, third };
+  };
+
+  const one = await openDesk();
+  one.target.state.claims.push(submitted("empty-direct", one.first, job.id));
+  assert.equal(one.target.startBlock(job.id, now, [], one.first.id), "already_claimed");
+  assert.equal(one.target.startBlock(job.id, now, [], one.second.id), "");
+  assert.equal(one.target.startBlock(job.id, now, [], ""), "");
+  const oneView = await one.target.adminState({ now, jobs: [job] });
+  assert.equal(oneView.overview.eligibility.paid.eligible, 1);
+  const secondHanded = await one.target.nextWork({ memberId: one.second.id, workerId: "hourly-split-second", now, jobs: [job] });
+  assert.equal(secondHanded.state, "assigned");
+  assert.equal(secondHanded.job.id, job.id);
+
+  const split = await openDesk();
+  split.target.state.claims.push(
+    submitted("empty-direct-a", split.first, job.id),
+    submitted("empty-draft-b", split.second, "draft-" + job.id),
+  );
+  assert.equal(split.target.startBlock(job.id, now, [], split.first.id), "already_claimed");
+  assert.equal(split.target.startBlock(job.id, now, [], split.second.id), "already_claimed");
+  assert.equal(split.target.startBlock(job.id, now, [], split.third.id), "already_claimed");
+  assert.equal(split.target.startBlock(job.id, now, [], ""), "already_claimed");
+  const splitView = await split.target.adminState({ now, jobs: [job] });
+  assert.equal(splitView.overview.eligibility.paid.eligible, 0);
+  assert.equal(splitView.overview.eligibility.paid.reasons.already_claimed, 1);
+  assert.equal(splitView.overview.nextJobOrder.some((row) => row.id === job.id), false);
+  const thirdHanded = await split.target.nextWork({ memberId: split.third.id, workerId: "hourly-split-third", now, jobs: [job] });
+  assert.notEqual(thirdHanded.state, "assigned");
+});
