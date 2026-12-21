@@ -166,6 +166,7 @@ function deliveryOverview(claims, now, closedJobs) {
   let undeliverable = 0;
   let closedUpstream = 0;
   let noPayableFinding = 0;
+  let noDeliverable = 0;
   const closed = externallyClosedJobIds(closedJobs);
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
@@ -199,6 +200,12 @@ function deliveryOverview(claims, now, closedJobs) {
       noPayableFinding += 1;
       continue;
     }
+    // Accepted claims keep the grade flags from review. isNoDeliverable still
+    // requires status "submitted", so re-check the stored grade as submitted.
+    if (isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" })) {
+      noDeliverable += 1;
+      continue;
+    }
     let row = groups.get(payer || "");
     if (!row) {
       row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
@@ -218,7 +225,7 @@ function deliveryOverview(claims, now, closedJobs) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding, noDeliverable };
 }
 
 function modeOf(job) {
