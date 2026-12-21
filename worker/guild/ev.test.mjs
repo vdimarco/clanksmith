@@ -828,6 +828,7 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     "no exploitable bug",
     "no findings",
     "no finding",
+    "no specific finding",
     "no-finding",
     "no valid findings",
     "no valid finding",
@@ -909,7 +910,7 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     assert.equal(isNoPayableFinding({ ...draft, grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: [phrase] } }), false, phrase);
   }
 
-  for (const phrase of ["no bugs found", "no bugs confirmed", "no confirmed bug", "no finding", "no valid findings", "no valid finding", "known issue only"]) {
+  for (const phrase of ["no bugs found", "no bugs confirmed", "no confirmed bug", "no finding", "no specific finding", "no valid findings", "no valid finding", "known issue only"]) {
     const flagged = { ...draft, grade: { score: 88, rationale: "Audit complete.", flags: [phrase.toUpperCase()] } };
     assert.equal(isNoPayableFinding(flagged), true, phrase);
     const zeroedPhrase = annotateExpectedValues([flagged], [job])[0];
@@ -1198,6 +1199,96 @@ test("unexecuted proposal-only drafts leave the review queue and keep real work"
   assert.equal(view.overview.reviewQueue.noDeliverable, 3);
   assert.equal(view.overview.reviewQueue.noPayableFinding, 1);
   assert.equal(view.overview.counts.needsVaughn, 4);
+  assert.deepEqual(desk.state.claims, before);
+  assert.deepEqual(desk.state.ledger, []);
+  assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
+});
+
+test("Cosmos hold-memo flags with no specific finding leave EV and the owner review queue", async () => {
+  const cosmosFlags = [
+    "no specific finding identified",
+    "affected files not supplied",
+    "reproduction command not established",
+    "no observed result or executed tests",
+    "required PoC evidence absent",
+    "bounty assignment unverified",
+  ];
+  const cosmos = {
+    id: "92aa2671-6775-42b2-a59f-d6e8bf3886a4",
+    status: "submitted",
+    title: "Proposal draft: Cosmos bug bounty (Immunefi)",
+    payer: "Immunefi",
+    amount: "250",
+    currency: "USD",
+    grade: {
+      score: 50,
+      source: "model",
+      model: "anthropic/claude-haiku-5.5",
+      rationale: "Hold memo. No specific finding identified.",
+      flags: cosmosFlags,
+    },
+  };
+  assert.equal(isNoPayableFinding(cosmos), true);
+  assert.equal(isNoDeliverable(cosmos), true);
+  const zeroed = annotateExpectedValues([cosmos], [])[0];
+  assert.equal(zeroed.ev, 0);
+  assert.equal(zeroed.evNote, "no_deliverable");
+  assert.equal(claimExpectedValue(cosmos).ev, 0);
+  const queued = [zeroed].filter((claim) => !isNoPayableFinding(claim) && !isNoDeliverable(claim));
+  assert.equal(reviewQueueSummary(queued).count, 0);
+
+  const genuine = {
+    id: "genuine-cosmos",
+    status: "submitted",
+    title: "Proposal draft: Cosmos bug bounty (Immunefi)",
+    payer: "Immunefi",
+    amount: "250",
+    currency: "USD",
+    grade: {
+      score: 88,
+      source: "model",
+      rationale: "Confirmed a reentrancy bug in withdraw() at contracts/Vault.sol. Ran forge test and observed the drained balance.",
+      flags: ["reentrancy", "needs owner review", "affected files supplied", "reproduction command established", "PoC evidence attached"],
+    },
+  };
+  assert.equal(isNoPayableFinding(genuine), false);
+  assert.equal(isNoDeliverable(genuine), false);
+  const kept = annotateExpectedValues([genuine], [])[0];
+  assert.equal(kept.ev, 55);
+  assert.equal(kept.evNote, undefined);
+
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 35, flags: ["limited scope", "no PoC", "no tests run"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["affected files not supplied"] },
+  }), false);
+  assert.equal(isNoPayableFinding({
+    status: "submitted",
+    grade: { score: 88, rationale: "The report names a specific finding in withdraw().", flags: ["specific finding"] },
+  }), false);
+
+  const desk = new GuildBook();
+  const now = Date.parse("2026-12-21T14:20:00Z");
+  desk.state.members.push({ id: "real", handle: "ada", status: "active", email: "ada@example.org" });
+  desk.state.claims.push(
+    { ...cosmos, memberId: "real", submittedAt: now - 100 },
+    { ...genuine, memberId: "real", submittedAt: now - 50 },
+  );
+  const before = structuredClone(desk.state.claims);
+  const view = await desk.adminState({ jobs: [], now });
+  const row = (id) => view.claims.find((claim) => claim.id === id);
+  assert.equal(row(cosmos.id).ev, 0);
+  assert.equal(row(cosmos.id).evNote, "no_deliverable");
+  assert.equal(row("genuine-cosmos").ev, 55);
+  assert.equal(row("genuine-cosmos").evNote, undefined);
+  assert.equal(view.overview.reviewQueue.count, 1);
+  assert.deepEqual(view.overview.reviewQueue.top.map((item) => item.id), ["genuine-cosmos"]);
+  assert.equal(view.overview.reviewQueue.noPayableFinding, 1);
+  assert.equal(view.overview.reviewQueue.noDeliverable, 0);
+  assert.equal(view.overview.counts.needsVaughn, 1);
   assert.deepEqual(desk.state.claims, before);
   assert.deepEqual(desk.state.ledger, []);
   assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
