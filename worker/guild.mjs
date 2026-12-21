@@ -28,6 +28,7 @@ import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } 
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
 import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
+import { withVerifiedSource } from "./guild/verified-sources.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { analyticsConfig, flushGuildAnalytics } from "./guild/analytics.mjs";
@@ -647,7 +648,7 @@ export async function buildGuildJobs(env) {
     ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible,
     validUntil: job.validUntil, ...listingFacts(job), ...competitionFields(job),
   }));
-  const imported = leads.map(leadOffer);
+  const imported = leads.map(leadOffer).map(withVerifiedSource);
   const proximity = await loadProximityJobs(env);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withStoredBrief).map(withTestMode);
 }
