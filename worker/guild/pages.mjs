@@ -1762,6 +1762,10 @@ function failureReasonSummary(counts) {
   return `<p class="meta">Draft failures in the last 7 days: ${esc(text)}.</p>`;
 }
 
+function clearPaidDraftPauseForm(workerId) {
+  return `<form method="post" action="/guild/admin/clear-paid-draft-pause"><input type="hidden" name="workerId" value="${esc(workerId)}"><button class="btn" type="submit">Clear pause</button></form>`;
+}
+
 function paidDraftPauseSummary(rows) {
   const list = Array.isArray(rows) ? rows : [];
   if (!list.length) return "";
@@ -1774,7 +1778,8 @@ function paidDraftPauseSummary(rows) {
     const skipped = Number(row.skipped) > 0 ? ", skipped " + row.skipped : "";
     return row.workerId + (until ? " until " + until : "") + (reasons ? ": " + reasons : "") + skipped;
   }).join("; ");
-  return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>`;
+  const forms = list.map((row) => clearPaidDraftPauseForm(row.workerId)).join("");
+  return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>${forms}`;
 }
 
 function renderOverview(overview, view) {
@@ -1922,6 +1927,8 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "lead-missing" ? "That lead was not found."
     : notice === "hold-cleared" ? "Failure hold cleared."
     : notice === "hold-missing" ? "That failure hold was not found."
+    : notice === "pause-cleared" ? "Paid-draft pause cleared."
+    : notice === "pause-missing" ? "That paid-draft pause was not found."
     : noticeText(notice);
   if (page === "attribution") {
     const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);

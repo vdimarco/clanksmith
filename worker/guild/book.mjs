@@ -114,6 +114,9 @@ export function emptyBook() {
     // Last automatic regrade attempt per claim id. Timestamps only, so a restart
     // still honors the cooldown. Write-ups stay on the claim.
     autoRegrade: {},
+    // Admin lift of a worker paid-draft pause. Failures at or before the stamp
+    // stay on the claims and no longer count toward the pause.
+    paidDraftPauseClears: {},
   };
 }
 
@@ -135,6 +138,29 @@ function normalizeAutoRegrade(value) {
   return out;
 }
 
+function paidDraftPauseClearKey(id) {
+  const key = String(id || "");
+  if (!PAUSE_WORKER_ID.test(key) || key === "mcp" || Object.hasOwn(Object.prototype, key)) return "";
+  return key;
+}
+
+function normalizePaidDraftPauseClears(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  for (const [id, at] of Object.entries(value)) {
+    const key = paidDraftPauseClearKey(id);
+    const stamp = Number(at);
+    if (!key || !Number.isFinite(stamp) || stamp <= 0) continue;
+    out[key] = stamp;
+  }
+  return out;
+}
+
+function paidDraftPauseClearedAt(clears, workerId) {
+  const stamp = Number(clears?.[workerId]);
+  return Number.isFinite(stamp) && stamp > 0 ? stamp : 0;
+}
+
 function normalize(state) {
   const base = emptyBook();
   if (!state || typeof state !== "object") return base;
@@ -150,6 +176,7 @@ function normalize(state) {
     serving: normalizeServing(state.serving),
     drops: normalizeDrops(state.drops),
     autoRegrade: normalizeAutoRegrade(state.autoRegrade),
+    paidDraftPauseClears: normalizePaidDraftPauseClears(state.paidDraftPauseClears),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
       ...(state.settings?.landingV1 ? { landingV1: state.settings.landingV1 } : {}),
@@ -2848,33 +2875,37 @@ function failureHoldRows(holds, jobs, events) {
   return rows.slice(0, FAILURE_HOLD_LIST_CAP);
 }
 
-function recentDraftFailures(claims, workerId, now) {
+function recentDraftFailures(claims, workerId, now, clears) {
   const id = String(workerId || "");
   const at = Number(now);
   if (!PAUSE_WORKER_ID.test(id) || !Number.isFinite(at)) return [];
   const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
+  const clearedAt = paidDraftPauseClearedAt(clears, id);
   const rows = [];
   for (const claim of claims || []) {
     if (String(claim?.workerId || "") !== id) continue;
     const event = paidDraftFailureEvent(claim);
     if (!event) continue;
+    if (clearedAt && event.at <= clearedAt) continue;
     if (!(event.at >= cutoff && event.at <= at)) continue;
     rows.push({ claim, reason: event.reason, at: event.at });
   }
   return rows;
 }
 
-function paidDraftPauseState(rows, now) {
+function paidDraftPauseState(rows, now, clearedAt = 0) {
   const at = Number(now);
   if (!Number.isFinite(at)) return { until: 0, rows: [] };
   const shortCutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
   const longCutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
+  const cleared = Number(clearedAt);
   const shortRows = [];
   const longRows = [];
   let latestShort = 0;
   let latestLong = 0;
   for (const row of rows || []) {
     const stamp = Number(row?.at);
+    if (cleared > 0 && stamp <= cleared) continue;
     if (!Number.isFinite(stamp) || stamp > at || stamp < longCutoff) continue;
     longRows.push(row);
     if (stamp > latestLong) latestLong = stamp;
@@ -2936,7 +2967,7 @@ function paidDraftSkipCount(skips, workerId, now) {
   return Math.min(count, PAID_DRAFT_SKIP_CAP);
 }
 
-function paidDraftPauses(claims, jobs, now, serving) {
+function paidDraftPauses(claims, jobs, now, serving, clears) {
   const at = Number(now);
   if (!Number.isFinite(at)) return [];
   const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
@@ -2946,6 +2977,8 @@ function paidDraftPauses(claims, jobs, now, serving) {
     if (!PAUSE_WORKER_ID.test(workerId)) continue;
     const event = paidDraftFailureEvent(claim);
     if (!event) continue;
+    const clearedAt = paidDraftPauseClearedAt(clears, workerId);
+    if (clearedAt && event.at <= clearedAt) continue;
     if (!(event.at >= cutoff && event.at <= at)) continue;
     const list = byWorker.get(workerId) || [];
     list.push({ claim, reason: event.reason, at: event.at });
@@ -2959,7 +2992,7 @@ function paidDraftPauses(claims, jobs, now, serving) {
   const skips = normalizePaidDraftSkips(serving?.paidDraftSkips);
   const pauses = [];
   for (const [workerId, collected] of byWorker) {
-    const pause = paidDraftPauseState(collected, at);
+    const pause = paidDraftPauseState(collected, at, paidDraftPauseClearedAt(clears, workerId));
     const until = pause.until;
     const rows = pause.rows;
     if (!until) continue;
@@ -3909,7 +3942,7 @@ export class GuildBook {
       const poll = this.state.serving.recent.findLast(e => e.kind === "next" && e.memberId &&
         validGuildWorkerId(e.workerId) && sha256Hex("fairgame:v1:" + e.memberId + ":" + e.workerId) === route);
       if (!plan || !poll) return plan;
-      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, poll.workerId, now), now);
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, poll.workerId, now, this.state.paidDraftPauseClears), now);
       if (until) plan.paidPauseUntil = until;
       const member = this.member(poll.memberId);
       if (workerOnDraftCooldown(member, poll.workerId, now)) plan.cooldownUntil = member.draftCooldown[poll.workerId].until;
@@ -5054,7 +5087,7 @@ export class GuildBook {
         return denied;
       }
       rememberWorkerTools(member, tools);
-      const paidPauseUntil = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now);
+      const paidPauseUntil = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now);
       const paidPaused = paidPauseUntil > 0;
       let pausedPaidSkipped = false;
       const subscriptions = subscribedProjects(member);
@@ -6220,7 +6253,7 @@ export class GuildBook {
           claim.submissionRevision !== submissionRevision || this.isClosedJob(claim.sourceJobId || claim.jobId))
         return { ok: false, error: "Reload this claim and check the current rework attempt." };
       if (supervisedAttempt(claim, now)) return { ok: true, replayed: true };
-      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now);
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now);
       if (!until || !unservedAutomatic(claim)) return { ok: false, error: "This attempt no longer needs approval." };
       claim.supervisedRework = { workerId, attemptId, revision: submissionRevision, until: Math.min(until, claim.expiresAt) };
       recordClaimEvent(claim, "Owner approved this rework attempt during the worker’s quality pause.", now);
@@ -7058,6 +7091,25 @@ export class GuildBook {
     });
   }
 
+  // Admin lift of a computed paid-draft pause. Claim failure records stay, so later
+  // failures after this stamp can still pause the worker. Failure holds are unchanged.
+  clearPaidDraftPause({ workerId, now } = {}) {
+    return this.run(() => {
+      const id = paidDraftPauseClearKey(workerId);
+      if (!id) return { ok: false, reason: "missing" };
+      const at = Number(now);
+      const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
+      const known = (this.state.claims || []).some((claim) => String(claim?.workerId || "") === id)
+        || (this.state.serving?.recent || []).some((row) => String(row?.workerId || "") === id);
+      const failures = recentDraftFailures(this.state.claims, id, stamp, this.state.paidDraftPauseClears);
+      const paused = paidDraftPauseUntil(failures, stamp) > 0;
+      if (!known && !paused && !failures.length) return { ok: false, reason: "missing" };
+      this.state.paidDraftPauseClears ??= {};
+      this.state.paidDraftPauseClears[id] = stamp;
+      return { ok: true, workerId: id };
+    });
+  }
+
   // A paid private draft used to close the public listing. Open those listings again.
   // A board job that was itself accepted stays closed. GitHub and deadline closes stay closed.
   // gh-expensify-106264 is reopened when that mistaken approval is the only close on record.
@@ -7161,7 +7213,7 @@ export class GuildBook {
       // Count consented plans only on their member's status. The board
       // totals and shared list of suggested jobs stay public-catalog only.
       const subscriptions = subscribedProjects(member);
-      if (subscriptions.length && !ctx.cooled && !paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now)) {
+      if (subscriptions.length && !ctx.cooled && !paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now)) {
         for (const plan of prizePlans(member.id, subscriptions, this.state.claims)) {
           const reason = eligibilityReason(plan, { ...ctx, allowResearch: true }) || (hold === "capacity_full" ? hold : "");
           if (reason) tallyReason(reason, bag);
@@ -7238,7 +7290,7 @@ export class GuildBook {
         const view = publicClaim(claim, this.member(claim.memberId), now, ownerHold);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
           if (supervisedAttempt(claim, now)) view.supervisedReworkApproved = true;
-          else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now), now))
+          else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now, this.state.paidDraftPauseClears), now))
             view.canSuperviseRework = true;
         }
         const offerMark = String(claim.offerMark || "");
@@ -7315,7 +7367,7 @@ export class GuildBook {
       overview.noPayableFinding = countNoPayableFinding(claims);
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
       // Computed for this read from claim failures and abandoned quality misses. Nothing is written.
-      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
+      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving, this.state.paidDraftPauseClears);
       // Computed for this read from failures and no-progress releases. Nothing is written.
       overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
       // Computed for this read from quality, model, and abandoned quality-miss failures. Nothing is written.

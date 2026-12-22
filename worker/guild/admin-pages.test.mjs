@@ -1535,3 +1535,42 @@ test("the leads page lets admins attach URLs to stored failure-held leads and cl
   });
   assert.match(missing, /That failure hold was not found/);
 });
+
+test("admin claims and overview pages offer a clear-pause button for paid-draft pauses", () => {
+  const until = Date.parse("2026-12-22T14:00:00Z");
+  const state = {
+    overview: {
+      counts: {},
+      paidDraftPauses: [{
+        workerId: "worker-pause-ui",
+        until,
+        failures: 3,
+        reasons: [{ reason: "quality:no_evidence", count: 3 }],
+        skipped: 0,
+      }],
+    },
+  };
+  const claims = renderAdmin({ state, page: "claims", now: until - 1000 });
+  assert.match(claims, /Paid drafts paused:/);
+  assert.match(claims, /worker-pause-ui/);
+  assert.match(claims, /<form method="post" action="\/guild\/admin\/clear-paid-draft-pause">/);
+  assert.match(claims, /<input type="hidden" name="workerId" value="worker-pause-ui">/);
+  assert.match(claims, />Clear pause</);
+
+  const overview = renderAdmin({ state, page: "overview", now: until - 1000 });
+  assert.match(overview, /<form method="post" action="\/guild\/admin\/clear-paid-draft-pause">/);
+  assert.match(overview, />Clear pause</);
+
+  const cleared = renderAdmin({
+    page: "claims",
+    notice: "pause-cleared",
+    state: { overview: { counts: {}, paidDraftPauses: [] } },
+  });
+  assert.match(cleared, /Paid-draft pause cleared/);
+  const missing = renderAdmin({
+    page: "claims",
+    notice: "pause-missing",
+    state: { overview: { counts: {}, paidDraftPauses: [] } },
+  });
+  assert.match(missing, /That paid-draft pause was not found/);
+});
