@@ -7,6 +7,7 @@ import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_C
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
+import { handleGuild } from "../guild.mjs";
 import { performGuildTool } from "./tools.mjs";
 import { claimExpectedValue, jobExpectedValues } from "./ev.mjs";
 import { importLeads, leadOffer, workBriefFor } from "./leads.mjs";
@@ -4047,7 +4048,7 @@ test("only the admin queue flags overdue delivery and member polling never retur
   assert.equal(served.writeup, undefined);
   assert.doesNotMatch(served.directive, /deliver it|record_upstream_link/);
   const queue = async () => (await desk.adminState({ now: end, jobs })).overview.delivery.ownerQueue.map(row => row.id);
-  assert.deepEqual(await queue(), ["claim-old", "claim-day"]);
+  assert.deepEqual(await queue(), ["claim-old", "claim-day", "claim-exact", "claim-fresh"]);
   const old = () => desk.state.claims.find((row) => row.id === "claim-old");
   const dayClaim = () => desk.state.claims.find((row) => row.id === "claim-day");
   assert.equal(old().status, "accepted");
@@ -4088,7 +4089,7 @@ test("only the admin queue flags overdue delivery and member polling never retur
 
   const again = await poll(now + 4);
   assert.equal(again.state, "waiting");
-  assert.deepEqual(await queue(), ["claim-day"]);
+  assert.deepEqual(await queue(), ["claim-day", "claim-exact", "claim-fresh"]);
 
   const short = await performGuildTool({
     desk,
@@ -4101,7 +4102,7 @@ test("only the admin queue flags overdue delivery and member polling never retur
   assert.equal(dayClaim().undeliverableReason, undefined);
   const still = await poll(now + 5);
   assert.equal(still.state, "waiting");
-  assert.deepEqual(await queue(), ["claim-day"]);
+  assert.deepEqual(await queue(), ["claim-day", "claim-exact", "claim-fresh"]);
 
   const stopped = await performGuildTool({
     desk,
@@ -4131,7 +4132,7 @@ test("only the admin queue flags overdue delivery and member polling never retur
   assert.equal(view.overview.delivery.linked_24h, 1);
   assert.equal(view.overview.delivery.undeliverable, 1);
   assert.equal(view.overview.serving.recent.some((row) => row.reason === "delivery"), false);
-  assert.deepEqual(await queue(), []);
+  assert.deepEqual(await queue(), ["claim-exact", "claim-fresh"]);
   const payer = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   assert.equal(payer.linked >= 1, true);
 });
@@ -7955,6 +7956,100 @@ test("low-grade accepted drafts leave the owner delivery queue and stay counted 
   assert.equal(view.claims.find((claim) => claim.id === "claim-low-45").grade.score, 45);
   assert.equal(desk.state.settings.memberBps, 8000);
   assert.equal(Object.hasOwn(emptyBook(), "lowGrade"), false);
+});
+
+test("newly accepted deliverable paid claims appear in the owner delivery queue immediately", async () => {
+  const minute = 60 * 1000;
+  const now = Date.now();
+  const desk = book();
+  const member = await activeMember(desk, { email: "fresh-delivery@example.com", handle: "freshdelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer === undefined ? "Expensify" : extra.payer,
+    amount: extra.amount === undefined ? "250" : extra.amount,
+    currency: extra.currency === undefined ? "USD" : extra.currency,
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 5 * minute,
+    grade: extra.grade === undefined ? { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] } : extra.grade,
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-fresh-paid", "gh-expensify-fresh-paid", { title: "Fresh paid finding" }),
+    accepted("claim-fresh-linked", "gh-expensify-fresh-linked", {
+      title: "Fresh linked finding",
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-fresh",
+    }),
+    accepted("claim-fresh-low-grade", "gh-expensify-fresh-low", {
+      title: "Fresh low-grade draft",
+      grade: { score: 45, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+    }),
+    accepted("claim-fresh-no-deliverable", "gh-expensify-fresh-nodeliverable", {
+      title: "Fresh no-deliverable draft",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+    accepted("claim-fresh-closed", "gh-expensify-fresh-closed", { title: "Fresh closed-upstream finding" }),
+    accepted("claim-fresh-research", "math-3sat-6-18-1", {
+      title: "Fresh unpaid research receipt",
+      payer: "",
+      amount: "",
+      currency: "",
+      research: true,
+    }),
+  );
+  desk.state.closedJobs = {
+    "gh-expensify-fresh-closed": { reason: "github_closed", at: now - minute },
+  };
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-fresh-paid"]);
+  assert.equal(view.overview.delivery.ownerQueue[0].acceptedAt, now - 5 * minute);
+  const html = renderAdmin({ state: view, page: "outcomes" });
+  assert.match(html, /id="owner-delivery"/);
+  assert.match(html, /Fresh paid finding/);
+  assert.match(html, /Only the Guild owner may submit externally/);
+  assert.match(html, /These accepted claims do not have an external submission link yet/);
+  assert.match(html, /Check for an existing submission first/);
+  assert.doesNotMatch(html, /waited over 24 hours/);
+  for (const title of [
+    "Fresh linked finding",
+    "Fresh low-grade draft",
+    "Fresh no-deliverable draft",
+    "Fresh closed-upstream finding",
+    "Fresh unpaid research receipt",
+  ]) {
+    assert.equal(html.includes(title), false, title);
+  }
+
+  const env = {
+    GUILD_BOOK: desk,
+    X_REVIEW_TOKEN: "review-secret",
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+  };
+  const headers = { authorization: "Bearer review-secret" };
+  const json = await (await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", { headers }), env)).json();
+  assert.deepEqual(json.overview.delivery.ownerQueue.map((row) => row.id), ["claim-fresh-paid"]);
+  const adminHtml = await (await handleGuild(new Request("https://clanksmith.com/guild/admin", { headers }), env)).text();
+  const outcomesHtml = await (await handleGuild(new Request("https://clanksmith.com/guild/admin/outcomes", { headers }), env)).text();
+  assert.match(outcomesHtml, /Fresh paid finding/);
+  assert.match(outcomesHtml, /These accepted claims do not have an external submission link yet/);
+  assert.doesNotMatch(outcomesHtml, /waited over 24 hours/);
+  assert.equal(outcomesHtml.includes("Fresh linked finding"), false);
+  assert.equal(outcomesHtml.includes("Fresh low-grade draft"), false);
+  assert.equal(outcomesHtml.includes("Fresh no-deliverable draft"), false);
+  assert.equal(outcomesHtml.includes("Fresh closed-upstream finding"), false);
+  assert.equal(outcomesHtml.includes("Fresh unpaid research receipt"), false);
+  assert.equal(adminHtml.includes("Fresh linked finding"), false);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
 });
 
 test("watchJobs includes submitted paid claims and skips submitted research and already closed jobs", async () => {

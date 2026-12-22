@@ -1348,7 +1348,7 @@ function ownerDeliverySection(state) {
     return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
   }).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
-${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
+${items ? `<p>Only the Guild owner may submit externally. These accepted claims do not have an external submission link yet. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
 ${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)} Pending includes internally accepted commercial work even when no external submission has been recorded.</p>` : ""}
 </section>`;
 }
