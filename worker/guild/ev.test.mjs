@@ -1878,52 +1878,27 @@ test("real prior misses still decay offer p_win after never-served releases are 
 
 test("grader errors and tool mismatches do not count as offer prior misses", () => {
   const job = postedOfferJob("gh-expensify-110350");
-  const alone = jobExpectedValues([job])[0];
-  assert.equal(alone.p_win, 0.5);
-  assert.equal(alone.ev, 125);
+  const infraFails = [
+    ["note model_failed", { id: "legacy-model", note: "model_failed" }],
+    ["failReason model_failed", { id: "bare-model", failReason: "model_failed" }],
+    ["model:unspecified", { id: "model-unspecified", note: "model_failed", failReason: "model:unspecified" }],
+    ["failReason starting with model:", { id: "model-timeout", note: "model_failed", failReason: "model:timeout" }],
+    ["quality:tool_unavailable", { id: "tool-mismatch", note: "quality_failed", failReason: "quality:tool_unavailable" }],
+  ];
+  for (const [label, extra] of infraFails) {
+    assertOfferKeepsFreshWin(job, [failedOfferClaim(job, extra)], label);
+  }
 
-  const failed = (id, extra) => ({
-    id,
-    jobId: "draft-" + job.id,
-    sourceJobId: job.id,
-    status: "failed",
-    ...extra,
-  });
-  const keepOffer = (claim, label) => {
-    const offered = jobExpectedValues([job], { claims: [claim] })[0];
-    assert.equal(offered.p_win, alone.p_win, label);
-    assert.equal(offered.ev, alone.ev, label);
-  };
-
-  keepOffer(failed("legacy-model", { note: "model_failed" }), "note model_failed");
-  keepOffer(failed("bare-model", { failReason: "model_failed" }), "failReason model_failed");
-  keepOffer(failed("model-unspecified", {
-    note: "model_failed",
-    failReason: "model:unspecified",
-  }), "model:unspecified");
-  keepOffer(failed("model-timeout", {
-    note: "model_failed",
-    failReason: "model:timeout",
-  }), "failReason starting with model:");
-  keepOffer(failed("tool-mismatch", {
-    note: "quality_failed",
-    failReason: "quality:tool_unavailable",
-  }), "quality:tool_unavailable");
-
-  const twice = jobExpectedValues([job], {
-    claims: [
-      failed("model-a", { note: "model_failed", failReason: "model:unspecified" }),
-      failed("model-b", { note: "model_failed", failReason: "model:unspecified" }),
-    ],
-  })[0];
-  assert.equal(twice.p_win, 0.5);
-  assert.equal(twice.ev, 125);
+  assertOfferKeepsFreshWin(job, [
+    failedOfferClaim(job, { id: "model-a", note: "model_failed", failReason: "model:unspecified" }),
+    failedOfferClaim(job, { id: "model-b", note: "model_failed", failReason: "model:unspecified" }),
+  ], "two model:unspecified failures");
 
   const recovered = postedOfferJob("gh-expensify-fresh-infra");
   const ranked = orderJobsByExpectedValue([job, recovered], {
     claims: [
-      failed("rank-model", { note: "model_failed", failReason: "model:unspecified" }),
-      failed("rank-tool", { note: "quality_failed", failReason: "quality:tool_unavailable" }),
+      failedOfferClaim(job, { id: "rank-model", note: "model_failed", failReason: "model:unspecified" }),
+      failedOfferClaim(job, { id: "rank-tool", note: "quality_failed", failReason: "quality:tool_unavailable" }),
     ],
   });
   assert.deepEqual(ranked.map((row) => row.job.id), [job.id, recovered.id]);
@@ -1935,49 +1910,30 @@ test("grader errors and tool mismatches do not count as offer prior misses", () 
 
 test("quality, expiry, and rejection failures still count as offer prior misses", () => {
   const job = postedOfferJob("gh-expensify-real-fail");
-  const miss = (id, extra) => ({
-    id,
-    jobId: "draft-" + job.id,
-    sourceJobId: job.id,
-    ...extra,
-  });
-  const decays = (claim, label) => {
-    const offered = jobExpectedValues([job], { claims: [claim] })[0];
-    assert.equal(offered.p_win, 0.25, label);
-    assert.equal(offered.ev, 62.5, label);
-  };
+  const realMisses = [
+    ["quality_failed", failedOfferClaim(job, { id: "quality-failed", note: "quality_failed" })],
+    ["quality:no_evidence", failedOfferClaim(job, {
+      id: "no-evidence",
+      note: "quality_failed",
+      failReason: "quality:no_evidence",
+    })],
+    ["expired", offerClaimOn(job, { id: "expired", status: "expired" })],
+    ["rejected", offerClaimOn(job, { id: "rejected", status: "rejected" })],
+    ["failed without a stored reason", failedOfferClaim(job, { id: "bare-failed" })],
+  ];
+  for (const [label, claim] of realMisses) {
+    assertOfferHalvesOnce(job, [claim], label);
+  }
 
-  decays(miss("quality-failed", { status: "failed", note: "quality_failed" }), "quality_failed");
-  decays(miss("no-evidence", {
-    status: "failed",
-    note: "quality_failed",
-    failReason: "quality:no_evidence",
-  }), "quality:no_evidence");
-  decays(miss("expired", { status: "expired" }), "expired");
-  decays(miss("rejected", { status: "rejected" }), "rejected");
-  decays(miss("bare-failed", { status: "failed" }), "failed without a stored reason");
-
-  const mixed = jobExpectedValues([job], {
-    claims: [
-      miss("infra-model", {
-        status: "failed",
-        note: "model_failed",
-        failReason: "model:unspecified",
-      }),
-      miss("real-quality", {
-        status: "failed",
-        note: "quality_failed",
-        failReason: "quality:no_evidence",
-      }),
-    ],
-  })[0];
-  assert.equal(mixed.p_win, 0.25);
-  assert.equal(mixed.ev, 62.5);
+  assertOfferHalvesOnce(job, [
+    failedOfferClaim(job, { id: "infra-model", note: "model_failed", failReason: "model:unspecified" }),
+    failedOfferClaim(job, { id: "real-quality", note: "quality_failed", failReason: "quality:no_evidence" }),
+  ], "infra failure plus quality:no_evidence");
 
   const fresh = postedOfferJob("gh-expensify-fresh-real-fail");
   const ranked = orderJobsByExpectedValue([job, fresh], {
-    claims: [miss("rank-no-evidence", {
-      status: "failed",
+    claims: [failedOfferClaim(job, {
+      id: "rank-no-evidence",
       note: "quality_failed",
       failReason: "quality:no_evidence",
     })],
@@ -2121,6 +2077,29 @@ function postedOfferJob(id) {
     currency: "USD",
     repo: "https://github.com/Expensify/App",
   };
+}
+
+function offerClaimOn(job, extra) {
+  return { jobId: "draft-" + job.id, sourceJobId: job.id, ...extra };
+}
+
+function failedOfferClaim(job, extra) {
+  return offerClaimOn(job, { status: "failed", ...extra });
+}
+
+function assertOfferKeepsFreshWin(job, claims, label) {
+  const alone = jobExpectedValues([job])[0];
+  const offered = jobExpectedValues([job], { claims })[0];
+  assert.equal(alone.p_win, 0.5, label);
+  assert.equal(alone.ev, 125, label);
+  assert.equal(offered.p_win, alone.p_win, label);
+  assert.equal(offered.ev, alone.ev, label);
+}
+
+function assertOfferHalvesOnce(job, claims, label) {
+  const offered = jobExpectedValues([job], { claims })[0];
+  assert.equal(offered.p_win, 0.25, label);
+  assert.equal(offered.ev, 62.5, label);
 }
 
 function submittedOfferDraft(job, grade) {
