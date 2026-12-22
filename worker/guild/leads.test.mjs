@@ -214,6 +214,45 @@ test("cross-platform titles and stored duplicates collapse to the richer lead", 
   assert.equal(hsuite[0].sourcePostUrl, "https://x.com/scout/status/333");
 });
 
+test("dedupeLeadJobs keeps an explicit zero and copies a missing competingProposals count", () => {
+  const shared = {
+    title: "Dozer filter bug",
+    programUrl: "https://github.com/getdozer/dozer/issues/1690",
+    sourceUrl: "https://github.com/getdozer/dozer/issues/1690",
+    workBrief: "Code bounty.",
+    repo: "https://github.com/getdozer/dozer",
+  };
+  const zeroSurvivor = {
+    ...shared,
+    id: "lead-zero",
+    competingProposals: 0,
+    createdAt: 1,
+  };
+  const crowdedExtra = {
+    ...shared,
+    id: "lead-crowded",
+    competingProposals: 66,
+    createdAt: 2,
+  };
+  const keptZero = dedupeLeadJobs([zeroSurvivor, crowdedExtra]);
+  assert.equal(keptZero.length, 1);
+  assert.equal(keptZero[0].id, "lead-zero");
+  assert.equal(keptZero[0].competingProposals, 0);
+
+  const missing = {
+    ...shared,
+    id: "lead-missing",
+    createdAt: 1,
+  };
+  const copied = dedupeLeadJobs([missing, crowdedExtra]);
+  assert.equal(copied.length, 1);
+  assert.equal(copied[0].id, "lead-missing");
+  assert.equal(copied[0].competingProposals, 66);
+
+  const copiedZero = dedupeLeadJobs([missing, { ...crowdedExtra, competingProposals: 0 }]);
+  assert.equal(copiedZero[0].competingProposals, 0);
+});
+
 test("the same program title from an X post and a platform page is one job", async () => {
   const xLead = lead({
     url: "https://x.com/i/status/111",

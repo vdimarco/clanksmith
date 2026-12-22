@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { githubDecision, issueTarget, planDeadJobs } from "./deadjobs.mjs";
+import { githubDecision, issueTarget, planDeadJobs, sweepDeadJobs } from "./deadjobs.mjs";
+import { leadOffer, readLeadJobs, writeLeadJobs } from "./leads.mjs";
+import { orderJobsByExpectedValue } from "./ev.mjs";
 
 function response(status, body, remaining = "40") {
   return {
@@ -802,4 +804,159 @@ test("planDeadJobs closes Expensify jobs and leads with ineligible labels, inclu
   assert.equal(book.state.closedJobs["lead-3ea2919b943443ce"].reason, "ineligible_label");
   assert.equal(book.state.claims.find((row) => row.id === claimed.claim.id).status, "released");
   assert.match(book.state.claims.find((row) => row.id === claimed.claim.id).note, /no longer accepting proposals/);
+});
+
+function memoryKv() {
+  const store = new Map();
+  const writes = [];
+  return {
+    store,
+    writes,
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) {
+      writes.push(key);
+      store.set(key, String(value));
+    },
+  };
+}
+
+function githubLead(id, number, extras = {}) {
+  const url = "https://github.com/getdozer/dozer/issues/" + number;
+  return {
+    id,
+    kind: "code_bounty",
+    title: "Dozer issue " + number,
+    payLine: "$250 USD",
+    amount: "250",
+    currency: "USD",
+    programUrl: url,
+    sourceUrl: url,
+    repo: "https://github.com/getdozer/dozer",
+    workBrief: "Code bounty. Program: " + url + ".",
+    open: true,
+    ...extras,
+  };
+}
+
+test("planDeadJobs caches GitHub issue comment counts, including zero", async () => {
+  const now = 10_000_000;
+  const kv = memoryKv();
+  const crowded = githubLead("lead-be12395d15347354", 1690);
+  const quiet = githubLead("lead-fresh-zero", 12);
+  const competition = new Map();
+  const closed = await planDeadJobs({
+    jobs: [crowded, quiet],
+    kv,
+    competition,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/1690")) return response(200, { state: "open", labels: [], comments: 66 });
+      if (url.endsWith("/12")) return response(200, { state: "open", labels: [], comments: 0 });
+      return response(404, { message: "Not Found" });
+    },
+    now,
+  });
+  assert.deepEqual(closed, []);
+  assert.equal(JSON.parse(kv.store.get("guild:gh-issue:getdozer/dozer/1690")).issue.comments, 66);
+  assert.equal(JSON.parse(kv.store.get("guild:gh-issue:getdozer/dozer/12")).issue.comments, 0);
+  assert.equal(competition.get("lead-be12395d15347354"), 66);
+  assert.equal(competition.get("lead-fresh-zero"), 0);
+
+  const cached = new Map();
+  const again = await planDeadJobs({
+    jobs: [crowded, quiet],
+    kv,
+    competition: cached,
+    fetchImpl: async () => { throw new Error("cache hit must not fetch"); },
+    now: now + 1000,
+  });
+  assert.deepEqual(again, []);
+  assert.equal(cached.get("lead-be12395d15347354"), 66);
+  assert.equal(cached.get("lead-fresh-zero"), 0);
+});
+
+test("sweepDeadJobs records GitHub comment counts on stored leads and ranks crowded issues lower", async () => {
+  const now = 10_000_000;
+  const kv = memoryKv();
+  const crowded = githubLead("lead-be12395d15347354", 1690);
+  const quiet = githubLead("lead-fresh-zero", 12);
+  const other = {
+    id: "lead-offsite",
+    kind: "bug_bounty",
+    title: "Offsite program",
+    payLine: "up to $1000",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    sourceUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  await writeLeadJobs(kv, [crowded, quiet, other]);
+  const book = new GuildBook();
+  const env = { GUILD: kv, GUILD_BOOK: book };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (String(url).includes("/issues/1690")) return response(200, { state: "open", labels: [], comments: 66 });
+    if (String(url).includes("/issues/12")) return response(200, { state: "open", labels: [], comments: 0 });
+    return response(404, { message: "Not Found" });
+  };
+
+  const first = await sweepDeadJobs(env, { now, fetchImpl });
+  assert.equal(first.ok, true);
+  assert.equal(calls.length, 2);
+  let stored = await readLeadJobs(kv);
+  assert.equal(stored.find((job) => job.id === crowded.id).competingProposals, 66);
+  assert.equal(stored.find((job) => job.id === quiet.id).competingProposals, 0);
+  assert.equal(stored.find((job) => job.id === other.id).competingProposals, undefined);
+
+  const ranked = orderJobsByExpectedValue([
+    leadOffer(stored.find((job) => job.id === crowded.id)),
+    leadOffer(stored.find((job) => job.id === quiet.id)),
+  ]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [quiet.id, crowded.id]);
+  assert.equal(ranked[0].p_win, 1);
+  assert.equal(ranked[1].p_win, 0.0149);
+  assert.ok(ranked[0].ev > ranked[1].ev);
+
+  const writesAfterFirst = kv.writes.filter((key) => key === "guild:leads:v1").length;
+  const replayCalls = [];
+  const replay = await sweepDeadJobs(env, {
+    now: now + 1000,
+    fetchImpl: async (url) => {
+      replayCalls.push(url);
+      throw new Error("cache hit must not fetch");
+    },
+  });
+  assert.equal(replay.ok, true);
+  assert.equal(replayCalls.length, 0);
+  stored = await readLeadJobs(kv);
+  assert.equal(stored.find((job) => job.id === crowded.id).competingProposals, 66);
+  assert.equal(stored.find((job) => job.id === quiet.id).competingProposals, 0);
+  assert.equal(kv.writes.filter((key) => key === "guild:leads:v1").length, writesAfterFirst);
+
+  stored.find((job) => job.id === crowded.id).competingProposals = undefined;
+  delete stored.find((job) => job.id === crowded.id).competingProposals;
+  await writeLeadJobs(kv, stored);
+  const restored = await sweepDeadJobs(env, {
+    now: now + 2000,
+    fetchImpl: async () => { throw new Error("cache hit must not fetch"); },
+  });
+  assert.equal(restored.ok, true);
+  stored = await readLeadJobs(kv);
+  assert.equal(stored.find((job) => job.id === crowded.id).competingProposals, 66);
+});
+
+test("sweepDeadJobs still succeeds when competition sync cannot write leads", async () => {
+  const now = 10_000_000;
+  const kv = memoryKv();
+  const lead = githubLead("lead-be12395d15347354", 1690);
+  await writeLeadJobs(kv, [lead]);
+  const originalPut = kv.put.bind(kv);
+  kv.put = async (key, value) => {
+    if (key === "guild:leads:v1") throw new Error("kv write failed");
+    return originalPut(key, value);
+  };
+  const result = await sweepDeadJobs({ GUILD: kv, GUILD_BOOK: new GuildBook() }, {
+    now,
+    fetchImpl: async () => response(200, { state: "open", labels: [], comments: 66 }),
+  });
+  assert.equal(result.ok, true);
+  assert.equal((await readLeadJobs(kv))[0].competingProposals, undefined);
 });
