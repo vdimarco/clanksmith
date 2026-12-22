@@ -25,7 +25,7 @@ import {
 } from "./leads.mjs";
 import { quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, hackenproofProgramPath, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
+import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, hackenproofProgramPath, immunefiCatalogFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -3511,4 +3511,236 @@ test("refreshLeadRewards collapses stored duplicate paid leads after program res
   assert.equal(zama.sourcePostUrl, "https://x.com/i/status/444");
   assert.equal(zama.rewardFloor.amount, "1000");
   assert.equal(stored.some((job) => job.id === "lead-other"), true);
+});
+
+function immunefiLead(overrides = {}) {
+  const tracking = "https://syncdrop.live?campaign=cowprotocol";
+  return xOnlyLead({
+    id: "lead-cowprotocol",
+    keys: ["url:" + tracking, "title:cow swap"],
+    title: "CoW Swap Bug Bounty Program",
+    payerName: "Immunefi",
+    payLine: "up to $1,000,000 USD",
+    amounts: [{ amount: "1000000", currency: "USD", tier: "" }],
+    workBrief: "Read " + tracking + ".",
+    programUrl: tracking,
+    sourceUrl: tracking,
+    sourcePostUrl: "",
+    task: "CoW Swap Bug Bounty Program",
+    platform: "immunefi",
+    amount: "1000000",
+    currency: "USD",
+    testMode: "live",
+    reward: "",
+    rewardFloor: null,
+    repo: "",
+    repoChecked: true,
+    scopeRepoChecked: true,
+    ...overrides,
+  });
+}
+
+function immunefiCatalogRows() {
+  return [
+    {
+      slug: "sky",
+      url: "/bug-bounty/sky/information/",
+      project: "Sky",
+      maxBounty: 10000000,
+      pausedAt: null,
+    },
+    {
+      slug: "cowprotocol",
+      url: "/bug-bounty/cowprotocol/information/",
+      project: "CoW Protocol",
+      maxBounty: 1000000,
+      pausedAt: null,
+    },
+    {
+      slug: "lido-lend",
+      url: "/bug-bounty/lido-lend/information/",
+      project: "Lido",
+      maxBounty: 2000000,
+      pausedAt: null,
+    },
+  ];
+}
+
+function immunefiCatalogHtml(rows = immunefiCatalogRows(), escaped = false) {
+  const payload = JSON.stringify({ tab: "bounties", bounties: rows });
+  if (!escaped) {
+    return "<html><body><script>window.__NEXT_DATA__ = " + payload + ";</script></body></html>";
+  }
+  const rsc = "0:" + payload;
+  return "<html><body><script>self.__next_f.push([1," + JSON.stringify(rsc) + "])</script></body></html>";
+}
+
+function cowProtocolScopeHtml() {
+  return "<html><body>"
+    + "<a href=\"https://github.com/immunefi-team/Web3-Security-Library\">Immunefi library</a>"
+    + "<a href=\"https://github.com/cowprotocol/contracts.git\">contracts</a>"
+    + "<p>Assets in scope</p></body></html>";
+}
+
+test("immunefiCatalogFromHtml reads escaped and unescaped Next.js RSC bounty catalogs", () => {
+  const plain = immunefiCatalogFromHtml(immunefiCatalogHtml(immunefiCatalogRows(), false));
+  const escaped = immunefiCatalogFromHtml(immunefiCatalogHtml(immunefiCatalogRows(), true));
+  assert.equal(plain.length, 3);
+  assert.equal(escaped.length, 3);
+  assert.equal(plain[1].slug, "cowprotocol");
+  assert.equal(escaped[1].project, "CoW Protocol");
+  assert.equal(escaped[1].url, "/bug-bounty/cowprotocol/information/");
+  assert.equal(plain[0].maxBounty, 10000000);
+  assert.deepEqual(immunefiCatalogFromHtml(""), []);
+  assert.deepEqual(immunefiCatalogFromHtml("<html><p>No catalog</p></html>"), []);
+  assert.deepEqual(immunefiCatalogFromHtml("<html>\\\"bounties\\\":[{broken]</html>"), []);
+});
+
+test("refreshLeadRewards resolves an Immunefi tracking URL through the public catalog and fills the reward floor and GitHub repo", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [
+    immunefiLead(),
+    immunefiLead({
+      id: "lead-sky-index",
+      keys: ["url:https://immunefi.com/bug-bounty/", "title:sky"],
+      title: "Sky Bug Bounty Program",
+      programUrl: "https://immunefi.com/bug-bounty/",
+      sourceUrl: "https://immunefi.com/bug-bounty/",
+      task: "Sky Bug Bounty Program",
+      payLine: "up to $10,000,000 USD",
+      amounts: [{ amount: "10000000", currency: "USD", tier: "" }],
+      amount: "10000000",
+    }),
+  ]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://immunefi.com/bug-bounty/" || String(url) === "https://immunefi.com/bug-bounty") {
+      return htmlResponse(immunefiCatalogHtml(immunefiCatalogRows(), true));
+    }
+    if (String(url) === "https://immunefi.com/bug-bounty/cowprotocol/information/"
+      || String(url) === "https://immunefi.com/bug-bounty/cowprotocol/information") {
+      return htmlResponse(SKY_HTML);
+    }
+    if (String(url) === "https://immunefi.com/bug-bounty/sky/information/"
+      || String(url) === "https://immunefi.com/bug-bounty/sky/information") {
+      return htmlResponse(SKY_HTML);
+    }
+    if (String(url) === "https://immunefi.com/bug-bounty/cowprotocol/scope/") {
+      return htmlResponse(cowProtocolScopeHtml());
+    }
+    if (String(url) === "https://immunefi.com/bug-bounty/sky/scope/") {
+      return htmlResponse(SCOPE_HTML_WITH_REPO);
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = await readLeadJobs(kv);
+  const cow = stored.find((row) => row.id === "lead-cowprotocol");
+  const sky = stored.find((row) => row.id === "lead-sky-index");
+  assert.equal(cow.programUrl, "https://immunefi.com/bug-bounty/cowprotocol/information/");
+  assert.equal(cow.sourceUrl, "https://syncdrop.live?campaign=cowprotocol");
+  assert.equal(cow.immunefiResolved, true);
+  assert.equal(cow.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(cow.testMode, "local");
+  assert.match(cow.reward, /Low/);
+  assert.match(cow.reward, /\$1,000/);
+  assert.equal(cow.rewardFloor.amount, "1000");
+  assert.equal(cow.rewardFloor.currency, "USD");
+  assert.equal(/1,000,000|1000000/.test(String(cow.rewardFloor.source || "")), false);
+  assert.equal(cow.amount, "1000000");
+  assert.match(cow.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.equal(sky.programUrl, "https://immunefi.com/bug-bounty/sky/information/");
+  assert.equal(sky.repo, "https://github.com/sky-ecosystem/dss");
+  assert.equal(sky.rewardFloor.amount, "1000");
+  assert.equal(sky.immunefiResolved, true);
+  assert.equal(seen.filter((url) => url === "https://immunefi.com/bug-bounty/" || url === "https://immunefi.com/bug-bounty").length, 1);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards stamps immunefiResolved after a clean miss and retries catalog fetch failures", async () => {
+  const miss = world();
+  await writeLeadJobs(miss.kv, [immunefiLead({ title: "Unknown Immunefi Program", task: "Unknown Immunefi Program" })]);
+  const missSeen = [];
+  miss.env.GUILD_FETCH = async (url) => {
+    missSeen.push(String(url));
+    if (String(url) === "https://immunefi.com/bug-bounty/" || String(url) === "https://immunefi.com/bug-bounty") {
+      return htmlResponse(immunefiCatalogHtml(immunefiCatalogRows(), false));
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  let stored = (await readLeadJobs(miss.kv))[0];
+  assert.equal(stored.immunefiResolved, true);
+  assert.equal(stored.repo, "");
+  assert.equal(stored.programUrl, "https://syncdrop.live?campaign=cowprotocol");
+  const missAgain = missSeen.length;
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  assert.equal(missSeen.length, missAgain);
+
+  const malformed = world();
+  await writeLeadJobs(malformed.kv, [immunefiLead()]);
+  malformed.env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://immunefi.com/bug-bounty/" || String(url) === "https://immunefi.com/bug-bounty") {
+      return htmlResponse("<html><p>catalog unavailable</p></html>");
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(malformed.env, malformed.env.GUILD_FETCH);
+  stored = (await readLeadJobs(malformed.kv))[0];
+  assert.equal(stored.immunefiResolved, true);
+  assert.equal(stored.programUrl, "https://syncdrop.live?campaign=cowprotocol");
+
+  const retry = world();
+  await writeLeadJobs(retry.kv, [immunefiLead()]);
+  let calls = 0;
+  retry.env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://immunefi.com/bug-bounty/" || String(url) === "https://immunefi.com/bug-bounty") {
+      calls += 1;
+      if (calls === 1) return new Response("slow down", { status: 429 });
+      if (calls === 2) return new Response("upstream", { status: 503 });
+      return htmlResponse(immunefiCatalogHtml(immunefiCatalogRows(), true));
+    }
+    if (String(url).includes("/bug-bounty/cowprotocol/information")) return htmlResponse(SKY_HTML);
+    if (String(url) === "https://immunefi.com/bug-bounty/cowprotocol/scope/") return htmlResponse(cowProtocolScopeHtml());
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "immunefiResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "immunefiResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(stored.immunefiResolved, true);
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowprotocol/information/");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards does not match ambiguous Immunefi titles or treat maxBounty as a floor", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [immunefiLead({
+    title: "Lido Bug Bounty Program",
+    task: "Lido Bug Bounty Program",
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://immunefi.com/bug-bounty/" || String(url) === "https://immunefi.com/bug-bounty") {
+      return htmlResponse(immunefiCatalogHtml([
+        { slug: "lido-finance", project: "Lido Finance", url: "/bug-bounty/lido-finance/information/", maxBounty: 2000000 },
+        { slug: "lido-lend", project: "Lido Lend", url: "/bug-bounty/lido-lend/information/", maxBounty: 250000 },
+      ], true));
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.immunefiResolved, true);
+  assert.equal(stored.programUrl, "https://syncdrop.live?campaign=cowprotocol");
+  assert.equal(stored.rewardFloor, null);
+  assert.equal(stored.repo, "");
 });
