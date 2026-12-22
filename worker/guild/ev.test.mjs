@@ -1774,6 +1774,108 @@ test("failed, expired, and rejected attempts halve offer p_win so a fresh job ra
   }
 });
 
+test("a never-served automatic release does not decay offer p_win or EV", () => {
+  const job = postedOfferJob("lead-ed62b0b555827404");
+  const alone = jobExpectedValues([job])[0];
+  assert.equal(alone.p_win, 0.5);
+  assert.equal(alone.ev, 125);
+
+  const unserved = (extra = {}) => ({
+    id: extra.id || "unserved-plain",
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    status: "released",
+    automatic: true,
+    note: "Released. This automatic claim was never served.",
+    ...extra,
+  });
+  const keepOffer = (claim, label) => {
+    const offered = jobExpectedValues([job], { claims: [claim] })[0];
+    assert.equal(offered.p_win, alone.p_win, label);
+    assert.equal(offered.ev, alone.ev, label);
+  };
+
+  keepOffer(unserved(), "never-served note");
+  keepOffer(unserved({ id: "unserved-grade-0", grade: 0 }), "never-served grade 0");
+  keepOffer(unserved({ id: "unserved-score-0", grade: { score: 0 } }), "never-served grade.score 0");
+  keepOffer(unserved({
+    id: "unserved-reason",
+    note: "",
+    releaseReason: "unserved",
+  }), "releaseReason unserved");
+  keepOffer(unserved({
+    id: "unserved-no-finding",
+    grade: {
+      score: 0,
+      rationale: "Detailed single-file review but no bug found",
+      flags: ["no vulnerability", "limited scope"],
+    },
+  }), "never-served no payable finding");
+  keepOffer(unserved({
+    id: "unserved-no-deliverable",
+    reviewScope: "triage",
+    grade: {
+      score: 0,
+      rationale: "Proposal-only write-up with no executed command.",
+      flags: ["proposal-only", "no executed command"],
+    },
+  }), "never-served no deliverable");
+});
+
+test("real prior misses still decay offer p_win after never-served releases are ignored", () => {
+  const job = postedOfferJob("lead-real-prior-miss");
+  const miss = (id, extra) => ({
+    id,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    ...extra,
+  });
+  const decays = (claim, label) => {
+    const offered = jobExpectedValues([job], { claims: [claim] })[0];
+    assert.equal(offered.p_win, 0.25, label);
+    assert.equal(offered.ev, 62.5, label);
+  };
+
+  decays(miss("expired", { status: "expired" }), "expired");
+  decays(miss("failed", { status: "failed" }), "failed");
+  decays(miss("rejected", { status: "rejected" }), "rejected");
+  decays(miss("released", { status: "released" }), "normal released draft");
+  decays(miss("released-note", {
+    status: "released",
+    note: "Released. The worker made no progress.",
+  }), "released no-progress draft");
+  decays(miss("no-finding", {
+    status: "submitted",
+    grade: {
+      score: 35,
+      rationale: "Detailed single-file review but no bug found",
+      flags: ["no vulnerability", "limited scope"],
+    },
+  }), "no payable finding");
+  decays(miss("no-deliverable", {
+    status: "submitted",
+    grade: {
+      score: 35,
+      rationale: "Proposal-only write-up with no executed command.",
+      flags: ["proposal-only", "no executed command"],
+    },
+  }), "no deliverable");
+
+  const mixed = jobExpectedValues([job], {
+    claims: [
+      miss("unserved", {
+        status: "released",
+        automatic: true,
+        note: "Released. This automatic claim was never served.",
+        grade: 0,
+      }),
+      miss("real-miss", { status: "expired" }),
+    ],
+  })[0];
+  assert.equal(mixed.p_win, 0.25);
+  assert.equal(mixed.ev, 62.5);
+});
+
 function postedOfferJob(id) {
   return {
     id,
