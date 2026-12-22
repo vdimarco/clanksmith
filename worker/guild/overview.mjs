@@ -179,6 +179,17 @@ export function ownerNoDeliverable(claim) {
   return ungradedProposalDraft(claim);
 }
 
+// Owner delivery: a finite stored grade at or above this is ready to submit.
+export const OWNER_DELIVERY_MIN_GRADE = 60;
+
+// Finite grades below the owner delivery threshold are drafts, not
+// submission-ready work. Ungraded claims stay eligible when they pass
+// ownerNoDeliverable.
+export function isLowGradeForOwnerDelivery(claim) {
+  const score = claim?.grade?.score;
+  return Number.isFinite(score) && score < OWNER_DELIVERY_MIN_GRADE;
+}
+
 function deliveryOverview(claims, now, closedJobs) {
   const groups = new Map();
   let served_for_delivery_24h = 0;
@@ -187,6 +198,7 @@ function deliveryOverview(claims, now, closedJobs) {
   let closedUpstream = 0;
   let noPayableFinding = 0;
   let noDeliverable = 0;
+  let lowGrade = 0;
   const closed = externallyClosedJobIds(closedJobs);
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
@@ -224,6 +236,10 @@ function deliveryOverview(claims, now, closedJobs) {
       noDeliverable += 1;
       continue;
     }
+    if (isLowGradeForOwnerDelivery(claim)) {
+      lowGrade += 1;
+      continue;
+    }
     let row = groups.get(payer || "");
     if (!row) {
       row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
@@ -243,7 +259,7 @@ function deliveryOverview(claims, now, closedJobs) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding, noDeliverable };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding, noDeliverable, lowGrade };
 }
 
 function modeOf(job) {
