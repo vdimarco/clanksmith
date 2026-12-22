@@ -389,6 +389,7 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
     .filter((job) => modeOf(job) === "live" && job.workBrief && !closed.has(String(job.id || "").replace(/^draft-/, "")))
     .map((job) => {
       const price = quotedBounty(job);
+      const url = String(job.programUrl || job.sourceUrl || "").trim();
       return {
         id: job.id,
         title: job.title || job.id,
@@ -396,7 +397,18 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
         ...(price.payer ? { payer: price.payer } : {}),
         ...(price.amount ? { amount: price.amount } : {}),
         ...(price.currency ? { currency: price.currency } : {}),
+        ...(url ? { url } : {}),
       };
+    })
+    .sort((a, b) => {
+      const left = Number(a.amount);
+      const right = Number(b.amount);
+      const leftPriced = Number.isFinite(left);
+      const rightPriced = Number.isFinite(right);
+      if (!leftPriced && !rightPriced) return String(a.id).localeCompare(String(b.id));
+      if (!leftPriced) return 1;
+      if (!rightPriced) return -1;
+      return (right - left) || String(a.id).localeCompare(String(b.id));
     });
   const recentLeads = (jobs || [])
     .filter((job) => String(job?.id || "").startsWith("lead-"))

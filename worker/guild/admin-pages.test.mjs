@@ -1329,3 +1329,49 @@ test("the leads page lets admins attach a GitHub repo URL to live-blocked stored
   assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 1);
   assert.doesNotMatch(section, /name="id" value="gh-live-board"/);
 });
+
+test("the leads page renders live-target source links for safe HTTPS URLs", () => {
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3, live: 3 },
+        liveTargets: [
+          {
+            id: "lead-high",
+            title: "High live bounty",
+            testMode: "live",
+            payer: "Immunefi",
+            amount: "200000",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/high/information",
+          },
+          {
+            id: "lead-http",
+            title: "Insecure live bounty",
+            testMode: "live",
+            payer: "Live Co",
+            amount: "1000",
+            currency: "USD",
+            url: "http://insecure.example/listing",
+          },
+          {
+            id: "lead-js",
+            title: "Script live bounty",
+            testMode: "live",
+            url: "javascript:alert(1)",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="live-targets"/);
+  const section = page.split('id="live-targets"')[1].split("</section>")[0];
+  assert.match(section, /High live bounty/);
+  assert.match(section, /<a href="https:\/\/immunefi.com\/bug-bounty\/high\/information" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /Insecure live bounty/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.match(section, /Script live bounty/);
+  assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
+  assert.equal((section.match(/>source<\/a>/g) || []).length, 1);
+});
