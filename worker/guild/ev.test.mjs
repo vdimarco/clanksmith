@@ -1028,8 +1028,10 @@ test("owner estimate omits QA and failed submissions but preserves real work and
   assert.deepEqual(desk.state.claims, before);
   assert.deepEqual(desk.state.ledger, []);
   const html = renderAdmin({ state: view, page: "claims" });
+  const queue = html.slice(html.indexOf('id="queue"'));
   assert.match(html, /Test or preview work/);
-  assert.match(html, /No deliverable/);
+  assert.match(queue, /2 submitted claims are hidden from this queue: 2 no deliverable/);
+  assert.doesNotMatch(queue, /claim\?id=failed|claim\?id=assigned/);
 });
 
 test("all paid cohorts value a real submission after a failed attempt without inventing a receipt", async () => {

@@ -11,6 +11,7 @@ import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokConnectLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
+import { externallyClosedJobIds, ownerReviewSkipReason } from "./overview.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
 import { sumCapacity } from "./capacity.mjs";
 import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
@@ -1830,7 +1831,16 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
   const payoutFor = (memberId) => (state.members || []).find((member) => member.id === memberId) || {};
-  const pending = submitted.filter(ownerReview).sort(compareByExpectedValue);
+  const externallyClosed = externallyClosedJobIds(state.closedJobs);
+  const ownerSubmitted = submitted.filter(ownerReview);
+  const hiddenReview = { closedUpstream: 0, noPayableFinding: 0, noDeliverable: 0 };
+  const pending = [];
+  for (const claim of ownerSubmitted) {
+    const skip = ownerReviewSkipReason(claim, externallyClosed);
+    if (skip) hiddenReview[skip] += 1;
+    else pending.push(claim);
+  }
+  pending.sort(compareByExpectedValue);
   const automatic = submitted.filter(claim => !ownerReview(claim));
   const payoutText = (memberId) => {
     const member = payoutFor(memberId);
@@ -1974,7 +1984,13 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>`;
-  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const hiddenReviewCount = hiddenReview.closedUpstream + hiddenReview.noPayableFinding + hiddenReview.noDeliverable;
+  const hiddenReviewNote = hiddenReviewCount ? `<p class="meta">${esc(hiddenReviewCount)} submitted ${hiddenReviewCount === 1 ? "claim is" : "claims are"} hidden from this queue: ${[
+    hiddenReview.closedUpstream ? hiddenReview.closedUpstream + " closed upstream" : "",
+    hiddenReview.noPayableFinding ? hiddenReview.noPayableFinding + " no payable finding" : "",
+    hiddenReview.noDeliverable ? hiddenReview.noDeliverable + " no deliverable" : "",
+  ].filter(Boolean).join(", ")}. They remain in the claims table and at their claim URLs.</p>` : "";
+  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${hiddenReviewNote}${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
   const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
@@ -2000,9 +2016,10 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
   return adminShell(current, note, sections[current]);
 }
 
-function reviewOrder(claims) {
+function reviewOrder(claims, closedJobs) {
+  const closed = externallyClosedJobIds(closedJobs);
   return (claims || [])
-    .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim))
+    .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim) && !ownerReviewSkipReason(claim, closed))
     .slice()
     .sort(compareByExpectedValue);
 }
@@ -2106,7 +2123,7 @@ ${approved ? "" : `<form method="post" action="/guild/admin/rework">
 }
 
 export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
-  const queue = reviewOrder(state.claims || []);
+  const queue = reviewOrder(state.claims || [], state.closedJobs);
   const index = queue.findIndex((row) => row.id === claim.id);
   const prev = index > 0 ? queue[index - 1] : null;
   const next = index >= 0 && index < queue.length - 1 ? queue[index + 1] : (index < 0 ? queue[0] : null);

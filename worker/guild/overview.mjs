@@ -152,6 +152,16 @@ export function externallyClosedJobIds(closedJobs) {
   return ids;
 }
 
+// Same read-only skip reasons the owner review queue uses. Closed upstream is
+// checked first so a claim is counted in only one hidden category.
+export function ownerReviewSkipReason(claim, externallyClosed) {
+  const closed = externallyClosed instanceof Set ? externallyClosed : externallyClosedJobIds(externallyClosed);
+  if (closed.has(deliveryJobId(claim))) return "closedUpstream";
+  if (isNoPayableFinding(claim)) return "noPayableFinding";
+  if (isNoDeliverable(claim)) return "noDeliverable";
+  return "";
+}
+
 function acceptedStamp(claim) {
   for (const key of ["reviewedAt", "submittedAt", "claimedAt"]) {
     const value = Number(claim?.[key]);
@@ -346,17 +356,18 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   let reviewNoPayableFinding = 0;
   let reviewNoDeliverable = 0;
   for (const claim of ownerSubmitted) {
-    if (externallyClosed.has(deliveryJobId(claim))) {
+    const skip = ownerReviewSkipReason(claim, externallyClosed);
+    if (skip === "closedUpstream") {
       reviewClosedUpstream += 1;
       continue;
     }
     // Inspect the stored grade. Test work overwrites evNote, so the forecast
     // note cannot decide whether the owner queue should keep this draft.
-    if (isNoPayableFinding(claim)) {
+    if (skip === "noPayableFinding") {
       reviewNoPayableFinding += 1;
       continue;
     }
-    if (isNoDeliverable(claim)) {
+    if (skip === "noDeliverable") {
       reviewNoDeliverable += 1;
       continue;
     }
