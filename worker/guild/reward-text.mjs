@@ -3,7 +3,7 @@
 // A maximum, a pool, and an "up to" line stay out of the floor.
 
 import { quotedBounty } from "./bounty.mjs";
-import { canonicalUrl, readLeadJobs, writeLeadJobs } from "./leads.mjs";
+import { canonicalUrl, dedupeLeadJobs, readLeadJobs, writeLeadJobs } from "./leads.mjs";
 import { presentJob } from "./repo-brief.mjs";
 import { rewardFloorOf } from "./reward-floor.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
@@ -1794,9 +1794,11 @@ async function mapLimit(items, limit, fn) {
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
   if (!kv?.get || !kv?.put || typeof fetchImpl !== "function") return { checked: 0, filled: 0 };
-  const jobs = await readLeadJobs(kv);
+  let jobs = await readLeadJobs(kv);
   if (!jobs.length) return { checked: 0, filled: 0 };
-  let changed = false;
+  const collapsedStart = dedupeLeadJobs(jobs);
+  let changed = collapsedStart.length !== jobs.length;
+  jobs = collapsedStart;
   const xProgramReady = new Set();
   const token = xReadToken(env);
   const xPending = [];
@@ -2106,6 +2108,9 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     finishScopeRepoCheck(job);
     changed = true;
   }
+  const collapsedEnd = dedupeLeadJobs(jobs);
+  if (collapsedEnd.length !== jobs.length) changed = true;
+  jobs = collapsedEnd;
   if (changed) await writeLeadJobs(kv, jobs);
   return { checked: pending.length + scopePending.length, filled };
 }

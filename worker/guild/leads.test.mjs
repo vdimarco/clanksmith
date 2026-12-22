@@ -18,6 +18,8 @@ import {
   programKey,
   readLeadJobs,
   resolveLeadUrl,
+  titleDedupeKey,
+  dedupeLeadJobs,
   workBriefFor,
   writeLeadJobs,
 } from "./leads.mjs";
@@ -91,6 +93,17 @@ test("program pages and reposts dedupe to one job", async () => {
   assert.equal(programKey("https://hackenproof.com/audit-programs/beldex-audit-contest"), "hackenproof:beldex-audit-contest");
   assert.equal(programKey("https://bugcrowd.com/engagements/wallet"), programKey("https://www.bugcrowd.com/wallet"));
   assert.equal(programKey("https://app.intigriti.com/researcher/programs/acme/wallet/detail"), programKey("https://www.intigriti.com/programs/acme/wallet"));
+  assert.equal(programKey("https://audits.sherlock.xyz/bug-bounties/455"), "sherlock:bug-bounties:455");
+  assert.equal(programKey("https://app.sherlock.xyz/audits/bug-bounties/233"), "sherlock:bug-bounties:233");
+  assert.equal(programKey("https://audits.sherlock.xyz/contests/901"), "sherlock:contests:901");
+  assert.equal(programKey("https://hackerone.com/github"), "hackerone:github");
+  assert.equal(programKey("https://hackerone.com/security?type=team"), "hackerone:security");
+  assert.equal(programKey("https://code4rena.com/audits/2024-01-acme"), "code4rena:2024-01-acme");
+  assert.equal(programKey("https://code4rena.com/reports/2024-01-acme"), "code4rena:2024-01-acme");
+  assert.equal(programKey("https://cantina.xyz/competitions/hsuite"), "cantina:hsuite");
+  assert.equal(programKey("https://cantina.xyz/bounties/wallet"), "cantina:wallet");
+  assert.equal(programKey("https://algora.io/acme/bounties"), "algora:acme");
+  assert.equal(programKey("https://algora.io/acme/bounties/42"), "algora:acme/42");
 
   const first = await importLeads([], [lead({
     url: "https://immunefi.com/bug-bounty/acme/information/?utm_source=x",
@@ -119,6 +132,86 @@ test("program pages and reposts dedupe to one job", async () => {
   })], NOW);
   assert.equal(other.created.length, 1);
   assert.notEqual(other.created[0].id, first.created[0].id);
+});
+
+test("cross-platform titles and stored duplicates collapse to the richer lead", async () => {
+  assert.equal(titleDedupeKey("Mezzanine bug bounty"), titleDedupeKey("Mezzanine bug bounty on Sherlock"));
+  assert.equal(titleDedupeKey("Osero Sherlock bug bounty"), titleDedupeKey("Osero Bug Bounty Program"));
+  assert.equal(titleDedupeKey("HSuite DualDefense Audit Contest (HackenProof)"), titleDedupeKey("HackenProof x HSuite DualDefense Audit Contest"));
+  assert.equal(titleDedupeKey("Zama bug bounty (Immunefi)"), titleDedupeKey("Zama Bug Bounty"));
+  assert.notEqual(titleDedupeKey("Osero Bug Bounty Program"), titleDedupeKey("Inverse Finance"));
+  assert.equal(titleDedupeKey("Mezzanine bug bounty"), "title:mezzanine");
+
+  const unresolved = {
+    id: "lead-mezzanine-x",
+    title: "Mezzanine bug bounty",
+    programUrl: "https://x.com/i/status/111",
+    sourceUrl: "https://x.com/i/status/111",
+    sourcePostUrl: "https://x.com/i/status/111",
+    keys: ["url:https://x.com/i/status/111", "title:mezzanine"],
+    workBrief: "Read the X post.",
+    repo: "",
+    createdAt: 1,
+  };
+  const resolved = {
+    id: "lead-mezzanine-sherlock",
+    title: "Mezzanine bug bounty on Sherlock",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/880",
+    sourceUrl: "https://x.com/scout/status/222",
+    sourcePostUrl: "",
+    keys: ["url:https://audits.sherlock.xyz/bug-bounties/880"],
+    workBrief: "Read the Sherlock program.",
+    repo: "https://github.com/mezzanine/core",
+    rewardFloor: { amount: "1000", currency: "USDC" },
+    reward: "Low 1000 USDC",
+    createdAt: 2,
+  };
+  const unrelated = {
+    id: "lead-inverse",
+    title: "Inverse Finance",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/233",
+    sourceUrl: "https://audits.sherlock.xyz/bug-bounties/233",
+    keys: ["url:https://audits.sherlock.xyz/bug-bounties/233", "program:sherlock:bug-bounties:233"],
+    workBrief: "Read Inverse.",
+    repo: "https://github.com/InverseFinance/inverse-protocol",
+    createdAt: 3,
+  };
+  const collapsed = dedupeLeadJobs([unresolved, resolved, unrelated]);
+  assert.equal(collapsed.length, 2);
+  const mezzanine = collapsed.find((job) => job.id === "lead-mezzanine-sherlock");
+  assert.ok(mezzanine);
+  assert.equal(mezzanine.repo, "https://github.com/mezzanine/core");
+  assert.equal(mezzanine.programUrl, "https://audits.sherlock.xyz/bug-bounties/880");
+  assert.equal(mezzanine.sourcePostUrl, "https://x.com/i/status/111");
+  assert.equal(mezzanine.reward, "Low 1000 USDC");
+  assert.equal(collapsed.some((job) => job.id === "lead-inverse"), true);
+  assert.equal(collapsed.some((job) => job.id === "lead-mezzanine-x"), false);
+
+  const imported = await importLeads([unresolved, resolved, unrelated], [], NOW);
+  assert.equal(imported.jobs.length, 2);
+  assert.equal(imported.jobs.some((job) => job.id === "lead-mezzanine-sherlock"), true);
+
+  const hsuiteA = {
+    id: "lead-hsuite-a",
+    title: "HSuite DualDefense Audit Contest (HackenProof)",
+    programUrl: "https://hackenproof.com/audit-programs/hsuite-dualdefense",
+    sourceUrl: "https://hackenproof.com/audit-programs/hsuite-dualdefense",
+    workBrief: "Contest.",
+    createdAt: 4,
+  };
+  const hsuiteB = {
+    id: "lead-hsuite-b",
+    title: "HackenProof x HSuite DualDefense Audit Contest",
+    programUrl: "https://hackenproof.com/audit-programs/hsuite-dualdefense/",
+    sourceUrl: "https://x.com/scout/status/333",
+    sourcePostUrl: "https://x.com/scout/status/333",
+    workBrief: "",
+    createdAt: 5,
+  };
+  const hsuite = dedupeLeadJobs([hsuiteA, hsuiteB]);
+  assert.equal(hsuite.length, 1);
+  assert.equal(hsuite[0].id, "lead-hsuite-a");
+  assert.equal(hsuite[0].sourcePostUrl, "https://x.com/scout/status/333");
 });
 
 test("the same program title from an X post and a platform page is one job", async () => {
@@ -3354,4 +3447,68 @@ test("refreshLeadRewards resolves a HackenProof program URL by slug and does not
   stored = (await readLeadJobs(kept.kv))[0];
   assert.equal(stored.repo, "https://github.com/Beldex-Coin/existing");
   assert.equal(stored.amount, "40000");
+});
+
+test("refreshLeadRewards collapses stored duplicate paid leads after program resolution", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [
+    {
+      id: "lead-zama-hold",
+      keys: ["url:https://immunefi.com/bug-bounty/zama/information", "program:immunefi:zama", "title:zama"],
+      kind: "bug_bounty",
+      title: "Zama bug bounty (Immunefi)",
+      programUrl: "https://immunefi.com/bug-bounty/zama/information",
+      sourceUrl: "https://immunefi.com/bug-bounty/zama/information",
+      sourcePostUrl: "",
+      repo: "",
+      workBrief: "Read Zama.",
+      reward: "Low 1000",
+      rewardFloor: { amount: "1000", currency: "USD" },
+      repoChecked: true,
+      scopeRepoChecked: true,
+      createdAt: 1,
+    },
+    {
+      id: "lead-zama-open",
+      keys: ["url:https://x.com/i/status/444", "title:zama"],
+      kind: "bug_bounty",
+      title: "Zama Bug Bounty",
+      programUrl: "https://immunefi.com/bug-bounty/zama/information",
+      sourceUrl: "https://x.com/i/status/444",
+      sourcePostUrl: "https://x.com/i/status/444",
+      repo: "https://github.com/zama-ai/fhevm",
+      workBrief: "Clone Zama.",
+      reward: "",
+      rewardFloor: null,
+      repoChecked: true,
+      xResolved: true,
+      createdAt: 2,
+    },
+    {
+      id: "lead-other",
+      keys: ["url:https://immunefi.com/bug-bounty/sky", "program:immunefi:sky", "title:sky"],
+      kind: "bug_bounty",
+      title: "Sky bug bounty (Immunefi)",
+      programUrl: "https://immunefi.com/bug-bounty/sky",
+      sourceUrl: "https://immunefi.com/bug-bounty/sky",
+      repo: "https://github.com/sky-ecosystem/dss",
+      workBrief: "Read Sky.",
+      reward: "Low 1",
+      rewardFloor: { amount: "1", currency: "USD" },
+      repoChecked: true,
+      scopeRepoChecked: true,
+      createdAt: 3,
+    },
+  ]);
+  env.GUILD_FETCH = async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = await readLeadJobs(kv);
+  assert.equal(stored.length, 2);
+  const zama = stored.find((job) => String(job.title).toLowerCase().includes("zama"));
+  assert.ok(zama);
+  assert.equal(zama.repo, "https://github.com/zama-ai/fhevm");
+  assert.equal(zama.programUrl, "https://immunefi.com/bug-bounty/zama/information");
+  assert.equal(zama.sourcePostUrl, "https://x.com/i/status/444");
+  assert.equal(zama.rewardFloor.amount, "1000");
+  assert.equal(stored.some((job) => job.id === "lead-other"), true);
 });
