@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_WEIGHT, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_BY_TIER, OPEN_ENDED_DISCOVERY_WEIGHT, openEndedDiscoveryWeight, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
@@ -2078,8 +2078,9 @@ test("contest prize pools are not reward floors and do not outrank real severity
   assert.equal(byId[inverse.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
   assert.equal(byId[inverse.id].ev, 25);
   assert.equal(byId[cow.id].evBasis, "reward_floor");
-  assert.equal(byId[cow.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
-  assert.equal(byId[cow.id].ev, 25);
+  assert.equal(byId[cow.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_BY_TIER.medium);
+  assert.equal(byId[cow.id].ev, 12.5);
+  assert.ok(byId[cow.id].ev < byId[inverse.id].ev);
   assert.ok(byId[contestCatalog.id].ev < byId[inverse.id].ev);
 
   const order = orderJobsByExpectedValue([contestCatalog, inverse, cow]);
@@ -2200,8 +2201,8 @@ test("fixed-price issue bounties outrank open-ended reward_floor programs in off
   assert.equal(offers[expensify.id].p_win, 0.5);
   assert.equal(offers[expensify.id].ev, 125);
   assert.equal(offers[openEnded.id].evBasis, "reward_floor");
-  assert.equal(offers[openEnded.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
-  assert.equal(offers[openEnded.id].ev, 25);
+  assert.equal(offers[openEnded.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_BY_TIER.medium);
+  assert.equal(offers[openEnded.id].ev, 12.5);
   assert.ok(offers[openEnded.id].ev > 0);
   assert.equal(offers[programMax.id].evBasis, "program_max");
   assert.equal(offers[programMax.id].ev, 0);
@@ -2211,8 +2212,8 @@ test("fixed-price issue bounties outrank open-ended reward_floor programs in off
     claims: [{ jobId: "draft-" + openEnded.id, sourceJobId: openEnded.id, status: "released" }],
   })[0];
   assert.equal(missed.evBasis, "reward_floor");
-  assert.equal(missed.p_win, 0.25 * OPEN_ENDED_DISCOVERY_WEIGHT);
-  assert.equal(missed.ev, 12.5);
+  assert.equal(missed.p_win, 0.0063);
+  assert.equal(missed.ev, 6.3);
 
   const ranked = orderJobsByExpectedValue([openEnded, programMax, research, expensify, dozer, codeBounty]);
   // Equal $250 offers keep incoming order, so Expensify stays ahead of Dozer.
@@ -2703,4 +2704,116 @@ test("GET /guild/admin JSON forwards lead kind so fixed code_bounty claims price
   const catalog = await guildJobs(env);
   assert.equal(catalog.find((job) => job.id === posted.id).kind, "code_bounty");
   assert.equal(catalog.find((job) => job.id === bug.id).kind, "bug_bounty");
+});
+
+test("open-ended discovery weight scales with reward floor severity tier", () => {
+  assert.equal(OPEN_ENDED_DISCOVERY_WEIGHT, 0.05);
+  assert.deepEqual({ ...OPEN_ENDED_DISCOVERY_BY_TIER }, {
+    informational: 0.05,
+    low: 0.05,
+    medium: 0.025,
+    high: 0.01,
+    critical: 0.005,
+  });
+
+  const floorJob = (id, source, extra = {}) => ({
+    id,
+    kind: "bug_bounty",
+    title: id,
+    workBrief: "yes",
+    payLine: "up to $100,000",
+    amount: "100000",
+    currency: "USD",
+    rewardFloor: { amount: "1000", currency: "USD", source },
+    repo: "https://github.com/example/" + id,
+    ...extra,
+  });
+
+  const informational = floorJob("lead-floor-informational", "Informational | 1,000 USD");
+  const low = floorJob("lead-floor-low", "Low | 1,000 USD");
+  const medium = floorJob("lead-floor-medium", "Medium | 1,000 USD");
+  const high = floorJob("lead-floor-high", "High | 1,000 USD");
+  const critical = floorJob("lead-floor-critical", "Critical Flat: $1,000");
+  const offers = Object.fromEntries(jobExpectedValues([
+    informational, low, medium, high, critical,
+  ]).map((row) => [row.id, row]));
+
+  for (const [job, tier] of [
+    [informational, "informational"],
+    [low, "low"],
+    [medium, "medium"],
+    [high, "high"],
+    [critical, "critical"],
+  ]) {
+    assert.equal(offers[job.id].evBasis, "reward_floor", tier);
+    assert.equal(offers[job.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_BY_TIER[tier], tier);
+    assert.equal(offers[job.id].ev, 1000 * 0.5 * OPEN_ENDED_DISCOVERY_BY_TIER[tier], tier);
+    assert.equal(openEndedDiscoveryWeight(offers[job.id].rewardFloor), OPEN_ENDED_DISCOVERY_BY_TIER[tier], tier);
+  }
+  assert.ok(offers[low.id].ev > offers[medium.id].ev);
+  assert.ok(offers[medium.id].ev > offers[high.id].ev);
+  assert.ok(offers[high.id].ev > offers[critical.id].ev);
+
+  const rankedTiers = orderJobsByExpectedValue([critical, high, medium, low]);
+  assert.deepEqual(rankedTiers.map((row) => row.job.id), [low.id, medium.id, high.id, critical.id]);
+
+  const plyra = floorJob("lead-ca601f504aef5f52", "Critical Flat: $1,000");
+  const inverse = floorJob("lead-b0b222ebc10813f8", "Low | 1,000 USD");
+  const codeBounty = {
+    id: "lead-code-bounty-300",
+    kind: "code_bounty",
+    title: "Fixed $300 issue bounty",
+    payLine: "$300 USD",
+    amount: "300",
+    currency: "USD",
+    programUrl: "https://github.com/example/bounty/issues/9",
+    sourceUrl: "https://github.com/example/bounty/issues/9",
+    workBrief: "Program: https://github.com/example/bounty/issues/9.",
+    repo: "https://github.com/example/bounty",
+    competingProposals: 26,
+  };
+  const missedCritical = jobExpectedValues([plyra], {
+    claims: [{ id: "plyra-miss", jobId: "draft-" + plyra.id, sourceJobId: plyra.id, status: "released" }],
+  })[0];
+  const lowOffer = jobExpectedValues([inverse])[0];
+  const codeOffer = jobExpectedValues([codeBounty])[0];
+  assert.equal(missedCritical.evBasis, "reward_floor");
+  assert.ok(missedCritical.ev < lowOffer.ev);
+  assert.ok(missedCritical.ev < codeOffer.ev);
+  const rankedLive = orderJobsByExpectedValue([plyra, inverse, codeBounty], {
+    claims: [{ id: "plyra-miss", jobId: "draft-" + plyra.id, sourceJobId: plyra.id, status: "released" }],
+  });
+  assert.equal(rankedLive[0].job.id, inverse.id);
+  assert.ok(rankedLive.findIndex((row) => row.job.id === codeBounty.id) < rankedLive.findIndex((row) => row.job.id === plyra.id));
+  assert.equal(rankedLive[rankedLive.length - 1].job.id, plyra.id);
+
+  const unlabeled = floorJob("lead-floor-unlabeled", "Minimum bounty $1,000");
+  const unlabeledOffer = jobExpectedValues([unlabeled])[0];
+  assert.equal(openEndedDiscoveryWeight(unlabeledOffer.rewardFloor), OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(unlabeledOffer.p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(unlabeledOffer.ev, 25);
+  assert.equal(openEndedDiscoveryWeight({ source: "Critical and Low $1,000" }), OPEN_ENDED_DISCOVERY_BY_TIER.low);
+  assert.equal(openEndedDiscoveryWeight({ tier: "High", source: "Low | 1,000 USD" }), OPEN_ENDED_DISCOVERY_BY_TIER.high);
+
+  const claim = annotateExpectedValues([{
+    id: "critical-claim",
+    status: "submitted",
+    sourceJobId: critical.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [critical])[0];
+  assert.equal(claim.evBasis, "reward_floor");
+  // Claim EV stays on the stated floor. Discovery discount is offer ranking only.
+  assert.equal(claim.ev, 100);
+  assert.equal(claimExpectedValue({
+    id: "critical-claim",
+    status: "submitted",
+    sourceJobId: critical.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }, { jobs: [critical] }).ev, 100);
 });

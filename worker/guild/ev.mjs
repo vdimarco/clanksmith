@@ -62,7 +62,45 @@ const UNKNOWN_COMPETITION_WEIGHT = 0.5;
 // Chance that one worker session discovers a valid payable vulnerability in an
 // open-ended bug-bounty program priced by severity-tier floor. Provisional until
 // real payouts calibrate it. Applied only to pre-claim offer ranking.
+// OPEN_ENDED_DISCOVERY_WEIGHT is the baseline/fallback when the floor has no
+// recognized severity. Higher tiers are rarer, so they get a smaller weight.
 export const OPEN_ENDED_DISCOVERY_WEIGHT = 0.05;
+export const OPEN_ENDED_DISCOVERY_BY_TIER = Object.freeze({
+  informational: 0.05,
+  low: 0.05,
+  medium: 0.025,
+  high: 0.01,
+  critical: 0.005,
+});
+const OPEN_ENDED_TIER_RANK = Object.freeze({
+  informational: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+});
+const OPEN_ENDED_TIER = /\b(informational|low|medium|high|critical)\b/gi;
+
+function recognizedTier(value) {
+  const tier = String(value || "").trim().toLowerCase();
+  return Object.hasOwn(OPEN_ENDED_DISCOVERY_BY_TIER, tier) ? tier : "";
+}
+
+// Discovery weight for an open-ended reward floor. Prefer floor.tier when it
+// names a known severity. Otherwise read floor.source and, if several tiers
+// appear, keep the least severe (informational < low < medium < high < critical).
+export function openEndedDiscoveryWeight(floor) {
+  const named = recognizedTier(floor?.tier);
+  if (named) return OPEN_ENDED_DISCOVERY_BY_TIER[named];
+  const source = String(floor?.source || "");
+  let least = "";
+  for (const match of source.matchAll(OPEN_ENDED_TIER)) {
+    const tier = match[1].toLowerCase();
+    if (!least || OPEN_ENDED_TIER_RANK[tier] < OPEN_ENDED_TIER_RANK[least]) least = tier;
+  }
+  return least ? OPEN_ENDED_DISCOVERY_BY_TIER[least] : OPEN_ENDED_DISCOVERY_WEIGHT;
+}
+
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
 export const USD_RATE = Object.freeze({
   USD: 1,
@@ -658,9 +696,9 @@ function rankingFloor(job, source) {
 // Unpaid practice work is 0. This is the offer value used to serve work.
 // A submitted claim reads the same stated floor. The stored claim amount stays put.
 // An open-ended reward_floor offer still needs a novel payable finding, so its
-// p_win is multiplied by OPEN_ENDED_DISCOVERY_WEIGHT. Fixed-price posted rewards,
-// single-issue code_bounty leads, Proximity Prize jobs, and commissioned jobs
-// keep the competition p_win.
+// p_win is multiplied by the discovery weight for that floor's severity tier.
+// Fixed-price posted rewards, single-issue code_bounty leads, Proximity Prize
+// jobs, and commissioned jobs keep the competition p_win.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];
@@ -686,7 +724,7 @@ export function jobExpectedValues(jobs, context = {}) {
     const useFloor = priced != null && basis.evBasis !== "priced";
     const amount = useFloor ? priced : basis.amount;
     const offerP = offerWin(job, peers, source);
-    const p_win = useFloor ? roundProb(offerP * OPEN_ENDED_DISCOVERY_WEIGHT) : offerP;
+    const p_win = useFloor ? roundProb(offerP * openEndedDiscoveryWeight(floor)) : offerP;
     return {
       id: job?.id,
       ev: roundUsd(amount * p_win),
