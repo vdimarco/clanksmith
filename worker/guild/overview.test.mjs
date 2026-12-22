@@ -1044,6 +1044,7 @@ test("overview.delivery counts accepted links and a member records one only on t
     closedUpstream: 0,
     noPayableFinding: 0,
     noDeliverable: 0,
+    lowGrade: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
@@ -1539,9 +1540,10 @@ test("overview.delivery hides ungraded no-tests proposal drafts and keeps graded
   const overview = buildGuildOverview({ claims, now: NOW });
   assert.deepEqual(claims, before);
   assert.deepEqual(overview.delivery.payers, [
-    { payer: "Expensify", linked: 1, unlinked: 3, oldestUnlinkedMs: 10 * day, oldestUnlinkedLabel: "10d 0h" },
+    { payer: "Expensify", linked: 1, unlinked: 2, oldestUnlinkedMs: 3 * day, oldestUnlinkedLabel: "3d 0h" },
   ]);
   assert.equal(overview.delivery.noDeliverable, 2);
+  assert.equal(overview.delivery.lowGrade, 1);
   assert.equal(overview.delivery.noPayableFinding, 0);
   assert.equal(overview.delivery.closedUpstream, 0);
 });
@@ -1592,7 +1594,6 @@ test("owner delivery queue ranks higher EV and grade and drops no-deliverable ac
   const view = await book.adminState({ now, jobs: [] });
   assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
     "claim-high-80",
-    "claim-low-35",
     "claim-ungraded-old",
   ]);
   const top = view.overview.delivery.ownerQueue[0];
@@ -1600,11 +1601,91 @@ test("owner delivery queue ranks higher EV and grade and drops no-deliverable ac
   assert.equal(top.grade, 80);
   assert.equal(typeof top.ev, "number");
   assert.ok(top.ev > view.overview.delivery.ownerQueue[1].ev);
-  assert.equal(view.overview.delivery.ownerQueue[2].grade, null);
+  assert.equal(view.overview.delivery.ownerQueue[1].grade, null);
   const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   assert.equal(expensify.linked, 1);
-  assert.equal(expensify.unlinked, 2);
+  assert.equal(expensify.unlinked, 1);
   assert.equal(view.overview.delivery.noDeliverable, 1);
+  assert.equal(view.overview.delivery.lowGrade, 1);
+});
+
+test("overview.delivery hides low-grade accepted drafts and keeps ready, ungraded, or already linked work", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const claims = [
+    {
+      id: "ready-80",
+      status: "accepted",
+      payer: "Ubiquity",
+      amount: "250",
+      jobId: "draft-ubiquity-os-marketplace",
+      sourceJobId: "ubiquity-os-marketplace",
+      reviewedAt: NOW - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    },
+    {
+      id: "ready-60",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ready-60",
+      sourceJobId: "gh-expensify-ready-60",
+      reviewedAt: NOW - 3 * day,
+      grade: { score: 60, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "ungraded-evidence",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ungraded-evidence",
+      sourceJobId: "gh-expensify-ungraded-evidence",
+      reviewedAt: NOW - 4 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    },
+    {
+      id: "low-45",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-low-45",
+      sourceJobId: "gh-expensify-low-45",
+      reviewedAt: NOW - 6 * day - 8 * 60 * 60 * 1000,
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only; no full-app test; future dates", flags: ["limited scope"] },
+    },
+    {
+      id: "low-35",
+      status: "accepted",
+      payer: "javelin-anticheat",
+      amount: "250",
+      jobId: "draft-gh-javelin-anticheat",
+      sourceJobId: "gh-javelin-anticheat",
+      reviewedAt: NOW - 4 * day - 22 * 60 * 60 * 1000,
+      grade: { score: 35, source: "heuristic", rationale: "local only; wine only; no MSVC build; self-reported", flags: ["limited scope"] },
+    },
+    {
+      id: "linked-low-45",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-low-45",
+      sourceJobId: "gh-expensify-linked-low-45",
+      reviewedAt: NOW - 8 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-45",
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only", flags: ["limited scope"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 1, unlinked: 2, oldestUnlinkedMs: 4 * day, oldestUnlinkedLabel: "4d 0h" },
+    { payer: "Ubiquity", linked: 0, unlinked: 1, oldestUnlinkedMs: 2 * day, oldestUnlinkedLabel: "2d 0h" },
+  ]);
+  assert.equal(overview.delivery.lowGrade, 2);
+  assert.equal(overview.delivery.noDeliverable, 0);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
 });
 
 test("overview review queue hides externally closed submitted paid claims and keeps approved closures", () => {

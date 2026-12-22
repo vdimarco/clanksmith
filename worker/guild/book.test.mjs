@@ -7586,14 +7586,14 @@ test("ungraded no-tests proposal drafts leave the owner delivery queue and stay 
   assert.deepEqual(desk.state.ledger, ledgerBefore);
   assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
     "claim-payable",
-    "claim-grade-35",
     "claim-ungraded-evidence",
   ]);
   const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
   assert.equal(expensify.linked, 1);
-  assert.equal(expensify.unlinked, 3);
-  assert.equal(expensify.oldestUnlinkedMs, 10 * day);
+  assert.equal(expensify.unlinked, 2);
+  assert.equal(expensify.oldestUnlinkedMs, 3 * day);
   assert.equal(view.overview.delivery.noDeliverable, 2);
+  assert.equal(view.overview.delivery.lowGrade, 1);
   assert.equal(view.claims.find((claim) => claim.id === "claim-ungraded-proposal").status, "accepted");
   assert.equal(view.claims.find((claim) => claim.id === "claim-ungraded-proposal").grade, null);
   assert.equal(desk.state.settings.memberBps, 8000);
@@ -7659,9 +7659,6 @@ test("owner delivery queue ranks higher EV and grade ahead of older lower-grade 
   assert.deepEqual(queue.map((row) => row.id), [
     "claim-high-80",
     "claim-same-ev-high-grade",
-    "claim-low-45",
-    "claim-low-35",
-    "claim-same-ev-low-grade",
     "claim-ungraded-old",
   ]);
   const top = queue[0];
@@ -7670,8 +7667,8 @@ test("owner delivery queue ranks higher EV and grade ahead of older lower-grade 
   assert.equal(typeof top.ev, "number");
   assert.ok(top.ev > queue[1].ev);
   assert.equal(queue.find((row) => row.id === "claim-ungraded-old").grade, null);
-  assert.equal(queue.find((row) => row.id === "claim-same-ev-high-grade").ev, queue.find((row) => row.id === "claim-same-ev-low-grade").ev);
-  assert.ok(queue.find((row) => row.id === "claim-same-ev-high-grade").grade > queue.find((row) => row.id === "claim-same-ev-low-grade").grade);
+  assert.equal(queue.some((row) => ["claim-low-45", "claim-low-35", "claim-same-ev-low-grade"].includes(row.id)), false);
+  assert.equal(view.overview.delivery.lowGrade, 3);
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
@@ -7738,21 +7735,94 @@ test("owner delivery queue ranks deliverable-grade claims ahead of low-grade dra
   const byId = Object.fromEntries(queue.map((row) => [row.id, row]));
   assert.equal(byId["claim-verified-80"].grade, 80);
   assert.equal(byId["claim-verified-80"].ev, 0);
-  assert.ok(byId["claim-low-45"].ev > 0);
   assert.ok(byId["claim-high-70"].ev > byId["claim-verified-80"].ev);
-  assert.equal(byId["claim-same-ev-low-50"].ev, byId["claim-same-ev-low-40"].ev);
-  assert.ok(byId["claim-same-ev-low-50"].grade > byId["claim-same-ev-low-40"].grade);
   assert.equal(byId["claim-ungraded-old"].grade, null);
   assert.deepEqual(queue.map((row) => row.id), [
     "claim-high-70",
     "claim-verified-80",
-    "claim-low-45",
-    "claim-same-ev-low-50",
-    "claim-same-ev-low-40",
     "claim-ungraded-old",
   ]);
-  assert.equal(queue.length, 6);
+  assert.equal(queue.length, 3);
+  assert.equal(view.overview.delivery.lowGrade, 3);
   assert.equal(desk.state.settings.memberBps, 8000);
+});
+
+test("low-grade accepted drafts leave the owner delivery queue and stay counted as lowGrade", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "low-grade-delivery@example.com", handle: "lowgradedelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    workResult: extra.workResult || "",
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-ready-80", "ubiquity-os-marketplace", {
+      title: "Verified marketplace finding",
+      payer: "Ubiquity",
+      reviewedAt: now - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    }),
+    accepted("claim-ready-60", "gh-expensify-ready-60", {
+      reviewedAt: now - 3 * day,
+      grade: { score: 60, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    }),
+    accepted("claim-ungraded-evidence", "gh-expensify-ungraded-evidence", {
+      reviewedAt: now - 4 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    }),
+    accepted("claim-low-45", "gh-expensify-low-45", {
+      reviewedAt: now - 6 * day - 8 * 60 * 60 * 1000,
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only; no full-app test; future dates", flags: ["limited scope"] },
+    }),
+    accepted("claim-low-35", "gh-javelin-anticheat", {
+      payer: "javelin-anticheat",
+      reviewedAt: now - 4 * day - 22 * 60 * 60 * 1000,
+      grade: { score: 35, source: "heuristic", rationale: "local only; wine only; no MSVC build; self-reported", flags: ["limited scope"] },
+    }),
+    accepted("claim-linked-low-45", "gh-expensify-linked-low-45", {
+      reviewedAt: now - 8 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-45",
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only", flags: ["limited scope"] },
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
+    "claim-ready-80",
+    "claim-ready-60",
+    "claim-ungraded-evidence",
+  ]);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  const ubiquity = view.overview.delivery.payers.find((row) => row.payer === "Ubiquity");
+  const javelin = view.overview.delivery.payers.find((row) => row.payer === "javelin-anticheat");
+  assert.equal(expensify.linked, 1);
+  assert.equal(expensify.unlinked, 2);
+  assert.equal(expensify.oldestUnlinkedMs, 4 * day);
+  assert.equal(ubiquity.unlinked, 1);
+  assert.equal(javelin, undefined);
+  assert.equal(view.overview.delivery.lowGrade, 2);
+  assert.equal(view.claims.find((claim) => claim.id === "claim-low-45").status, "accepted");
+  assert.equal(view.claims.find((claim) => claim.id === "claim-low-45").grade.score, 45);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.hasOwn(emptyBook(), "lowGrade"), false);
 });
 
 test("watchJobs includes submitted paid claims and skips submitted research and already closed jobs", async () => {

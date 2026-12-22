@@ -19,7 +19,7 @@ import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, ownerNoDeliverable, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
+import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, isLowGradeForOwnerDelivery, OWNER_DELIVERY_MIN_GRADE, ownerNoDeliverable, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -86,8 +86,6 @@ const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
 // Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
 const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
-// Owner delivery queue: a finite grade at or above this is ready to submit.
-const OWNER_DELIVERY_MIN_GRADE = 60;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 // Scheduled maintenance retries heuristic grades in small batches. The stamp is
 // written before the model call, so a provider outage cannot retry inside this window.
@@ -3429,7 +3427,7 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
   // Stored claims keep historical outcome links that the public payout view can hide.
   const valued = annotateExpectedValues(rows, jobs);
   return valued
-    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !closed.has(deliveryJobId(claim)))
+    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !isLowGradeForOwnerDelivery(claim) && !closed.has(deliveryJobId(claim)))
     .map((claim) => ({
       id: claim.id,
       title: claim.title || claim.jobId || claim.id,
