@@ -5087,7 +5087,7 @@ test("a decline that says the work is no longer open closes that lead or GitHub 
   assert.equal(view.closedJobs.find((row) => row.id === assigned.id).claimId, "claim-assigned");
   assert.deepEqual(view.overview.nextJobOrder.map((row) => row.id), [fresh.id, effort.id, device.id]);
   assert.equal(view.overview.nextJobOrder[0].ev, 250);
-  assert.equal(view.overview.nextJobOrder[1].ev, 125);
+  assert.equal(view.overview.nextJobOrder[1].ev, 62.5);
   assert.equal(view.overview.eligibility.reasons.closed, 4);
 
   const again = await desk.adminState({ now: now + 1, jobs });

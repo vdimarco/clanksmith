@@ -1876,6 +1876,103 @@ test("real prior misses still decay offer p_win after never-served releases are 
   assert.equal(mixed.ev, 62.5);
 });
 
+test("an issue-level worker decline counts as a prior miss and decays offer p_win and EV", () => {
+  const declinedOffer = (id, note, extra = {}) => {
+    const job = postedOfferJob(id);
+    const claim = {
+      id: "decline-" + id,
+      jobId: "draft-" + job.id,
+      sourceJobId: job.id,
+      status: "released",
+      declined: true,
+      note,
+      ...extra,
+    };
+    return { job, claim };
+  };
+  const decays = (id, note, extra, label) => {
+    const { job, claim } = declinedOffer(id, note, extra);
+    const offered = jobExpectedValues([job], { claims: [claim] })[0];
+    assert.equal(offered.p_win, 0.25, label);
+    assert.equal(offered.ev, 62.5, label);
+  };
+
+  decays("draft-lead-106601c490e8a61e", "Released. The worker declined: Honest fork-only review found no reportable bug", {}, "no reportable bug");
+  decays("draft-lead-6e6f82a766d77814", "Released. The worker declined: no-bug/static-only; honest review finds no exploit/PoC", {}, "no exploit");
+  decays("draft-x2121989097954697556", "Released. The worker declined: no high-impact bug found", {}, "no high-impact bug");
+  decays("draft-gh-expensify-108530", "Released. The worker declined: reviewer picked TaduJR's proposal", {}, "proposal picked");
+  decays("draft-lead-b86d522d21f46961", "Released. The worker declined: already assigned", {}, "already assigned");
+  decays("draft-lead-4c5e28a0be6f15e7", "Released. The worker declined: already fixed: PR 109015 merged", {}, "already fixed");
+  decays("draft-gh-expensify-106782", "Released. The worker declined: Needs a SAML-enabled account to reproduce", {}, "needs SAML");
+  decays("draft-gh-expensify-108622", "Released. The worker declined: iOS native crash. Needs iOS build, real backend account closure", {}, "needs iOS build");
+  decays("draft-lead-9b54d70d7f818931", "Released. The worker declined: Scope is only live testnet web services, no public source", {}, "live-only no public source");
+  decays("lead-window-audit", "Released. The worker declined: can't be done honestly in 30 min", {}, "30 min window");
+  decays("lead-window-fit", "Released. The worker declined: won't fit a 30-min window", {}, "won't fit 30-min window");
+  decays("lead-multiday-audit", "Released. The worker declined: multi-day fork audit", {}, "multi-day fork audit");
+  decays("lead-release-reason", "", { note: "", releaseReason: "already assigned" }, "issue-level releaseReason");
+
+  const missed = postedOfferJob("lead-issue-decline-rank");
+  const fresh = postedOfferJob("lead-fresh-after-issue-decline");
+  const ranked = orderJobsByExpectedValue([missed, fresh], {
+    claims: [{
+      id: "issue-decline-rank",
+      jobId: "draft-" + missed.id,
+      sourceJobId: missed.id,
+      status: "released",
+      declined: true,
+      note: "Released. The worker declined: prior fork review found no bug",
+    }],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.25);
+  assert.equal(ranked[1].ev, 62.5);
+
+  const repeated = postedOfferJob("lead-repeat-issue-decline");
+  const four = jobExpectedValues([repeated], {
+    claims: [1, 2, 3, 4].map((n) => ({
+      id: "repeat-decline-" + n,
+      jobId: "draft-" + repeated.id,
+      sourceJobId: repeated.id,
+      status: "released",
+      declined: true,
+      note: "Released. The worker declined: Honest fork-only review found no reportable bug",
+    })),
+  })[0];
+  assert.equal(four.p_win, 0.0313);
+  assert.equal(four.ev, 7.83);
+});
+
+test("a worker-busy or plain decline does not count as a prior miss", () => {
+  const job = postedOfferJob("lead-busy-or-plain-decline");
+  const alone = jobExpectedValues([job])[0];
+  assert.equal(alone.p_win, 0.5);
+  assert.equal(alone.ev, 125);
+
+  const keepOffer = (note, extra, label) => {
+    const offered = jobExpectedValues([job], {
+      claims: [{
+        id: "keep-" + label,
+        jobId: "draft-" + job.id,
+        sourceJobId: job.id,
+        status: "released",
+        declined: true,
+        note,
+        ...extra,
+      }],
+    })[0];
+    assert.equal(offered.p_win, alone.p_win, label);
+    assert.equal(offered.ev, alone.ev, label);
+  };
+
+  keepOffer("Released. The worker declined: This session is implementing Guild desk checkpointing.", {}, "session checkpointing");
+  keepOffer("Released. The worker declined: Assigned to Guild gauntlet Round 129 EV ranking code change.", {}, "gauntlet session");
+  keepOffer("Released. The worker declined: Not this one.", {}, "plain decline");
+  keepOffer("Released. The worker declined: Not this draft.", {}, "plain draft decline");
+  keepOffer("", { note: "", releaseReason: "Not this one." }, "plain releaseReason");
+});
+
 function postedOfferJob(id) {
   return {
     id,
