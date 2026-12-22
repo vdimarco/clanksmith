@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, DRAFT_WINDOW_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS, PAID_DRAFT_PAUSE_LONG_MS, PAID_DRAFT_FAIL_LONG_LIMIT, PAID_DRAFT_FAIL_LONG_WINDOW_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, DRAFT_WINDOW_MS, CLAIM_EXTEND_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS, PAID_DRAFT_PAUSE_LONG_MS, PAID_DRAFT_FAIL_LONG_LIMIT, PAID_DRAFT_FAIL_LONG_WINDOW_MS } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
@@ -9390,4 +9390,90 @@ test("a fresh automatic proposal draft stays open at 31 minutes and releases at 
   });
   assert.equal(marketClaim.status, "released");
   assert.equal(marketClaim.note, "Market draft window expired.");
+});
+
+test("check_guild_work records proposal draft progress, extends the lease, and identical text does not", async () => {
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const now = 80_000_000;
+  const proposal = {
+    id: "lead-osero",
+    title: "Osero bug bounty",
+    workBrief: "Draft a private proposal from the public Osero scope. Stay on a local checkout.",
+    payLine: "250 USD posted reward",
+    amount: "250",
+    currency: "USD",
+    url: "https://immunefi.com/bug-bounty/osero/information",
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/110350",
+    validUntil: now + 30 * 24 * hour,
+  };
+  const desk = book();
+  const member = await activeMember(desk, { email: "checkpoint@example.com", handle: "checkpoint" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const assigned = await desk.nextWork({ memberId: member.id, workerId: "8836d75b", now, jobs: [proposal] });
+  assert.equal(assigned.state, "assigned");
+  assert.match(assigned.directive, /check_guild_work/);
+  assert.match(assigned.directive, /45 minutes/);
+  assert.match(assigned.job.cloudAgentPrompt, /check_guild_work/);
+  assert.match(assigned.job.cloudAgentPrompt, /45 minutes/);
+  const claim = desk.state.claims.find((row) => row.id === assigned.claimId);
+  const originalExpiry = claim.expiresAt;
+  assert.equal(originalExpiry, now + DRAFT_WINDOW_MS);
+
+  const short = await desk.checkWork({
+    memberId: member.id, claimId: claim.id, workerId: "8836d75b", attemptId: assigned.attemptId,
+    result: "Inspected src/App.tsx so far.", now: now + 10 * minute,
+  });
+  assert.equal(short.ok, true);
+  assert.equal(short.pass, false);
+  assert.equal(short.progressRecorded, true);
+  assert.equal(claim.progressAt, now + 10 * minute);
+  assert.ok(claim.expiresAt >= now + 10 * minute + DRAFT_IDLE_MS);
+  assert.equal(short.expiresAt, claim.expiresAt);
+  assert.ok(claim.expiresAt <= now + DRAFT_WINDOW_MS + CLAIM_EXTEND_MS);
+
+  const grownText = "No issue found after reviewing worker/guild/book.mjs at commit abc1234. I read the claim path.";
+  const grown = await desk.checkWork({
+    memberId: member.id, claimId: claim.id, workerId: "8836d75b", attemptId: assigned.attemptId,
+    result: grownText, now: now + 20 * minute,
+  });
+  assert.equal(grown.pass, true);
+  assert.equal(grown.progressRecorded, true);
+  assert.equal(claim.progressAt, now + 20 * minute);
+  assert.ok(claim.expiresAt >= now + 20 * minute + DRAFT_IDLE_MS);
+  assert.equal(grown.expiresAt, claim.expiresAt);
+
+  const markedAt = claim.progressAt;
+  const markedExpiry = claim.expiresAt;
+  const same = await desk.checkWork({
+    memberId: member.id, claimId: claim.id, workerId: "8836d75b", attemptId: assigned.attemptId,
+    result: grownText, now: now + 25 * minute,
+  });
+  assert.equal(same.ok, true);
+  assert.equal(same.progressRecorded, false);
+  assert.equal(claim.progressAt, markedAt);
+  assert.equal(claim.expiresAt, markedExpiry);
+  assert.equal(same.expiresAt, markedExpiry);
+
+  const pastIdle = await desk.nextWork({
+    memberId: member.id, workerId: "8836d75b", now: now + DRAFT_IDLE_MS + minute, jobs: [proposal],
+  });
+  assert.equal(claim.status, "open");
+  assert.equal(pastIdle.claimId, claim.id);
+
+  const silentDesk = book();
+  const silentMember = await activeMember(silentDesk, { email: "silent-draft@example.com", handle: "silentdraft" });
+  await silentDesk.setWorkLimit({ memberId: silentMember.id, limit: "continuous", now });
+  const silentAssigned = await silentDesk.nextWork({
+    memberId: silentMember.id, workerId: "8836d75b", now, jobs: [proposal],
+  });
+  const silentClaim = silentDesk.state.claims.find((row) => row.id === silentAssigned.claimId);
+  assert.equal(Number(silentClaim.progressAt) || 0, 0);
+  await silentDesk.nextWork({
+    memberId: silentMember.id, workerId: "8836d75b", now: now + DRAFT_IDLE_MS, jobs: [proposal],
+  });
+  assert.equal(silentClaim.status, "released");
+  assert.equal(silentClaim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.equal(silentClaim.draftMissed, true);
 });

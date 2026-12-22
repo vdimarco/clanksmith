@@ -2020,6 +2020,16 @@ function noteDraftProgress(claim, text, now, kind) {
   return true;
 }
 
+// A recorded check keeps the proposal-draft lease alive for another idle window.
+// Never shrink expiresAt, and never extend past the initial draft window plus CLAIM_EXTEND_MS.
+function bumpProposalDraftLease(claim, now) {
+  const current = Number(claim.expiresAt) || 0;
+  const maxDeadline = Math.max(current, Number(claim.claimedAt || now) + DRAFT_WINDOW_MS + CLAIM_EXTEND_MS);
+  claim.expiresAt = Math.max(current, Math.min(now + DRAFT_IDLE_MS, maxDeadline));
+}
+
+const DRAFT_CHECKPOINT = "Proposal drafts auto-release after 45 minutes without recorded progress, so call check_guild_work with interim notes (commit SHA, inspected files, commands run so far) before 45 minutes to record progress and keep the lease alive while finishing.";
+
 function draftAnchor(claim) {
   return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0, currentReworkAt(claim));
 }
@@ -5086,6 +5096,10 @@ export class GuildBook {
             const base = String(next.directive || workDirective("assigned"));
             if (!base.includes("decline_guild_work")) next.directive = base.replace(/\s+$/, "") + " " + extra;
           }
+          if (usesProposalDraftWindow(claim)) {
+            const directed = String(next.directive || workDirective("assigned"));
+            if (!directed.includes("check_guild_work")) next.directive = directed.replace(/\s+$/, "") + " " + DRAFT_CHECKPOINT;
+          }
         }
         const out = withDirective(next);
         const delivered = out?.claimWindow && !String(out.directive).includes(out.claimWindow)
@@ -5746,19 +5760,21 @@ export class GuildBook {
       if (issue) return issue;
       if (withdrawnMarketClaim(this.state, claim, marketTickets, now))
         return { ok: false, code: "lease_closed", error: "Market listing unavailable." };
-      if (claim) noteDraftProgress(claim, result, now, "check");
+      const progressRecorded = claim ? noteDraftProgress(claim, result, now, "check") : false;
+      if (progressRecorded && claim && usesProposalDraftWindow(claim)) bumpProposalDraftLease(claim, now);
       touchActivity(member, claimId, now);
       const gate = submissionQuality(result, { practice: practiceOpen, marketTask: claim?.marketTask, jobId: claim?.sourceJobId || claim?.jobId || "", planRequested: planRequested(claim) });
+      const checked = claim ? { progressRecorded, expiresAt: claim.expiresAt } : { progressRecorded };
       if (!gate.ok) {
         if (claim) rememberQualityMiss(claim, gate.reason);
         noteUnavailableTool(claim, result, gate.reason);
-        return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
+        return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive, ...checked };
       }
       if (claim) {
         delete claim.qualityMiss;
         delete claim.missingTool;
       }
-      return { ok: true, pass: true, reasons: [], add: "" };
+      return { ok: true, pass: true, reasons: [], add: "", ...checked };
     });
   }
 
