@@ -8531,3 +8531,147 @@ test("overview.briefGaps ranks missing work briefs by stated reward and keeps so
   assert.equal(byId["lead-unpriced"].reason, "no_work_brief");
   assert.match(byId["lead-unpriced"].missing, /live website/);
 });
+
+test("overview.failureHolds ranks held paid jobs by stated reward and keeps job metadata and failure reasons", async () => {
+  const now = Date.parse("2026-12-22T07:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const job = (id, extra = {}) => ({
+    id,
+    title: extra.title ?? id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: extra.payLine || (extra.amount ? extra.amount + " " + (extra.currency || "USD") + " posted reward" : ""),
+    amount: extra.amount,
+    currency: extra.currency,
+    payerName: extra.payerName,
+    sourceUrl: extra.sourceUrl,
+    programUrl: extra.programUrl,
+    url: extra.url || ("/jobs/" + id),
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const high = job("gh-hold-high", {
+    title: "High Immunefi hold",
+    amount: "100000",
+    currency: "USD",
+    payerName: "Immunefi",
+    programUrl: "https://immunefi.com/bug-bounty/high/information",
+    sourceUrl: "https://immunefi.com/bug-bounty/high/information",
+  });
+  const cad = job("gh-hold-cad", {
+    title: "CAD hold",
+    amount: "100000",
+    currency: "CAD",
+    payLine: "100000 CAD posted reward",
+    payerName: "CAD Co",
+    sourceUrl: "https://example.com/cad-bounty",
+  });
+  const tieMany = job("gh-hold-tie-many", {
+    title: "Tied hold with more failures",
+    amount: "50000",
+    currency: "USD",
+    payerName: "Sherlock",
+    sourceUrl: "https://audits.sherlock.xyz/contests/many",
+  });
+  const tieFew = job("gh-hold-tie-few", {
+    title: "Tied hold with fewer failures",
+    amount: "50000",
+    currency: "USDC",
+    payLine: "50000 USDC posted reward",
+    payerName: "HackenProof",
+    programUrl: "https://hackenproof.com/programs/tied",
+  });
+  const unpriced = job("gh-hold-unpriced", {
+    title: "Unpriced hold",
+    payerName: "Live Co",
+    sourceUrl: "http://insecure.example/listing",
+    programUrl: "https://app.example.com/program",
+  });
+  const open = job("gh-hold-open", {
+    title: "Open paid job",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+    sourceUrl: "https://github.com/Expensify/App/issues/1",
+  });
+  const failed = (id, source, workerId, at, failReason) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: failReason.startsWith("model") ? "model_failed" : "quality_failed",
+    failReason,
+    submittedAt: 0,
+  });
+  const desk = book();
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  desk.state.claims.push(
+    failed("high-1", high.id, "worker-a", now + 1, "quality:no_evidence"),
+    failed("high-2", high.id, "worker-b", now + 2, "model:unspecified"),
+    failed("cad-1", cad.id, "worker-a", now + 3, "quality:no_evidence"),
+    failed("cad-2", cad.id, "worker-b", now + 4, "quality:no_evidence"),
+    failed("many-1", tieMany.id, "worker-a", now + 5, "quality:no_evidence"),
+    failed("many-2", tieMany.id, "worker-a", now + 6, "quality:tool_unavailable"),
+    failed("many-3", tieMany.id, "worker-b", now + 7, "quality:no_evidence"),
+    failed("few-1", tieFew.id, "worker-a", now + 8, "quality:no_evidence"),
+    failed("few-2", tieFew.id, "worker-b", now + 9, "model:unspecified"),
+    failed("unpriced-1", unpriced.id, "worker-a", now + 10, "quality:no_evidence"),
+    failed("unpriced-2", unpriced.id, "worker-b", now + 11, "quality:no_evidence"),
+    failed("open-1", open.id, "worker-a", now + 12, "quality:no_evidence"),
+  );
+  const jobs = [high, cad, tieMany, tieFew, unpriced, open];
+  const view = await desk.adminState({ now: now + 13, jobs });
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.equal(desk.state.claims.length, claimsBefore.length + 12);
+  const holds = view.overview.failureHolds;
+  assert.deepEqual(holds.map((row) => row.jobId), [
+    high.id,
+    cad.id,
+    tieMany.id,
+    tieFew.id,
+    unpriced.id,
+  ]);
+  assert.equal(holds.some((row) => row.jobId === open.id), false);
+  const byId = Object.fromEntries(holds.map((row) => [row.jobId, row]));
+  assert.equal(byId[high.id].title, "High Immunefi hold");
+  assert.equal(byId[high.id].payer, "Immunefi");
+  assert.equal(byId[high.id].amount, "100000");
+  assert.equal(byId[high.id].currency, "USD");
+  assert.equal(byId[high.id].url, "https://immunefi.com/bug-bounty/high/information");
+  assert.equal(byId[high.id].count, 2);
+  assert.equal(byId[high.id].workers, 2);
+  assert.equal(byId[high.id].holdUntil, now + 2 + day);
+  assert.deepEqual(byId[high.id].reasons, [
+    { reason: "model:unspecified", count: 1 },
+    { reason: "quality:no_evidence", count: 1 },
+  ]);
+  assert.equal(byId[cad.id].currency, "CAD");
+  assert.equal(byId[cad.id].amount, "100000");
+  assert.equal(byId[cad.id].url, "https://example.com/cad-bounty");
+  assert.deepEqual(byId[cad.id].reasons, [{ reason: "quality:no_evidence", count: 2 }]);
+  assert.equal(byId[tieMany.id].count, 3);
+  assert.equal(byId[tieMany.id].workers, 2);
+  assert.deepEqual(byId[tieMany.id].reasons, [
+    { reason: "quality:no_evidence", count: 2 },
+    { reason: "quality:tool_unavailable", count: 1 },
+  ]);
+  assert.equal(byId[tieFew.id].count, 2);
+  assert.equal(byId[tieFew.id].currency, "USDC");
+  assert.equal(byId[tieFew.id].url, "https://hackenproof.com/programs/tied");
+  assert.equal(byId[unpriced.id].amount, null);
+  assert.equal(byId[unpriced.id].currency, null);
+  assert.equal(byId[unpriced.id].url, "https://app.example.com/program");
+  assert.equal(byId[unpriced.id].payer, "Live Co");
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+});

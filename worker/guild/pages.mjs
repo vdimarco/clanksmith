@@ -1698,6 +1698,40 @@ function liveTargetsSection(overview) {
 ${rows}</div>`;
 }
 
+function failureHoldReasonText(reasons) {
+  return (Array.isArray(reasons) ? reasons : [])
+    .map((item) => {
+      const reason = String(item?.reason || "").trim();
+      if (!reason) return "";
+      const count = Number(item?.count);
+      return Number.isFinite(count) && count > 0 ? reason + " " + count : reason;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+function failureHoldsSection(overview) {
+  const holds = Array.isArray(overview?.failureHolds) ? overview.failureHolds : [];
+  if (!holds.length) return "";
+  const rows = holds.map((row) => {
+    const extras = [];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    extras.push(esc(row.count) + " failures");
+    extras.push(esc(row.workers) + " workers");
+    const until = formatDue(row.holdUntil);
+    if (until) extras.push("until " + esc(until));
+    const reasons = failureHoldReasonText(row.reasons);
+    if (reasons) extras.push(esc(reasons));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
+    return `<div class="row"><span>${esc(row.title || row.jobId)}</span><span class="meta">${extras.join(" · ")}</span></div>`;
+  }).join("");
+  return `<div id="failure-holds"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Failure-held jobs</h3>
+<p class="meta">These paid jobs stay off the worker queue while repeated quality or model failures hold them. Holds expire on their own.</p>
+${rows}</div>`;
+}
+
 function renderLeadsPage(state, jobs) {
   const counts = state.overview?.counts || {};
   const catalog = (jobs || []).filter((job) => String(job?.id || "").startsWith("lead-"))
@@ -1711,6 +1745,7 @@ function renderLeadsPage(state, jobs) {
 ${briefGapsSection(state.overview)}
 ${rows || `<p class="meta">No imported leads yet.</p>`}
 ${liveTargetsSection(state.overview)}
+${failureHoldsSection(state.overview)}
 </section>`;
 }
 

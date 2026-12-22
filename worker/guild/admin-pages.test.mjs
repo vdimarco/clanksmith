@@ -1375,3 +1375,97 @@ test("the leads page renders live-target source links for safe HTTPS URLs", () =
   assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
   assert.equal((section.match(/>source<\/a>/g) || []).length, 1);
 });
+
+test("the leads page lists failure-held paid jobs by stated reward with reasons, hold expiry, and source links", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0 }, failureHolds: [] } },
+  });
+  assert.doesNotMatch(empty, /id="failure-holds"/);
+  assert.doesNotMatch(empty, /Failure-held jobs/);
+
+  const holdUntil = Date.parse("2026-12-23T07:00:00Z");
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        failureHolds: [
+          {
+            jobId: "gh-hold-high",
+            title: "High Immunefi hold",
+            payer: "Immunefi",
+            amount: "100000",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/high/information",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [
+              { reason: "quality:no_evidence", count: 1 },
+              { reason: "model:unspecified", count: 1 },
+            ],
+          },
+          {
+            jobId: "gh-hold-tie-many",
+            title: "",
+            payer: "Sherlock",
+            amount: "50000",
+            currency: "USD",
+            url: "https://audits.sherlock.xyz/contests/many",
+            count: 3,
+            workers: 2,
+            holdUntil: holdUntil + 1000,
+            reasons: [
+              { reason: "quality:no_evidence", count: 2 },
+              { reason: "quality:tool_unavailable", count: 1 },
+            ],
+          },
+          {
+            jobId: "gh-hold-http",
+            title: "Insecure hold",
+            payer: "Live Co",
+            amount: "1000",
+            currency: "USD",
+            url: "http://insecure.example/listing",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [{ reason: "quality:no_evidence", count: 2 }],
+          },
+          {
+            jobId: "gh-hold-js",
+            title: "Script hold",
+            url: "javascript:alert(1)",
+            count: 2,
+            workers: 1,
+            holdUntil,
+            reasons: [{ reason: "model:unspecified", count: 2 }],
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="failure-holds"/);
+  assert.match(page, /Failure-held jobs/);
+  const section = page.split('id="failure-holds"')[1].split("</section>")[0];
+  const highAt = section.indexOf("High Immunefi hold");
+  const tieAt = section.indexOf("gh-hold-tie-many");
+  const httpAt = section.indexOf("Insecure hold");
+  assert.ok(highAt >= 0 && tieAt > highAt && httpAt > tieAt);
+  assert.match(section, /Immunefi/);
+  assert.match(section, /stated \$100000 USD/);
+  assert.match(section, /2 failures/);
+  assert.match(section, /2 workers/);
+  assert.match(section, /quality:no_evidence 1/);
+  assert.match(section, /model:unspecified 1/);
+  assert.match(section, /quality:no_evidence 2/);
+  assert.match(section, /quality:tool_unavailable 1/);
+  assert.match(section, /until /);
+  assert.match(section, /2026-12-23/);
+  assert.match(section, /<a href="https:\/\/immunefi.com\/bug-bounty\/high\/information" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /<a href="https:\/\/audits.sherlock.xyz\/contests\/many" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
+  assert.equal((section.match(/>source<\/a>/g) || []).length, 2);
+});

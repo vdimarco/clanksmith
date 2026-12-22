@@ -2642,13 +2642,13 @@ function failureHoldReason(reason) {
   return reason === "quality_failed" || reason === "model_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
 }
 
-function addFailureEvent(byJob, jobId, stamp, workerId, now) {
+function addFailureEvent(byJob, jobId, stamp, workerId, now, reason) {
   const id = bareJobId(jobId);
   const at = Number(stamp);
   if (!id || !Number.isFinite(at) || !Number.isFinite(now)) return;
   if (at < now - 2 * FAILURE_HOLD_LONG_MS || at > now) return;
   const list = byJob.get(id) || [];
-  list.push({ at, workerId: String(workerId || "") });
+  list.push({ at, workerId: String(workerId || ""), reason: String(reason || "") });
   byJob.set(id, list);
 }
 
@@ -2715,18 +2715,18 @@ function failureEvents(state, now) {
   for (const claim of state?.claims || []) {
     const reason = draftFailureReason(claim);
     if (failureHoldReason(reason)) {
-      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at, reason);
       continue;
     }
     const abandoned = abandonedQualityMissReason(claim);
     if (failureHoldReason(abandoned)) {
-      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, abandonedQualityMissStamp(claim), claim.workerId, at);
+      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, abandonedQualityMissStamp(claim), claim.workerId, at, abandoned);
       continue;
     }
     if (claim?.automatic !== true) continue;
     if (claim.status !== "submitted" && claim.status !== "rejected") continue;
     if (!gradedNoDeliverable(claim)) continue;
-    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverablePauseStamp(claim), claim.workerId, at);
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverablePauseStamp(claim), claim.workerId, at, "grade:no_deliverable");
   }
   return byJob;
 }
@@ -2781,12 +2781,56 @@ function failureHoldsByJob(state, now) {
   return holds;
 }
 
-function failureHoldRows(holds) {
+function failureHoldJob(jobs, jobId) {
+  const id = bareJobId(jobId);
+  return (jobs || []).find((job) => bareJobId(job?.id) === id) || null;
+}
+
+function failureHoldReasons(events) {
+  const counts = new Map();
+  for (const event of events || []) {
+    const reason = String(event?.reason || "").trim();
+    if (!reason) continue;
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
+
+function failureHoldRewardUsd(row) {
+  const amount = Number(row?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const rate = REWARD_USD[String(row?.currency || "").toUpperCase()];
+  return rate ? amount * rate : amount;
+}
+
+function failureHoldRewardOrder(a, b) {
+  const left = failureHoldRewardUsd(a);
+  const right = failureHoldRewardUsd(b);
+  if (left == null && right == null) return (b.count - a.count) || String(a.jobId).localeCompare(String(b.jobId));
+  if (left == null) return 1;
+  if (right == null) return -1;
+  return (right - left) || (b.count - a.count) || String(a.jobId).localeCompare(String(b.jobId));
+}
+
+function failureHoldRows(holds, jobs, events) {
   const rows = [];
   for (const [jobId, hold] of holds) {
-    rows.push({ jobId, count: hold.count, workers: hold.workers, holdUntil: hold.holdUntil });
+    const row = { jobId, count: hold.count, workers: hold.workers, holdUntil: hold.holdUntil };
+    const job = failureHoldJob(jobs, jobId);
+    if (job) {
+      const price = quotedBounty(job);
+      row.title = String(job.title || "").trim() || jobId;
+      row.payer = price.payer || null;
+      row.amount = price.amount || null;
+      row.currency = price.currency || null;
+      row.url = briefGapSourceUrl(job);
+    }
+    row.reasons = failureHoldReasons(events?.get(jobId));
+    rows.push(row);
   }
-  rows.sort((a, b) => b.count - a.count || b.workers - a.workers || a.holdUntil - b.holdUntil || a.jobId.localeCompare(b.jobId));
+  rows.sort(failureHoldRewardOrder);
   return rows.slice(0, FAILURE_HOLD_LIST_CAP);
 }
 
@@ -7244,7 +7288,7 @@ export class GuildBook {
       // Computed for this read from failures and no-progress releases. Nothing is written.
       overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
       // Computed for this read from quality, model, and abandoned quality-miss failures. Nothing is written.
-      overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now));
+      overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now), catalog, failureEvents(this.state, now));
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,
