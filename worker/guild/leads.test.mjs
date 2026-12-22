@@ -23,7 +23,7 @@ import {
 } from "./leads.mjs";
 import { quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
+import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, hackenproofProgramPath, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -88,6 +88,7 @@ test("program pages and reposts dedupe to one job", async () => {
   assert.equal(canonicalUrl("https://www.Immunefi.com/bug-bounty/acme/information/?utm_source=x"), "https://immunefi.com/bug-bounty/acme/information");
   assert.equal(programKey("https://immunefi.com/bug-bounty/acme/information/"), programKey("https://immunefi.com/bug-bounty/acme/scope"));
   assert.equal(programKey("https://hackenproof.com/programs/wallet"), programKey("https://hackenproof.com/companies/acme/programs/wallet"));
+  assert.equal(programKey("https://hackenproof.com/audit-programs/beldex-audit-contest"), "hackenproof:beldex-audit-contest");
   assert.equal(programKey("https://bugcrowd.com/engagements/wallet"), programKey("https://www.bugcrowd.com/wallet"));
   assert.equal(programKey("https://app.intigriti.com/researcher/programs/acme/wallet/detail"), programKey("https://www.intigriti.com/programs/acme/wallet"));
 
@@ -822,6 +823,7 @@ test("githubRepoFromHtml keeps a public repo and ignores platform and generic Gi
     "https://github.com/hackerone/public",
     "https://github.com/intigriti/misconfig",
     "https://github.com/hackenproof/docs",
+    "https://github.com/hackenproof-public/portfolio",
     "https://github.com/sherlock-protocol/sherlock-v2",
     "https://github.com/code-423n4/org",
     "https://github.com/cantinasec/docs",
@@ -2769,4 +2771,332 @@ test("refreshLeadRewards does not match ambiguous Bugcrowd titles or overwrite a
   stored = (await readLeadJobs(kept.kv))[0];
   assert.equal(stored.programUrl, "https://bugcrowd.com/engagements/fireblocks-mbb-og2");
   assert.equal(stored.repo, "https://github.com/fireblocks/existing");
+});
+
+function hackenproofLead(overrides = {}) {
+  const post = "https://x.com/BugBountyFYI/status/990";
+  return xOnlyLead({
+    id: "lead-phemex",
+    keys: ["url:" + post, "title:phemex"],
+    title: "Phemex bug bounty",
+    payerName: "HackenProof",
+    payLine: "$500,000 USD",
+    amounts: [{ amount: "500000", currency: "USD", tier: "" }],
+    workBrief: "Read " + post + ".",
+    programUrl: post,
+    sourceUrl: post,
+    sourcePostUrl: post,
+    task: "Phemex bug bounty",
+    platform: "hackenproof",
+    amount: "500000",
+    currency: "USD",
+    ...overrides,
+  });
+}
+
+function hackenproofHtml(links, payload) {
+  return "<html><body>"
+    + links.map((href) => "<a href=\"" + href + "\">" + href + "</a>").join("")
+    + "<script id=\"__NUXT_DATA__\" type=\"application/json\">" + JSON.stringify(payload) + "</script>"
+    + "</body></html>";
+}
+
+function phemexSearchHtml() {
+  return hackenproofHtml(
+    ["/programs/near-web", "/programs/phemex-web-and-mobile", "/programs/1inch-web"],
+    [
+      {},
+      { slug: "near-web", name: "NEAR Web", reward: "$50,000" },
+      { slug: "phemex-web-and-mobile", name: "Phemex Web & Mobile", reward: "$500,000" },
+      { slug: "1inch-web", name: "1inch Web", reward: "$50,000" },
+    ],
+  );
+}
+
+function auditCatalogHtml() {
+  return hackenproofHtml(
+    ["/audit-programs/hsuite-web-dualdefense-audit", "/audit-programs/beldex-audit-contest"],
+    [
+      {},
+      { slug: "hsuite-web-dualdefense-audit", name: "Hsuite Web DualDefense Audit", reward: "$10,000", repoUrl: "" },
+      {
+        slug: "beldex-audit-contest",
+        name: "Beldex Audit Contest",
+        reward: "$40,000",
+        repoUrl: "https://github.com/Beldex-Coin/beldex/commit/51bdf7030e724e7e6defac0c103024432be80188",
+      },
+    ],
+  );
+}
+
+function phemexDetailHtml() {
+  return hackenproofHtml(
+    ["https://phemex.com", "https://github.com/hackenproof-public/portfolio"],
+    [
+      {},
+      {
+        title: "Phemex Web & Mobile",
+        maxReward: "$30,000",
+        repoLink: "",
+        minBounty: "50.0",
+        maxBounty: "500000.0",
+        rewards: { low_min: 50, low_max: 600, critical_min: 5000, critical_max: 30000 },
+        scopes: [
+          { target: "https://phemex.com", out_of_scope: false },
+          { target: "https://apps.apple.com/us/app/phemex", out_of_scope: false },
+        ],
+      },
+    ],
+  ) + "<p>Range of bounty $50 - $500,000</p>";
+}
+
+function beldexDetailHtml() {
+  return hackenproofHtml(
+    [
+      "https://github.com/Beldex-Coin/beldex/tree/feature-privacy-token",
+      "https://github.com/hackenproof-public/portfolio",
+    ],
+    [
+      {},
+      {
+        title: "Beldex Audit Contest",
+        maxReward: "$16,000",
+        repoLink: "https://github.com/Beldex-Coin/beldex/commit/51bdf7030e724e7e6defac0c103024432be80188",
+        minBounty: "0.0",
+        maxBounty: "40000.0",
+        rewards: { low_min: 0, critical_max: 16000 },
+        scopes: [{ target: "https://github.com/Beldex-Coin/beldex/tree/feature-privacy-token", out_of_scope: false }],
+      },
+    ],
+  );
+}
+
+function hsuiteDetailHtml() {
+  return hackenproofHtml(
+    ["https://github.com/hackenproof-public/portfolio"],
+    [
+      {},
+      {
+        title: "Hsuite Web DualDefense Audit",
+        maxReward: "$10,000",
+        repoLink: "",
+        minBounty: "0.0",
+        maxBounty: "10000.0",
+        rewards: { critical_min: 0, critical_max: 10000 },
+        scopes: [
+          { target: "https://app.testnet.hsuite.network/", out_of_scope: false },
+          { target: "*.testnet.hsuite.network", out_of_scope: false },
+        ],
+      },
+    ],
+  );
+}
+
+function htmlResponse(html) {
+  return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+}
+
+test("hackenproofProgramPath reads HackenProof program and audit-contest URLs", () => {
+  assert.deepEqual(hackenproofProgramPath("https://hackenproof.com/programs/phemex-web-and-mobile"), {
+    kind: "programs",
+    slug: "phemex-web-and-mobile",
+  });
+  assert.deepEqual(hackenproofProgramPath("https://www.hackenproof.com/audit-programs/beldex-audit-contest/"), {
+    kind: "audit-programs",
+    slug: "beldex-audit-contest",
+  });
+  assert.equal(hackenproofProgramPath("https://hackenproof.com/programs"), null);
+  assert.equal(hackenproofProgramPath("https://immunefi.com/bug-bounty/sky"), null);
+  assert.equal(hackenproofProgramPath("https://x.com/hackenproof/status/1"), null);
+});
+
+test("refreshLeadRewards matches HackenProof programs and audit contests, fills repos and rewards, and ignores portfolio links", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [
+    hackenproofLead(),
+    hackenproofLead({
+      id: "lead-hsuite",
+      keys: ["url:https://x.com/BugBountyFYI/status/991", "title:hsuite"],
+      title: "HackenProof x HSuite DualDefense Audit Contest",
+      payLine: "$10,000 USD",
+      amounts: [{ amount: "10000", currency: "USD", tier: "" }],
+      programUrl: "https://x.com/BugBountyFYI/status/991",
+      sourceUrl: "https://x.com/BugBountyFYI/status/991",
+      sourcePostUrl: "https://x.com/BugBountyFYI/status/991",
+      task: "HackenProof x HSuite DualDefense Audit Contest",
+      amount: "10000",
+      currency: "USD",
+    }),
+    hackenproofLead({
+      id: "lead-beldex",
+      keys: ["url:https://x.com/BugBountyFYI/status/992", "title:beldex"],
+      title: "Beldex Privacy Token Standard audit contest",
+      payLine: "",
+      amounts: [],
+      programUrl: "https://x.com/BugBountyFYI/status/992",
+      sourceUrl: "https://x.com/BugBountyFYI/status/992",
+      sourcePostUrl: "https://x.com/BugBountyFYI/status/992",
+      task: "Beldex Privacy Token Standard audit contest",
+      amount: null,
+      currency: null,
+    }),
+  ]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://hackenproof.com/programs?search=phemex") return htmlResponse(phemexSearchHtml());
+    if (String(url) === "https://hackenproof.com/programs?search=hsuite") {
+      return htmlResponse(hackenproofHtml(["/programs/near-web"], [{}, { slug: "near-web", name: "NEAR Web", reward: "$50,000" }]));
+    }
+    if (String(url) === "https://hackenproof.com/programs?search=beldex") {
+      return htmlResponse(hackenproofHtml(["/programs/near-web"], [{}, { slug: "near-web", name: "NEAR Web", reward: "$50,000" }]));
+    }
+    if (String(url) === "https://hackenproof.com/audit-programs") return htmlResponse(auditCatalogHtml());
+    if (String(url) === "https://hackenproof.com/programs/phemex-web-and-mobile") return htmlResponse(phemexDetailHtml());
+    if (String(url) === "https://hackenproof.com/audit-programs/hsuite-web-dualdefense-audit") return htmlResponse(hsuiteDetailHtml());
+    if (String(url) === "https://hackenproof.com/audit-programs/beldex-audit-contest") return htmlResponse(beldexDetailHtml());
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = await readLeadJobs(kv);
+  const phemex = stored.find((row) => row.id === "lead-phemex");
+  const hsuite = stored.find((row) => row.id === "lead-hsuite");
+  const beldex = stored.find((row) => row.id === "lead-beldex");
+  assert.equal(phemex.programUrl, "https://hackenproof.com/programs/phemex-web-and-mobile");
+  assert.equal(phemex.repo, "");
+  assert.equal(phemex.hackenproofResolved, true);
+  assert.equal(phemex.testMode, "live");
+  assert.equal(phemex.amount, "500000");
+  assert.equal(phemex.currency, "USD");
+  assert.equal(hsuite.programUrl, "https://hackenproof.com/audit-programs/hsuite-web-dualdefense-audit");
+  assert.equal(hsuite.repo, "");
+  assert.equal(hsuite.hackenproofResolved, true);
+  assert.equal(hsuite.testMode, "live");
+  assert.equal(beldex.programUrl, "https://hackenproof.com/audit-programs/beldex-audit-contest");
+  assert.equal(beldex.repo, "https://github.com/Beldex-Coin/beldex");
+  assert.equal(beldex.hackenproofResolved, true);
+  assert.equal(beldex.testMode, "local");
+  assert.equal(beldex.amount, "40000");
+  assert.equal(beldex.currency, "USD");
+  assert.equal(beldex.rewardFloor.amount, "40000");
+  assert.match(beldex.workBrief, /Clone: git clone https:\/\/github.com\/Beldex-Coin\/beldex\.git/);
+  assert.equal(quotedBounty(beldex).amount, "40000");
+  assert.equal(String(beldex.repo).includes("hackenproof-public"), false);
+  const overview = await adminOverview(env);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-phemex"), false);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-hsuite"), false);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-beldex"), false);
+  assert.equal(overview.overview.eligibility.paid.reasons.live >= 1, true);
+  assert.equal((overview.overview.nextJobOrder || []).some((row) => row.id === "lead-phemex"), false);
+  assert.equal((overview.overview.nextJobOrder || []).some((row) => row.id === "lead-hsuite"), false);
+  assert.equal(seen.some((url) => url.includes("/programs/near-web")), false);
+  assert.equal(seen.filter((url) => url === "https://hackenproof.com/audit-programs").length, 1);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards stamps hackenproofResolved after a clean miss and retries 429 or 5xx", async () => {
+  const miss = world();
+  await writeLeadJobs(miss.kv, [hackenproofLead({ title: "Unknown HackenProof Program", task: "Unknown HackenProof Program" })]);
+  miss.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).startsWith("https://hackenproof.com/programs?search=")) return htmlResponse(phemexSearchHtml());
+    if (String(url) === "https://hackenproof.com/audit-programs") return htmlResponse(auditCatalogHtml());
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  let stored = (await readLeadJobs(miss.kv))[0];
+  assert.equal(stored.hackenproofResolved, true);
+  assert.equal(stored.repo, "");
+  assert.equal(stored.programUrl, "https://x.com/BugBountyFYI/status/990");
+
+  const retry = world();
+  await writeLeadJobs(retry.kv, [hackenproofLead()]);
+  let calls = 0;
+  retry.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://hackenproof.com/programs?search=phemex") {
+      calls += 1;
+      if (calls === 1) return new Response("slow down", { status: 429 });
+      if (calls === 2) return new Response("upstream", { status: 503 });
+      return htmlResponse(phemexSearchHtml());
+    }
+    if (String(url) === "https://hackenproof.com/audit-programs") return htmlResponse(auditCatalogHtml());
+    if (String(url) === "https://hackenproof.com/programs/phemex-web-and-mobile") return htmlResponse(phemexDetailHtml());
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "hackenproofResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "hackenproofResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(stored.hackenproofResolved, true);
+  assert.equal(stored.programUrl, "https://hackenproof.com/programs/phemex-web-and-mobile");
+  assert.equal(stored.testMode, "live");
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards resolves a HackenProof program URL by slug and does not overwrite a stored repo", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [hackenproofLead({
+    programUrl: "https://hackenproof.com/audit-programs/beldex-audit-contest",
+    sourceUrl: "https://x.com/BugBountyFYI/status/990",
+    title: "Beldex Privacy Token Standard audit contest",
+    task: "Beldex Privacy Token Standard audit contest",
+    payLine: "",
+    amounts: [],
+    amount: null,
+    currency: null,
+    testMode: "unknown",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://hackenproof.com/audit-programs/beldex-audit-contest") return htmlResponse(beldexDetailHtml());
+    return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://hackenproof.com/audit-programs/beldex-audit-contest");
+  assert.equal(stored.repo, "https://github.com/Beldex-Coin/beldex");
+  assert.equal(stored.hackenproofResolved, true);
+  assert.equal(stored.amount, "40000");
+  assert.equal(seen.some((url) => url.includes("?search=")), false);
+  assert.equal(seen.some((url) => url === "https://hackenproof.com/audit-programs"), false);
+
+  const kept = world();
+  await writeLeadJobs(kept.kv, [hackenproofLead({
+    programUrl: "https://hackenproof.com/audit-programs/beldex-audit-contest",
+    repo: "https://github.com/Beldex-Coin/existing",
+    sourceUrl: "https://x.com/BugBountyFYI/status/990",
+    testMode: "local",
+    reward: "",
+    rewardFloor: null,
+    amount: null,
+    currency: null,
+    payLine: "",
+    amounts: [],
+    repoChecked: true,
+  })]);
+  kept.env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://hackenproof.com/audit-programs/beldex-audit-contest") return htmlResponse(beldexDetailHtml());
+    return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  await refreshLeadRewards(kept.env, kept.env.GUILD_FETCH);
+  stored = (await readLeadJobs(kept.kv))[0];
+  assert.equal(stored.repo, "https://github.com/Beldex-Coin/existing");
+  assert.equal(stored.amount, "40000");
 });

@@ -102,6 +102,7 @@ function githubOwnerRepo(owner, name) {
   const login = String(owner || "").toLowerCase();
   if (!login || !repo || repo === "." || repo === "..") return "";
   if (GENERIC_GITHUB_OWNERS.has(login) || PLATFORM_GITHUB_OWNERS.has(login)) return "";
+  if (login === "hackenproof" || login.startsWith("hackenproof")) return "";
   return "https://github.com/" + owner + "/" + repo;
 }
 
@@ -904,6 +905,364 @@ async function loadBugcrowdSearch(fetchImpl, cache, query) {
   return cache[key];
 }
 
+const HACKENPROOF_PROGRAMS = "https://hackenproof.com/programs";
+const HACKENPROOF_AUDITS = "https://hackenproof.com/audit-programs";
+const HACKENPROOF_RESERVED = new Set(["companies", "weekly", "login", "dashboard"]);
+const HACKENPROOF_NAME_STRIP = [
+  "hackenproof x", "dualdefense audit contest", "dual defense audit contest", "dualdefense audit",
+  "bug bounty program", "bug bounties", "bug bounty", "bounty program", "audit contest",
+  "audit competition", "on hackenproof", "hackenproof", "dualdefense", "program", "contest", "audit",
+];
+const HACKENPROOF_SEARCH_SKIP = new Set([
+  "web", "mobile", "ios", "android", "api", "token", "standard", "privacy", "smart", "contract",
+  "contracts", "dualdefense", "defense",
+]);
+
+export function hackenproofProgramPath(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return null; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "hackenproof.com") return null;
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const auditIndex = parts.indexOf("audit-programs");
+  const programIndex = parts.lastIndexOf("programs");
+  const kind = auditIndex >= 0 ? "audit-programs" : (programIndex >= 0 ? "programs" : "");
+  const slug = kind === "audit-programs" ? parts[auditIndex + 1] : (programIndex >= 0 ? parts[programIndex + 1] : "");
+  if (!kind || !slug || HACKENPROOF_RESERVED.has(slug) || slug === "companies") return null;
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return null;
+  return { kind, slug };
+}
+
+function hackenproofLeadPath(job) {
+  return hackenproofProgramPath(job?.programUrl)
+    || hackenproofProgramPath(job?.url)
+    || hackenproofProgramPath(job?.sourceUrl);
+}
+
+function isHackenProofLead(job) {
+  const payer = String(job?.payerName || job?.payer || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (payer === "hackenproof") return true;
+  if (String(job?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "") === "hackenproof") return true;
+  const blob = [job?.title, job?.url, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl].filter(Boolean).join(" ");
+  return /\bhackenproof\b/i.test(blob) || /hackenproof\.com/i.test(blob);
+}
+
+function missingHackenProofReward(job) {
+  const price = quotedBounty(job);
+  return !price.amount || !price.currency;
+}
+
+function needsHackenProofResolve(job) {
+  if (!isLeadJob(job) || Object.hasOwn(job, "hackenproofResolved")) return false;
+  if (hackenproofLeadPath(job)) {
+    return !String(job?.repo || "").trim() || missingHackenProofReward(job);
+  }
+  if (String(job?.repo || "").trim()) return false;
+  return isHackenProofLead(job) && !hasResolvedProgram(job);
+}
+
+function normalizeHackenProofName(value) {
+  let text = String(value || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of HACKENPROOF_NAME_STRIP) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  return text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function hackenproofSlugName(slug) {
+  return normalizeHackenProofName(String(slug || "").replace(/[-_]+/g, " "));
+}
+
+function hackenproofFieldMatch(leadName, row) {
+  const names = [row?.name, row?.title, hackenproofSlugName(row?.slug)];
+  for (const field of names) {
+    const kind = sherlockNameMatch(leadName, normalizeHackenProofName(field));
+    if (kind) return kind;
+  }
+  return "";
+}
+
+function uniqueHackenProofRows(rows) {
+  const unique = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const key = String(row?.kind || "") + "/" + String(row?.slug || "");
+    if (!row?.slug || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  return unique;
+}
+
+function matchHackenProofProgram(job, items) {
+  const leadName = normalizeHackenProofName(job?.title);
+  if (!leadName || leadName.length < 3) return null;
+  const rows = Array.isArray(items) ? items : [];
+  const exact = [];
+  const prefix = [];
+  for (const row of rows) {
+    const kind = hackenproofFieldMatch(leadName, row);
+    if (kind === "exact") exact.push(row);
+    else if (kind === "prefix") prefix.push(row);
+  }
+  const exactUnique = uniqueHackenProofRows(exact);
+  if (exactUnique.length === 1) return exactUnique[0];
+  if (exactUnique.length > 1) return null;
+  const prefixUnique = uniqueHackenProofRows(prefix);
+  if (prefixUnique.length === 1) return prefixUnique[0];
+  return null;
+}
+
+function hackenproofSearchQuery(job) {
+  const tokens = normalizeHackenProofName(job?.title || job?.task || "").split(" ").filter(Boolean);
+  for (const token of tokens) {
+    if (token.length >= 3 && !HACKENPROOF_SEARCH_SKIP.has(token) && !MATCH_STOP.has(token)) return token;
+  }
+  return tokens[0] || "";
+}
+
+function nuxtPayload(html) {
+  const match = String(html || "").match(/<script[^>]*id=["']__NUXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!match) return null;
+  try { return JSON.parse(match[1]); } catch { return null; }
+}
+
+function nuxtValue(data, value, depth = 0) {
+  if (depth > 8 || !Array.isArray(data) || !Number.isInteger(value)) return value;
+  if (value < 0 || value >= data.length) return value;
+  const row = data[value];
+  if (Array.isArray(row) && row.length && typeof row[0] === "string"
+    && /^(?:Reactive|ShallowReactive|Ref|ShallowRef|EmptyRef)$/.test(row[0])) {
+    return nuxtValue(data, row[1], depth + 1);
+  }
+  return row;
+}
+
+function nuxtField(data, row, key) {
+  if (!row || typeof row !== "object") return undefined;
+  return nuxtValue(data, row[key]);
+}
+
+function hackenproofCatalogFromHtml(html, kind) {
+  const items = [];
+  const seen = new Set();
+  const push = (slug, name, extra = {}) => {
+    const clean = String(slug || "").toLowerCase();
+    if (!clean || HACKENPROOF_RESERVED.has(clean) || seen.has(clean)) return;
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(clean)) return;
+    seen.add(clean);
+    items.push({ kind, slug: clean, name: String(name || clean), ...extra });
+  };
+  const data = nuxtPayload(html);
+  if (Array.isArray(data)) {
+    for (const row of data) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      if (!Object.hasOwn(row, "slug") || !Object.hasOwn(row, "name")) continue;
+      const slug = String(nuxtField(data, row, "slug") || "");
+      const name = String(nuxtField(data, row, "name") || "");
+      const reward = nuxtField(data, row, "reward");
+      const repoUrl = nuxtField(data, row, "repoUrl") || nuxtField(data, row, "repoLink") || "";
+      push(slug, name, { reward, repoUrl: String(repoUrl || "") });
+    }
+  }
+  const prefix = kind === "audit-programs" ? "audit-programs" : "programs";
+  const pattern = new RegExp("/" + prefix + "/([A-Za-z0-9][A-Za-z0-9-]*)", "gi");
+  let match;
+  const text = decode(String(html || "")).replace(/\\\//g, "/");
+  while ((match = pattern.exec(text))) push(match[1], match[1]);
+  return items;
+}
+
+function hackenproofDetailFromHtml(html) {
+  const data = nuxtPayload(html);
+  const detail = { html: String(html || ""), scopes: [], rewards: null };
+  if (!Array.isArray(data)) return detail;
+  for (const row of data) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    if (Object.hasOwn(row, "title") && (Object.hasOwn(row, "maxReward") || Object.hasOwn(row, "repoLink") || Object.hasOwn(row, "maxBounty"))) {
+      detail.title = String(nuxtField(data, row, "title") || detail.title || "");
+      detail.repoLink = String(nuxtField(data, row, "repoLink") || detail.repoLink || "");
+      detail.maxReward = nuxtField(data, row, "maxReward") ?? detail.maxReward;
+      detail.minBounty = nuxtField(data, row, "minBounty") ?? detail.minBounty;
+      detail.maxBounty = nuxtField(data, row, "maxBounty") ?? detail.maxBounty;
+      const rewards = nuxtField(data, row, "rewards");
+      if (rewards && typeof rewards === "object" && !Array.isArray(rewards)) {
+        detail.rewards = {
+          low_min: nuxtValue(data, rewards.low_min),
+          low_max: nuxtValue(data, rewards.low_max),
+          medium_min: nuxtValue(data, rewards.medium_min),
+          high_min: nuxtValue(data, rewards.high_min),
+          critical_min: nuxtValue(data, rewards.critical_min),
+          critical_max: nuxtValue(data, rewards.critical_max),
+        };
+      }
+      const scopes = nuxtField(data, row, "scopes");
+      if (Array.isArray(scopes)) {
+        for (const scope of scopes) {
+          const item = nuxtValue(data, scope);
+          if (!item || typeof item !== "object") continue;
+          detail.scopes.push({
+            target: String(nuxtValue(data, item.target) || ""),
+            out_of_scope: Boolean(nuxtValue(data, item.out_of_scope)),
+          });
+        }
+      }
+    }
+    if (Object.hasOwn(row, "critical_max") || Object.hasOwn(row, "low_min")) {
+      detail.rewards = {
+        low_min: nuxtField(data, row, "low_min"),
+        low_max: nuxtField(data, row, "low_max"),
+        medium_min: nuxtField(data, row, "medium_min"),
+        high_min: nuxtField(data, row, "high_min"),
+        critical_min: nuxtField(data, row, "critical_min"),
+        critical_max: nuxtField(data, row, "critical_max"),
+      };
+    }
+    if (Object.hasOwn(row, "minBounty") || Object.hasOwn(row, "maxBounty")) {
+      if (detail.minBounty == null) detail.minBounty = nuxtField(data, row, "minBounty");
+      if (detail.maxBounty == null) detail.maxBounty = nuxtField(data, row, "maxBounty");
+    }
+    if (Object.hasOwn(row, "target") && Object.hasOwn(row, "out_of_scope")) {
+      detail.scopes.push({
+        target: String(nuxtValue(data, row.target) || ""),
+        out_of_scope: Boolean(nuxtValue(data, row.out_of_scope)),
+      });
+    }
+  }
+  return detail;
+}
+
+function parseHackenProofMoney(value) {
+  if (typeof value === "number") return bountyAmount(value);
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const plain = bountyAmount(text.replace(/,/g, ""));
+  if (plain) return plain;
+  const match = text.match(/\$\s*([\d,]+(?:\.\d+)?)/);
+  if (!match) return "";
+  return bountyAmount(match[1].replace(/,/g, ""));
+}
+
+function hackenproofRewardBounds(detail, catalogRow, html) {
+  let min = parseHackenProofMoney(detail?.minBounty);
+  let max = parseHackenProofMoney(detail?.maxBounty);
+  const rewards = detail?.rewards && typeof detail.rewards === "object" ? detail.rewards : {};
+  if (!min) {
+    for (const key of ["low_min", "medium_min", "high_min", "critical_min"]) {
+      const amount = parseHackenProofMoney(rewards[key]);
+      if (amount) { min = amount; break; }
+    }
+  }
+  if (!max) {
+    for (const key of ["critical_max", "high_max", "medium_max", "low_max"]) {
+      const amount = parseHackenProofMoney(rewards[key]);
+      if (amount && (!max || Number(amount) > Number(max))) max = amount;
+    }
+  }
+  if (!max) max = parseHackenProofMoney(catalogRow?.reward) || parseHackenProofMoney(detail?.maxReward);
+  const range = String(html || "").match(/\$\s*([\d,]+(?:\.\d+)?)\s*[-–]\s*\$\s*([\d,]+(?:\.\d+)?)/);
+  if (range) {
+    if (!min) min = bountyAmount(range[1].replace(/,/g, ""));
+    if (!max) max = bountyAmount(range[2].replace(/,/g, ""));
+  }
+  if (!min && !max) return null;
+  return { min, max };
+}
+
+function hackenproofRepoFromDetail(detail, catalogRow) {
+  const chunks = [];
+  if (detail?.repoLink) chunks.push(String(detail.repoLink));
+  if (catalogRow?.repoUrl) chunks.push(String(catalogRow.repoUrl));
+  for (const scope of Array.isArray(detail?.scopes) ? detail.scopes : []) {
+    if (scope?.out_of_scope) continue;
+    if (scope?.target) chunks.push(String(scope.target));
+  }
+  chunks.push(String(detail?.html || ""));
+  return githubRepoFromHtml(chunks.join("\n"));
+}
+
+function applyHackenProofRewards(job, bounds) {
+  if (!bounds || !missingHackenProofReward(job)) return;
+  const min = bounds.min;
+  const max = bounds.max;
+  const floor = min || max;
+  if (!floor) return;
+  const currency = "USD";
+  job.amount = floor;
+  job.currency = currency;
+  job.payLine = (max && max !== floor ? floor + "-" + max : floor) + " " + currency;
+  job.amounts = [{ amount: floor, currency, tier: "low" }];
+  const reward = "min " + floor + " " + currency + (max ? " max " + max + " " + currency : "");
+  if (!Object.hasOwn(job, "reward") || !String(job.reward || "").trim()) {
+    job.reward = reward.slice(0, REWARD_CAP);
+  }
+  job.rewardFloor = { amount: floor, currency, source: "minBounty " + floor + " " + currency };
+}
+
+function hackenproofProgramUrl(path) {
+  if (!path?.kind || !path?.slug) return "";
+  return "https://hackenproof.com/" + path.kind + "/" + path.slug;
+}
+
+function applyHackenProofMatch(job, path, catalogRow, detail) {
+  const programUrl = hackenproofProgramUrl(path);
+  if (programUrl && !hasResolvedProgram(job)) {
+    job.programUrl = programUrl;
+    job.testMode = classifyTestMode(job);
+  }
+  applyHackenProofRewards(job, hackenproofRewardBounds(detail, catalogRow, detail?.html));
+  if (!String(job?.repo || "").trim()) {
+    const repo = hackenproofRepoFromDetail(detail, catalogRow);
+    if (repo) {
+      job.repo = repo;
+      const presented = presentJob(job);
+      const brief = String(presented?.workBrief || "").trim();
+      if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+    }
+  }
+  job.testMode = classifyTestMode(job);
+}
+
+async function fetchHackenProofHtml(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "text/html" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (!response?.ok) return { retry: false, html: "" };
+  try {
+    return { retry: false, html: String(await response.text()).slice(0, PAGE_CAP) };
+  } catch {
+    return { retry: true };
+  }
+}
+
+async function loadHackenProofCatalog(fetchImpl, cache, url, kind) {
+  const key = String(url || "");
+  if (!key) return { items: [], retry: false };
+  if (cache[key]) return cache[key];
+  const result = await fetchHackenProofHtml(fetchImpl, key);
+  if (result.retry) {
+    cache[key] = { items: null, retry: true };
+    return cache[key];
+  }
+  cache[key] = { items: hackenproofCatalogFromHtml(result.html, kind), retry: false };
+  return cache[key];
+}
+
 function xReadToken(env) {
   return String(env?.X_BEARER_TOKEN || env?.X_OAUTH2_USER_TOKEN || "");
 }
@@ -1305,6 +1664,8 @@ async function mapLimit(items, limit, fn) {
 // program URL is known, otherwise by a conservative name match on the catalog.
 // Bugcrowd leads resolve through the public engagements search: by slug when the
 // program URL is known, otherwise by a conservative title match on the search hits.
+// HackenProof leads resolve through the public program and audit-program catalogs:
+// by slug when the program URL is known, otherwise by a conservative title match.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -1469,6 +1830,50 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     applyBugcrowdMatch(job, row.engagement, result?.changelog);
     job.bugcrowdResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
+    changed = true;
+  }
+  const hackenproofPending = [];
+  for (const job of jobs) {
+    if (!needsHackenProofResolve(job)) continue;
+    if (hackenproofPending.length >= FETCH_CAP) continue;
+    hackenproofPending.push(job);
+  }
+  const hackenproofCache = {};
+  const hackenproofReady = [];
+  for (const job of hackenproofPending) {
+    let path = hackenproofLeadPath(job);
+    let catalogRow = null;
+    if (!path) {
+      const query = hackenproofSearchQuery(job);
+      const programs = await loadHackenProofCatalog(
+        fetchImpl,
+        hackenproofCache,
+        query ? HACKENPROOF_PROGRAMS + "?search=" + encodeURIComponent(query) : HACKENPROOF_PROGRAMS,
+        "programs",
+      );
+      const audits = await loadHackenProofCatalog(fetchImpl, hackenproofCache, HACKENPROOF_AUDITS, "audit-programs");
+      if (programs.retry || audits.retry) continue;
+      catalogRow = matchHackenProofProgram(job, [...(programs.items || []), ...(audits.items || [])]);
+      if (!catalogRow?.slug || !catalogRow?.kind) {
+        job.hackenproofResolved = true;
+        changed = true;
+        continue;
+      }
+      path = { kind: catalogRow.kind, slug: catalogRow.slug };
+    }
+    hackenproofReady.push({ job, path, catalogRow });
+  }
+  const hackenproofPages = await mapLimit(hackenproofReady, FETCH_WIDTH, (row) => (
+    fetchHackenProofHtml(fetchImpl, hackenproofProgramUrl(row.path))
+  ));
+  for (let index = 0; index < hackenproofReady.length; index += 1) {
+    const row = hackenproofReady[index];
+    const job = row.job;
+    const result = hackenproofPages[index];
+    if (result?.retry) continue;
+    applyHackenProofMatch(job, row.path, row.catalogRow, hackenproofDetailFromHtml(result?.html || ""));
+    job.hackenproofResolved = true;
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
