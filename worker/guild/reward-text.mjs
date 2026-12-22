@@ -135,13 +135,37 @@ function leadUrl(job) {
   return publicHttps(job?.programUrl || job?.sourceUrl || "");
 }
 
+function isLeadJob(job) {
+  return String(job?.id || "").startsWith("lead-");
+}
+
 function needsReward(job) {
-  return String(job?.id || "").startsWith("lead-") && !Object.hasOwn(job, "reward");
+  return isLeadJob(job) && !Object.hasOwn(job, "reward");
+}
+
+function needsRepoCheck(job) {
+  return isLeadJob(job)
+    && !String(job?.repo || "").trim()
+    && !Object.hasOwn(job, "repoChecked");
 }
 
 function remember(job, text) {
   job.reward = String(text || "").slice(0, REWARD_CAP);
   job.rewardFloor = rewardFloorOf(job);
+  delete job.rewardAttempts;
+}
+
+function applyFetchedReward(job, text) {
+  const incoming = String(text || "");
+  if (!Object.hasOwn(job, "reward") || (!String(job.reward || "").trim() && incoming.trim())) {
+    remember(job, incoming);
+    return;
+  }
+  delete job.rewardAttempts;
+}
+
+function finishRepoCheck(job) {
+  job.repoChecked = true;
   delete job.rewardAttempts;
 }
 
@@ -182,6 +206,7 @@ async function mapLimit(items, limit, fn) {
 }
 
 // Fills reward text on leads that do not have it yet. One pass, then the cron stops asking.
+// Existing leads that already stored a reward still get one repo-discovery pass.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -191,11 +216,14 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
   let changed = false;
   const pending = [];
   for (const job of jobs) {
-    if (!needsReward(job)) continue;
+    const rewardNeeded = needsReward(job);
+    const repoNeeded = needsRepoCheck(job);
+    if (!rewardNeeded && !repoNeeded) continue;
     const url = leadUrl(job);
     const host = hostOf(url);
     if (!url || SKIP_HOSTS.has(host)) {
-      remember(job, "");
+      if (rewardNeeded) remember(job, "");
+      finishRepoCheck(job);
       changed = true;
       continue;
     }
@@ -209,12 +237,16 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     const page = pages[index];
     if (page == null) {
       job.rewardAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.rewardAttempts) || 0) + 1);
-      if (job.rewardAttempts >= FETCH_ATTEMPTS) remember(job, "");
+      if (job.rewardAttempts >= FETCH_ATTEMPTS) {
+        if (!Object.hasOwn(job, "reward")) remember(job, "");
+        finishRepoCheck(job);
+      }
       changed = true;
       continue;
     }
-    remember(job, page.text);
+    applyFetchedReward(job, page.text);
     adoptProgramRepo(job, page.html);
+    finishRepoCheck(job);
     if (job.rewardFloor) filled += 1;
     changed = true;
   }

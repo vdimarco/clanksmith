@@ -876,3 +876,81 @@ test("POST /guild/admin/lead-url discovers a GitHub repo from the attached progr
   assert.match(stored.workBrief, /finish_guild_work/);
   assert.ok(stored.workBrief.length <= 4000);
 });
+
+test("refreshLeadRewards backfills a GitHub repo on an existing lead that already stored an empty reward", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    title: "Phemex web bounty",
+    programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+    sourceUrl: "https://x.com/cowswap/status/111",
+    testMode: "live",
+    repo: "",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+  };
+  const result = await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(result.checked, 1);
+  assert.equal(seen.length, 1);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.equal(stored.repoChecked, true);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, 1);
+});
+
+test("refreshLeadRewards keeps a stored reward when backfilling a repo from a page with no table", async () => {
+  const { env, kv } = world();
+  const reward = "Severity Low Flat: $1,000 High Max: $10,000";
+  await writeLeadJobs(kv, [xOnlyLead({
+    programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+    repo: "",
+    reward,
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low Flat: $1,000" },
+  })]);
+  env.GUILD_FETCH = async () => new Response(
+    "<html><body><a href=\"https://github.com/cowprotocol/contracts\">Source</a><p>No reward table</p></body></html>",
+    { status: 200, headers: { "content-type": "text/html" } },
+  );
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.reward, reward);
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.repoChecked, true);
+});
+
+test("refreshLeadRewards retries a repo backfill after a transient fetch failure", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+    repo: "",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  let calls = 0;
+  env.GUILD_FETCH = async () => {
+    calls += 1;
+    throw new Error("upstream down");
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "repoChecked"), false);
+  assert.equal(stored.reward, "");
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "repoChecked"), false);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repoChecked, true);
+  assert.equal(stored.reward, "");
+  assert.equal(calls, 3);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(calls, 3);
+});
