@@ -55,6 +55,7 @@ const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
 export const STALE_HOLDER_MS = 10 * 60 * 1000;
 export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_IDLE_MS = 45 * 60 * 1000;
+export const DRAFT_WINDOW_MS = DRAFT_IDLE_MS;
 export const PROOF_IDLE_MS = 45 * 60 * 1000;
 // A returned board claim keeps the original window, which is 48 hours and grows
 // on each return. Polling rewrites servedAt and workerSeenAt, so that claim
@@ -1602,6 +1603,7 @@ function draftClosedBoard(state, id) {
 function holdWindow(claim) {
   const span = Number(claim.expiresAt) - Number(claim.claimedAt);
   if (Number.isFinite(span) && span >= 60 * 1000) return span;
+  if (usesProposalDraftWindow(claim)) return DRAFT_WINDOW_MS;
   return claim.automatic ? 30 * 60 * 1000 : CLAIM_WINDOW_MS;
 }
 
@@ -1959,6 +1961,24 @@ function isCooldownJob(job) {
   return isProposalJob(job) || isProofJob(job);
 }
 
+function usesProposalDraftWindow(claim) {
+  if (!isProposalDraft(claim) || isMarketDraft(claim)) return false;
+  const id = String(claim.sourceJobId || claim.jobId || "");
+  return claim.researchKind !== "proximity" && !isProximityJobId(id);
+}
+
+function automaticClaimWindowMs(claim) {
+  if (isProofResearch(claim)) return PROOF_WINDOW_MS;
+  if (usesProposalDraftWindow(claim)) return DRAFT_WINDOW_MS;
+  return 30 * 60 * 1000;
+}
+
+function automaticJobWindowMs(job) {
+  if (job?.researchKind === "proof" || job?.researchKind === "proximity") return PROOF_WINDOW_MS;
+  if (!isProposalJob(job) || isMarketDraft(job) || isMaintenance(job) || job?.prizeProject) return 30 * 60 * 1000;
+  return DRAFT_WINDOW_MS;
+}
+
 // 3-SAT and proof targets. They are unpaid, and a cooldown does not start from them.
 function isUnpaidPractice(job) {
   return Boolean(job?.research) || isProofJob(job);
@@ -2197,7 +2217,7 @@ function serveAutomatic(claim, now) {
   noteReworkServed(claim, now);
   claim.servedAt = now;
   if (!fresh) return;
-  claim.expiresAt = now + (isProofResearch(claim) ? PROOF_WINDOW_MS : 30 * 60 * 1000);
+  claim.expiresAt = now + automaticClaimWindowMs(claim);
 }
 
 const UNSERVED_NOTE = "Released. This automatic claim was never served.";
@@ -3334,7 +3354,8 @@ function takeIdleDraft(state, memberId, workerId, now, compatible) {
     claim.attemptId = crypto.randomUUID();
     claim.workerSeenAt = now;
     claim.takenOverAt = now;
-    if (Number(claim.expiresAt) < now + 30 * 60 * 1000) claim.expiresAt = now + 30 * 60 * 1000;
+    const windowMs = usesProposalDraftWindow(claim) ? DRAFT_WINDOW_MS : 30 * 60 * 1000;
+    if (Number(claim.expiresAt) < now + windowMs) claim.expiresAt = now + windowMs;
   }
 }
 
@@ -5517,7 +5538,7 @@ export class GuildBook {
         payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
       const proof = job.researchKind === "proof";
       const proximity = job.researchKind === "proximity";
-      const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
+      const { claim } = this.createClaim(member, draft, now, automaticJobWindowMs(job), {
         automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
         ...(privateJobs.has(job.id) ? { fairGame: true } : {}),
         ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
