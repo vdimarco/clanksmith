@@ -10,6 +10,7 @@ import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayab
 import { hasEvidence } from "./quality.mjs";
 import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
+import { quotedBounty } from "./bounty.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
@@ -386,7 +387,17 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
   const liveTargets = (jobs || [])
     .filter((job) => modeOf(job) === "live" && job.workBrief && !closed.has(String(job.id || "").replace(/^draft-/, "")))
-    .map((job) => ({ id: job.id, title: job.title || job.id, testMode: "live" }));
+    .map((job) => {
+      const price = quotedBounty(job);
+      return {
+        id: job.id,
+        title: job.title || job.id,
+        testMode: "live",
+        ...(price.payer ? { payer: price.payer } : {}),
+        ...(price.amount ? { amount: price.amount } : {}),
+        ...(price.currency ? { currency: price.currency } : {}),
+      };
+    });
   const recentLeads = (jobs || [])
     .filter((job) => String(job?.id || "").startsWith("lead-"))
     .slice()
