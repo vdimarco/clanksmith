@@ -20,7 +20,7 @@ import {
   writeLeadJobs,
 } from "./leads.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { refreshLeadRewards, rewardTableText } from "./reward-text.mjs";
+import { githubRepoFromHtml, refreshLeadRewards, rewardTableText } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -797,4 +797,82 @@ test("POST /guild/admin/lead-url keeps the attached URL when reward or brief fet
   assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
   assert.equal(stored.sourcePostUrl, "https://x.com/cowswap/status/111");
   assert.equal(Object.hasOwn(stored, "reward"), false);
+});
+
+const PROGRAM_HTML_WITH_REPO = "<html><body>"
+  + "<a href=\"https://github.com/immunefi-team/Web3-Security-Library\">Immunefi library</a>"
+  + "<a href=\"https://github.com/bugcrowd/templates\">Bugcrowd templates</a>"
+  + "<a href=\"https://github.com/features\">Features</a>"
+  + "<a href=\"https://github.com/login\">Login</a>"
+  + "<a href=\"https://github.com/topics/security\">Topics</a>"
+  + "<a href=\"https://github.com/cowprotocol/contracts.git\">Source</a>"
+  + SKY_HTML
+  + "</body></html>";
+
+test("githubRepoFromHtml keeps a public repo and ignores platform and generic GitHub URLs", () => {
+  assert.equal(githubRepoFromHtml(PROGRAM_HTML_WITH_REPO), "https://github.com/cowprotocol/contracts");
+  assert.equal(githubRepoFromHtml("<a href=\"https://www.github.com/cowprotocol/contracts/tree/main\">repo</a>"), "https://github.com/cowprotocol/contracts");
+  assert.equal(githubRepoFromHtml("{\"url\":\"https:\\/\\/github.com\\/cowprotocol\\/contracts\"}"), "https://github.com/cowprotocol/contracts");
+  assert.equal(githubRepoFromHtml([
+    "https://github.com/immunefi-team/Web3-Security-Library",
+    "https://github.com/hackerone/public",
+    "https://github.com/intigriti/misconfig",
+    "https://github.com/hackenproof/docs",
+    "https://github.com/sherlock-protocol/sherlock-v2",
+    "https://github.com/code-423n4/org",
+    "https://github.com/cantinasec/docs",
+    "https://github.com/github/docs",
+    "https://github.com/signup",
+    "https://github.com/orgs/cowprotocol",
+    "https://github.com/settings/profile",
+    "https://github.com/marketplace/actions",
+    "https://github.com/sponsors",
+  ].join(" ")), "");
+  assert.equal(githubRepoFromHtml("<p>No repository is linked.</p>"), "");
+  assert.equal(githubRepoFromHtml(""), "");
+});
+
+test("refreshLeadRewards discovers a GitHub repo from a program page and refreshes the clone brief", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    title: "Phemex web bounty",
+    programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+    sourceUrl: "https://x.com/cowswap/status/111",
+    testMode: "live",
+    repo: "",
+  })]);
+  env.GUILD_FETCH = async () => new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+  const result = await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(result.checked, 1);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.ok(stored.workBrief.length <= 4000);
+  assert.match(stored.reward, /Low/);
+});
+
+test("POST /guild/admin/lead-url discovers a GitHub repo from the attached program page", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({ title: "Phemex web bounty", reward: "", rewardFloor: null })]);
+  env.GUILD_FETCH = async () => new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.url, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(body.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(body.testMode, "local");
+  assert.equal(body.rewardRefreshed, true);
+  assert.equal(body.briefRefreshed, true);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.match(stored.workBrief, /finish_guild_work/);
+  assert.ok(stored.workBrief.length <= 4000);
 });

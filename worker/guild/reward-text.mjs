@@ -3,7 +3,9 @@
 // A maximum, a pool, and an "up to" line stay out of the floor.
 
 import { readLeadJobs, writeLeadJobs } from "./leads.mjs";
+import { presentJob } from "./repo-brief.mjs";
 import { rewardFloorOf } from "./reward-floor.mjs";
+import { classifyTestMode } from "./test-mode.mjs";
 
 const REWARD_CAP = 4000;
 const PAGE_CAP = 500000;
@@ -14,6 +16,15 @@ const SKIP_HOSTS = new Set(["x.com", "twitter.com", "mobile.twitter.com", "t.co"
 const STOP_LINE = /^(?:rewards body|program overview|project types|view impacts in scope|kyc\/kyb requirement)$/i;
 const SEVERITY_WORD = /\b(?:informational|low|medium|high|critical)\b/i;
 const MONEY = /(?:\$|US\$)\s?\d|\b\d[\d,]*(?:\.\d+)?\s?[kKmM]?\s+(?:USD|USDC|USDT|DAI|CAD)\b/i;
+const GENERIC_GITHUB_OWNERS = new Set([
+  "features", "login", "signup", "topics", "orgs", "settings", "about", "pricing",
+  "security", "enterprise", "marketplace", "explore", "sponsors", "apps", "collections",
+  "events", "trending", "site", "contact", "customer-stories", "solutions", "resources", "readme",
+]);
+const PLATFORM_GITHUB_OWNERS = new Set([
+  "immunefi-team", "bugcrowd", "hackerone", "intigriti", "hackenproof",
+  "sherlock-protocol", "code-423n4", "cantinasec", "github",
+]);
 
 function decode(text) {
   return text
@@ -72,6 +83,39 @@ export function rewardTableText(html) {
   return text.slice(0, REWARD_CAP);
 }
 
+function githubOwnerRepo(owner, name) {
+  const repo = String(name || "").replace(/\.git$/i, "");
+  const login = String(owner || "").toLowerCase();
+  if (!login || !repo || repo === "." || repo === "..") return "";
+  if (GENERIC_GITHUB_OWNERS.has(login) || PLATFORM_GITHUB_OWNERS.has(login)) return "";
+  return "https://github.com/" + owner + "/" + repo;
+}
+
+// First public GitHub repository linked from a program page. Platform and generic
+// GitHub paths are ignored. An empty string means the page named no usable repo.
+export function githubRepoFromHtml(html) {
+  const text = decode(String(html || "")).replace(/\\\//g, "/");
+  const pattern = /https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi;
+  let match;
+  while ((match = pattern.exec(text))) {
+    const repo = githubOwnerRepo(match[1], match[2]);
+    if (repo) return repo;
+  }
+  return "";
+}
+
+function adoptProgramRepo(job, html) {
+  if (String(job?.repo || "").trim()) return false;
+  const repo = githubRepoFromHtml(html);
+  if (!repo) return false;
+  job.repo = repo;
+  job.testMode = classifyTestMode(job);
+  const presented = presentJob(job);
+  const brief = String(presented?.workBrief || "").trim();
+  if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+  return true;
+}
+
 function hostOf(value) {
   try { return new URL(String(value || "")).hostname.toLowerCase().replace(/^www\./, ""); }
   catch { return ""; }
@@ -101,7 +145,7 @@ function remember(job, text) {
   delete job.rewardAttempts;
 }
 
-async function fetchRewardText(fetchImpl, url) {
+async function fetchRewardPage(fetchImpl, url) {
   let response;
   try {
     response = await fetchImpl(url, {
@@ -114,10 +158,11 @@ async function fetchRewardText(fetchImpl, url) {
   }
   const status = Number(response?.status || 0);
   if (status === 429 || status >= 500 || status === 0) return null;
-  if (!response?.ok) return "";
+  if (!response?.ok) return { text: "", html: "" };
   let html = "";
   try { html = await response.text(); } catch { return null; }
-  return rewardTableText(String(html).slice(0, PAGE_CAP));
+  const page = String(html).slice(0, PAGE_CAP);
+  return { text: rewardTableText(page), html: page };
 }
 
 async function mapLimit(items, limit, fn) {
@@ -157,18 +202,19 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (pending.length >= FETCH_CAP) continue;
     pending.push({ job, url });
   }
-  const texts = await mapLimit(pending, FETCH_WIDTH, (row) => fetchRewardText(fetchImpl, row.url));
+  const pages = await mapLimit(pending, FETCH_WIDTH, (row) => fetchRewardPage(fetchImpl, row.url));
   let filled = 0;
   for (let index = 0; index < pending.length; index += 1) {
     const job = pending[index].job;
-    const text = texts[index];
-    if (text == null) {
+    const page = pages[index];
+    if (page == null) {
       job.rewardAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.rewardAttempts) || 0) + 1);
       if (job.rewardAttempts >= FETCH_ATTEMPTS) remember(job, "");
       changed = true;
       continue;
     }
-    remember(job, text);
+    remember(job, page.text);
+    adoptProgramRepo(job, page.html);
     if (job.rewardFloor) filled += 1;
     changed = true;
   }
