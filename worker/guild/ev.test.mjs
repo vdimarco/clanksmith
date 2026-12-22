@@ -1557,15 +1557,19 @@ test("zero-EV actionable offers rank ahead of repo-less program pages", () => {
   assert.equal(Boolean(repoAccess(repoLessCap) || storedTargets(repoLessCap).repo), false);
 
   const ranked = orderJobsByExpectedValue([repoLessCap, verifiedRepo, commissioned, proximity]);
-  // Proximity offers keep p_win 1, so they lead other fresh zero-EV actionable jobs.
+  // Proximity offers keep p_win 1. Commissioned jobs keep competition p_win.
+  // Unfloored program_max bug bounties take the discovery weight.
   assert.deepEqual(ranked.map((row) => row.job.id), [
     proximity.id,
-    verifiedRepo.id,
     commissioned.id,
+    verifiedRepo.id,
     repoLessCap.id,
   ]);
   for (const row of ranked) assert.equal(row.ev, 0, row.job.id);
   assert.equal(ranked[0].p_win, 1);
+  assert.equal(ranked[1].p_win, 0.5);
+  assert.equal(ranked[2].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(ranked[3].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
 
   const draft = {
     id: "draft-lead-osero",
@@ -1611,13 +1615,13 @@ test("zero-EV offers rank a fresh p_win ahead of a prior miss", () => {
   const priced = Object.fromEntries(jobExpectedValues([missed, fresh], { claims }).map((row) => [row.id, row]));
   assert.equal(priced[missed.id].ev, 0);
   assert.equal(priced[fresh.id].ev, 0);
-  assert.equal(priced[missed.id].p_win, 0.25);
-  assert.equal(priced[fresh.id].p_win, 0.5);
+  assert.equal(priced[missed.id].p_win, 0.25 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(priced[fresh.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
 
   const ranked = orderJobsByExpectedValue([missed, fresh], { claims });
   assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
-  assert.equal(ranked[0].p_win, 0.5);
-  assert.equal(ranked[1].p_win, 0.25);
+  assert.equal(ranked[0].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(ranked[1].p_win, 0.25 * OPEN_ENDED_DISCOVERY_WEIGHT);
 });
 
 test("zero-EV offers with equal tier and p_win rank by USD maxReward, then incoming order", () => {
@@ -1670,17 +1674,19 @@ test("zero-EV offers with equal tier and p_win rank by USD maxReward, then incom
     programUrl: "https://immunefi.com/bug-bounty/tied-b/information",
   };
   const ranked = orderJobsByExpectedValue([missing, lowCap, cadCap, highCap, tiedSecond, tiedFirst]);
+  // Unpriced pages keep competition p_win. Unfloored program_max caps take the
+  // discovery weight, then still rank among themselves by USD maxReward.
   assert.deepEqual(ranked.map((row) => row.job.id), [
+    missing.id,
     highCap.id,
     tiedSecond.id,
     tiedFirst.id,
     lowCap.id,
     cadCap.id,
-    missing.id,
   ]);
   for (const row of ranked) {
     assert.equal(row.ev, 0, row.job.id);
-    assert.equal(row.p_win, 0.5, row.job.id);
+    assert.equal(row.p_win, row.job.id === missing.id ? 0.5 : 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT, row.job.id);
   }
 
   const inherited = {
@@ -2816,4 +2822,183 @@ test("open-ended discovery weight scales with reward floor severity tier", () =>
     grade: { score: 80 },
     payerScore: 1,
   }, { jobs: [critical] }).ev, 100);
+});
+
+test("unfloored open-ended bug bounty offers take the discovery weight in pre-claim ranking", () => {
+  const fireblocks = {
+    id: "lead-fireblocks-cap",
+    kind: "bug_bounty",
+    title: "Fireblocks bug bounty",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/fireblocks/information",
+    repo: "https://github.com/fireblocks/example",
+  };
+  const mezzanine = {
+    id: "lead-mezzanine-cap",
+    kind: "bug_bounty",
+    title: "Mezzanine bug bounty on Sherlock",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    programUrl: "https://audits.sherlock.xyz/contests/mezzanine",
+    repo: "https://github.com/mezzanine-finance/smart-contracts",
+  };
+  const unpricedIssue = {
+    id: "lead-unpriced-issue",
+    kind: "code_bounty",
+    title: "Unpriced single-issue code bounty",
+    payLine: "bounty for this issue",
+    amount: "",
+    currency: "",
+    programUrl: "https://github.com/example/repo/issues/4",
+    sourceUrl: "https://github.com/example/repo/issues/4",
+    workBrief: "Program: https://github.com/example/repo/issues/4.",
+    repo: "https://github.com/example/repo",
+    competingProposals: 2,
+  };
+
+  const fireblocksOffer = jobExpectedValues([fireblocks])[0];
+  const mezzanineOffer = jobExpectedValues([mezzanine])[0];
+  const issueOffer = jobExpectedValues([unpricedIssue])[0];
+  assert.equal(fireblocksOffer.evBasis, "program_max");
+  assert.equal(fireblocksOffer.ev, 0);
+  assert.equal(fireblocksOffer.rewardFloor, null);
+  assert.equal(fireblocksOffer.p_win, 0.025);
+  assert.equal(mezzanineOffer.evBasis, "program_max");
+  assert.equal(mezzanineOffer.ev, 0);
+  assert.equal(mezzanineOffer.p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(issueOffer.evBasis, "unpriced");
+  assert.equal(issueOffer.ev, 0);
+  assert.equal(issueOffer.p_win, 0.3333);
+  const ranked = orderJobsByExpectedValue([fireblocks, unpricedIssue, mezzanine]);
+  assert.equal(ranked[0].job.id, unpricedIssue.id);
+  assert.ok(ranked.findIndex((row) => row.job.id === unpricedIssue.id)
+    < ranked.findIndex((row) => row.job.id === fireblocks.id));
+  assert.ok(ranked.findIndex((row) => row.job.id === unpricedIssue.id)
+    < ranked.findIndex((row) => row.job.id === mezzanine.id));
+
+  const postedSibling = {
+    id: "lead-acme-posted",
+    kind: "bug_bounty",
+    title: "Acme posted finding",
+    payerName: "Acme",
+    payLine: "$1,000 posted reward",
+    amount: "1000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/acme/information",
+  };
+  const acmeCap = {
+    id: "lead-acme-cap",
+    kind: "bug_bounty",
+    title: "Acme bug bounty",
+    payerName: "Acme",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/acme/information",
+    repo: "https://github.com/acme/example",
+  };
+  const medianOffer = jobExpectedValues([acmeCap], { jobs: [postedSibling, acmeCap] })[0];
+  assert.equal(medianOffer.evBasis, "program_max");
+  assert.equal(medianOffer.rewardFloor, null);
+  assert.equal(medianOffer.p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(medianOffer.ev, 1000 * 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+
+  const priced = {
+    id: "gh-expensify-priced",
+    title: "[$250] Sort expenses",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const pricedCode = {
+    id: "lead-priced-code",
+    kind: "code_bounty",
+    title: "Fixed $300 issue bounty",
+    payLine: "$300 USD",
+    amount: "300",
+    currency: "USD",
+    programUrl: "https://github.com/example/bounty/issues/9",
+    sourceUrl: "https://github.com/example/bounty/issues/9",
+    workBrief: "Program: https://github.com/example/bounty/issues/9.",
+    repo: "https://github.com/example/bounty",
+  };
+  const cappedCode = {
+    id: "lead-capped-code",
+    kind: "code_bounty",
+    title: "Capped single-issue code bounty",
+    payLine: "up to $500",
+    amount: "500",
+    currency: "USD",
+    programUrl: "https://github.com/example/bounty/issues/11",
+    sourceUrl: "https://github.com/example/bounty/issues/11",
+    workBrief: "Program: https://github.com/example/bounty/issues/11.",
+    repo: "https://github.com/example/bounty",
+  };
+  const commissioned = {
+    id: "commission-open-cap",
+    kind: "bug_bounty",
+    title: "Owner commission",
+    commissioned: true,
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+  };
+  const proximity = {
+    id: "prox-upper-family-search-keep",
+    title: "Proximity Prize search",
+    research: true,
+    researchKind: "proximity",
+    proximityKind: "upper-family-search",
+    proximityEvUsd: 300,
+  };
+  const kept = Object.fromEntries(jobExpectedValues([
+    priced, pricedCode, unpricedIssue, cappedCode, commissioned, proximity,
+  ]).map((row) => [row.id, row]));
+  assert.equal(kept[priced.id].evBasis, "priced");
+  assert.equal(kept[priced.id].p_win, 0.5);
+  assert.equal(kept[pricedCode.id].evBasis, "priced");
+  assert.equal(kept[pricedCode.id].p_win, 0.5);
+  assert.equal(kept[unpricedIssue.id].p_win, 0.3333);
+  assert.equal(kept[cappedCode.id].evBasis, "program_max");
+  assert.equal(kept[cappedCode.id].p_win, 0.5);
+  assert.equal(kept[commissioned.id].p_win, 0.5);
+  assert.equal(kept[proximity.id].p_win, 1);
+
+  const claim = annotateExpectedValues([{
+    id: "fireblocks-claim",
+    status: "submitted",
+    sourceJobId: fireblocks.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [fireblocks])[0];
+  assert.equal(claim.evBasis, "program_max");
+  assert.equal(claim.ev, 0);
+  assert.equal(claim.maxReward, 150000);
+  const medianClaim = annotateExpectedValues([{
+    id: "acme-claim",
+    status: "submitted",
+    sourceJobId: acmeCap.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [postedSibling, acmeCap])[0];
+  assert.equal(medianClaim.evBasis, "program_max");
+  // $1,000 program median, grade 80, payer score 1, submitted: 1000 * 0.8 * 0.25 * 0.5.
+  assert.equal(medianClaim.ev, 100);
+  assert.equal(claimExpectedValue({
+    id: "fireblocks-claim",
+    status: "submitted",
+    sourceJobId: fireblocks.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }, { jobs: [fireblocks] }).ev, 0);
 });

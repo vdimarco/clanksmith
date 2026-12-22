@@ -695,8 +695,10 @@ function rankingFloor(job, source) {
 // Grade, payer score, and stage do not exist yet, so they are not applied.
 // Unpaid practice work is 0. This is the offer value used to serve work.
 // A submitted claim reads the same stated floor. The stored claim amount stays put.
-// An open-ended reward_floor offer still needs a novel payable finding, so its
-// p_win is multiplied by the discovery weight for that floor's severity tier.
+// An open-ended offer still needs a novel payable finding, so its p_win is
+// multiplied by the discovery weight. A stated reward floor uses that floor's
+// severity tier. An unfloored bug bounty, or an unfloored program_max cap that
+// is not a single-issue code_bounty, uses OPEN_ENDED_DISCOVERY_WEIGHT.
 // Fixed-price posted rewards, single-issue code_bounty leads, Proximity Prize
 // jobs, and commissioned jobs keep the competition p_win.
 export function jobExpectedValues(jobs, context = {}) {
@@ -724,7 +726,15 @@ export function jobExpectedValues(jobs, context = {}) {
     const useFloor = priced != null && basis.evBasis !== "priced";
     const amount = useFloor ? priced : basis.amount;
     const offerP = offerWin(job, peers, source);
-    const p_win = useFloor ? roundProb(offerP * openEndedDiscoveryWeight(floor)) : offerP;
+    const kind = leadKind(job, source);
+    const commissioned = Boolean(job?.commissioned) || Boolean(source?.commissioned);
+    const openEndedUnfloored = !useFloor
+      && basis.evBasis !== "priced"
+      && !commissioned
+      && (kind === "bug_bounty" || (basis.evBasis === "program_max" && kind !== "code_bounty"));
+    const p_win = useFloor || openEndedUnfloored
+      ? roundProb(offerP * openEndedDiscoveryWeight(floor))
+      : offerP;
     return {
       id: job?.id,
       ev: roundUsd(amount * p_win),

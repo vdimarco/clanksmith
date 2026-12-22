@@ -1872,8 +1872,8 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   const preview = await target.adminState({ now, jobs });
   assert.deepEqual(preview.overview.nextJobOrder, [
     { id: posted.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: null },
-    { id: cap.id, ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
     { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: cap.id, ev: 0, p_win: 0.025, rewardFloor: null, competingProposals: null },
   ]);
   const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
   assert.equal(first.state, "assigned");
@@ -2165,11 +2165,11 @@ test("a stated reward floor ranks a lead above unpaid practice and leaves claim 
   assert.equal(row(tiered.id).p_win, 0.025);
   assert.equal(row(bare.id).rewardFloor, null);
   assert.equal(row(bare.id).ev, 0);
-  assert.equal(row(bare.id).p_win, 0.5);
+  assert.equal(row(bare.id).p_win, 0.025);
   assert.equal(row(math.id).ev, 0);
   assert.equal(row(pool.id).rewardFloor, null);
   assert.equal(row(pool.id).ev, 1500);
-  assert.deepEqual(order.map((item) => item.id), [pool.id, tiered.id, bare.id, math.id]);
+  assert.deepEqual(order.map((item) => item.id), [pool.id, tiered.id, math.id, bare.id]);
   assert.equal(view.overview.leads_with_reward_floor, 1);
   assert.equal(view.overview.leads_total, 2);
 
