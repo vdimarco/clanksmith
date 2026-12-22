@@ -21,8 +21,9 @@ import {
   workBriefFor,
   writeLeadJobs,
 } from "./leads.mjs";
+import { quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { githubRepoFromHtml, immunefiScopeUrl, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
+import { githubRepoFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -2105,4 +2106,308 @@ test("refreshLeadRewards does not match ambiguous or unrelated Sherlock titles",
     assert.equal(String(job.programUrl).includes("x.com"), true);
     assert.equal(job.sherlockResolved, true);
   }
+});
+
+function intigritiLead(overrides = {}) {
+  const post = "https://x.com/BugBountyFYI/status/777";
+  return xOnlyLead({
+    id: "lead-035914092c6b51b3",
+    keys: ["url:" + post, "title:truelayer"],
+    title: "TrueLayer bug bounty",
+    payerName: "Intigriti",
+    payLine: "",
+    amounts: [],
+    workBrief: "Read " + post + ".",
+    programUrl: post,
+    sourceUrl: post,
+    sourcePostUrl: post,
+    task: "TrueLayer bug bounty",
+    platform: "intigriti",
+    amount: null,
+    currency: null,
+    ...overrides,
+  });
+}
+
+function intigritiCatalog() {
+  return [
+    {
+      companyHandle: "truelayer",
+      handle: "truelayervdp",
+      name: "TrueLayer VDP",
+      companyName: "TrueLayer",
+      minBounty: { value: 0, currency: "EUR" },
+      maxBounty: { value: 0, currency: "EUR" },
+      status: 3,
+    },
+    {
+      companyHandle: "truelayer",
+      handle: "truelayer",
+      name: "TrueLayer",
+      companyName: "TrueLayer",
+      minBounty: { value: 75, currency: "EUR" },
+      maxBounty: { value: 6000, currency: "EUR" },
+      status: 4,
+    },
+    {
+      companyHandle: "lansweeper",
+      handle: "lansweeper1",
+      name: "Lansweeper Bug Bounty Program",
+      companyName: "Lansweeper",
+      minBounty: { value: 50, currency: "EUR" },
+      maxBounty: { value: 2000, currency: "EUR" },
+      status: 4,
+    },
+  ];
+}
+
+function intigritiDetail(overrides = {}) {
+  return {
+    companyHandle: "truelayer",
+    handle: "truelayer",
+    name: "TrueLayer",
+    companyName: "TrueLayer",
+    minBounty: { value: 75, currency: "EUR" },
+    maxBounty: { value: 6000, currency: "EUR" },
+    description: "Public SDKs for TrueLayer.",
+    assetsCollection: [{
+      content: {
+        assetsAndGroups: [
+          { name: "https://github.com/intigriti/misconfig", description: "platform docs" },
+          { name: "https://github.com/TrueLayer/truelayer-dotnet", description: "SDK" },
+          { name: "https://github.com/TrueLayer/truelayer-java", description: "SDK" },
+          { name: "api.truelayer.com", description: "live API" },
+        ],
+      },
+    }],
+    inScopes: [{ content: { content: "See https://github.com/TrueLayer/truelayer-signing and https://github.com/TrueLayer/truelayer-rust" } }],
+    ...overrides,
+  };
+}
+
+function oversizedIntigritiDetail() {
+  const detail = intigritiDetail();
+  detail.padding = "x".repeat(270000);
+  return detail;
+}
+
+test("intigritiProgramPath reads Intigriti program URLs", () => {
+  assert.deepEqual(intigritiProgramPath("https://app.intigriti.com/programs/truelayer/truelayer/detail"), {
+    companyHandle: "truelayer",
+    handle: "truelayer",
+  });
+  assert.deepEqual(intigritiProgramPath("https://app.intigriti.com/researcher/programs/lansweeper/lansweeper1/detail"), {
+    companyHandle: "lansweeper",
+    handle: "lansweeper1",
+  });
+  assert.equal(intigritiProgramPath("https://immunefi.com/bug-bounty/sky"), null);
+  assert.equal(intigritiProgramPath("https://x.com/intigriti/status/1"), null);
+});
+
+test("refreshLeadRewards matches a paid Intigriti program over a 0-EUR VDP and fills rewards and GitHub repos", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [
+    intigritiLead(),
+    intigritiLead({
+      id: "lead-truelayer-url",
+      keys: ["url:https://x.com/BugBountyFYI/status/778", "title:truelayer paid"],
+      title: "TrueLayer",
+      programUrl: "https://x.com/BugBountyFYI/status/778",
+      sourceUrl: "https://x.com/BugBountyFYI/status/778",
+      sourcePostUrl: "https://x.com/BugBountyFYI/status/778",
+      task: "TrueLayer",
+    }),
+  ]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      return jsonResponse(intigritiCatalog());
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs/truelayer/truelayer") {
+      return jsonResponse(oversizedIntigritiDetail());
+    }
+    if (String(url).includes("intigriti.com/programs/truelayer/truelayer")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = await readLeadJobs(kv);
+  for (const job of stored) {
+    assert.equal(job.programUrl, "https://app.intigriti.com/programs/truelayer/truelayer/detail");
+    assert.equal(job.repo, "https://github.com/TrueLayer/truelayer-dotnet");
+    assert.equal(job.intigritiResolved, true);
+    assert.equal(job.testMode, "local");
+    assert.equal(job.amount, "75");
+    assert.equal(job.currency, "EUR");
+    assert.equal(job.rewardFloor.amount, "75");
+    assert.equal(job.rewardFloor.currency, "EUR");
+    assert.match(String(job.payLine), /75/);
+    assert.match(String(job.payLine), /6000/);
+    assert.match(String(job.payLine), /EUR/);
+    assert.equal(quotedBounty(job).amount, "75");
+    assert.equal(quotedBounty(job).currency, "EUR");
+    assert.match(job.workBrief, /Clone: git clone https:\/\/github.com\/TrueLayer\/truelayer-dotnet\.git/);
+  }
+  assert.equal(seen.filter((url) => url === "https://app.intigriti.com/api/core/public/programs").length, 1);
+  assert.equal(seen.some((url) => url.includes("/truelayer/truelayervdp")), false);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards classifies a live-only Intigriti program without leaking it as a repo-backed job", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [intigritiLead({
+    id: "lead-9b0091111c6709a6",
+    keys: ["url:https://x.com/BugBountyFYI/status/779", "title:lansweeper"],
+    title: "Lansweeper Bug Bounty Program",
+    programUrl: "https://x.com/BugBountyFYI/status/779",
+    sourceUrl: "https://x.com/BugBountyFYI/status/779",
+    sourcePostUrl: "https://x.com/BugBountyFYI/status/779",
+    task: "Lansweeper Bug Bounty Program",
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      return jsonResponse(intigritiCatalog());
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs/lansweeper/lansweeper1") {
+      return jsonResponse({
+        companyHandle: "lansweeper",
+        handle: "lansweeper1",
+        name: "Lansweeper Bug Bounty Program",
+        companyName: "Lansweeper",
+        minBounty: { value: 50, currency: "EUR" },
+        maxBounty: { value: 2000, currency: "EUR" },
+        assetsCollection: [{ content: { assetsAndGroups: [{ name: "app.lansweeper.com", description: "cloud console" }] } }],
+        inScopes: [{ content: { content: "Test the live Lansweeper cloud application." } }],
+      });
+    }
+    if (String(url).includes("intigriti.com/programs/lansweeper/lansweeper1")) {
+      return new Response("<html><p>No reward table and no repository</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://app.intigriti.com/programs/lansweeper/lansweeper1/detail");
+  assert.equal(stored.repo, "");
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(stored.testMode, "live");
+  assert.equal(stored.amount, "50");
+  assert.equal(stored.currency, "EUR");
+  assert.equal(stored.rewardFloor.amount, "50");
+  assert.equal(stored.rewardFloor.currency, "EUR");
+  const overview = await adminOverview(env);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-9b0091111c6709a6"), false);
+  assert.equal(overview.overview.eligibility.paid.reasons.live >= 1, true);
+  assert.equal((overview.overview.nextJobOrder || []).some((row) => row.id === "lead-9b0091111c6709a6"), false);
+});
+
+test("refreshLeadRewards caches the Intigriti catalog and fails gracefully on non-200 or malformed responses", async () => {
+  const miss = world();
+  await writeLeadJobs(miss.kv, [intigritiLead({ title: "Unknown Intigriti Program", task: "Unknown Intigriti Program" })]);
+  const missSeen = [];
+  miss.env.GUILD_FETCH = async (url) => {
+    missSeen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      return jsonResponse(intigritiCatalog());
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  let stored = (await readLeadJobs(miss.kv))[0];
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(stored.repo, "");
+  assert.equal(stored.programUrl, "https://x.com/BugBountyFYI/status/777");
+  const missAgain = missSeen.length;
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  assert.equal(missSeen.length, missAgain);
+
+  const malformed = world();
+  await writeLeadJobs(malformed.kv, [intigritiLead()]);
+  malformed.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      return new Response("{not-json", { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(malformed.env, malformed.env.GUILD_FETCH);
+  stored = (await readLeadJobs(malformed.kv))[0];
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(String(stored.programUrl).includes("x.com"), true);
+
+  const retry = world();
+  await writeLeadJobs(retry.kv, [intigritiLead()]);
+  let calls = 0;
+  retry.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      calls += 1;
+      if (calls === 1) return new Response("slow down", { status: 429 });
+      if (calls === 2) return new Response("upstream", { status: 503 });
+      return jsonResponse(intigritiCatalog());
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs/truelayer/truelayer") {
+      return jsonResponse(intigritiDetail());
+    }
+    if (String(url).includes("intigriti.com/programs/truelayer/truelayer")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "intigritiResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "intigritiResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(stored.repo, "https://github.com/TrueLayer/truelayer-dotnet");
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards resolves an Intigriti program URL by handle without listing programs", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [intigritiLead({
+    programUrl: "https://app.intigriti.com/programs/truelayer/truelayer/detail",
+    sourceUrl: "https://x.com/BugBountyFYI/status/777",
+    testMode: "live",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs/truelayer/truelayer") {
+      return jsonResponse(intigritiDetail());
+    }
+    if (String(url).includes("intigriti.com/programs/truelayer/truelayer")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://app.intigriti.com/programs/truelayer/truelayer/detail");
+  assert.equal(stored.repo, "https://github.com/TrueLayer/truelayer-dotnet");
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(seen.some((url) => url === "https://app.intigriti.com/api/core/public/programs"), false);
 });
