@@ -1876,6 +1876,118 @@ test("real prior misses still decay offer p_win after never-served releases are 
   assert.equal(mixed.ev, 62.5);
 });
 
+test("grader errors and tool mismatches do not count as offer prior misses", () => {
+  const job = postedOfferJob("gh-expensify-110350");
+  const alone = jobExpectedValues([job])[0];
+  assert.equal(alone.p_win, 0.5);
+  assert.equal(alone.ev, 125);
+
+  const failed = (id, extra) => ({
+    id,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    status: "failed",
+    ...extra,
+  });
+  const keepOffer = (claim, label) => {
+    const offered = jobExpectedValues([job], { claims: [claim] })[0];
+    assert.equal(offered.p_win, alone.p_win, label);
+    assert.equal(offered.ev, alone.ev, label);
+  };
+
+  keepOffer(failed("legacy-model", { note: "model_failed" }), "note model_failed");
+  keepOffer(failed("bare-model", { failReason: "model_failed" }), "failReason model_failed");
+  keepOffer(failed("model-unspecified", {
+    note: "model_failed",
+    failReason: "model:unspecified",
+  }), "model:unspecified");
+  keepOffer(failed("model-timeout", {
+    note: "model_failed",
+    failReason: "model:timeout",
+  }), "failReason starting with model:");
+  keepOffer(failed("tool-mismatch", {
+    note: "quality_failed",
+    failReason: "quality:tool_unavailable",
+  }), "quality:tool_unavailable");
+
+  const twice = jobExpectedValues([job], {
+    claims: [
+      failed("model-a", { note: "model_failed", failReason: "model:unspecified" }),
+      failed("model-b", { note: "model_failed", failReason: "model:unspecified" }),
+    ],
+  })[0];
+  assert.equal(twice.p_win, 0.5);
+  assert.equal(twice.ev, 125);
+
+  const recovered = postedOfferJob("gh-expensify-fresh-infra");
+  const ranked = orderJobsByExpectedValue([job, recovered], {
+    claims: [
+      failed("rank-model", { note: "model_failed", failReason: "model:unspecified" }),
+      failed("rank-tool", { note: "quality_failed", failReason: "quality:tool_unavailable" }),
+    ],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [job.id, recovered.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.5);
+  assert.equal(ranked[1].ev, 125);
+});
+
+test("quality, expiry, and rejection failures still count as offer prior misses", () => {
+  const job = postedOfferJob("gh-expensify-real-fail");
+  const miss = (id, extra) => ({
+    id,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    ...extra,
+  });
+  const decays = (claim, label) => {
+    const offered = jobExpectedValues([job], { claims: [claim] })[0];
+    assert.equal(offered.p_win, 0.25, label);
+    assert.equal(offered.ev, 62.5, label);
+  };
+
+  decays(miss("quality-failed", { status: "failed", note: "quality_failed" }), "quality_failed");
+  decays(miss("no-evidence", {
+    status: "failed",
+    note: "quality_failed",
+    failReason: "quality:no_evidence",
+  }), "quality:no_evidence");
+  decays(miss("expired", { status: "expired" }), "expired");
+  decays(miss("rejected", { status: "rejected" }), "rejected");
+  decays(miss("bare-failed", { status: "failed" }), "failed without a stored reason");
+
+  const mixed = jobExpectedValues([job], {
+    claims: [
+      miss("infra-model", {
+        status: "failed",
+        note: "model_failed",
+        failReason: "model:unspecified",
+      }),
+      miss("real-quality", {
+        status: "failed",
+        note: "quality_failed",
+        failReason: "quality:no_evidence",
+      }),
+    ],
+  })[0];
+  assert.equal(mixed.p_win, 0.25);
+  assert.equal(mixed.ev, 62.5);
+
+  const fresh = postedOfferJob("gh-expensify-fresh-real-fail");
+  const ranked = orderJobsByExpectedValue([job, fresh], {
+    claims: [miss("rank-no-evidence", {
+      status: "failed",
+      note: "quality_failed",
+      failReason: "quality:no_evidence",
+    })],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, job.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[1].p_win, 0.25);
+  assert.equal(ranked[1].ev, 62.5);
+});
+
 test("an issue-level worker decline counts as a prior miss and decays offer p_win and EV", () => {
   const declinedOffer = (id, note, extra = {}) => {
     const job = postedOfferJob(id);

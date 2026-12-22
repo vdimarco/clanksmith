@@ -677,16 +677,31 @@ function issueLevelDecline(claim) {
   return ISSUE_LEVEL_DECLINE.test(text);
 }
 
+// Grader errors and worker tool mismatches are infrastructure failures, not
+// issue misses. book.mjs already keeps model_failed, model:*, and
+// quality:tool_unavailable out of job failure holds and paid-draft pauses.
+function infrastructureFailure(claim) {
+  if (claim?.status !== "failed") return false;
+  const failReason = String(claim.failReason || "");
+  const note = String(claim.note || "");
+  if (failReason === "quality:tool_unavailable") return true;
+  if (failReason === "model_failed" || failReason.startsWith("model:")) return true;
+  if (failReason) return false;
+  return note === "model_failed" || note.startsWith("model:");
+}
+
 // A released Guild draft on this issue, a failed, expired, or rejected attempt,
 // a grade that calls the work duplicative, a submitted draft graded as having
 // no payable finding or no deliverable, or a decline whose stored reason is
 // about the issue. A worker-busy, session-scoped, or plain decline is the
 // member's choice. A release caused by removing the member is not about the
 // issue. A never-served automatic release is not about the issue either.
+// A grader error or worker tool mismatch is not about the issue either.
 // Those do not change the offer. A submitted draft with a real deliverable
 // and a payable finding does not either. Accepted work is not a miss.
 function claimIsPriorMiss(claim) {
   if (duplicativeClaim(claim)) return true;
+  if (infrastructureFailure(claim)) return false;
   if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
   if (
     claim?.status !== "accepted"
