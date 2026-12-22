@@ -7,6 +7,8 @@
 // - a note that the Guild tool or the submission was unavailable
 // - a note that the draft lives somewhere else
 // - a real assignment with no concrete evidence
+// - a non-plan code write-up that admits no checkout or no executed command
+//   and has no observed result, commit SHA, or test output
 //
 // Concrete evidence is any one of: a real file path, a code reference (line, function, or commit),
 // repro steps, test output, a 3-SAT receipt, a proof receipt, or a clear
@@ -29,6 +31,7 @@ export const WRITEUP_RESULT_MAX = 6000;
 export const PLAN_EVIDENCE_REASON = "Name a local fixture and give two distinct actions, each with a specific expected count or visible state.";
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
+const UNEXECUTED_ADD = "Check out the repository, record the commit SHA, run a real check or PoC, and resubmit the observed result.";
 
 function reject(reason, directive, add = ADD) {
   return { ok: false, reason, directive, add };
@@ -201,6 +204,32 @@ function satReceipt(text) {
   }
 }
 
+// Self-admitted proposal-only and no-checkout write-ups. A bare file path or a
+// "Reproduction steps" heading is not enough when the draft says the work was
+// never run. Observed execution is a real commit SHA, a test count, a
+// non-placeholder Actual line, or a recorded command run.
+const UNEXECUTED_ADMISSION = /\b(?:no checkout|no local checkout|did not check(?:\s|-)?out|didn't check(?:\s|-)?out|not checked(?:\s|-)?out|without checking(?:\s|-)?out|unable to check(?:\s|-)?out|repository not cloned|repo not cloned|not cloned|did not clone|didn't clone|without cloning|unable to clone|could not clone|couldn't clone|did not inspect(?: the)?(?: repository| repo)?|repository not inspected|repo not inspected|proposal-only|no commands? executed|no executed commands?|no tests?(?: were| was)? run|no tests? executed|no executed tests?|no observed results?|verification steps are prospective only)\b/i;
+
+function admitsUnexecutedWork(text) {
+  return UNEXECUTED_ADMISSION.test(String(text || ""));
+}
+
+function hasObservedExecutionEvidence(text) {
+  const body = String(text || "");
+  if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(body)) return true;
+  if (/\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(body)) return true;
+  if (/\btests?\s+(?:passed|failed)\b/i.test(body)) return true;
+  const actual = labeledActualValue(body);
+  if (actual) {
+    const first = actual.split(/[.;]/, 1)[0].trim();
+    if (first && !PLACEHOLDER_ACTUAL.test(first)) return true;
+  }
+  if (/\b(?:ran|executed)\s+(?:npm test|cargo test|pytest|vitest|jest|forge test|go test)\b/i.test(body)) return true;
+  if (/\b(?:npm test|cargo test|pytest|vitest|jest|forge test|go test)\s+output\b/i.test(body)) return true;
+  if (/\b(?:stdout|stderr|exit code|assertion failed)\b/i.test(body)) return true;
+  return false;
+}
+
 function retry(lead) {
   return lead + " " + ADD + " Then call finish_guild_work again with the same claim. After that, call next_guild_work again.";
 }
@@ -280,6 +309,14 @@ export function submissionQuality(result, { practice = false, jobId = "", planRe
     return reject(
       "This write-up has no concrete findings or evidence.",
       retry("The claim is still held."),
+    );
+  }
+  if (!practice && !market && planRequested !== true && !isLiveScopeReview(text) && !satReceipt(text)
+      && admitsUnexecutedWork(text) && !hasObservedExecutionEvidence(text)) {
+    return reject(
+      "This write-up admits the repository was not checked out or no command was executed.",
+      retry("The claim is still held. " + UNEXECUTED_ADD),
+      UNEXECUTED_ADD,
     );
   }
   return { ok: true };
