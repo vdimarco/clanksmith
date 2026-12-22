@@ -15,6 +15,7 @@ import {
   leadOffer,
   programKey,
   readLeadJobs,
+  resolveLeadUrl,
   workBriefFor,
   writeLeadJobs,
 } from "./leads.mjs";
@@ -536,4 +537,186 @@ test("refresh reads the program page once and the overview ranks the stored floo
   const again = seen.length;
   await refreshLeadRewards(env, env.GUILD_FETCH);
   assert.equal(seen.length, again);
+});
+
+function xOnlyLead(overrides = {}) {
+  const post = "https://x.com/cowswap/status/111";
+  return {
+    id: "lead-cowswap",
+    keys: ["url:" + post, "title:cow swap"],
+    kind: "bug_bounty",
+    title: "CoW Swap bug bounty",
+    open: true,
+    openToAll: true,
+    payerName: "",
+    payLine: "up to $1,000,000 USD",
+    amounts: [{ amount: "1000000", currency: "USD", tier: "" }],
+    workBrief: "Read " + post + ".",
+    validUntil: Date.UTC(2100, 0, 1),
+    repo: "",
+    programUrl: post,
+    sourceUrl: post,
+    sourcePostUrl: post,
+    task: "CoW Swap bug bounty",
+    scope: "Stay inside the published program scope. Test on a local fork only.",
+    platform: "",
+    payerScore: 3,
+    createdAt: NOW,
+    testMode: "unresolved",
+    ...overrides,
+  };
+}
+
+test("resolveLeadUrl attaches a program URL without mutating the stored list", () => {
+  const original = xOnlyLead();
+  const existing = [original, xOnlyLead({ id: "lead-other", title: "Other" })];
+  const snapshot = structuredClone(existing);
+  const result = resolveLeadUrl(existing, {
+    id: "lead-cowswap",
+    url: "https://www.Immunefi.com/bug-bounty/cowswap/information/?utm_source=x",
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(existing, snapshot);
+  assert.equal(result.jobs.length, 2);
+  assert.equal(result.jobs[1].id, "lead-other");
+  assert.equal(result.job.id, "lead-cowswap");
+  assert.equal(result.job.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(result.job.repo, "");
+  assert.equal(result.job.sourceUrl, original.sourceUrl);
+  assert.equal(result.job.sourcePostUrl, original.sourcePostUrl);
+  assert.equal(result.job.platform, "immunefi");
+  assert.equal(result.job.payerName, "Cowswap");
+  assert.equal(result.job.keys.includes("url:https://x.com/cowswap/status/111"), true);
+  assert.equal(result.job.keys.includes("url:https://immunefi.com/bug-bounty/cowswap/information"), true);
+  assert.equal(result.job.keys.includes("program:immunefi:cowswap"), true);
+  assert.equal(new Set(result.job.keys).size, result.job.keys.length);
+  assert.match(result.job.workBrief, /immunefi\.com\/bug-bounty\/cowswap\/information/);
+  assert.match(result.job.workBrief, /CoW Swap bug bounty/);
+  assert.match(result.job.workBrief, /up to \$1,000,000 USD/);
+  for (const rule of LEAD_RULES) assert.ok(result.job.workBrief.includes(rule), rule);
+  assert.notEqual(result.job.testMode, "unresolved");
+  assert.equal(result.jobs[0], result.job);
+});
+
+test("resolveLeadUrl stores a GitHub repo and keeps a live program classified as live", () => {
+  const github = resolveLeadUrl([xOnlyLead()], {
+    id: "lead-cowswap",
+    url: "https://github.com/cowprotocol/contracts.git",
+  });
+  assert.equal(github.ok, true);
+  assert.equal(github.job.programUrl, "https://github.com/cowprotocol/contracts");
+  assert.equal(github.job.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(github.job.testMode, "local");
+  assert.equal(github.job.sourcePostUrl, "https://x.com/cowswap/status/111");
+
+  const live = resolveLeadUrl([xOnlyLead({ title: "Phemex web bounty" })], {
+    id: "lead-cowswap",
+    url: "https://phemex.com",
+  });
+  assert.equal(live.ok, true);
+  assert.equal(live.job.programUrl, "https://phemex.com");
+  assert.equal(live.job.testMode, "live");
+});
+
+test("resolveLeadUrl rejects a missing lead, an X post, a bounty mill, and an empty URL", () => {
+  const existing = [xOnlyLead()];
+  assert.deepEqual(resolveLeadUrl(existing, { id: "lead-missing", url: "https://github.com/cowprotocol/contracts" }), { ok: false, reason: "missing" });
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "" }).ok, false);
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "not a url" }).ok, false);
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "https://x.com/cowswap/status/222" }).ok, false);
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "https://twitter.com/cowswap/status/222" }).ok, false);
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "https://mobile.twitter.com/cowswap/status/222" }).ok, false);
+  assert.equal(resolveLeadUrl(existing, { id: "lead-cowswap", url: "https://github.com/lists/awesome-bounties" }).ok, false);
+  assert.equal(existing[0].programUrl, "https://x.com/cowswap/status/111");
+});
+
+test("POST /guild/admin/lead-url is admin only and writes the resolved program URL", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  assert.equal(denied.status, 401);
+
+  const headers = { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" };
+  const missing = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ id: "lead-missing", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { ok: false, error: "missing" });
+
+  const invalid = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://x.com/cowswap/status/222" }),
+  }), env);
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).ok, false);
+  assert.equal((await readLeadJobs(kv))[0].programUrl, "https://x.com/cowswap/status/111");
+
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  const savedBody = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(savedBody.ok, true);
+  assert.equal(savedBody.id, "lead-cowswap");
+  assert.equal(savedBody.url, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(savedBody.repo, "");
+  assert.notEqual(savedBody.testMode, "unresolved");
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, savedBody.url);
+  assert.equal(stored.sourcePostUrl, "https://x.com/cowswap/status/111");
+  assert.equal(stored.sourceUrl, "https://x.com/cowswap/status/111");
+
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  const adminCookie = (login.headers.get("set-cookie") || "").match(/guild_admin=([^;]+)/);
+  assert.ok(adminCookie, login.headers.get("set-cookie") || String(login.status));
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const form = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: {
+      cookie: "guild_admin=" + decodeURIComponent(adminCookie[1]),
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ id: "lead-cowswap", url: "https://github.com/cowprotocol/contracts" }).toString(),
+  }), env);
+  assert.equal(form.status, 303);
+  assert.equal(form.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=lead-updated#brief-gaps");
+  assert.equal((await readLeadJobs(kv))[0].repo, "https://github.com/cowprotocol/contracts");
+
+  const badForm = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: {
+      cookie: "guild_admin=" + decodeURIComponent(adminCookie[1]),
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ id: "lead-cowswap", url: "https://twitter.com/cowswap/status/9" }).toString(),
+  }), env);
+  assert.equal(badForm.status, 303);
+  assert.equal(badForm.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=lead-invalid#brief-gaps");
+
+  const missingForm = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: {
+      cookie: "guild_admin=" + decodeURIComponent(adminCookie[1]),
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ id: "lead-missing", url: "https://github.com/cowprotocol/contracts" }).toString(),
+  }), env);
+  assert.equal(missingForm.status, 303);
+  assert.equal(missingForm.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=lead-missing#brief-gaps");
 });

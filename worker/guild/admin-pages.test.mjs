@@ -1226,6 +1226,16 @@ test("the leads page lists blocked paid leads by stated reward and omits the lis
             missing: "stored link is a live website; no public repository is stored",
             url: "http://insecure.example/listing",
           },
+          {
+            id: "x2127809834158604789-7",
+            title: "huntr Lockdown",
+            payer: "huntr Lockdown",
+            amount: "15000",
+            currency: "USD",
+            reason: "no_work_brief",
+            missing: "stored link is a live website; no public repository is stored",
+            url: "https://huntr.com/bounties/1",
+          },
         ],
       },
     },
@@ -1247,4 +1257,31 @@ test("the leads page lists blocked paid leads by stated reward and omits the lis
   assert.match(section, /no_work_brief/);
   assert.match(section, /live website/);
   assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-immunefi">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-tie-b">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-unpriced">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 3);
+  assert.doesNotMatch(section, /name="id" value="x2127809834158604789-7"/);
+
+  const updated = renderAdmin({
+    page: "leads",
+    notice: "lead-updated",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(updated, /Lead URL saved/);
+  const invalid = renderAdmin({
+    page: "leads",
+    notice: "lead-invalid",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(invalid, /That URL cannot resolve this lead/);
+  const missing = renderAdmin({
+    page: "leads",
+    notice: "lead-missing",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(missing, /That lead was not found/);
 });

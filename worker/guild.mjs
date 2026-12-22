@@ -24,7 +24,7 @@ import { AUTO_REGRADE_BATCH, MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } fro
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
-import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, resolveLeadUrl, writeLeadJobs } from "./guild/leads.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
 import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
@@ -1971,6 +1971,36 @@ async function adminFairGame(request, env) {
   } catch { return json({ error: "status_unavailable" }, 503); }
 }
 
+async function adminLeadUrl(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const existing = await readLeadJobs(env.GUILD);
+    const result = resolveLeadUrl(existing, { id: String(input.id || ""), url: String(input.url || "") });
+    if (!result.ok) {
+      const missing = result.reason === "missing";
+      if (wantsJson(request)) return json({ ok: false, error: result.reason }, missing ? 404 : 400);
+      return redirect(new URL("/guild/admin/leads?notice=" + (missing ? "lead-missing" : "lead-invalid") + "#brief-gaps", request.url).toString());
+    }
+    await writeLeadJobs(env.GUILD, result.jobs);
+    if (wantsJson(request)) {
+      return json({
+        ok: true,
+        id: result.job.id,
+        url: result.job.programUrl,
+        repo: result.job.repo,
+        testMode: result.job.testMode,
+      });
+    }
+    return redirect(new URL("/guild/admin/leads?notice=lead-updated#brief-gaps", request.url).toString());
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.lead_url", result: error?.code || "error" }));
+    return fail(request, "The lead store is not ready.", 503);
+  }
+}
+
 async function adminImportLeads(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -2952,6 +2982,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);
   if (path === "/guild/admin/fairgame") return adminFairGame(request, env);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/lead-url") return request.method === "POST" ? adminLeadUrl(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminMembership(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
