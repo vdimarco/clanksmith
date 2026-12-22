@@ -1285,3 +1285,47 @@ test("the leads page lists blocked paid leads by stated reward and omits the lis
   });
   assert.match(missing, /That lead was not found/);
 });
+
+test("the leads page lets admins attach a GitHub repo URL to live-blocked stored leads", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0, live: 0 }, liveTargets: [] } },
+  });
+  assert.doesNotMatch(empty, />Live targets</);
+
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 2, live: 2 },
+        liveTargets: [
+          {
+            id: "lead-1inch",
+            title: "1inch Web bug bounty",
+            testMode: "live",
+            payer: "1inch",
+            amount: "100000",
+            currency: "USD",
+          },
+          {
+            id: "gh-live-board",
+            title: "Board live target",
+            testMode: "live",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="live-targets"/);
+  const section = page.split('id="live-targets"')[1].split("</section>")[0];
+  assert.match(section, /1inch Web bug bounty/);
+  assert.match(section, /1inch/);
+  assert.match(section, /stated \$100000 USD/);
+  assert.match(section, /Board live target/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-1inch">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 1);
+  assert.doesNotMatch(section, /name="id" value="gh-live-board"/);
+});

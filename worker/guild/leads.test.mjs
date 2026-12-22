@@ -852,6 +852,94 @@ test("refreshLeadRewards discovers a GitHub repo from a program page and refresh
   assert.match(stored.reward, /Low/);
 });
 
+function liveWebLead(overrides = {}) {
+  return xOnlyLead({
+    id: "lead-1inch",
+    keys: ["url:https://hackenproof.com/programs/1inch-web", "title:1inch web bug bounty"],
+    title: "1inch Web bug bounty",
+    payerName: "1inch",
+    payLine: "up to $100,000 USD",
+    amounts: [{ amount: "100000", currency: "USD", tier: "" }],
+    workBrief: "Read the HackenProof program. Web only. Testing is fork-only or local only.",
+    repo: "",
+    programUrl: "https://hackenproof.com/programs/1inch-web",
+    sourceUrl: "https://hackenproof.com/programs/1inch-web",
+    sourcePostUrl: "",
+    task: "1inch Web bug bounty",
+    testMode: "live",
+    ...overrides,
+  });
+}
+
+async function adminOverview(env) {
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  const adminCookie = (login.headers.get("set-cookie") || "").match(/guild_admin=([^;]+)/);
+  assert.ok(adminCookie, login.headers.get("set-cookie") || String(login.status));
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", {
+    headers: { cookie: "guild_admin=" + decodeURIComponent(adminCookie[1]), accept: "application/json" },
+  }), env);
+  assert.equal(admin.status, 200);
+  return admin.json();
+}
+
+test("POST /guild/admin/lead-url promotes a live-blocked lead when a GitHub repo URL is attached", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [liveWebLead()]);
+  env.GUILD_FETCH = async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  const before = await adminOverview(env);
+  assert.equal(before.overview.liveTargets.some((row) => row.id === "lead-1inch"), true);
+  assert.equal(before.overview.eligibility.paid.reasons.live, 1);
+
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-1inch", url: "https://github.com/1inch/1inch-web" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.repo, "https://github.com/1inch/1inch-web");
+  assert.equal(body.testMode, "local");
+  assert.equal(body.briefRefreshed, true);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/1inch/1inch-web");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/1inch\/1inch-web\.git/);
+  assert.match(stored.workBrief, /fork-only|local only|local fork/i);
+  assert.match(stored.workBrief, /finish_guild_work/);
+
+  const after = await adminOverview(env);
+  assert.equal(after.overview.liveTargets.some((row) => row.id === "lead-1inch"), false);
+  assert.equal(after.overview.eligibility.paid.reasons.live || 0, 0);
+});
+
+test("POST /guild/admin/lead-url keeps a live-blocked lead live when the attached URL is a live website", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [liveWebLead()]);
+  env.GUILD_FETCH = async () => new Response("<html><p>Live app. No repository is linked.</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-1inch", url: "https://1inch.io" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.repo, "");
+  assert.equal(body.testMode, "live");
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://1inch.io");
+  assert.equal(stored.repo, "");
+  assert.equal(stored.testMode, "live");
+  const after = await adminOverview(env);
+  assert.equal(after.overview.liveTargets.some((row) => row.id === "lead-1inch"), true);
+  assert.equal(after.overview.eligibility.paid.reasons.live, 1);
+});
+
 test("POST /guild/admin/lead-url discovers a GitHub repo from the attached program page", async () => {
   const { env, kv } = world();
   await writeLeadJobs(kv, [xOnlyLead({ title: "Phemex web bounty", reward: "", rewardFloor: null })]);

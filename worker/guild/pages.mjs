@@ -1658,6 +1658,10 @@ function renderMoney(overview) {
 <p class="meta">Unpaid shares are ledger entries with no member payment recorded. Sponsor receipts and forecasts are separate. This page does not move money.</p></section>`;
 }
 
+function leadUrlForm(id) {
+  return `<form method="post" action="/guild/admin/lead-url"><input type="hidden" name="id" value="${esc(id)}"><input name="url" type="url" required placeholder="https://github.com/org/repo or program URL"><button class="btn" type="submit">Save URL</button></form>`;
+}
+
 function briefGapsSection(overview) {
   const gaps = Array.isArray(overview?.briefGaps) ? overview.briefGaps : [];
   if (!gaps.length) return "";
@@ -1669,13 +1673,26 @@ function briefGapsSection(overview) {
     if (row.missing) extras.push(esc(row.missing));
     const url = httpsUrl(row.url);
     if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
-    const form = String(row.id || "").startsWith("lead-")
-      ? `<form method="post" action="/guild/admin/lead-url"><input type="hidden" name="id" value="${esc(row.id)}"><input name="url" type="url" required placeholder="https://github.com/org/repo or program URL"><button class="btn" type="submit">Save URL</button></form>`
-      : "";
+    const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
     return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
   }).join("");
   return `<div id="brief-gaps"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Blocked paid leads (missing work brief)</h3>
 <p class="meta">These paid leads stay off the worker queue until a repository or program page is stored.</p>
+${rows}</div>`;
+}
+
+function liveTargetsSection(overview) {
+  const targets = Array.isArray(overview?.liveTargets) ? overview.liveTargets : [];
+  if (!targets.length) return "";
+  const rows = targets.map((row) => {
+    const extras = ["Live"];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
+    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
+  }).join("");
+  return `<div id="live-targets"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3>
+<p class="meta">These stay visible here and are not handed to fork-only workers. Attach a public GitHub repository URL to unblock a stored lead for local checkout.</p>
 ${rows}</div>`;
 }
 
@@ -1687,12 +1704,11 @@ function renderLeadsPage(state, jobs) {
   const rows = catalog.length
     ? catalog.map((job) => `<div class="row"><span>${esc(job.title || job.id)}</span><span class="meta">${esc(job.id)}${job.createdAt ? " · " + esc(utcMinute(job.createdAt)) : ""}</span></div>`).join("")
     : (state.overview?.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("");
-  const live = (state.overview?.liveTargets || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("");
   return `<section class="card" id="leads"><h2 class="d">Leads</h2>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
 ${briefGapsSection(state.overview)}
 ${rows || `<p class="meta">No imported leads yet.</p>`}
-${live ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${live}` : ""}
+${liveTargetsSection(state.overview)}
 </section>`;
 }
 
