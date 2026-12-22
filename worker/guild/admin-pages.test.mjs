@@ -1095,3 +1095,40 @@ test("claim review navigation skips dead submitted claims and still opens a hidd
   }
   assert.deepEqual(state, before);
 });
+
+test("the admin review queue shows title, payer, stated reward, and grade", () => {
+  const page = renderAdmin({
+    page: "claims",
+    state: {
+      overview: {
+        reviewQueue: {
+          count: 2,
+          totalEv: 0,
+          top: [
+            {
+              id: "af377368-paid",
+              title: "Paid program_max bounty draft",
+              payer: "Immunefi",
+              ev: 0,
+              maxReward: 10000,
+              currency: "USD",
+              grade: 92,
+            },
+            {
+              id: "bare-uuid-claim",
+              ev: 0,
+              grade: null,
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=af377368-paid">Paid program_max bounty draft<\/a>/);
+  assert.match(page, /Immunefi/);
+  assert.match(page, /stated \$10000 USD/);
+  assert.match(page, /grade 92/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=bare-uuid-claim">bare-uuid-claim<\/a>/);
+  assert.match(page, /ungraded/);
+  assert.doesNotMatch(page, /<a href="\/guild\/admin\/claim\?id=af377368-paid">af377368-paid<\/a>/);
+});

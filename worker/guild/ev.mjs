@@ -678,15 +678,45 @@ export function compareByExpectedValue(a, b) {
   return String(a?.id || "").localeCompare(String(b?.id || ""));
 }
 
+function paidReviewClaim(claim) {
+  if (String(claim?.payer || "").trim()) return true;
+  const maxReward = Number(claim?.maxReward);
+  return Number.isFinite(maxReward) && maxReward > 0;
+}
+
+function compareReviewQueue(a, b) {
+  const evDelta = (Number(b?.ev) || 0) - (Number(a?.ev) || 0);
+  if (evDelta) return evDelta;
+  const paidDelta = Number(paidReviewClaim(b)) - Number(paidReviewClaim(a));
+  if (paidDelta) return paidDelta;
+  const maxDelta = (Number(b?.maxReward) || 0) - (Number(a?.maxReward) || 0);
+  if (maxDelta) return maxDelta;
+  const gradeDelta = gradeRank(b) - gradeRank(a);
+  if (gradeDelta) return gradeDelta;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
+}
+
+function reviewQueueItem(claim) {
+  const item = {
+    id: claim.id,
+    ev: Number(claim.ev) || 0,
+    grade: Number.isFinite(claim.grade?.score) ? claim.grade.score : null,
+  };
+  if (String(claim?.title || "").trim()) item.title = claim.title;
+  if (String(claim?.payer || "").trim()) item.payer = claim.payer;
+  const maxReward = Number(claim?.maxReward);
+  if (Number.isFinite(maxReward) && maxReward > 0) {
+    item.maxReward = maxReward;
+    if (claim.currency) item.currency = claim.currency;
+  }
+  return item;
+}
+
 export function reviewQueueSummary(claims) {
-  const rows = (claims || []).slice().sort(compareByExpectedValue);
+  const rows = (claims || []).slice().sort(compareReviewQueue);
   return {
     count: rows.length,
     totalEv: roundUsd(rows.reduce((sum, claim) => sum + (Number(claim.ev) || 0), 0)),
-    top: rows.slice(0, 5).map((claim) => ({
-      id: claim.id,
-      ev: Number(claim.ev) || 0,
-      grade: Number.isFinite(claim.grade?.score) ? claim.grade.score : null,
-    })),
+    top: rows.slice(0, 5).map(reviewQueueItem),
   };
 }

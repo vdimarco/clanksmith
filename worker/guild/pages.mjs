@@ -2028,8 +2028,14 @@ function renderReviewQueue(queue) {
   if (!queue?.count) return "";
   const noun = queue.count === 1 ? "claim" : "claims";
   const items = (queue.top || []).map((item) => {
-    const grade = item.grade == null ? "none" : item.grade;
-    return `<li><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.id)}</a> ${esc(item.ev)} USD, grade ${esc(grade)}</li>`;
+    const extras = [];
+    if (item.payer) extras.push(esc(item.payer));
+    extras.push(esc(item.ev) + " USD");
+    if (Number.isFinite(Number(item.maxReward)) && Number(item.maxReward) > 0) {
+      extras.push("stated $" + esc(item.maxReward) + (item.currency ? " " + esc(item.currency) : ""));
+    }
+    extras.push(item.grade == null ? "ungraded" : "grade " + esc(item.grade));
+    return `<li><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.title || item.id)}</a> ${extras.join(", ")}</li>`;
   }).join("");
   return `<p class="meta">Review queue expected value ${esc(queue.totalEv)} USD across ${esc(queue.count)} ${noun}.</p>${items ? `<ol>${items}</ol>` : ""}`;
 }
