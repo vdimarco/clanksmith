@@ -227,6 +227,153 @@ function needsXOembedBackfill(job) {
     && !Object.hasOwn(job, "xOembedResolved");
 }
 
+const SHERLOCK_API = "https://mainnet-contest.sherlock.xyz/bug_bounties";
+const SHERLOCK_PAGE_CAP = 10;
+const SHERLOCK_NAME_STRIP = [
+  "bug bounty program", "bug bounties", "bug bounty", "bounty program", "on sherlock", "sherlock", "program",
+];
+
+// Sherlock program pages use /bug-bounties/<id> on audits, app, or the apex host.
+export function sherlockBountyId(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return ""; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "sherlock.xyz" && host !== "audits.sherlock.xyz" && host !== "app.sherlock.xyz") return "";
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const index = parts.lastIndexOf("bug-bounties");
+  const id = index >= 0 ? parts[index + 1] : "";
+  return /^\d+$/.test(id) ? id : "";
+}
+
+function sherlockLeadId(job) {
+  return sherlockBountyId(job?.programUrl)
+    || sherlockBountyId(job?.url)
+    || sherlockBountyId(job?.sourceUrl);
+}
+
+function isSherlockLead(job) {
+  const payer = String(job?.payerName || job?.payer || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (payer === "sherlock") return true;
+  if (String(job?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "") === "sherlock") return true;
+  const blob = [job?.title, job?.url, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl].filter(Boolean).join(" ");
+  return /\bsherlock\b/i.test(blob) || /sherlock\.xyz/i.test(blob);
+}
+
+function needsSherlockResolve(job) {
+  if (!isLeadJob(job) || Object.hasOwn(job, "sherlockResolved")) return false;
+  if (String(job?.repo || "").trim()) return false;
+  if (sherlockLeadId(job)) return true;
+  return isSherlockLead(job) && !hasResolvedProgram(job);
+}
+
+function normalizeSherlockName(value) {
+  let text = String(value || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of SHERLOCK_NAME_STRIP) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  return text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function sherlockNameMatch(leadName, programName) {
+  if (!leadName || !programName || leadName.length < 3 || programName.length < 3) return "";
+  if (leadName === programName) return "exact";
+  if (programName.startsWith(leadName + " ") || leadName.startsWith(programName + " ")) return "prefix";
+  return "";
+}
+
+function matchSherlockProgram(job, items) {
+  const leadName = normalizeSherlockName(job?.title);
+  const exact = [];
+  const prefix = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const kind = sherlockNameMatch(leadName, normalizeSherlockName(item?.title));
+    if (kind === "exact") exact.push(item);
+    else if (kind === "prefix") prefix.push(item);
+  }
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  if (prefix.length === 1) return prefix[0];
+  return null;
+}
+
+function sherlockRepoFromDetail(detail) {
+  const chunks = [];
+  const pushScope = (rows) => {
+    if (typeof rows === "string") chunks.push(rows);
+    else chunks.push(JSON.stringify(rows || []));
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (row?.repo_name) chunks.push("https://github.com/" + String(row.repo_name).replace(/^\/+/, ""));
+      if (row?.url) chunks.push(String(row.url));
+    }
+  };
+  pushScope(detail?.covered_scope);
+  pushScope(detail?.extra_scope);
+  pushScope(detail?.url_scope);
+  chunks.push(String(detail?.description || ""));
+  return githubRepoFromHtml(chunks.join("\n"));
+}
+
+function applySherlockDetail(job, detail) {
+  const id = String(detail?.id || "").trim();
+  if (/^\d+$/.test(id) && !hasResolvedProgram(job)) {
+    job.programUrl = "https://audits.sherlock.xyz/bug-bounties/" + id;
+    job.testMode = classifyTestMode(job);
+  }
+  if (String(job?.repo || "").trim()) return;
+  const repo = sherlockRepoFromDetail(detail);
+  if (!repo) return;
+  job.repo = repo;
+  job.testMode = classifyTestMode(job);
+  const presented = presentJob(job);
+  const brief = String(presented?.workBrief || "").trim();
+  if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+}
+
+async function fetchSherlockJson(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "application/json" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (status === 404 || !response?.ok) return { retry: false, payload: null };
+  try {
+    return { retry: false, payload: await response.json() };
+  } catch {
+    return { retry: false, payload: null };
+  }
+}
+
+async function loadSherlockList(fetchImpl, cache) {
+  if (cache.items || cache.retry) return cache;
+  const items = [];
+  for (let page = 1; page <= SHERLOCK_PAGE_CAP; page += 1) {
+    const result = await fetchSherlockJson(fetchImpl, SHERLOCK_API + "?page=" + page);
+    if (result.retry) {
+      cache.retry = true;
+      return cache;
+    }
+    const rows = Array.isArray(result.payload?.items) ? result.payload.items : [];
+    items.push(...rows);
+    if (!result.payload?.next_page || !rows.length) break;
+  }
+  cache.items = items;
+  return cache;
+}
+
 function xReadToken(env) {
   return String(env?.X_BEARER_TOKEN || env?.X_OAUTH2_USER_TOKEN || "");
 }
@@ -622,6 +769,8 @@ async function mapLimit(items, limit, fn) {
 // The X API is used when a read token is present. Public oEmbed is the fallback
 // when no token is configured or the API returns a non-retryable miss.
 // Already-resolved X leads with no program page and no repo get one oEmbed pass.
+// Sherlock leads resolve through the public bug-bounty API: by id when the
+// program URL is known, otherwise by a conservative title match on the list.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -658,6 +807,41 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (backfill) finishXOembed(job);
     else finishXResolve(job, Boolean(result?.usedOembed));
     if (result?.targets?.programUrl) xProgramReady.add(job);
+    changed = true;
+  }
+  const sherlockPending = [];
+  for (const job of jobs) {
+    if (!needsSherlockResolve(job)) continue;
+    if (sherlockPending.length >= FETCH_CAP) continue;
+    sherlockPending.push(job);
+  }
+  const sherlockCache = { items: null, retry: false };
+  if (sherlockPending.some((job) => !sherlockLeadId(job))) {
+    await loadSherlockList(fetchImpl, sherlockCache);
+  }
+  const sherlockReady = [];
+  for (const job of sherlockPending) {
+    let id = sherlockLeadId(job);
+    if (!id) {
+      if (sherlockCache.retry) continue;
+      const match = matchSherlockProgram(job, sherlockCache.items || []);
+      if (!match?.id) {
+        job.sherlockResolved = true;
+        changed = true;
+        continue;
+      }
+      id = String(match.id);
+    }
+    sherlockReady.push({ job, id });
+  }
+  const sherlockDetails = await mapLimit(sherlockReady, FETCH_WIDTH, (row) => fetchSherlockJson(fetchImpl, SHERLOCK_API + "/" + encodeURIComponent(row.id)));
+  for (let index = 0; index < sherlockReady.length; index += 1) {
+    const job = sherlockReady[index].job;
+    const result = sherlockDetails[index];
+    if (result?.retry) continue;
+    if (result?.payload) applySherlockDetail(job, result.payload);
+    job.sherlockResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
   const pending = [];
