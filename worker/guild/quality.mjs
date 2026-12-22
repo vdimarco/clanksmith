@@ -7,6 +7,8 @@
 // - a note that the Guild tool or the submission was unavailable
 // - a note that the draft lives somewhere else
 // - a real assignment with no concrete evidence
+// - a non-plan code write-up that admits no checkout or no executed command
+//   and has no observed result, commit SHA, or test output
 //
 // Concrete evidence is any one of: a real file path, a code reference (line, function, or commit),
 // repro steps, test output, a 3-SAT receipt, a proof receipt, or a clear
@@ -29,6 +31,7 @@ export const WRITEUP_RESULT_MAX = 6000;
 export const PLAN_EVIDENCE_REASON = "Name a local fixture and give two distinct actions, each with a specific expected count or visible state.";
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
+const UNEXECUTED_ADD = "Check out the repository, record the commit SHA, run a real check or PoC, and resubmit the observed result.";
 
 function reject(reason, directive, add = ADD) {
   return { ok: false, reason, directive, add };
@@ -60,8 +63,29 @@ const SLASH_WORDS = new Set([
   "n/a", "and/or", "yes/no", "a/b", "y/n", "w/o", "i/o", "r/w", "on/off", "in/out", "read/write", "true/false",
 ]);
 
-export function hasWorkPath(text) {
+function withoutHttpUrls(text) {
+  return String(text || "").replace(/https?:\/\/[^\s<>"'`]+/gi, " ");
+}
+
+const NEGATED_BEFORE = /\b(?:no|not|never|without|cannot|can't|cant|couldn't|could not|did not|didn't|didnt|unable to|skipped|skip|proposed|propose|planned|plan to|unexecuted|suggested|suggest|intended|hypothetical|candidate|would run|should run|to run|once implemented|after implementing|not yet)\b(?:[\s,:()/-]+[\w'-]+){0,4}[\s,:()/-]*$/i;
+const NEGATED_AFTER = /^\s*(?:(?:was|were|is|are|been)\s+)?(?:(?:not|never)\s+(?:run|executed|performed|reproduced|completed)|skipped|unexecuted)\b|^\s*(?:not executed|not run)\b|^\s*[\(\[\{,:/-]*\s*(?:proposed|planned|unexecuted|suggested|intended|hypothetical|candidate|not yet|would run|should run|once implemented|after implementing|pending execution)\b/i;
+
+function hasPositiveMention(text, pattern) {
   const source = String(text || "");
+  const flags = pattern.flags.includes("g") ? pattern.flags : pattern.flags + "g";
+  const re = new RegExp(pattern.source, flags);
+  let match;
+  while ((match = re.exec(source))) {
+    const before = source.slice(Math.max(0, match.index - 64), match.index);
+    const after = source.slice(match.index + match[0].length, match.index + match[0].length + 48);
+    if (NEGATED_BEFORE.test(before) || NEGATED_AFTER.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+export function hasWorkPath(text) {
+  const source = withoutHttpUrls(text);
   if (/\b[\w.-]+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|sol|md|json|toml|yml|yaml|html|css|wasm)\b/i.test(source)) return true;
   const re = /(?:^|[\s`'"(])(\.?\/?(?:[\w.-]+\/)+[\w.-]+)/g;
   let match;
@@ -102,16 +126,34 @@ export function isLiveScopeReview(text) {
   return liveOnly && noSource;
 }
 
-function hasEvidence(text) {
+const EXPECTED_LABEL = /\bExpected(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
+const ACTUAL_LABEL = /\bActual(?:\s+(?:result|behavior|outcome|output))?\s*[:|]/i;
+const PLACEHOLDER_ACTUAL = /^(?:unavailable|unverified|none|n\/a|not run|not executed|pending|unknown|missing|no observation|no independent local observation|tbd|todo|proposed|unexecuted|not observed|not yet run|not yet executed|not yet observed|not reproduced|pending execution|cannot observe|unable to observe|would be\b.*)$/i;
+
+function labeledActualValue(text) {
+  const match = ACTUAL_LABEL.exec(text);
+  if (!match) return "";
+  return text.slice(match.index + match[0].length).split(/\r?\n/, 1)[0].split("|")[0].replace(/[`*_]/g, "").trim();
+}
+
+function hasExpectedActualEvidence(text) {
+  if (!EXPECTED_LABEL.test(text) || !ACTUAL_LABEL.test(text)) return false;
+  const value = labeledActualValue(text);
+  if (!value) return false;
+  const first = value.split(/[.;]/, 1)[0].trim();
+  return !PLACEHOLDER_ACTUAL.test(first);
+}
+
+export function hasEvidence(text) {
   if (/no issue found/i.test(text) && /review/i.test(text) && (hasPath(text) || /\bcommit\s+[0-9a-f]{7,40}\b/i.test(text))) return true;
   if (hasPath(text)) return true;
   if (/\blines?\s+\d+\b/i.test(text)) return true;
   if (/\bfunction\s+[A-Za-z_][\w]*/.test(text)) return true;
   if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(text)) return true;
-  if (/\b(?:repro|steps to reproduce|reproduction steps)\b/i.test(text)) return true;
-  if (/\bexpected\b/i.test(text) && /\bactual\b/i.test(text)) return true;
+  if (hasPositiveMention(text, /\b(?:repro|steps to reproduce|reproduction steps)\b/i)) return true;
+  if (hasExpectedActualEvidence(text)) return true;
   if (/\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(text)) return true;
-  if (/\b(?:npm test|cargo test|pytest|vitest|jest)\b/i.test(text)) return true;
+  if (hasPositiveMention(text, /\b(?:npm test|cargo test|pytest|vitest|jest)\b/i)) return true;
   if (/\btests?\s+(?:passed|failed)\b/i.test(text)) return true;
   if (satReceipt(text)) return true;
   return false;
@@ -160,6 +202,32 @@ function satReceipt(text) {
   } catch {
     return false;
   }
+}
+
+// Self-admitted proposal-only and no-checkout write-ups. A bare file path or a
+// "Reproduction steps" heading is not enough when the draft says the work was
+// never run. Observed execution is a real commit SHA, a test count, a
+// non-placeholder Actual line, or a recorded command run.
+const UNEXECUTED_ADMISSION = /\b(?:no checkout|no local checkout|did not check(?:\s|-)?out|didn't check(?:\s|-)?out|not checked(?:\s|-)?out|without checking(?:\s|-)?out|unable to check(?:\s|-)?out|repository not cloned|repo not cloned|not cloned|did not clone|didn't clone|without cloning|unable to clone|could not clone|couldn't clone|did not inspect(?: the)?(?: repository| repo)?|repository not inspected|repo not inspected|proposal-only|no commands? executed|no executed commands?|no tests?(?: were| was)? run|no tests? executed|no executed tests?|no observed results?|verification steps are prospective only)\b/i;
+
+function admitsUnexecutedWork(text) {
+  return UNEXECUTED_ADMISSION.test(String(text || ""));
+}
+
+function hasObservedExecutionEvidence(text) {
+  const body = String(text || "");
+  if (/\bcommit\s+[0-9a-f]{7,40}\b/i.test(body)) return true;
+  if (/\b\d+\s+(?:passed|passing|failed|failing)\b/i.test(body)) return true;
+  if (/\btests?\s+(?:passed|failed)\b/i.test(body)) return true;
+  const actual = labeledActualValue(body);
+  if (actual) {
+    const first = actual.split(/[.;]/, 1)[0].trim();
+    if (first && !PLACEHOLDER_ACTUAL.test(first)) return true;
+  }
+  if (/\b(?:ran|executed)\s+(?:npm test|cargo test|pytest|vitest|jest|forge test|go test)\b/i.test(body)) return true;
+  if (/\b(?:npm test|cargo test|pytest|vitest|jest|forge test|go test)\s+output\b/i.test(body)) return true;
+  if (/\b(?:stdout|stderr|exit code|assertion failed)\b/i.test(body)) return true;
+  return false;
 }
 
 function retry(lead) {
@@ -241,6 +309,14 @@ export function submissionQuality(result, { practice = false, jobId = "", planRe
     return reject(
       "This write-up has no concrete findings or evidence.",
       retry("The claim is still held."),
+    );
+  }
+  if (!practice && !market && planRequested !== true && !isLiveScopeReview(text) && !satReceipt(text)
+      && admitsUnexecutedWork(text) && !hasObservedExecutionEvidence(text)) {
+    return reject(
+      "This write-up admits the repository was not checked out or no command was executed.",
+      retry("The claim is still held. " + UNEXECUTED_ADD),
+      UNEXECUTED_ADD,
     );
   }
   return { ok: true };

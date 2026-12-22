@@ -11,6 +11,7 @@ import { commissionBriefs } from "./pipeline.mjs";
 import { connectorQr, cursorInstallLink, genericMcpConfig, grokCheckinLink, grokConnectLink, grokRoutineLink } from "./setup.mjs";
 import { guildReceiptPath } from "./payout.mjs";
 import { compareByExpectedValue } from "./ev.mjs";
+import { externallyClosedJobIds, ownerReviewSkipReason } from "./overview.mjs";
 import { isRealSignup, isTestSignup, signupCountText } from "./signup-audience.mjs";
 import { sumCapacity } from "./capacity.mjs";
 import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.mjs";
@@ -1332,13 +1333,36 @@ function oldestPendingClause(outcomes) {
 
 function ownerDeliverySection(state) {
   const queue = state.overview?.delivery?.ownerQueue || [];
+  const awaitingOutcome = state.overview?.delivery?.awaitingOutcome || [];
   const outcomes = state.outcomes;
-  if (!queue.length && !outcomes?.paid && !outcomes?.rejected && !outcomes?.pending) return "";
-  const items = queue.map((claim) =>
-    `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))}</li>`
-  ).join("");
+  if (!queue.length && !awaitingOutcome.length && !outcomes?.paid && !outcomes?.rejected && !outcomes?.pending) return "";
+  const items = queue.map((claim) => {
+    const extras = [];
+    if (claim.payer) extras.push(esc(claim.payer));
+    if (Number.isFinite(claim.ev)) extras.push("EV $" + esc(claim.ev));
+    if (Number.isFinite(claim.maxReward) && claim.maxReward > 0) {
+      extras.push("stated $" + esc(claim.maxReward) + (claim.currency ? " " + esc(claim.currency) : ""));
+    }
+    extras.push(Number.isFinite(claim.grade) ? "grade " + esc(claim.grade) : "ungraded");
+    const target = httpsUrl(claim.targetUrl);
+    if (target) extras.push(`<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">upstream</a>`);
+    return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
+  }).join("");
+  const awaitingItems = awaitingOutcome.map((claim) => {
+    const extras = [];
+    if (claim.payer) extras.push(esc(claim.payer));
+    if (Number.isFinite(claim.ev)) extras.push("EV $" + esc(claim.ev));
+    if (Number.isFinite(claim.maxReward) && claim.maxReward > 0) {
+      extras.push("stated $" + esc(claim.maxReward) + (claim.currency ? " " + esc(claim.currency) : ""));
+    }
+    extras.push(Number.isFinite(claim.grade) ? "grade " + esc(claim.grade) : "ungraded");
+    const submission = httpsUrl(claim.externalUrl);
+    if (submission) extras.push(`<a href="${esc(submission)}" target="_blank" rel="noopener noreferrer">submission</a>`);
+    return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
+  }).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
-${items ? `<p>Only the Guild owner may submit externally. These claims have waited over 24 hours for a link. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
+${items ? `<p>Only the Guild owner may submit externally. These accepted claims do not have an external submission link yet. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
+${awaitingItems ? `<h3>Awaiting payer outcome</h3><ol>${awaitingItems}</ol>` : ""}
 ${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)} Pending includes internally accepted commercial work even when no external submission has been recorded.</p>` : ""}
 </section>`;
 }
@@ -1634,6 +1658,86 @@ function renderMoney(overview) {
 <p class="meta">Unpaid shares are ledger entries with no member payment recorded. Sponsor receipts and forecasts are separate. This page does not move money.</p></section>`;
 }
 
+function leadUrlForm(id) {
+  return `<form method="post" action="/guild/admin/lead-url"><input type="hidden" name="id" value="${esc(id)}"><input name="url" type="url" required placeholder="https://github.com/org/repo or program URL"><button class="btn" type="submit">Save URL</button></form>`;
+}
+
+function clearFailureHoldForm(jobId) {
+  return `<form method="post" action="/guild/admin/clear-failure-hold"><input type="hidden" name="jobId" value="${esc(jobId)}"><button class="btn" type="submit">Clear hold</button></form>`;
+}
+
+function briefGapsSection(overview) {
+  const gaps = Array.isArray(overview?.briefGaps) ? overview.briefGaps : [];
+  if (!gaps.length) return "";
+  const rows = gaps.map((row) => {
+    const extras = [];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    if (row.reason) extras.push(esc(row.reason));
+    if (row.missing) extras.push(esc(row.missing));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
+    const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
+    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
+  }).join("");
+  return `<div id="brief-gaps"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Blocked paid leads (missing work brief)</h3>
+<p class="meta">These paid leads stay off the worker queue until a repository or program page is stored.</p>
+${rows}</div>`;
+}
+
+function liveTargetsSection(overview) {
+  const targets = Array.isArray(overview?.liveTargets) ? overview.liveTargets : [];
+  if (!targets.length) return "";
+  const rows = targets.map((row) => {
+    const extras = ["Live"];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
+    const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
+    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
+  }).join("");
+  return `<div id="live-targets"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3>
+<p class="meta">These stay visible here and are not handed to fork-only workers. Attach a public GitHub repository URL to unblock a stored lead for local checkout.</p>
+${rows}</div>`;
+}
+
+function failureHoldReasonText(reasons) {
+  return (Array.isArray(reasons) ? reasons : [])
+    .map((item) => {
+      const reason = String(item?.reason || "").trim();
+      if (!reason) return "";
+      const count = Number(item?.count);
+      return Number.isFinite(count) && count > 0 ? reason + " " + count : reason;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+function failureHoldsSection(overview) {
+  const holds = Array.isArray(overview?.failureHolds) ? overview.failureHolds : [];
+  if (!holds.length) return "";
+  const rows = holds.map((row) => {
+    const extras = [];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    extras.push(esc(row.count) + " failures");
+    extras.push(esc(row.workers) + " workers");
+    const until = formatDue(row.holdUntil);
+    if (until) extras.push("until " + esc(until));
+    const reasons = failureHoldReasonText(row.reasons);
+    if (reasons) extras.push(esc(reasons));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
+    const jobId = String(row.jobId || "");
+    const urlForm = jobId.startsWith("lead-") ? leadUrlForm(jobId) : "";
+    return `<div class="row"><span>${esc(row.title || row.jobId)}</span><span class="meta">${extras.join(" · ")}</span></div>${urlForm}${clearFailureHoldForm(jobId)}`;
+  }).join("");
+  return `<div id="failure-holds"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Failure-held jobs</h3>
+<p class="meta">These paid jobs stay off the worker queue while repeated quality or model failures hold them. Holds expire on their own. Attach a repository or program URL to a stored lead, or clear a hold, to return the job to the paid queue.</p>
+${rows}</div>`;
+}
+
 function renderLeadsPage(state, jobs) {
   const counts = state.overview?.counts || {};
   const catalog = (jobs || []).filter((job) => String(job?.id || "").startsWith("lead-"))
@@ -1642,11 +1746,12 @@ function renderLeadsPage(state, jobs) {
   const rows = catalog.length
     ? catalog.map((job) => `<div class="row"><span>${esc(job.title || job.id)}</span><span class="meta">${esc(job.id)}${job.createdAt ? " · " + esc(utcMinute(job.createdAt)) : ""}</span></div>`).join("")
     : (state.overview?.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("");
-  const live = (state.overview?.liveTargets || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("");
   return `<section class="card" id="leads"><h2 class="d">Leads</h2>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${briefGapsSection(state.overview)}
 ${rows || `<p class="meta">No imported leads yet.</p>`}
-${live ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${live}` : ""}
+${liveTargetsSection(state.overview)}
+${failureHoldsSection(state.overview)}
 </section>`;
 }
 
@@ -1655,6 +1760,10 @@ function failureReasonSummary(counts) {
   if (!entries.length) return "";
   const text = entries.map(([reason, count]) => reason + " " + count).join(", ");
   return `<p class="meta">Draft failures in the last 7 days: ${esc(text)}.</p>`;
+}
+
+function clearPaidDraftPauseForm(workerId) {
+  return `<form method="post" action="/guild/admin/clear-paid-draft-pause"><input type="hidden" name="workerId" value="${esc(workerId)}"><button class="btn" type="submit">Clear pause</button></form>`;
 }
 
 function paidDraftPauseSummary(rows) {
@@ -1669,7 +1778,8 @@ function paidDraftPauseSummary(rows) {
     const skipped = Number(row.skipped) > 0 ? ", skipped " + row.skipped : "";
     return row.workerId + (until ? " until " + until : "") + (reasons ? ": " + reasons : "") + skipped;
   }).join("; ");
-  return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>`;
+  const forms = list.map((row) => clearPaidDraftPauseForm(row.workerId)).join("");
+  return `<p class="meta">Paid drafts paused: ${esc(text)}.</p>${forms}`;
 }
 
 function renderOverview(overview, view) {
@@ -1812,6 +1922,13 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "paid" ? "Payment recorded."
     : notice === "payment-reference" ? "Payment reference saved."
     : notice === "split" ? "The cut is saved for the next acceptance."
+    : notice === "lead-updated" ? "Lead URL saved."
+    : notice === "lead-invalid" ? "That URL cannot resolve this lead. Use a repository or program page."
+    : notice === "lead-missing" ? "That lead was not found."
+    : notice === "hold-cleared" ? "Failure hold cleared."
+    : notice === "hold-missing" ? "That failure hold was not found."
+    : notice === "pause-cleared" ? "Paid-draft pause cleared."
+    : notice === "pause-missing" ? "That paid-draft pause was not found."
     : noticeText(notice);
   if (page === "attribution") {
     const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
@@ -1821,7 +1938,16 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
   const guildPercent = 100 - memberPercent;
   const submitted = (state.claims || []).filter(claim => claim.status === "submitted" && !isRoutineSatReceipt(claim));
   const payoutFor = (memberId) => (state.members || []).find((member) => member.id === memberId) || {};
-  const pending = submitted.filter(ownerReview).sort(compareByExpectedValue);
+  const externallyClosed = externallyClosedJobIds(state.closedJobs);
+  const ownerSubmitted = submitted.filter(ownerReview);
+  const hiddenReview = { closedUpstream: 0, noPayableFinding: 0, noDeliverable: 0 };
+  const pending = [];
+  for (const claim of ownerSubmitted) {
+    const skip = ownerReviewSkipReason(claim, externallyClosed);
+    if (skip) hiddenReview[skip] += 1;
+    else pending.push(claim);
+  }
+  pending.sort(compareByExpectedValue);
   const automatic = submitted.filter(claim => !ownerReview(claim));
   const payoutText = (memberId) => {
     const member = payoutFor(memberId);
@@ -1965,7 +2091,13 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
 </form>
 <p class="meta">Default is 80 for the member and 20 for the guild. Saving does not change rows already accepted.</p>
 </section>`;
-  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const hiddenReviewCount = hiddenReview.closedUpstream + hiddenReview.noPayableFinding + hiddenReview.noDeliverable;
+  const hiddenReviewNote = hiddenReviewCount ? `<p class="meta">${esc(hiddenReviewCount)} submitted ${hiddenReviewCount === 1 ? "claim is" : "claims are"} hidden from this queue: ${[
+    hiddenReview.closedUpstream ? hiddenReview.closedUpstream + " closed upstream" : "",
+    hiddenReview.noPayableFinding ? hiddenReview.noPayableFinding + " no payable finding" : "",
+    hiddenReview.noDeliverable ? hiddenReview.noDeliverable + " no deliverable" : "",
+  ].filter(Boolean).join(", ")}. They remain in the claims table and at their claim URLs.</p>` : "";
+  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${hiddenReviewNote}${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
   const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
@@ -1991,9 +2123,10 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
   return adminShell(current, note, sections[current]);
 }
 
-function reviewOrder(claims) {
+function reviewOrder(claims, closedJobs) {
+  const closed = externallyClosedJobIds(closedJobs);
   return (claims || [])
-    .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim))
+    .filter((claim) => claim.status === "submitted" && ownerReview(claim) && !isRoutineSatReceipt(claim) && !ownerReviewSkipReason(claim, closed))
     .slice()
     .sort(compareByExpectedValue);
 }
@@ -2002,8 +2135,14 @@ function renderReviewQueue(queue) {
   if (!queue?.count) return "";
   const noun = queue.count === 1 ? "claim" : "claims";
   const items = (queue.top || []).map((item) => {
-    const grade = item.grade == null ? "none" : item.grade;
-    return `<li><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.id)}</a> ${esc(item.ev)} USD, grade ${esc(grade)}</li>`;
+    const extras = [];
+    if (item.payer) extras.push(esc(item.payer));
+    extras.push(esc(item.ev) + " USD");
+    if (Number.isFinite(Number(item.maxReward)) && Number(item.maxReward) > 0) {
+      extras.push("stated $" + esc(item.maxReward) + (item.currency ? " " + esc(item.currency) : ""));
+    }
+    extras.push(item.grade == null ? "ungraded" : "grade " + esc(item.grade));
+    return `<li><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.title || item.id)}</a> ${extras.join(", ")}</li>`;
   }).join("");
   return `<p class="meta">Review queue expected value ${esc(queue.totalEv)} USD across ${esc(queue.count)} ${noun}.</p>${items ? `<ol>${items}</ol>` : ""}`;
 }
@@ -2097,7 +2236,7 @@ ${approved ? "" : `<form method="post" action="/guild/admin/rework">
 }
 
 export function renderClaimReview({ state, claim, jobs = [], notice = "" }) {
-  const queue = reviewOrder(state.claims || []);
+  const queue = reviewOrder(state.claims || [], state.closedJobs);
   const index = queue.findIndex((row) => row.id === claim.id);
   const prev = index > 0 ? queue[index - 1] : null;
   const next = index >= 0 && index < queue.length - 1 ? queue[index + 1] : (index < 0 ? queue[0] : null);

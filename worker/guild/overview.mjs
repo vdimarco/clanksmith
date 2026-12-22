@@ -6,9 +6,11 @@ import { isRoutineSatReceipt, submissionReviewStatus } from "./review.mjs";
 import { isCappedResearchId, verificationLabel } from "./proof.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
-import { annotateExpectedValues, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, reviewQueueSummary } from "./ev.mjs";
+import { hasEvidence } from "./quality.mjs";
 import { proximityOverview } from "./proximity.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
+import { quotedBounty } from "./bounty.mjs";
 import { summarizeWorkerHours } from "./hours.mjs";
 
 export const STALE_HOLD_MS = 6 * 60 * 60 * 1000;
@@ -22,6 +24,7 @@ const WAITING = {
   research_daily_cap: "Research cap reached.",
   all_claimed: "Waiting. Eligible jobs are taken.",
   no_eligible_work: "Waiting. Nothing is eligible.",
+  paid_draft_pause: "Waiting. Paid drafts are paused.",
 };
 
 function heldLabel(ms) {
@@ -133,7 +136,7 @@ export function deliveryJobId(claim) {
 }
 
 // Internally approved jobs stay deliverable. Any other closedJobs reason is an
-// upstream close, including github_closed, bounty_label, and declined_not_open.
+// upstream close, including github_closed, bounty_label, ineligible_label, and declined_not_open.
 export function externallyClosedJobIds(closedJobs) {
   const ids = new Set();
   if (!closedJobs || typeof closedJobs !== "object") return ids;
@@ -150,6 +153,16 @@ export function externallyClosedJobIds(closedJobs) {
   return ids;
 }
 
+// Same read-only skip reasons the owner review queue uses. Closed upstream is
+// checked first so a claim is counted in only one hidden category.
+export function ownerReviewSkipReason(claim, externallyClosed) {
+  const closed = externallyClosed instanceof Set ? externallyClosed : externallyClosedJobIds(externallyClosed);
+  if (closed.has(deliveryJobId(claim))) return "closedUpstream";
+  if (isNoPayableFinding(claim)) return "noPayableFinding";
+  if (isNoDeliverable(claim)) return "noDeliverable";
+  return "";
+}
+
 function acceptedStamp(claim) {
   for (const key of ["reviewedAt", "submittedAt", "claimedAt"]) {
     const value = Number(claim?.[key]);
@@ -158,12 +171,45 @@ function acceptedStamp(claim) {
   return 0;
 }
 
+// Legacy accepted drafts can be ungraded. A private test-plan that only
+// proposes checks, with no file, commit, or executed result, is not deliverable.
+const UNEXECUTED_PROPOSAL = /\bno tests?(?: were| was)? run\b|\b(?:all )?checks are proposed\b|\bproposed manual checks\b|\bproposed checks only\b|\bproposal-only\b/i;
+
+function ungradedProposalDraft(claim) {
+  if (Number.isFinite(claim?.grade?.score)) return false;
+  const text = String(claim?.workResult || "");
+  if (!text.trim() || !UNEXECUTED_PROPOSAL.test(text)) return false;
+  return !hasEvidence(text);
+}
+
+// Accepted claims keep the grade flags from review. isNoDeliverable still
+// requires status "submitted", so re-check the stored grade as submitted.
+// Ungraded proposal-only drafts have no flags, so inspect the write-up.
+export function ownerNoDeliverable(claim) {
+  if (isNoDeliverable(claim) || isNoDeliverable({ ...claim, status: "submitted" })) return true;
+  return ungradedProposalDraft(claim);
+}
+
+// Owner delivery: a finite stored grade at or above this is ready to submit.
+export const OWNER_DELIVERY_MIN_GRADE = 60;
+
+// Finite grades below the owner delivery threshold are drafts, not
+// submission-ready work. Ungraded claims stay eligible when they pass
+// ownerNoDeliverable.
+export function isLowGradeForOwnerDelivery(claim) {
+  const score = claim?.grade?.score;
+  return Number.isFinite(score) && score < OWNER_DELIVERY_MIN_GRADE;
+}
+
 function deliveryOverview(claims, now, closedJobs) {
   const groups = new Map();
   let served_for_delivery_24h = 0;
   let linked_24h = 0;
   let undeliverable = 0;
   let closedUpstream = 0;
+  let noPayableFinding = 0;
+  let noDeliverable = 0;
+  let lowGrade = 0;
   const closed = externallyClosedJobIds(closedJobs);
   const atNow = Number(now);
   const cutoff = atNow - 24 * 60 * 60 * 1000;
@@ -192,6 +238,19 @@ function deliveryOverview(claims, now, closedJobs) {
       closedUpstream += 1;
       continue;
     }
+    if (closedForCollection(claim)) continue;
+    if (isNoPayableFinding(claim)) {
+      noPayableFinding += 1;
+      continue;
+    }
+    if (ownerNoDeliverable(claim)) {
+      noDeliverable += 1;
+      continue;
+    }
+    if (isLowGradeForOwnerDelivery(claim)) {
+      lowGrade += 1;
+      continue;
+    }
     let row = groups.get(payer || "");
     if (!row) {
       row = { payer, linked: 0, unlinked: 0, oldestUnlinkedMs: null, oldestUnlinkedLabel: "" };
@@ -211,7 +270,7 @@ function deliveryOverview(claims, now, closedJobs) {
     if (a.payer && !b.payer) return -1;
     return String(a.payer).localeCompare(String(b.payer));
   });
-  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream };
+  return { payers, served_for_delivery_24h, linked_24h, undeliverable, closedUpstream, noPayableFinding, noDeliverable, lowGrade };
 }
 
 function modeOf(job) {
@@ -298,17 +357,18 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   let reviewNoPayableFinding = 0;
   let reviewNoDeliverable = 0;
   for (const claim of ownerSubmitted) {
-    if (externallyClosed.has(deliveryJobId(claim))) {
+    const skip = ownerReviewSkipReason(claim, externallyClosed);
+    if (skip === "closedUpstream") {
       reviewClosedUpstream += 1;
       continue;
     }
     // Inspect the stored grade. Test work overwrites evNote, so the forecast
     // note cannot decide whether the owner queue should keep this draft.
-    if (isNoPayableFinding(claim)) {
+    if (skip === "noPayableFinding") {
       reviewNoPayableFinding += 1;
       continue;
     }
-    if (isNoDeliverable(claim)) {
+    if (skip === "noDeliverable") {
       reviewNoDeliverable += 1;
       continue;
     }
@@ -327,7 +387,29 @@ export function buildGuildOverview({ members = [], claims = [], ledger = [], job
   const leadOpen = openJobs.filter((job) => String(job.id || "").startsWith("lead-"));
   const liveTargets = (jobs || [])
     .filter((job) => modeOf(job) === "live" && job.workBrief && !closed.has(String(job.id || "").replace(/^draft-/, "")))
-    .map((job) => ({ id: job.id, title: job.title || job.id, testMode: "live" }));
+    .map((job) => {
+      const price = quotedBounty(job);
+      const url = String(job.programUrl || job.sourceUrl || "").trim();
+      return {
+        id: job.id,
+        title: job.title || job.id,
+        testMode: "live",
+        ...(price.payer ? { payer: price.payer } : {}),
+        ...(price.amount ? { amount: price.amount } : {}),
+        ...(price.currency ? { currency: price.currency } : {}),
+        ...(url ? { url } : {}),
+      };
+    })
+    .sort((a, b) => {
+      const left = Number(a.amount);
+      const right = Number(b.amount);
+      const leftPriced = Number.isFinite(left);
+      const rightPriced = Number.isFinite(right);
+      if (!leftPriced && !rightPriced) return String(a.id).localeCompare(String(b.id));
+      if (!leftPriced) return 1;
+      if (!rightPriced) return -1;
+      return (right - left) || String(a.id).localeCompare(String(b.id));
+    });
   const recentLeads = (jobs || [])
     .filter((job) => String(job?.id || "").startsWith("lead-"))
     .slice()

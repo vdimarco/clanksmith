@@ -59,7 +59,7 @@ function programLabel(value) {
   const text = String(value || "");
   const immuno = text.match(/immunefi\.com\/(?:bug-bounty|bounty|audit-competition)\/([^/?#]+)/i);
   if (immuno) return label(immuno[1]);
-  const hacken = text.match(/hackenproof\.com\/programs\/([^/?#]+)/i);
+  const hacken = text.match(/hackenproof\.com\/(?:audit-)?programs\/([^/?#]+)/i);
   if (hacken && hacken[1].toLowerCase() !== "companies") return label(hacken[1]);
   return "";
 }

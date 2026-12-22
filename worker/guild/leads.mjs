@@ -1,4 +1,4 @@
-import { competitionFields } from "./competition.mjs";
+import { competitionFields, crowdCount } from "./competition.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
@@ -33,7 +33,11 @@ const ESCROW = [
   ["algora", ["algora.io"]],
 ];
 
-const PROGRAM_HOSTS = new Set(["immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com"]);
+const PROGRAM_HOSTS = new Set([
+  "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com",
+  "hackerone.com", "code4rena.com", "sherlock.xyz", "audits.sherlock.xyz",
+  "cantina.xyz", "algora.io",
+]);
 const MILL_REPO = /^(?:awesome-)?(?:bug-?)?bount(?:y|ies)(?:-list|-programs|-board|-repo)?$/;
 
 export function canonicalUrl(value) {
@@ -65,9 +69,19 @@ function partsOf(value) {
   catch { return []; }
 }
 
+function listedProgramHost(host) {
+  if (!host) return "";
+  if (PROGRAM_HOSTS.has(host)) return host === "audits.sherlock.xyz" ? "sherlock.xyz" : host;
+  for (const item of PROGRAM_HOSTS) {
+    if (host.endsWith("." + item)) return item === "audits.sherlock.xyz" ? "sherlock.xyz" : item;
+  }
+  if (host.endsWith(".sherlock.xyz")) return "sherlock.xyz";
+  return "";
+}
+
 export function programKey(value) {
-  const host = hostOf(value);
-  if (!PROGRAM_HOSTS.has(host)) return "";
+  const host = listedProgramHost(hostOf(value));
+  if (!host) return "";
   const parts = partsOf(value);
   if (host === "immunefi.com") {
     const index = parts.findIndex((part) => part === "bug-bounty" || part === "bounty");
@@ -75,7 +89,7 @@ export function programKey(value) {
     return name ? "immunefi:" + name : "";
   }
   if (host === "hackenproof.com") {
-    const index = parts.lastIndexOf("programs");
+    const index = parts.findIndex((part) => part === "programs" || part === "audit-programs");
     const name = index >= 0 ? parts[index + 1] : "";
     if (!name || name === "companies") return "";
     return "hackenproof:" + name;
@@ -86,6 +100,43 @@ export function programKey(value) {
     const name = index >= 0 ? parts[index + 1] : parts[0];
     if (!name || reserved.has(name)) return "";
     return "bugcrowd:" + name;
+  }
+  if (host === "sherlock.xyz") {
+    const bounty = parts.lastIndexOf("bug-bounties");
+    const bountyId = bounty >= 0 ? parts[bounty + 1] : "";
+    if (/^\d+$/.test(bountyId)) return "sherlock:bug-bounties:" + bountyId;
+    const contest = parts.lastIndexOf("contests");
+    const contestId = contest >= 0 ? parts[contest + 1] : "";
+    if (/^\d+$/.test(contestId)) return "sherlock:contests:" + contestId;
+    return "";
+  }
+  if (host === "hackerone.com") {
+    const reserved = new Set([
+      "hacktivity", "directory", "bugs", "reports", "users", "login", "signup", "sign_up",
+      "about", "product", "leaderboard", "opportunities", "settings", "current_user",
+      "invitations", "redirect",
+    ]);
+    const name = parts[0] === "programs" ? parts[1] : parts[0];
+    if (!name || reserved.has(name)) return "";
+    return "hackerone:" + name;
+  }
+  if (host === "code4rena.com") {
+    const index = parts.findIndex((part) => part === "audits" || part === "contests" || part === "reports" || part === "bounties");
+    const name = index >= 0 ? parts[index + 1] : "";
+    return name ? "code4rena:" + name : "";
+  }
+  if (host === "cantina.xyz") {
+    const index = parts.findIndex((part) => part === "competitions" || part === "bounties" || part === "audits");
+    const name = index >= 0 ? parts[index + 1] : "";
+    return name ? "cantina:" + name : "";
+  }
+  if (host === "algora.io") {
+    const reserved = new Set(["bounties", "login", "signup", "about", "blog", "pricing", "docs", "challenges"]);
+    if (parts[0] === "bounties" && parts[1]) return "algora:" + parts[1];
+    const org = parts[0];
+    if (!org || reserved.has(org)) return "";
+    if (parts[1] === "bounties" && parts[2]) return "algora:" + org + "/" + parts[2];
+    return "algora:" + org;
   }
   const index = parts.lastIndexOf("programs");
   const company = index >= 0 ? parts[index + 1] : "";
@@ -168,13 +219,21 @@ function validateLead(lead, now) {
 }
 
 const TITLE_PHRASES = ["bug bounty", "program", "managed", "engagement", "audit contest", "audit competition"];
+const TITLE_PLATFORMS = [
+  "hackenproof x", "on sherlock", "on intigriti", "on immunefi", "on hackenproof",
+  "on bugcrowd", "on hackerone", "on code4rena", "on cantina",
+  "sherlock", "hackenproof", "intigriti", "immunefi", "bugcrowd", "hackerone", "code4rena", "cantina",
+];
 
-function titleDedupeKey(title) {
+export function titleDedupeKey(title) {
   let text = String(title || "").toLowerCase();
   for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
     const next = text.replace(/\([^()]*\)/g, " ");
     if (next === text) break;
     text = next;
+  }
+  for (const phrase of TITLE_PLATFORMS) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
   }
   for (const phrase of TITLE_PHRASES) {
     text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
@@ -183,21 +242,169 @@ function titleDedupeKey(title) {
   return text ? "title:" + text : "";
 }
 
-export function dedupeKeys(lead) {
-  const url = canonicalUrl(lead?.url);
-  if (!url) return [];
-  const keys = ["url:" + url];
+function isPostUrl(value) {
+  const host = hostOf(value);
+  return Boolean(host) && (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com"));
+}
+
+function addUrlKeys(keys, value, { allowPost = true } = {}) {
+  const url = canonicalUrl(value);
+  if (!url) return;
+  if (!allowPost && isPostUrl(url)) return;
+  const urlKey = "url:" + url;
+  if (!keys.includes(urlKey)) keys.push(urlKey);
   const program = programKey(url);
-  if (program) keys.push("program:" + program);
+  if (program) {
+    const programKeyName = "program:" + program;
+    if (!keys.includes(programKeyName)) keys.push(programKeyName);
+  }
+}
+
+export function dedupeKeys(lead) {
+  const url = canonicalUrl(lead?.url) || canonicalUrl(lead?.programUrl);
+  if (!url) return [];
+  const keys = [];
+  addUrlKeys(keys, lead?.url);
+  addUrlKeys(keys, lead?.programUrl);
+  addUrlKeys(keys, lead?.sourceUrl, { allowPost: false });
   const titleKey = titleDedupeKey(lead?.title);
   if (titleKey) keys.push(titleKey);
   return keys;
 }
 
-function rememberLead(known, job) {
-  for (const key of job?.keys || []) known.add(key);
+function storedLeadKeys(job) {
+  const keys = [];
+  addUrlKeys(keys, job?.url);
+  addUrlKeys(keys, job?.programUrl);
+  addUrlKeys(keys, job?.sourceUrl, { allowPost: false });
   const titleKey = titleDedupeKey(job?.title);
-  if (titleKey) known.add(titleKey);
+  if (titleKey) keys.push(titleKey);
+  return keys;
+}
+
+function rememberLead(known, job) {
+  for (const key of Array.isArray(job?.keys) ? job.keys : []) {
+    if (key && !String(key).startsWith("title:")) known.add(key);
+  }
+  for (const key of storedLeadKeys(job)) known.add(key);
+}
+
+function filled(value) {
+  if (value == null || value === "") return false;
+  if (typeof value === "object") return true;
+  return Boolean(String(value).trim());
+}
+
+function resolvedProgramUrl(job) {
+  for (const value of [job?.programUrl, job?.url, job?.sourceUrl]) {
+    const url = canonicalUrl(value);
+    if (url && !isPostUrl(url)) return url;
+  }
+  return "";
+}
+
+function leadScore(job) {
+  let score = 0;
+  if (resolvedProgramUrl(job)) score += 32;
+  if (githubRepo(job?.repo) || githubRepoName(job?.repo)) score += 16;
+  if (String(job?.workBrief || "").trim()) score += 8;
+  if (filled(job?.rewardFloor)) score += 4;
+  if (String(job?.reward || job?.rewardText || "").trim()) score += 2;
+  return score;
+}
+
+function betterLead(left, right, leftIndex, rightIndex) {
+  const scoreDelta = leadScore(right) - leadScore(left);
+  if (scoreDelta) return scoreDelta > 0 ? right : left;
+  const leftCreated = Number(left?.createdAt) || 0;
+  const rightCreated = Number(right?.createdAt) || 0;
+  if (leftCreated !== rightCreated) return leftCreated < rightCreated ? left : right;
+  const leftId = String(left?.id || "");
+  const rightId = String(right?.id || "");
+  if (leftId !== rightId) return leftId < rightId ? left : right;
+  return leftIndex <= rightIndex ? left : right;
+}
+
+function mergeLead(survivor, extra) {
+  const next = { ...survivor };
+  for (const field of ["repo", "rewardFloor", "reward", "rewardText", "sourcePostUrl", "workBrief", "platform", "payerName"]) {
+    if (!filled(next[field]) && filled(extra?.[field])) next[field] = extra[field];
+  }
+  if (!resolvedProgramUrl(next) && resolvedProgramUrl(extra)) {
+    next.programUrl = resolvedProgramUrl(extra);
+  } else if (!filled(next.programUrl) && filled(extra?.programUrl)) {
+    next.programUrl = extra.programUrl;
+  }
+  const keys = [];
+  for (const key of [...(Array.isArray(next.keys) ? next.keys : []), ...(Array.isArray(extra?.keys) ? extra.keys : []), ...storedLeadKeys(next), ...storedLeadKeys(extra)]) {
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  next.keys = keys;
+  if (crowdCount(next) == null) {
+    const extraCount = crowdCount(extra);
+    if (extraCount != null) next.competingProposals = extraCount;
+  }
+  return next;
+}
+
+export function dedupeLeadJobs(jobs) {
+  const list = Array.isArray(jobs) ? jobs.filter((job) => job && typeof job === "object") : [];
+  if (list.length < 2) return Array.isArray(jobs) ? jobs.slice() : [];
+  const parent = list.map((_, index) => index);
+  const find = (index) => {
+    let current = index;
+    while (parent[current] !== current) current = parent[current];
+    let walk = index;
+    while (parent[walk] !== current) {
+      const next = parent[walk];
+      parent[walk] = current;
+      walk = next;
+    }
+    return current;
+  };
+  const union = (left, right) => {
+    const a = find(left);
+    const b = find(right);
+    if (a !== b) parent[b] = a;
+  };
+  const seen = new Map();
+  for (let index = 0; index < list.length; index += 1) {
+    for (const key of storedLeadKeys(list[index])) {
+      if (seen.has(key)) union(seen.get(key), index);
+      else seen.set(key, index);
+    }
+  }
+  const groups = new Map();
+  for (let index = 0; index < list.length; index += 1) {
+    const root = find(index);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(index);
+  }
+  if ([...groups.values()].every((group) => group.length === 1)) return list.slice();
+  const collapsed = [];
+  const emitted = new Set();
+  for (let index = 0; index < list.length; index += 1) {
+    const root = find(index);
+    if (emitted.has(root)) continue;
+    emitted.add(root);
+    const members = groups.get(root);
+    let survivor = list[members[0]];
+    let survivorIndex = members[0];
+    for (const member of members.slice(1)) {
+      const winner = betterLead(survivor, list[member], survivorIndex, member);
+      if (winner === list[member]) {
+        survivor = list[member];
+        survivorIndex = member;
+      }
+    }
+    let merged = { ...survivor };
+    for (const member of members) {
+      if (member === survivorIndex) continue;
+      merged = mergeLead(merged, list[member]);
+    }
+    collapsed.push(merged);
+  }
+  return collapsed;
 }
 
 function githubRepo(value) {
@@ -293,8 +500,69 @@ function stampMode(job) {
   return { ...job, testMode: classifyTestMode(job) };
 }
 
-export async function importLeads(existing, leads, now = Date.now()) {
+function leadDeadline(job) {
+  if (job?.deadline) return job.deadline;
+  if (job?.kind === "contest" && Number(job.validUntil) > 0 && Number(job.validUntil) !== LEAD_OPEN_UNTIL) {
+    return new Date(Number(job.validUntil)).toISOString().slice(0, 10);
+  }
+  return "";
+}
+
+export function resolveLeadUrl(existing, { id, url } = {}) {
   const jobs = Array.isArray(existing) ? existing.slice() : [];
+  const index = jobs.findIndex((job) => String(job?.id || "") === String(id || ""));
+  if (index < 0) return { ok: false, reason: "missing" };
+  const canonical = canonicalUrl(url);
+  if (!canonical) return { ok: false, reason: "invalid" };
+  if (isBountyMill({ url: canonical })) return { ok: false, reason: "bounty mill" };
+  if (isPostUrl(canonical)) return { ok: false, reason: "x post" };
+  const job = jobs[index] || {};
+  const repo = githubRepo(canonical) || job.repo || "";
+  const platform = escrowPlatform({
+    url: canonical,
+    sourcePostUrl: job.sourcePostUrl,
+    platform: job.platform,
+  }) || job.platform || "";
+  const payerName = String(job.payerName || "").trim()
+    ? job.payerName
+    : payerOf({
+      payerName: job.payerName || "",
+      repo,
+      programUrl: canonical,
+      url: canonical,
+      platform,
+    });
+  const keys = Array.isArray(job.keys) ? job.keys.slice() : [];
+  for (const key of dedupeKeys({ url: canonical, title: job.title })) {
+    if ((key.startsWith("url:") || key.startsWith("program:")) && !keys.includes(key)) keys.push(key);
+  }
+  const updated = {
+    ...job,
+    keys,
+    repo,
+    programUrl: canonical,
+    sourceUrl: job.sourceUrl,
+    sourcePostUrl: job.sourcePostUrl,
+    platform,
+    payerName,
+    workBrief: workBriefFor({
+      url: canonical,
+      title: job.title,
+      kind: job.kind,
+      reward: job.reward || job.payLine || job.amounts?.[0]?.amount || "",
+      currency: job.currency || job.amounts?.[0]?.currency || "",
+      deadline: leadDeadline(job),
+      notes: job.notes,
+    }),
+  };
+  updated.testMode = classifyTestMode(updated);
+  const nextJobs = jobs.slice();
+  nextJobs[index] = updated;
+  return { ok: true, job: updated, jobs: nextJobs };
+}
+
+export async function importLeads(existing, leads, now = Date.now()) {
+  const jobs = dedupeLeadJobs(Array.isArray(existing) ? existing : []);
   const known = new Set();
   for (const job of jobs) rememberLead(known, job);
   const created = [];

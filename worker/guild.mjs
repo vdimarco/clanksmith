@@ -24,10 +24,12 @@ import { AUTO_REGRADE_BATCH, MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } fro
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
-import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, writeLeadJobs } from "./guild/leads.mjs";
+import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, resolveLeadUrl, writeLeadJobs } from "./guild/leads.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
+import { statedRewardFloor } from "./guild/reward-floor.mjs";
 import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
+import { withVerifiedSource } from "./guild/verified-sources.mjs";
 import { FALLBACK_REPLY_MODEL, replyModel } from "./x/compose.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, isNousGrade, ownerReviewReasons, reviewFacts, wantsSecondOpinion } from "./guild/auto-review.mjs";
 import { analyticsConfig, flushGuildAnalytics } from "./guild/analytics.mjs";
@@ -647,7 +649,7 @@ export async function buildGuildJobs(env) {
     ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible,
     validUntil: job.validUntil, ...listingFacts(job), ...competitionFields(job),
   }));
-  const imported = leads.map(leadOffer);
+  const imported = leads.map(leadOffer).map(withVerifiedSource);
   const proximity = await loadProximityJobs(env);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withStoredBrief).map(withTestMode);
 }
@@ -1735,6 +1737,7 @@ async function adminPage(request, env, section = "overview") {
       jobs = (await guildJobs(env)).map((job) => ({
         id: String(job?.id || ""),
         title: String(job?.title || "").slice(0, 160),
+        kind: String(job?.kind || "").slice(0, 40),
         workBrief: job?.workBrief ? "yes" : "",
         validUntil: Number(job?.validUntil) || 0,
         research: job?.research === true,
@@ -1968,6 +1971,127 @@ async function adminFairGame(request, env) {
     }
     return wantsJson(request) ? json(status) : html(renderFairGameStatus(status));
   } catch { return json({ error: "status_unavailable" }, 503); }
+}
+
+async function adminLeadUrl(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  try {
+    const existing = await readLeadJobs(env.GUILD);
+    const result = resolveLeadUrl(existing, { id: String(input.id || ""), url: String(input.url || "") });
+    if (!result.ok) {
+      const missing = result.reason === "missing";
+      if (wantsJson(request)) return json({ ok: false, error: result.reason }, missing ? 404 : 400);
+      return redirect(new URL("/guild/admin/leads?notice=" + (missing ? "lead-missing" : "lead-invalid") + "#brief-gaps", request.url).toString());
+    }
+    await writeLeadJobs(env.GUILD, result.jobs);
+    let job = result.job;
+    let rewardRefreshed = false;
+    let briefRefreshed = false;
+    try {
+      const pending = await readLeadJobs(env.GUILD);
+      const at = pending.findIndex((row) => String(row?.id || "") === String(job.id || ""));
+      if (at >= 0) {
+        const next = { ...pending[at] };
+        delete next.reward;
+        delete next.rewardAttempts;
+        delete next.repoChecked;
+        pending[at] = next;
+        await writeLeadJobs(env.GUILD, pending);
+      }
+      await refreshLeadRewards(env, env.GUILD_FETCH || fetch);
+      const refreshed = (await readLeadJobs(env.GUILD)).find((row) => String(row?.id || "") === String(job.id || ""));
+      if (refreshed) {
+        job = refreshed;
+        rewardRefreshed = Object.hasOwn(job, "reward");
+      }
+    } catch {
+      /* the attached URL stays even if the program page cannot be read */
+    }
+    try {
+      if (job?.repo) {
+        const presented = presentJob(job);
+        const brief = String(presented?.workBrief || "").trim();
+        if (brief.includes("github.com/") && brief !== String(job.workBrief || "").trim()) {
+          const jobs = await readLeadJobs(env.GUILD);
+          const at = jobs.findIndex((row) => String(row?.id || "") === String(job.id || ""));
+          if (at >= 0) {
+            jobs[at] = { ...jobs[at], workBrief: brief.slice(0, 4000), repo: job.repo };
+            await writeLeadJobs(env.GUILD, jobs);
+            job = jobs[at];
+          }
+          briefRefreshed = true;
+        } else if (String(job.workBrief || "").includes("github.com/")) {
+          briefRefreshed = true;
+        }
+      }
+    } catch {
+      /* a missing repo page must not undo the attached URL */
+    }
+    try {
+      await deskCall(env, "clearFailureHold", { jobId: job.id, now: Date.now() });
+    } catch {
+      /* the attached URL stays even if the desk cannot lift a failure hold */
+    }
+    if (wantsJson(request)) {
+      return json({
+        ok: true,
+        id: job.id,
+        url: job.programUrl,
+        repo: job.repo,
+        testMode: job.testMode,
+        rewardRefreshed,
+        rewardFloor: statedRewardFloor(job),
+        briefRefreshed,
+      });
+    }
+    return redirect(new URL("/guild/admin/leads?notice=lead-updated#brief-gaps", request.url).toString());
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.lead_url", result: error?.code || "error" }));
+    return fail(request, "The lead store is not ready.", 503);
+  }
+}
+
+async function adminClearFailureHold(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const jobId = String(input.jobId || input.id || "").trim();
+  try {
+    const result = await deskCall(env, "clearFailureHold", { jobId, now: Date.now() });
+    if (!result?.ok) {
+      if (wantsJson(request)) return json({ ok: false, error: result?.reason || "missing" }, 404);
+      return redirect(new URL("/guild/admin/leads?notice=hold-missing#failure-holds", request.url).toString());
+    }
+    if (wantsJson(request)) return json({ ok: true, jobId: result.jobId });
+    return redirect(new URL("/guild/admin/leads?notice=hold-cleared#failure-holds", request.url).toString());
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.clear_failure_hold", result: error?.code || "error" }));
+    return fail(request, "The guild desk is not ready.", 503);
+  }
+}
+
+async function adminClearPaidDraftPause(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const workerId = String(input.workerId || input.id || "").trim();
+  try {
+    const result = await deskCall(env, "clearPaidDraftPause", { workerId, now: Date.now() });
+    if (!result?.ok) {
+      if (wantsJson(request)) return json({ ok: false, error: result?.reason || "missing" }, 404);
+      return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=pause-missing"));
+    }
+    if (wantsJson(request)) return json({ ok: true, workerId: result.workerId });
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=pause-cleared"));
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.clear_paid_draft_pause", result: error?.code || "error" }));
+    return fail(request, "The guild desk is not ready.", 503);
+  }
 }
 
 async function adminImportLeads(request, env) {
@@ -2951,6 +3075,9 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/workers/activity") return adminWorkers(request, env, true);
   if (path === "/guild/admin/fairgame") return adminFairGame(request, env);
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/lead-url") return request.method === "POST" ? adminLeadUrl(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/clear-failure-hold") return request.method === "POST" ? adminClearFailureHold(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/clear-paid-draft-pause") return request.method === "POST" ? adminClearPaidDraftPause(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminMembership(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);

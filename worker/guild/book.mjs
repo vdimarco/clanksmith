@@ -10,7 +10,7 @@ import { sampleStatus, updateSample } from "./samples.mjs";
 import { PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
-import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
+import { missingBriefPiece, presentJob, storedTargets } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
@@ -19,7 +19,7 @@ import { pastCalls } from "../ai-usage.mjs";
 import { coordinateFeed, currentFeed } from "../fairgame/coordination.mjs";
 import { AUTO_REVIEW, protectedReviewReason } from "./auto-review.mjs";
 import { formatDue } from "./time.mjs";
-import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
+import { buildGuildOverview, deliveryJobId, externallyClosedJobIds, hasUpstreamLink, isLowGradeForOwnerDelivery, OWNER_DELIVERY_MIN_GRADE, ownerNoDeliverable, shownFailReason, unpaidResearchClaim } from "./overview.mjs";
 import { isProofJobId, PROOF_RESULT_MAX, PROOF_WINDOW_MS, sha256Hex } from "./proof.mjs";
 import { isProximityJobId, proximityAssignable, proximityFilesFromResult, proximityResultSummary, PROXIMITY_RESULT_MAX, readProximityVerdict } from "./proximity.mjs";
 import { researchCapFreesAt, researchCapStarts } from "./research-cap.mjs";
@@ -28,11 +28,12 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
+import { crowdCount } from "./competition.mjs";
 
 export { formatDue };
 
@@ -55,6 +56,7 @@ const IDLE_CLAIM_MS = 24 * 60 * 60 * 1000;
 export const STALE_HOLDER_MS = 10 * 60 * 1000;
 export const CLAIM_EXTEND_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_IDLE_MS = 45 * 60 * 1000;
+export const DRAFT_WINDOW_MS = DRAFT_IDLE_MS;
 export const PROOF_IDLE_MS = 45 * 60 * 1000;
 // A returned board claim keeps the original window, which is 48 hours and grows
 // on each return. Polling rewrites servedAt and workerSeenAt, so that claim
@@ -65,12 +67,21 @@ export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
-// Paid listing drafts only. Three quality_failed or model_failed drafts in a day
-// withhold those listings for 6 hours after the latest failure. The count is read
-// from claims. It is not a new stored section.
+// Paid listing drafts only. Three quality_failed, quality:no_evidence, other
+// real quality failures, automatic no-deliverable drafts, or abandoned
+// automatic drafts that already missed the quality gate in a day withhold
+// those listings for 6 hours after the latest failure. Six of those in 7 days
+// withhold them for 24 hours after the latest failure. Grader errors
+// (model_failed, model:unspecified) and worker tool mismatches
+// (quality:tool_unavailable) stay in failure telemetry and tool holds, and
+// they do not count toward this worker pause. The count is read from claims.
+// It is not a new stored section.
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
+export const PAID_DRAFT_FAIL_LONG_LIMIT = 6;
+export const PAID_DRAFT_FAIL_LONG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const PAID_DRAFT_PAUSE_LONG_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_SKIP_CAP = 50;
 const NO_PROGRESS_NOTE = "Released back to the queue. No draft progress, so nobody has to act.";
 const NO_PROOF_PROGRESS_NOTE = "Released back to the queue. No proof progress, so nobody has to act.";
@@ -79,8 +90,6 @@ const REWORK_STALL_NOTE = "Released. This rework was served with no new progress
 const SWEEP_RELEASE_NOTES = new Set([NO_PROGRESS_NOTE, NO_PROOF_PROGRESS_NOTE, CHECKIN_RELEASE_NOTE]);
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
-// Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
-const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 // Scheduled maintenance retries heuristic grades in small batches. The stamp is
 // written before the model call, so a provider outage cannot retry inside this window.
@@ -111,6 +120,9 @@ export function emptyBook() {
     // Last automatic regrade attempt per claim id. Timestamps only, so a restart
     // still honors the cooldown. Write-ups stay on the claim.
     autoRegrade: {},
+    // Admin lift of a worker paid-draft pause. Failures at or before the stamp
+    // stay on the claims and no longer count toward the pause.
+    paidDraftPauseClears: {},
   };
 }
 
@@ -132,6 +144,29 @@ function normalizeAutoRegrade(value) {
   return out;
 }
 
+function paidDraftPauseClearKey(id) {
+  const key = String(id || "");
+  if (!PAUSE_WORKER_ID.test(key) || key === "mcp" || Object.hasOwn(Object.prototype, key)) return "";
+  return key;
+}
+
+function normalizePaidDraftPauseClears(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  for (const [id, at] of Object.entries(value)) {
+    const key = paidDraftPauseClearKey(id);
+    const stamp = Number(at);
+    if (!key || !Number.isFinite(stamp) || stamp <= 0) continue;
+    out[key] = stamp;
+  }
+  return out;
+}
+
+function paidDraftPauseClearedAt(clears, workerId) {
+  const stamp = Number(clears?.[workerId]);
+  return Number.isFinite(stamp) && stamp > 0 ? stamp : 0;
+}
+
 function normalize(state) {
   const base = emptyBook();
   if (!state || typeof state !== "object") return base;
@@ -147,6 +182,7 @@ function normalize(state) {
     serving: normalizeServing(state.serving),
     drops: normalizeDrops(state.drops),
     autoRegrade: normalizeAutoRegrade(state.autoRegrade),
+    paidDraftPauseClears: normalizePaidDraftPauseClears(state.paidDraftPauseClears),
     settings: {
       memberBps: clampBps(state.settings?.memberBps ?? DEFAULT_MEMBER_BPS),
       ...(state.settings?.landingV1 ? { landingV1: state.settings.landingV1 } : {}),
@@ -202,7 +238,7 @@ function classifyServeResult(result, fallbackJobId = "") {
     if (until) extra.cooldownUntil = until;
     const cause = clipServe(result.cause || "");
     if (cause) extra.cause = cause;
-    if (reason === "draft_cooldown" || reason === "death_cooldown") return { outcome: "cooldown", reason, jobId: "", ...extra };
+    if (reason === "draft_cooldown" || reason === "death_cooldown" || reason === "paid_draft_pause") return { outcome: "cooldown", reason, jobId: "", ...extra };
     if (reason === "research_daily_cap" || reason === "research_cap") return { outcome: "per_member_cap", reason, jobId: "" };
     if (reason === "all_claimed" || reason === "already_claimed") return { outcome: "already_claimed", reason, jobId: "" };
     return { outcome: "no_eligible", reason, jobId: "" };
@@ -1266,6 +1302,7 @@ const WAITING_COPY = {
   all_claimed: "Every eligible job is already taken or already submitted.",
   no_eligible_work: "Nothing is eligible right now.",
   draft_cooldown: "This worker let several claims go back to the queue without submitting. It will not take a new draft or proof until the cooldown ends. Call next_guild_work again later.",
+  paid_draft_pause: "Paid drafts are paused for this worker after repeated draft failures. It will not take a new paid draft until the pause ends. Call next_guild_work again later.",
 };
 
 // Plain-English lines for the same reason keys nextWork and buildEligibility already use.
@@ -1285,6 +1322,7 @@ export const ELIGIBILITY_TEXT = {
   failure_hold: "This job failed quality or model checks across workers in a day. The Guild holds it for 24 hours, so your worker does not get stuck on it and can move on to other open jobs.",
   already_claimed: WAITING_COPY.all_claimed,
   draft_cooldown: WAITING_COPY.draft_cooldown,
+  paid_draft_pause: WAITING_COPY.paid_draft_pause,
   capacity_full: WAITING_COPY.capacity_full,
   no_working_member: "Work is paused or a daily or concurrent job limit has been reached.",
   no_jobs: WAITING_COPY.no_jobs,
@@ -1324,6 +1362,22 @@ function draftCooldownWait(member, workerId) {
     cooldownUntil: until,
     message,
     directive: "This worker let several claims go back to the queue without submitting. Do not poll. Call next_guild_work again at or after cooldownUntil.",
+  };
+}
+
+// Repeated paid-draft failures. Unpaid research stays available. Poll again at cooldownUntil.
+function paidDraftPauseWait(member, until) {
+  const when = new Date(until).toISOString();
+  const message = "Paid drafts are paused for this worker after repeated draft failures. It will not take a new paid draft until " + when + ". Call next_guild_work again at or after cooldownUntil.";
+  member.lastWait = { reason: "paid_draft_pause", message };
+  return {
+    ok: true,
+    state: "waiting",
+    reason: "paid_draft_pause",
+    cause: "paid_draft_pause",
+    cooldownUntil: until,
+    message,
+    directive: "Paid drafts are paused for this worker after repeated draft failures. Do not poll. Call next_guild_work again at or after cooldownUntil.",
   };
 }
 
@@ -1550,6 +1604,7 @@ function draftClosedBoard(state, id) {
 function holdWindow(claim) {
   const span = Number(claim.expiresAt) - Number(claim.claimedAt);
   if (Number.isFinite(span) && span >= 60 * 1000) return span;
+  if (usesProposalDraftWindow(claim)) return DRAFT_WINDOW_MS;
   return claim.automatic ? 30 * 60 * 1000 : CLAIM_WINDOW_MS;
 }
 
@@ -1907,6 +1962,24 @@ function isCooldownJob(job) {
   return isProposalJob(job) || isProofJob(job);
 }
 
+function usesProposalDraftWindow(claim) {
+  if (!isProposalDraft(claim) || isMarketDraft(claim)) return false;
+  const id = String(claim.sourceJobId || claim.jobId || "");
+  return claim.researchKind !== "proximity" && !isProximityJobId(id);
+}
+
+function automaticClaimWindowMs(claim) {
+  if (isProofResearch(claim)) return PROOF_WINDOW_MS;
+  if (usesProposalDraftWindow(claim)) return DRAFT_WINDOW_MS;
+  return 30 * 60 * 1000;
+}
+
+function automaticJobWindowMs(job) {
+  if (job?.researchKind === "proof" || job?.researchKind === "proximity") return PROOF_WINDOW_MS;
+  if (!isProposalJob(job) || isMarketDraft(job) || isMaintenance(job) || job?.prizeProject) return 30 * 60 * 1000;
+  return DRAFT_WINDOW_MS;
+}
+
 // 3-SAT and proof targets. They are unpaid, and a cooldown does not start from them.
 function isUnpaidPractice(job) {
   return Boolean(job?.research) || isProofJob(job);
@@ -1947,6 +2020,16 @@ function noteDraftProgress(claim, text, now, kind) {
   claim.progressAt = now;
   return true;
 }
+
+// A recorded check keeps the proposal-draft lease alive for another idle window.
+// Never shrink expiresAt, and never extend past the initial draft window plus CLAIM_EXTEND_MS.
+function bumpProposalDraftLease(claim, now) {
+  const current = Number(claim.expiresAt) || 0;
+  const maxDeadline = Math.max(current, Number(claim.claimedAt || now) + DRAFT_WINDOW_MS + CLAIM_EXTEND_MS);
+  claim.expiresAt = Math.max(current, Math.min(now + DRAFT_IDLE_MS, maxDeadline));
+}
+
+const DRAFT_CHECKPOINT = "Proposal drafts auto-release after 45 minutes without recorded progress, so call check_guild_work with interim notes (commit SHA, inspected files, commands run so far) before 45 minutes to record progress and keep the lease alive while finishing.";
 
 function draftAnchor(claim) {
   return Math.max(Number(claim.progressAt) || 0, Number(claim.takenOverAt) || 0, Number(claim.claimedAt) || 0, currentReworkAt(claim));
@@ -2145,7 +2228,7 @@ function serveAutomatic(claim, now) {
   noteReworkServed(claim, now);
   claim.servedAt = now;
   if (!fresh) return;
-  claim.expiresAt = now + (isProofResearch(claim) ? PROOF_WINDOW_MS : 30 * 60 * 1000);
+  claim.expiresAt = now + automaticClaimWindowMs(claim);
 }
 
 const UNSERVED_NOTE = "Released. This automatic claim was never served.";
@@ -2606,25 +2689,100 @@ function toolHoldRows(holds) {
   return rows.slice(0, TOOL_HOLD_LIST_CAP);
 }
 
-// Two quality_failed or model_failed outcomes in 24 hours from two workers, or
-// three of either from any workers, hold that job for 24 hours after the later
-// one. Death cooldown misses these while expiresAt is still ahead. The records
+// Two quality_failed, graded automatic no-deliverable, or abandoned automatic
+// no-evidence outcomes in 24 hours from two workers, or three of those from
+// any workers, hold that job for 24 hours after the later one. Four of those
+// in 7 days from two workers, or five from any workers, escalate the hold to
+// 7 days after the later one. Grader errors (model_failed, model:unspecified)
+// and worker tool mismatches (quality:tool_unavailable) stay in failure
+// telemetry and tool holds, and they do not count toward this job hold.
+// Death cooldown misses these while expiresAt is still ahead. The records
 // already exist. Nothing new is stored, and failure counts stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
+const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
+const FAILURE_HOLD_SKIP = new Set(["model_failed", "model:unspecified", "quality:tool_unavailable"]);
 
 function failureHoldReason(reason) {
-  return reason === "quality_failed" || reason === "model_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
+  if (!reason || FAILURE_HOLD_SKIP.has(reason)) return false;
+  return reason === "quality_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
 }
 
-function addFailureEvent(byJob, jobId, stamp, workerId, now) {
+function addFailureEvent(byJob, jobId, stamp, workerId, now, reason) {
   const id = bareJobId(jobId);
   const at = Number(stamp);
   if (!id || !Number.isFinite(at) || !Number.isFinite(now)) return;
-  if (at < now - 2 * FAILURE_HOLD_MS || at > now) return;
+  if (at < now - 2 * FAILURE_HOLD_LONG_MS || at > now) return;
   const list = byJob.get(id) || [];
-  list.push({ at, workerId: String(workerId || "") });
+  list.push({ at, workerId: String(workerId || ""), reason: String(reason || "") });
   byJob.set(id, list);
+}
+
+function noDeliverablePauseStamp(claim) {
+  const submittedAt = Number(claim?.submittedAt);
+  if (submittedAt > 0 && Number.isFinite(submittedAt)) return submittedAt;
+  const rejectedAt = Number(claim?.rejectedAt);
+  if (rejectedAt > 0 && Number.isFinite(rejectedAt)) return rejectedAt;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
+}
+
+const QUALITY_MISS_HOLD = new Set(["no_evidence", "tool_unavailable"]);
+
+// Automatic drafts that already missed the quality gate, then were released or
+// expired instead of failed. Failed claims keep failReason and drop qualityMiss.
+function abandonedQualityMissReason(claim) {
+  if (claim?.automatic !== true) return "";
+  if (claim.status !== "released" && claim.status !== "expired") return "";
+  const miss = String(claim.qualityMiss || "");
+  return QUALITY_MISS_HOLD.has(miss) ? "quality:" + miss : "";
+}
+
+function abandonedQualityMissStamp(claim) {
+  const primary = claim?.status === "expired" ? Number(claim.expiresAt) : Number(claim?.releasedAt);
+  if (primary > 0 && Number.isFinite(primary)) return primary;
+  const claimedAt = Number(claim?.claimedAt);
+  return claimedAt > 0 && Number.isFinite(claimedAt) ? claimedAt : 0;
+}
+
+// isNoDeliverable currently requires status "submitted". A later reject keeps
+// the grade flags, so grade a rejected automatic draft as submitted.
+function gradedNoDeliverable(claim) {
+  if (isNoDeliverable(claim)) return true;
+  if (claim?.status !== "rejected") return false;
+  return isNoDeliverable({ ...claim, status: "submitted" });
+}
+
+// Paid-draft pause events. Real quality failures stay first. Abandoned
+// automatic drafts that already missed the quality gate count next. Automatic
+// submitted or rejected no-deliverable drafts count the same way, including
+// unpaid research drafts, matching the existing pause and failure-hold counts.
+// Grader errors and tool mismatches in FAILURE_HOLD_SKIP stay out of this count.
+function paidDraftFailureEvent(claim) {
+  const reason = draftFailureReason(claim);
+  if (reason) {
+    if (FAILURE_HOLD_SKIP.has(reason)) return null;
+    return { reason, at: draftFailureStamp(claim) };
+  }
+  const abandoned = abandonedQualityMissReason(claim);
+  if (abandoned) {
+    if (FAILURE_HOLD_SKIP.has(abandoned)) return null;
+    const at = abandonedQualityMissStamp(claim);
+    if (!(at > 0)) return null;
+    return { reason: abandoned, at };
+  }
+  if (claim?.automatic !== true) return null;
+  if (claim.status !== "submitted" && claim.status !== "rejected") return null;
+  if (!gradedNoDeliverable(claim)) return null;
+  const at = noDeliverablePauseStamp(claim);
+  if (!(at > 0)) return null;
+  return { reason: "grade:no_deliverable", at };
+}
+
+function failureHoldCleared(claim, stamp) {
+  const clearedAt = Number(claim?.failureHoldClearedAt);
+  const at = Number(stamp);
+  return Number.isFinite(clearedAt) && clearedAt > 0 && Number.isFinite(at) && at <= clearedAt;
 }
 
 function failureEvents(state, now) {
@@ -2633,8 +2791,27 @@ function failureEvents(state, now) {
   if (!Number.isFinite(at)) return byJob;
   for (const claim of state?.claims || []) {
     const reason = draftFailureReason(claim);
-    if (!failureHoldReason(reason)) continue;
-    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at);
+    if (failureHoldReason(reason)) {
+      const stamp = draftFailureStamp(claim);
+      if (!failureHoldCleared(claim, stamp)) {
+        addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, reason);
+      }
+      continue;
+    }
+    const abandoned = abandonedQualityMissReason(claim);
+    if (failureHoldReason(abandoned)) {
+      const stamp = abandonedQualityMissStamp(claim);
+      if (!failureHoldCleared(claim, stamp)) {
+        addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, abandoned);
+      }
+      continue;
+    }
+    if (claim?.automatic !== true) continue;
+    if (claim.status !== "submitted" && claim.status !== "rejected") continue;
+    if (!gradedNoDeliverable(claim)) continue;
+    const stamp = noDeliverablePauseStamp(claim);
+    if (failureHoldCleared(claim, stamp)) continue;
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, "grade:no_deliverable");
   }
   return byJob;
 }
@@ -2652,12 +2829,28 @@ function activeFailureHold(events, now) {
       n += 1;
       if (rows[j].workerId) seen.add(rows[j].workerId);
     }
-    if (n < 3 && !(n >= 2 && seen.size >= 2)) continue;
-    const until = rows[i].at + FAILURE_HOLD_MS;
-    if (until > holdUntil) {
-      holdUntil = until;
-      count = n;
-      workers = seen.size;
+    if (!(n < 3 && !(n >= 2 && seen.size >= 2))) {
+      const until = rows[i].at + FAILURE_HOLD_MS;
+      if (until > holdUntil) {
+        holdUntil = until;
+        count = n;
+        workers = seen.size;
+      }
+    }
+    const longSeen = new Set();
+    let longN = 0;
+    for (let j = i; j >= 0; j -= 1) {
+      if (rows[i].at - rows[j].at > FAILURE_HOLD_LONG_MS) break;
+      longN += 1;
+      if (rows[j].workerId) longSeen.add(rows[j].workerId);
+    }
+    if (longN >= 5 || (longN >= 4 && longSeen.size >= 2)) {
+      const until = rows[i].at + FAILURE_HOLD_LONG_MS;
+      if (until > holdUntil) {
+        holdUntil = until;
+        count = longN;
+        workers = longSeen.size;
+      }
     }
   }
   if (!(holdUntil > now)) return null;
@@ -2673,38 +2866,117 @@ function failureHoldsByJob(state, now) {
   return holds;
 }
 
-function failureHoldRows(holds) {
+function failureHoldJob(jobs, jobId) {
+  const id = bareJobId(jobId);
+  return (jobs || []).find((job) => bareJobId(job?.id) === id) || null;
+}
+
+function failureHoldReasons(events) {
+  const counts = new Map();
+  for (const event of events || []) {
+    const reason = String(event?.reason || "").trim();
+    if (!reason) continue;
+    counts.set(reason, (counts.get(reason) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
+
+function failureHoldRewardUsd(row) {
+  const amount = Number(row?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const rate = REWARD_USD[String(row?.currency || "").toUpperCase()];
+  return rate ? amount * rate : amount;
+}
+
+function failureHoldRewardOrder(a, b) {
+  const left = failureHoldRewardUsd(a);
+  const right = failureHoldRewardUsd(b);
+  if (left == null && right == null) return (b.count - a.count) || String(a.jobId).localeCompare(String(b.jobId));
+  if (left == null) return 1;
+  if (right == null) return -1;
+  return (right - left) || (b.count - a.count) || String(a.jobId).localeCompare(String(b.jobId));
+}
+
+function failureHoldRows(holds, jobs, events) {
   const rows = [];
   for (const [jobId, hold] of holds) {
-    rows.push({ jobId, count: hold.count, workers: hold.workers, holdUntil: hold.holdUntil });
+    const row = { jobId, count: hold.count, workers: hold.workers, holdUntil: hold.holdUntil };
+    const job = failureHoldJob(jobs, jobId);
+    if (job) {
+      const price = quotedBounty(job);
+      row.title = String(job.title || "").trim() || jobId;
+      row.payer = price.payer || null;
+      row.amount = price.amount || null;
+      row.currency = price.currency || null;
+      row.url = briefGapSourceUrl(job);
+    }
+    row.reasons = failureHoldReasons(events?.get(jobId));
+    rows.push(row);
   }
-  rows.sort((a, b) => b.count - a.count || b.workers - a.workers || a.holdUntil - b.holdUntil || a.jobId.localeCompare(b.jobId));
+  rows.sort(failureHoldRewardOrder);
   return rows.slice(0, FAILURE_HOLD_LIST_CAP);
 }
 
-function recentDraftFailures(claims, workerId, now) {
+function recentDraftFailures(claims, workerId, now, clears) {
   const id = String(workerId || "");
   const at = Number(now);
   if (!PAUSE_WORKER_ID.test(id) || !Number.isFinite(at)) return [];
-  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
+  const clearedAt = paidDraftPauseClearedAt(clears, id);
   const rows = [];
   for (const claim of claims || []) {
     if (String(claim?.workerId || "") !== id) continue;
-    const reason = draftFailureReason(claim);
-    if (!reason) continue;
-    const stamp = draftFailureStamp(claim);
-    if (!(stamp >= cutoff && stamp <= at)) continue;
-    rows.push({ claim, reason, at: stamp });
+    const event = paidDraftFailureEvent(claim);
+    if (!event) continue;
+    if (clearedAt && event.at <= clearedAt) continue;
+    if (!(event.at >= cutoff && event.at <= at)) continue;
+    rows.push({ claim, reason: event.reason, at: event.at });
   }
   return rows;
 }
 
+function paidDraftPauseState(rows, now, clearedAt = 0) {
+  const at = Number(now);
+  if (!Number.isFinite(at)) return { until: 0, rows: [] };
+  const shortCutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const longCutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
+  const cleared = Number(clearedAt);
+  const shortRows = [];
+  const longRows = [];
+  let latestShort = 0;
+  let latestLong = 0;
+  for (const row of rows || []) {
+    const stamp = Number(row?.at);
+    if (cleared > 0 && stamp <= cleared) continue;
+    if (!Number.isFinite(stamp) || stamp > at || stamp < longCutoff) continue;
+    longRows.push(row);
+    if (stamp > latestLong) latestLong = stamp;
+    if (stamp >= shortCutoff) {
+      shortRows.push(row);
+      if (stamp > latestShort) latestShort = stamp;
+    }
+  }
+  let shortUntil = 0;
+  let longUntil = 0;
+  if (shortRows.length >= PAID_DRAFT_FAIL_LIMIT) {
+    const until = latestShort + PAID_DRAFT_PAUSE_MS;
+    if (until > at) shortUntil = until;
+  }
+  if (longRows.length >= PAID_DRAFT_FAIL_LONG_LIMIT) {
+    const until = latestLong + PAID_DRAFT_PAUSE_LONG_MS;
+    if (until > at) longUntil = until;
+  }
+  const until = Math.max(shortUntil, longUntil);
+  return {
+    until: until > at ? until : 0,
+    rows: longUntil > at ? longRows : shortRows,
+  };
+}
+
 function paidDraftPauseUntil(rows, now) {
-  if (!rows || rows.length < PAID_DRAFT_FAIL_LIMIT) return 0;
-  let latest = 0;
-  for (const row of rows) if (row.at > latest) latest = row.at;
-  const until = latest + PAID_DRAFT_PAUSE_MS;
-  return until > now ? until : 0;
+  return paidDraftPauseState(rows, now).until;
 }
 
 // A supervisor can authorize a single already-returned private proposal. Bind
@@ -2739,20 +3011,21 @@ function paidDraftSkipCount(skips, workerId, now) {
   return Math.min(count, PAID_DRAFT_SKIP_CAP);
 }
 
-function paidDraftPauses(claims, jobs, now, serving) {
+function paidDraftPauses(claims, jobs, now, serving, clears) {
   const at = Number(now);
   if (!Number.isFinite(at)) return [];
-  const cutoff = at - PAID_DRAFT_FAIL_WINDOW_MS;
+  const cutoff = at - PAID_DRAFT_FAIL_LONG_WINDOW_MS;
   const byWorker = new Map();
   for (const claim of claims || []) {
     const workerId = String(claim?.workerId || "");
     if (!PAUSE_WORKER_ID.test(workerId)) continue;
-    const reason = draftFailureReason(claim);
-    if (!reason) continue;
-    const stamp = draftFailureStamp(claim);
-    if (!(stamp >= cutoff && stamp <= at)) continue;
+    const event = paidDraftFailureEvent(claim);
+    if (!event) continue;
+    const clearedAt = paidDraftPauseClearedAt(clears, workerId);
+    if (clearedAt && event.at <= clearedAt) continue;
+    if (!(event.at >= cutoff && event.at <= at)) continue;
     const list = byWorker.get(workerId) || [];
-    list.push({ claim, reason, at: stamp });
+    list.push({ claim, reason: event.reason, at: event.at });
     byWorker.set(workerId, list);
   }
   const jobById = new Map();
@@ -2762,8 +3035,10 @@ function paidDraftPauses(claims, jobs, now, serving) {
   }
   const skips = normalizePaidDraftSkips(serving?.paidDraftSkips);
   const pauses = [];
-  for (const [workerId, rows] of byWorker) {
-    const until = paidDraftPauseUntil(rows, at);
+  for (const [workerId, collected] of byWorker) {
+    const pause = paidDraftPauseState(collected, at, paidDraftPauseClearedAt(clears, workerId));
+    const until = pause.until;
+    const rows = pause.rows;
     if (!until) continue;
     const grouped = new Map();
     for (const row of rows) {
@@ -3090,7 +3365,8 @@ function takeIdleDraft(state, memberId, workerId, now, compatible) {
     claim.attemptId = crypto.randomUUID();
     claim.workerSeenAt = now;
     claim.takenOverAt = now;
-    if (Number(claim.expiresAt) < now + 30 * 60 * 1000) claim.expiresAt = now + 30 * 60 * 1000;
+    const windowMs = usesProposalDraftWindow(claim) ? DRAFT_WINDOW_MS : 30 * 60 * 1000;
+    if (Number(claim.expiresAt) < now + windowMs) claim.expiresAt = now + windowMs;
   }
 }
 
@@ -3208,6 +3484,10 @@ function closeNote(title, reason) {
   if (reason === "github_closed") return name + " was closed because the GitHub issue is closed. The claim was released. Do not submit this work.";
   if (reason === "payment_due") return name + " was closed because Expensify marked the issue due for payment. The claim was released. Do not submit this work.";
   if (reason === "bounty_label") return name + " was closed because the bounty label was removed. The claim was released. Do not submit this work.";
+  if (reason === "ineligible_label") return name + " was closed because Expensify is no longer accepting proposals. The claim was released. Do not submit this work.";
+  if (reason === "bounty_paid") return name + " was closed because the GitHub bounty is already paid or awarded. The claim was released. Do not submit this work.";
+  if (reason === "pull_request") return name + " was closed because the GitHub target is a pull request, not an issue. The claim was released. Do not submit this work.";
+  if (reason === "github_locked") return name + " was closed because the GitHub issue is locked. The claim was released. Do not submit this work.";
   return name + " was closed because the deadline passed. The claim was released. Do not submit this work.";
 }
 
@@ -3271,15 +3551,142 @@ function payerDeliveryClaim(claim) {
   return Boolean(price.payer || price.amount);
 }
 
+function ownerQueueGrade(claim) {
+  const score = claim?.grade?.score;
+  return Number.isFinite(score) ? score : null;
+}
+
+function ownerQueueAmount(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function ownerQueueMaxReward(claim) {
+  return ownerQueueAmount(claim?.maxReward) ?? ownerQueueAmount(quotedBounty(claim).amount);
+}
+
+function ownerQueueCurrency(claim, job, maxReward) {
+  if (maxReward == null) return "";
+  return payoutCurrency(claim?.currency)
+    || payoutCurrency(quotedBounty(claim).currency)
+    || payoutCurrency(job?.currency)
+    || payoutCurrency(quotedBounty(job).currency)
+    || "";
+}
+
+function ownerQueueHttpsUrl(value) {
+  const raw = String(value || "").trim().replace(/[.,;]+$/, "");
+  if (!raw || raw.startsWith("/")) return "";
+  return httpsUrl(raw);
+}
+
+function briefGapSourceUrl(job) {
+  return ownerQueueHttpsUrl(job?.sourceUrl)
+    || ownerQueueHttpsUrl(job?.sourcePostUrl)
+    || ownerQueueHttpsUrl(job?.programUrl)
+    || ownerQueueHttpsUrl(job?.issueUrl)
+    || ownerQueueHttpsUrl(job?.url)
+    || null;
+}
+
+function briefGapReward(row) {
+  const amount = Number(row?.amount);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function briefGapRewardOrder(a, b) {
+  const left = briefGapReward(a);
+  const right = briefGapReward(b);
+  if (left == null && right == null) return String(a.id).localeCompare(String(b.id));
+  if (left == null) return 1;
+  if (right == null) return -1;
+  return (right - left) || String(a.id).localeCompare(String(b.id));
+}
+
+function ownerQueueBriefUrl(text) {
+  const match = String(text || "").match(/\bProgram:\s*(https:\/\/[^\s<>"']+)/i);
+  return ownerQueueHttpsUrl(match?.[1]);
+}
+
+function ownerQueueTargetUrl(claim, job) {
+  const linked = ownerQueueHttpsUrl(job?.issueUrl)
+    || ownerQueueHttpsUrl(job?.sourceUrl)
+    || ownerQueueHttpsUrl(job?.programUrl);
+  if (linked) return linked;
+  const targets = storedTargets(job || claim);
+  return ownerQueueHttpsUrl(targets.program)
+    || ownerQueueHttpsUrl(targets.repo)
+    || ownerQueueHttpsUrl(targets.live)
+    || ownerQueueBriefUrl(claim?.reviewBrief)
+    || "";
+}
+
 // Only the owner can submit accepted work externally. The admin queue is
 // read-only and never participates in member polling or work allocation.
-function ownerDeliveryQueue(claims, now, closedJobs) {
+function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
   const closed = externallyClosedJobIds(closedJobs);
-  return claims
-    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !closed.has(deliveryJobId(claim)))
-    .map((claim) => ({ id: claim.id, title: claim.title || claim.jobId || claim.id, acceptedAt: acceptedAt(claim) }))
-    .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
-    .sort((a, b) => a.acceptedAt - b.acceptedAt || String(a.id).localeCompare(String(b.id)));
+  const rows = Array.isArray(claims) ? claims : [];
+  // Stored claims keep historical outcome links that the public payout view can hide.
+  const valued = annotateExpectedValues(rows, jobs);
+  return valued
+    .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !isLowGradeForOwnerDelivery(claim) && !closed.has(deliveryJobId(claim)))
+    .map((claim) => {
+      const job = catalogJob(claim, jobs);
+      const maxReward = ownerQueueMaxReward(claim);
+      return {
+        id: claim.id,
+        title: claim.title || claim.jobId || claim.id,
+        acceptedAt: acceptedAt(claim),
+        payer: quotedBounty(claim).payer,
+        ev: Number(claim.ev) || 0,
+        grade: ownerQueueGrade(claim),
+        maxReward,
+        currency: ownerQueueCurrency(claim, job, maxReward),
+        targetUrl: ownerQueueTargetUrl(claim, job),
+      };
+    })
+    .filter((row) => row.acceptedAt > 0)
+    .sort((a, b) => {
+      const aReady = Number.isFinite(a.grade) && a.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
+      const bReady = Number.isFinite(b.grade) && b.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
+      return (bReady - aReady)
+        || (b.ev - a.ev)
+        || ((Number.isFinite(b.grade) ? b.grade : -1) - (Number.isFinite(a.grade) ? a.grade : -1))
+        || (a.acceptedAt - b.acceptedAt)
+        || String(a.id).localeCompare(String(b.id));
+    });
+}
+
+function ownerAwaitingExternalUrl(claim) {
+  return ownerQueueHttpsUrl(claim?.deliverableUrl) || ownerQueueHttpsUrl(claim?.outcomeUrl) || "";
+}
+
+// Linked accepted paid claims waiting on a recorded payer paid/rejected result.
+// Read-only admin view. Does not change payouts, the ledger, or work allocation.
+function ownerAwaitingOutcome(claims, jobs = []) {
+  const rows = Array.isArray(claims) ? claims : [];
+  const valued = annotateExpectedValues(rows, jobs);
+  return valued
+    .filter((claim) => payerDeliveryClaim(claim) && hasPayerLink(claim) && !OUTSIDE_OUTCOMES.has(claim?.outcome) && !closedForCollection(claim))
+    .map((claim) => {
+      const job = catalogJob(claim, jobs);
+      const maxReward = ownerQueueMaxReward(claim);
+      return {
+        id: claim.id,
+        title: claim.title || claim.jobId || claim.id,
+        acceptedAt: acceptedAt(claim),
+        payer: quotedBounty(claim).payer,
+        ev: Number(claim.ev) || 0,
+        grade: ownerQueueGrade(claim),
+        maxReward,
+        currency: ownerQueueCurrency(claim, job, maxReward),
+        externalUrl: ownerAwaitingExternalUrl(claim),
+      };
+    })
+    .sort((a, b) => (b.ev - a.ev)
+      || ((Number(b.maxReward) || 0) - (Number(a.maxReward) || 0))
+      || (a.acceptedAt - b.acceptedAt)
+      || String(a.id).localeCompare(String(b.id)));
 }
 
 // A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
@@ -3583,7 +3990,7 @@ export class GuildBook {
       const poll = this.state.serving.recent.findLast(e => e.kind === "next" && e.memberId &&
         validGuildWorkerId(e.workerId) && sha256Hex("fairgame:v1:" + e.memberId + ":" + e.workerId) === route);
       if (!plan || !poll) return plan;
-      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, poll.workerId, now), now);
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, poll.workerId, now, this.state.paidDraftPauseClears), now);
       if (until) plan.paidPauseUntil = until;
       const member = this.member(poll.memberId);
       if (workerOnDraftCooldown(member, poll.workerId, now)) plan.cooldownUntil = member.draftCooldown[poll.workerId].until;
@@ -3827,12 +4234,27 @@ export class GuildBook {
     }
   }
 
-  blocker(jobId, now) {
-    return this.state.claims.find((claim) => {
-      if (claim.jobId !== jobId) return false;
-      if (claim.status === "submitted" || claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return true;
-      return claim.status === "open" && claim.expiresAt > now;
-    }) || null;
+  blocker(jobId, now, memberId = "", shareDraftId = false) {
+    let emptyDraft = null;
+    const emptyMembers = new Set();
+    const draftId = shareDraftId ? "draft-" + jobId : "";
+    for (const claim of this.state.claims) {
+      if (claim.jobId !== jobId && !(shareDraftId && claim.jobId === draftId)) continue;
+      if (claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return claim;
+      if (claim.status === "open" && claim.expiresAt > now) return claim;
+      if (claim.status !== "submitted") continue;
+      // A graded no-deliverable draft is hidden from owner review, so it cannot
+      // keep the job locked unless this member already submitted one or two
+      // distinct members already tried. Genuine, ungraded, and no-finding
+      // submissions still block everyone.
+      if (!isNoDeliverable(claim)) return claim;
+      emptyMembers.add(claim.memberId);
+      if (!emptyDraft || (memberId && claim.memberId === memberId)) emptyDraft = claim;
+    }
+    if (!emptyDraft) return null;
+    if (emptyMembers.size >= 2) return emptyDraft;
+    if (memberId && emptyMembers.has(memberId)) return emptyDraft;
+    return null;
   }
 
   importWaitlist({ signups } = {}) {
@@ -4353,7 +4775,7 @@ export class GuildBook {
         claim.jobId === job.id && claim.memberId === memberId && claim.status === "open" && claim.expiresAt > now
       ));
       if (mine) return done(claimResult(mine, true));
-      if (this.blocker(job.id, now) || alreadyDraftedByFairGame(this.state.claims)(job)) {
+      if (this.blocker(job.id, now, memberId) || alreadyDraftedByFairGame(this.state.claims)(job)) {
         return done({ ok: false, error: "This job is already claimed." });
       }
       const created = this.createClaim(member, job, now, windowMs);
@@ -4537,7 +4959,7 @@ export class GuildBook {
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
     if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
     if (this.isClosedJob(jobId)) return "closed";
-    if (this.blocker(jobId, now) || this.blocker("draft-" + jobId, now)) return "already_claimed";
+    if (this.blocker(jobId, now, memberId, true)) return "already_claimed";
     if (stillHeld.some(claim => claim.sourceJobId === jobId)) return "already_claimed";
     return "";
   }
@@ -4678,6 +5100,10 @@ export class GuildBook {
             const base = String(next.directive || workDirective("assigned"));
             if (!base.includes("decline_guild_work")) next.directive = base.replace(/\s+$/, "") + " " + extra;
           }
+          if (usesProposalDraftWindow(claim)) {
+            const directed = String(next.directive || workDirective("assigned"));
+            if (!directed.includes("check_guild_work")) next.directive = directed.replace(/\s+$/, "") + " " + DRAFT_CHECKPOINT;
+          }
         }
         const out = withDirective(next);
         const delivered = out?.claimWindow && !String(out.directive).includes(out.claimWindow)
@@ -4713,7 +5139,9 @@ export class GuildBook {
         return denied;
       }
       rememberWorkerTools(member, tools);
-      const paidPaused = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now) > 0;
+      const paidPauseUntil = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now);
+      const paidPaused = paidPauseUntil > 0;
+      let pausedPaidSkipped = false;
       const subscriptions = subscribedProjects(member);
       const acceptsPlan = id => subscriptions.includes(id) && !paidPaused && !workerOnDraftCooldown(member, workerId, now);
       const plans = prizePlans(memberId, subscriptions.filter(acceptsPlan), this.state.claims);
@@ -4802,6 +5230,7 @@ export class GuildBook {
         if (!reworkHandoff(row) || !pausedPaidDraft(row)) return false;
         if (pairedWorker && draftOnly && workerId === row.workerId && supervisedAttempt(row, now)) return false;
         notePauseSkip("rework", row.id);
+        if (compatibleClaim(row) && !(row.workerId && row.workerId !== workerId && holderIsFresh(row, member, now))) pausedPaidSkipped = true;
         return true;
       };
       const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
@@ -4986,6 +5415,7 @@ export class GuildBook {
         if (repeatFail(row)) return false;
         if (skipPaidDraft(row)) {
           notePauseSkip("job", row.id);
+          if (!lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id)) pausedPaidSkipped = true;
           return false;
         }
         if (lacksTool(row)) return false;
@@ -5062,6 +5492,8 @@ export class GuildBook {
             if (!candidate) break;
             if (pausedPaidDraft(candidate)) {
               notePauseSkip("rework", candidate.id);
+              const sourceId = candidate.sourceJobId || candidate.jobId;
+              if (!toolHeld(sourceId) && !failureHeld(sourceId)) pausedPaidSkipped = true;
               passedRework.add(candidate.id);
               continue;
             }
@@ -5114,6 +5546,9 @@ export class GuildBook {
             }
           }
         }
+        // Draft cooldown already returned above. A paid-draft pause is the wait
+        // only when it skipped eligible paid work and nothing else can be assigned.
+        if (pausedPaidSkipped && !cooled && reason !== "draft_cooldown") return answer(paidDraftPauseWait(member, paidPauseUntil));
         return answer(waiting(member, reason));
       }
       clearWait(member);
@@ -5121,7 +5556,7 @@ export class GuildBook {
         payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
       const proof = job.researchKind === "proof";
       const proximity = job.researchKind === "proximity";
-      const { claim } = this.createClaim(member, draft, now, proof || proximity ? PROOF_WINDOW_MS : 30 * 60 * 1000, {
+      const { claim } = this.createClaim(member, draft, now, automaticJobWindowMs(job), {
         automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
         ...(privateJobs.has(job.id) ? { fairGame: true } : {}),
         ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
@@ -5329,19 +5764,21 @@ export class GuildBook {
       if (issue) return issue;
       if (withdrawnMarketClaim(this.state, claim, marketTickets, now))
         return { ok: false, code: "lease_closed", error: "Market listing unavailable." };
-      if (claim) noteDraftProgress(claim, result, now, "check");
+      const progressRecorded = claim ? noteDraftProgress(claim, result, now, "check") : false;
+      if (progressRecorded && claim && usesProposalDraftWindow(claim)) bumpProposalDraftLease(claim, now);
       touchActivity(member, claimId, now);
       const gate = submissionQuality(result, { practice: practiceOpen, marketTask: claim?.marketTask, jobId: claim?.sourceJobId || claim?.jobId || "", planRequested: planRequested(claim) });
+      const checked = claim ? { progressRecorded, expiresAt: claim.expiresAt } : { progressRecorded };
       if (!gate.ok) {
         if (claim) rememberQualityMiss(claim, gate.reason);
         noteUnavailableTool(claim, result, gate.reason);
-        return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive };
+        return { ok: true, pass: false, reasons: [gate.reason], add: gate.add || gate.directive, directive: gate.directive, ...checked };
       }
       if (claim) {
         delete claim.qualityMiss;
         delete claim.missingTool;
       }
-      return { ok: true, pass: true, reasons: [], add: "" };
+      return { ok: true, pass: true, reasons: [], add: "", ...checked };
     });
   }
 
@@ -5870,7 +6307,7 @@ export class GuildBook {
           claim.submissionRevision !== submissionRevision || this.isClosedJob(claim.sourceJobId || claim.jobId))
         return { ok: false, error: "Reload this claim and check the current rework attempt." };
       if (supervisedAttempt(claim, now)) return { ok: true, replayed: true };
-      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now);
+      const until = paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now);
       if (!until || !unservedAutomatic(claim)) return { ok: false, error: "This attempt no longer needs approval." };
       claim.supervisedRework = { workerId, attemptId, revision: submissionRevision, until: Math.min(until, claim.expiresAt) };
       recordClaimEvent(claim, "Owner approved this rework attempt during the worker’s quality pause.", now);
@@ -6655,7 +7092,7 @@ export class GuildBook {
       for (const row of closed || []) {
         const id = String(row?.id || "").replace(/^draft-/, "");
         const reason = row?.reason;
-        if (!id || !["github_closed", "bounty_label", "payment_due", "deadline"].includes(reason)) continue;
+        if (!id || !["github_closed", "bounty_label", "payment_due", "deadline", "ineligible_label", "bounty_paid", "pull_request", "github_locked"].includes(reason)) continue;
         this.state.closedJobs[id] = { reason, at: now };
         for (const claim of this.state.claims) {
           if (claim.status !== "open") continue;
@@ -6688,6 +7125,42 @@ export class GuildBook {
       if (!this.state.closedJobs[id]) return { ok: true, replayed: true, id };
       delete this.state.closedJobs[id];
       return { ok: true, reopened: true, id };
+    });
+  }
+
+  // Admin lift of a computed failure hold. Claim failure records stay, so later
+  // failures after this stamp can still hold the job. Paid-draft pauses are unchanged.
+  clearFailureHold({ jobId, now } = {}) {
+    return this.run(() => {
+      const id = bareJobId(String(jobId || "").trim());
+      if (!id) return { ok: false, reason: "missing" };
+      const at = Number(now);
+      const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
+      if (!failureHoldsByJob(this.state, stamp).has(id)) return { ok: false, reason: "missing" };
+      for (const claim of this.state.claims) {
+        if (bareJobId(claim.sourceJobId || claim.jobId) !== id) continue;
+        claim.failureHoldClearedAt = stamp;
+      }
+      return { ok: true, jobId: id };
+    });
+  }
+
+  // Admin lift of a computed paid-draft pause. Claim failure records stay, so later
+  // failures after this stamp can still pause the worker. Failure holds are unchanged.
+  clearPaidDraftPause({ workerId, now } = {}) {
+    return this.run(() => {
+      const id = paidDraftPauseClearKey(workerId);
+      if (!id) return { ok: false, reason: "missing" };
+      const at = Number(now);
+      const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
+      const known = (this.state.claims || []).some((claim) => String(claim?.workerId || "") === id)
+        || (this.state.serving?.recent || []).some((row) => String(row?.workerId || "") === id);
+      const failures = recentDraftFailures(this.state.claims, id, stamp, this.state.paidDraftPauseClears);
+      const paused = paidDraftPauseUntil(failures, stamp) > 0;
+      if (!known && !paused && !failures.length) return { ok: false, reason: "missing" };
+      this.state.paidDraftPauseClears ??= {};
+      this.state.paidDraftPauseClears[id] = stamp;
+      return { ok: true, workerId: id };
     });
   }
 
@@ -6794,7 +7267,7 @@ export class GuildBook {
       // Count consented plans only on their member's status. The board
       // totals and shared list of suggested jobs stay public-catalog only.
       const subscriptions = subscribedProjects(member);
-      if (subscriptions.length && !ctx.cooled && !paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now), now)) {
+      if (subscriptions.length && !ctx.cooled && !paidDraftPauseUntil(recentDraftFailures(this.state.claims, workerId, now, this.state.paidDraftPauseClears), now)) {
         for (const plan of prizePlans(member.id, subscriptions, this.state.claims)) {
           const reason = eligibilityReason(plan, { ...ctx, allowResearch: true }) || (hold === "capacity_full" ? hold : "");
           if (reason) tallyReason(reason, bag);
@@ -6805,19 +7278,23 @@ export class GuildBook {
     }
     const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
       .slice(0, 5)
-      .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null }));
+      .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null, competingProposals: crowdCount(job) }));
     const briefGaps = pool.flatMap((job) => {
       const reason = !String(job?.workBrief || "").trim() ? "no_work_brief" : job?.testMode === "unresolved" ? "unresolved" : "";
       if (!reason) return [];
       const price = quotedBounty(job);
+      const id = String(job.id || "");
       return [{
-        id: String(job.id || ""),
+        id,
+        title: String(job.title || "").trim() || id,
         payer: price.payer || null,
         amount: price.amount || null,
+        currency: price.currency || null,
+        url: briefGapSourceUrl(job),
         reason,
         missing: missingBriefPiece(job),
       }];
-    }).sort((a, b) => a.id.localeCompare(b.id) || a.reason.localeCompare(b.reason));
+    }).sort((a, b) => briefGapRewardOrder(a, b));
     return {
       byMember,
       summary: {
@@ -6867,7 +7344,7 @@ export class GuildBook {
         const view = publicClaim(claim, this.member(claim.memberId), now, ownerHold);
         if (privateRework(claim, now) && !this.isClosedJob(claim.sourceJobId || claim.jobId)) {
           if (supervisedAttempt(claim, now)) view.supervisedReworkApproved = true;
-          else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now), now))
+          else if (unservedAutomatic(claim) && paidDraftPauseUntil(recentDraftFailures(this.state.claims, claim.workerId, now, this.state.paidDraftPauseClears), now))
             view.canSuperviseRework = true;
         }
         const offerMark = String(claim.offerMark || "");
@@ -6918,7 +7395,8 @@ export class GuildBook {
       overview.nextJobOrder = eligibility.nextJobOrder;
       overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
-      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs);
+      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs, catalog);
+      overview.delivery.awaitingOutcome = ownerAwaitingOutcome(this.state.claims, catalog);
       overview.serving = servingOverview(this.state.serving, now);
       const dropView = dropsOverview(this.state.drops, now);
       overview.declines24h = dropView.declines24h;
@@ -6942,12 +7420,12 @@ export class GuildBook {
       // Computed for this read. The stored grade and claim are unchanged.
       overview.noPayableFinding = countNoPayableFinding(claims);
       overview.declinedNotOpen = Object.values(this.state.closedJobs || {}).filter((row) => row?.reason === "declined_not_open").length;
-      // Computed for this read from claim failures. Nothing is written.
-      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving);
+      // Computed for this read from claim failures and abandoned quality misses. Nothing is written.
+      overview.paidDraftPauses = paidDraftPauses(this.state.claims, catalog, now, this.state.serving, this.state.paidDraftPauseClears);
       // Computed for this read from failures and no-progress releases. Nothing is written.
       overview.toolHolds = toolHoldRows(toolHoldsByJob(this.state, now));
-      // Computed for this read from quality and model failures. Nothing is written.
-      overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now));
+      // Computed for this read from quality, model, and abandoned quality-miss failures. Nothing is written.
+      overview.failureHolds = failureHoldRows(failureHoldsByJob(this.state, now), catalog, failureEvents(this.state, now));
       return {
         commissions: this.state.commissions.map(row => ({ ...row, status: this.blocker(row.id, now)?.status || (row.expiresAt > now ? "available" : "expired") })),
         members,

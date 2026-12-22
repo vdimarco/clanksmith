@@ -6,7 +6,8 @@
 // that figure on the job amount, and a proposal draft leaves its own amount empty.
 // Scout text often drops those words ("$250,000 pool", "$250K", "$3,000"). Any
 // amount on a lead job is still a cap, unless the pay line is an explicit posted
-// reward for that work. The cap is reported as maxReward and is not the ev amount.
+// reward for that work, or the lead is a fixed-price code_bounty for one GitHub
+// issue. The cap is reported as maxReward and is not the ev amount.
 // With only a cap, ev uses a stated reward floor when the listing already has
 // one, otherwise the program's median posted reward, otherwise 0. The floor is
 // the lowest tier on the job, its stored reward table, or the claim's copied
@@ -25,9 +26,10 @@
 
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { payerOf, quotedBounty } from "./bounty.mjs";
-import { normalizeRewardFloor, statedRewardFloor } from "./reward-floor.mjs";
+import { payAmounts, payerOf, quotedBounty } from "./bounty.mjs";
+import { statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
+import { repoAccess, storedTargets } from "./repo-brief.mjs";
 
 export const DEFAULT_PAYER_SCORE = 0.5;
 // A bug bounty pays for a valid finding. These phrases, already stored on the
@@ -42,6 +44,7 @@ export const NO_PAYABLE_FINDING_PHRASES = Object.freeze([
   "no exploitable bug",
   "no findings",
   "no finding",
+  "no specific finding",
   "no-finding",
   "no valid findings",
   "no valid finding",
@@ -56,6 +59,10 @@ const NO_PAYABLE_FINDING = new RegExp(
 );
 // Provisional weights until external outcomes support calibration.
 const UNKNOWN_COMPETITION_WEIGHT = 0.5;
+// Chance that one worker session discovers a valid payable vulnerability in an
+// open-ended bug-bounty program priced by severity-tier floor. Provisional until
+// real payouts calibrate it. Applied only to pre-claim offer ranking.
+export const OPEN_ENDED_DISCOVERY_WEIGHT = 0.05;
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
 export const USD_RATE = Object.freeze({
   USD: 1,
@@ -71,6 +78,8 @@ function roundUsd(value) {
 }
 
 const CAP_PHRASE = /\b(?:up\s+to|max(?:imum)?)\b/i;
+const GITHUB_ISSUE_URL = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9]\d*/i;
+const RANGE_OR_OPEN_AMOUNT = /(?:\$\s*)?\d[\d,]*(?:\.\d+)?\s*(?:[-–—]|\bto\b)\s*(?:\$\s*)?\d|\bstarting\s+at\b|\bfrom\s+\$?\d|\bpool\b/i;
 
 function isLeadRecord(record) {
   return /^(?:draft-)?lead-/.test(String(record?.id || ""));
@@ -80,7 +89,73 @@ function isPostedRewardLine(record) {
   return /posted reward/i.test(String(record?.payLine || ""));
 }
 
-function rewardReading(record) {
+function fieldText(record, key) {
+  return String(record?.[key] || "");
+}
+
+function leadKind(record, companion) {
+  return fieldText(record, "kind") || fieldText(companion, "kind");
+}
+
+function githubIssueText(record) {
+  return ["programUrl", "sourceUrl", "url", "workBrief", "reviewBrief"].map((key) => fieldText(record, key)).join("\n");
+}
+
+function hasGithubIssueUrl(record, companion) {
+  return GITHUB_ISSUE_URL.test(githubIssueText(record)) || GITHUB_ISSUE_URL.test(githubIssueText(companion));
+}
+
+function statedPayText(record, companion) {
+  return [record?.payLine, record?.reward, companion?.payLine, companion?.reward]
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+function multiTierAmounts(record) {
+  const seen = new Set();
+  for (const row of Array.isArray(record?.amounts) ? record.amounts : []) {
+    const amount = String(row?.amount || "").trim();
+    if (amount) seen.add(amount);
+  }
+  return seen.size > 1;
+}
+
+function fixedSingleAmount(text) {
+  if (!text || CAP_PHRASE.test(text) || RANGE_OR_OPEN_AMOUNT.test(text)) return false;
+  const found = payAmounts(text);
+  if (!found.length) return false;
+  const unique = new Set(found.map((row) => row.amount + ":" + row.currency));
+  return unique.size === 1;
+}
+
+// A lead amount is a posted reward only for one unpaid-free, fixed-price GitHub issue.
+function isFixedIssueCodeBounty(record, companion) {
+  if (leadKind(record, companion) !== "code_bounty") return false;
+  if (!hasGithubIssueUrl(record, companion)) return false;
+  if (saysUnpaid(record, companion)) return false;
+  if (multiTierAmounts(record) || multiTierAmounts(companion)) return false;
+  return fixedSingleAmount(statedPayText(record, companion));
+}
+
+function priceCompanion(record, job) {
+  if (!job || job === record) return record;
+  return {
+    kind: record?.kind || job.kind,
+    programUrl: record?.programUrl || job.programUrl,
+    sourceUrl: record?.sourceUrl || job.sourceUrl,
+    url: record?.url || job.url,
+    workBrief: record?.workBrief || job.workBrief,
+    reviewBrief: record?.reviewBrief || job.reviewBrief,
+    payLine: record?.payLine || job.payLine,
+    reward: record?.reward || job.reward,
+    title: record?.title || job.title,
+    offerMark: record?.offerMark || job.offerMark,
+    amounts: record?.amounts || job.amounts,
+  };
+}
+
+function rewardReading(record, companion) {
   if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
   const price = quotedBounty(record);
   const amount = Number(price?.amount);
@@ -90,7 +165,10 @@ function rewardReading(record) {
   if (finite && CAP_PHRASE.test(line)) return { postedUsd: null, maxReward: amount, currency };
   const rate = USD_RATE[currency || ""];
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
-  if (isLeadRecord(record) && !isPostedRewardLine(record)) return { postedUsd: null, maxReward: amount, currency };
+  if (isLeadRecord(record) && !isPostedRewardLine(record)) {
+    if (isFixedIssueCodeBounty(record, companion)) return { postedUsd: amount * rate, maxReward: null, currency };
+    return { postedUsd: null, maxReward: amount, currency };
+  }
   return { postedUsd: amount * rate, maxReward: null, currency };
 }
 
@@ -104,11 +182,12 @@ function floorSourceRecord(record) {
 }
 
 // A posted price wins. Otherwise the lowest tier the record already states.
-// The admin catalog replaces a brief with "yes", so a stored floor still counts.
+// statedRewardFloor keeps a valid stored floor when the admin catalog replaces
+// a brief with "yes", and rejects a pool, a cap, or a stale contest total.
 function concreteFloor(record) {
   if (!record || typeof record !== "object") return null;
   const view = floorSourceRecord(record);
-  const floor = statedRewardFloor(view) || normalizeRewardFloor(record.rewardFloor);
+  const floor = statedRewardFloor(view);
   if (!floor) return null;
   const amount = Number(floor.amount);
   const rate = USD_RATE[String(floor.currency || "").toUpperCase()];
@@ -272,10 +351,13 @@ const UNEXECUTED_DRAFT_FLAG = Object.freeze([
   /no technical evidence/,
   /no poc files/,
   /poc files not supplied/,
+  /(?:affected )?files not supplied/,
   /no local fork poc/,
   /no executed proof of concept/,
+  /poc evidence (?:absent|missing)/,
   /no executed tests?/,
   /no reproduction/,
+  /(?:reproduction )?command not established/,
   /no commands? (?:executed|recorded)/,
   /no command transcript/,
   /no command or result/,
@@ -288,9 +370,16 @@ const UNEXECUTED_DRAFT_FLAG = Object.freeze([
   /no tests executed/,
   /repository not cloned/,
   /proposed steps only/,
+  /proposed commands? only/,
   /all evidence proposed only/,
   /missing (?:commit )?sha/,
   /commit sha not recorded/,
+  /no commit sha recorded/,
+  /commit sha unverified/,
+  /no executed command/,
+  /no observed command output/,
+  /observed results? missing/,
+  /reproduction (?:unverified|not executed|pending)/,
   /no repository changes/,
 ]);
 
@@ -345,9 +434,9 @@ function rewardPool(claims, jobs, testIds) {
   const covered = new Set();
   rows.forEach((claim, index) => {
     if (isProximityRecord(claim) || testIds?.has(claim.memberId)) return;
-    const usd = rewardReading(claim).postedUsd;
-    if (usd == null) return;
     const job = links[index];
+    const usd = rewardReading(claim, job).postedUsd;
+    if (usd == null) return;
     add(programKey(claim, job), usd);
     if (job?.id) covered.add(String(job.id));
   });
@@ -361,8 +450,8 @@ function rewardPool(claims, jobs, testIds) {
 }
 
 function pricedAmount(record, job, pool) {
-  const own = rewardReading(record);
-  const fromJob = job ? rewardReading(job) : null;
+  const own = rewardReading(record, job);
+  const fromJob = job ? rewardReading(job, record) : null;
   let amount = own.postedUsd;
   let evAmountSource = amount != null ? amountSource("claim", record) : "";
   let maxReward = own.maxReward;
@@ -380,7 +469,7 @@ function pricedAmount(record, job, pool) {
   // A cap stays a cap. Unpaid research is not given a number.
   if (amount == null && maxReward == null && claimRecord(record) && !saysUnpaid(record, job)) {
     const stored = offerListing(record);
-    const read = stored ? rewardReading(stored) : null;
+    const read = stored ? rewardReading(stored, priceCompanion(record, job)) : null;
     if (read?.postedUsd != null) {
       amount = read.postedUsd;
       evAmountSource = "job_program";
@@ -483,15 +572,17 @@ function duplicativeClaim(claim) {
   return /duplicat/i.test([flags, grade.rationale, claim?.note, claim?.releaseReason, reasons].join("\n"));
 }
 
-// A released Guild draft on this issue, or a grade that calls the work duplicative.
-// A decline is the member's choice. A release caused by removing the member is not
-// about the issue. Those two do not change the offer.
+// A released Guild draft on this issue, a failed, expired, or rejected attempt,
+// or a grade that calls the work duplicative. A decline is the member's choice.
+// A release caused by removing the member is not about the issue. Those two do
+// not change the offer. A submitted draft alone does not either.
 function priorMiss(job, claims) {
   const jobId = issueKey(job?.id);
   if (!jobId) return false;
   for (const claim of claims || []) {
     if (!claimOnIssue(claim, jobId)) continue;
     if (duplicativeClaim(claim)) return true;
+    if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
     if (claim?.status !== "released" || claim.declined === true) continue;
     if (/member was removed/i.test(String(claim?.note || ""))) continue;
     return true;
@@ -537,6 +628,10 @@ function rankingFloor(job, source) {
 // Grade, payer score, and stage do not exist yet, so they are not applied.
 // Unpaid practice work is 0. This is the offer value used to serve work.
 // A submitted claim reads the same stated floor. The stored claim amount stays put.
+// An open-ended reward_floor offer still needs a novel payable finding, so its
+// p_win is multiplied by OPEN_ENDED_DISCOVERY_WEIGHT. Fixed-price posted rewards,
+// single-issue code_bounty leads, Proximity Prize jobs, and commissioned jobs
+// keep the competition p_win.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];
@@ -561,7 +656,8 @@ export function jobExpectedValues(jobs, context = {}) {
     // a cap, which would otherwise be zero or a sibling program's median.
     const useFloor = priced != null && basis.evBasis !== "priced";
     const amount = useFloor ? priced : basis.amount;
-    const p_win = offerWin(job, peers, source);
+    const offerP = offerWin(job, peers, source);
+    const p_win = useFloor ? roundProb(offerP * OPEN_ENDED_DISCOVERY_WEIGHT) : offerP;
     return {
       id: job?.id,
       ev: roundUsd(amount * p_win),
@@ -572,12 +668,74 @@ export function jobExpectedValues(jobs, context = {}) {
   });
 }
 
-// Higher offer value first. Equal values, including every zero, keep their incoming order.
+function cloneableRepo(job) {
+  return Boolean(repoAccess(job) || storedTargets(job).repo);
+}
+
+// Cloneable repo, commissioned, or Proximity Prize. Drafts inherit repo fields from the catalog job.
+function actionableOffer(job, catalog) {
+  if (Boolean(job?.commissioned) || isProximityRecord(job) || cloneableRepo(job)) return true;
+  const linked = linkedJob(job, catalog);
+  if (!linked || linked === job) return false;
+  return Boolean(linked.commissioned) || isProximityRecord(linked) || cloneableRepo(linked);
+}
+
+function offerTier(job, ev, catalog) {
+  const actionable = actionableOffer(job, catalog);
+  if (ev > 0) return actionable ? 1 : 2;
+  return actionable ? 3 : 4;
+}
+
+// Ranking-only USD cap. Never used as the offer amount or claim price.
+function rankingCapUsd(record) {
+  const reading = rewardReading(record, record);
+  if (reading.maxReward == null) return null;
+  const rate = USD_RATE[String(reading.currency || "").toUpperCase()];
+  if (rate == null) return null;
+  const usd = reading.maxReward * rate;
+  return Number.isFinite(usd) && usd > 0 ? usd : null;
+}
+
+function offerMaxRewardUsd(job, catalog) {
+  const own = rankingCapUsd(job);
+  if (own != null) return own;
+  const linked = linkedJob(job, catalog);
+  if (!linked || linked === job) return 0;
+  return rankingCapUsd(linked) ?? 0;
+}
+
+// Higher offer value first. Positive-EV jobs keep higher ev, then incoming order.
+// Zero-EV jobs rank by p_win, then USD maxReward, then incoming order.
+// Cloneable, verified-repo, commissioned, and Proximity jobs rank ahead of repo-less program pages.
 export function orderJobsByExpectedValue(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
+  const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), row]));
-  return list.slice().sort((a, b) => (evOf.get(String(b?.id))?.ev || 0) - (evOf.get(String(a?.id))?.ev || 0))
-    .map((job) => {
+  return list.map((job, index) => {
+    const row = evOf.get(String(job?.id));
+    return {
+      job,
+      index,
+      ev: row?.ev || 0,
+      p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT,
+      maxRewardUsd: offerMaxRewardUsd(job, catalog),
+    };
+  })
+    .sort((a, b) => {
+      const tierDelta = offerTier(a.job, a.ev, catalog) - offerTier(b.job, b.ev, catalog);
+      if (tierDelta) return tierDelta;
+      if (a.ev > 0 || b.ev > 0) {
+        const evDelta = b.ev - a.ev;
+        if (evDelta) return evDelta;
+      } else {
+        const winDelta = b.p_win - a.p_win;
+        if (winDelta) return winDelta;
+        const capDelta = b.maxRewardUsd - a.maxRewardUsd;
+        if (capDelta) return capDelta;
+      }
+      return a.index - b.index;
+    })
+    .map(({ job }) => {
       const row = evOf.get(String(job?.id));
       return { job, ev: row?.ev || 0, p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT, rewardFloor: row?.rewardFloor ?? null };
     });
@@ -602,15 +760,45 @@ export function compareByExpectedValue(a, b) {
   return String(a?.id || "").localeCompare(String(b?.id || ""));
 }
 
+function paidReviewClaim(claim) {
+  if (String(claim?.payer || "").trim()) return true;
+  const maxReward = Number(claim?.maxReward);
+  return Number.isFinite(maxReward) && maxReward > 0;
+}
+
+function compareReviewQueue(a, b) {
+  const evDelta = (Number(b?.ev) || 0) - (Number(a?.ev) || 0);
+  if (evDelta) return evDelta;
+  const paidDelta = Number(paidReviewClaim(b)) - Number(paidReviewClaim(a));
+  if (paidDelta) return paidDelta;
+  const maxDelta = (Number(b?.maxReward) || 0) - (Number(a?.maxReward) || 0);
+  if (maxDelta) return maxDelta;
+  const gradeDelta = gradeRank(b) - gradeRank(a);
+  if (gradeDelta) return gradeDelta;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
+}
+
+function reviewQueueItem(claim) {
+  const item = {
+    id: claim.id,
+    ev: Number(claim.ev) || 0,
+    grade: Number.isFinite(claim.grade?.score) ? claim.grade.score : null,
+  };
+  if (String(claim?.title || "").trim()) item.title = claim.title;
+  if (String(claim?.payer || "").trim()) item.payer = claim.payer;
+  const maxReward = Number(claim?.maxReward);
+  if (Number.isFinite(maxReward) && maxReward > 0) {
+    item.maxReward = maxReward;
+    if (claim.currency) item.currency = claim.currency;
+  }
+  return item;
+}
+
 export function reviewQueueSummary(claims) {
-  const rows = (claims || []).slice().sort(compareByExpectedValue);
+  const rows = (claims || []).slice().sort(compareReviewQueue);
   return {
     count: rows.length,
     totalEv: roundUsd(rows.reduce((sum, claim) => sum + (Number(claim.ev) || 0), 0)),
-    top: rows.slice(0, 5).map((claim) => ({
-      id: claim.id,
-      ev: Number(claim.ev) || 0,
-      grade: Number.isFinite(claim.grade?.score) ? claim.grade.score : null,
-    })),
+    top: rows.slice(0, 5).map(reviewQueueItem),
   };
 }

@@ -51,6 +51,15 @@ test("the classifier marks repos local and web, SaaS, and testnet targets live",
   }), "local");
   assert.equal(classifyTestMode(LIVE), "live");
   assert.equal(classifyTestMode({ title: "NEAR Web", programUrl: "https://hackenproof.com/programs/near-web" }), "live");
+  assert.equal(classifyTestMode({
+    title: "Phemex bug bounty",
+    programUrl: "https://hackenproof.com/programs/phemex-web-and-mobile",
+  }), "live");
+  assert.equal(classifyTestMode({
+    title: "Beldex Privacy Token Standard audit contest",
+    repo: "https://github.com/Beldex-Coin/beldex",
+    programUrl: "https://hackenproof.com/audit-programs/beldex-audit-contest",
+  }), "local");
   assert.equal(classifyTestMode({ title: "Toobit", scope: "Web & Mobile" }), "live");
   assert.equal(classifyTestMode(HSUITE), "live");
   assert.equal(classifyTestMode({
@@ -63,6 +72,15 @@ test("the classifier marks repos local and web, SaaS, and testnet targets live",
     title: "Some protocol",
     programUrl: "https://immunefi.com/bug-bounty/someprotocol",
   }), "unknown");
+  assert.equal(classifyTestMode({
+    title: "Live Swap API",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/880",
+  }), "live");
+  assert.equal(classifyTestMode({
+    title: "Osero SDK and Swap API",
+    repo: "https://github.com/osero-io/kit",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/455",
+  }), "local");
   const counted = countLiveJobs([
     { ...LOCAL, open: true },
     { ...LIVE, open: true },

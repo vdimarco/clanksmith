@@ -1042,6 +1042,9 @@ test("overview.delivery counts accepted links and a member records one only on t
     linked_24h: 0,
     undeliverable: 0,
     closedUpstream: 0,
+    noPayableFinding: 0,
+    noDeliverable: 0,
+    lowGrade: 0,
   });
   const html = renderAdmin({
     state: { settings: { memberBps: 8000 }, members: [], claims: [], ledger: [], commissions: [], closedJobs: [], overview },
@@ -1335,6 +1338,356 @@ test("overview.delivery drops externally closed unlinked claims and keeps approv
   assert.equal(overview.delivery.closedUpstream, 4);
 });
 
+test("overview.delivery hides no-payable-finding claims and keeps payable or already linked work", () => {
+  const minute = 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 15 * minute,
+      grade: { score: 88, source: "model", rationale: "Confirmed XSS in the report preview.", flags: ["reproduced"] },
+    },
+    {
+      id: "no-finding",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-nofinding",
+      sourceJobId: "gh-expensify-nofinding",
+      reviewedAt: NOW - 20 * minute,
+      grade: {
+        score: 80,
+        source: "model",
+        rationale: "Detailed evidence-based review confirming no payout-worthy issues via tests and PoC.",
+        flags: ["no vulnerability"],
+      },
+    },
+    {
+      id: "linked-no-finding",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-nf",
+      sourceJobId: "gh-expensify-linked-nf",
+      reviewedAt: NOW - 25 * minute,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-3",
+      grade: { score: 80, source: "model", rationale: "No vulnerability found.", flags: ["no vulnerability"] },
+    },
+    {
+      id: "outcome-linked",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-outcome",
+      sourceJobId: "gh-expensify-outcome",
+      reviewedAt: NOW - 30 * minute,
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "paid-closed",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-paid",
+      sourceJobId: "gh-expensify-paid",
+      reviewedAt: NOW - 40 * minute,
+      outcome: "paid",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+  ]);
+  assert.equal(overview.delivery.noPayableFinding, 1);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
+test("overview.delivery hides no-deliverable claims and keeps payable or already linked work", () => {
+  const minute = 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 15 * minute,
+      grade: { score: 88, source: "model", rationale: "Confirmed XSS in the report preview.", flags: ["reproduced"] },
+    },
+    {
+      id: "no-deliverable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-nodeliverable",
+      sourceJobId: "gh-expensify-nodeliverable",
+      reviewedAt: NOW - 20 * minute,
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    },
+    {
+      id: "linked-no-deliverable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-nd",
+      sourceJobId: "gh-expensify-linked-nd",
+      reviewedAt: NOW - 25 * minute,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-4",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    },
+    {
+      id: "outcome-linked",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-outcome-nd",
+      sourceJobId: "gh-expensify-outcome-nd",
+      reviewedAt: NOW - 30 * minute,
+      outcomeUrl: "https://github.com/Expensify/App/issues/2",
+      grade: { score: 90, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 2, unlinked: 1, oldestUnlinkedMs: 15 * minute, oldestUnlinkedLabel: "15m" },
+  ]);
+  assert.equal(overview.delivery.noDeliverable, 1);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
+test("overview.delivery hides ungraded no-tests proposal drafts and keeps graded or evidenced work", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const claims = [
+    {
+      id: "payable",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-payable",
+      sourceJobId: "gh-expensify-payable",
+      reviewedAt: NOW - 2 * day,
+      grade: { score: 80, source: "model", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "grade-35",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-grade-35",
+      sourceJobId: "gh-expensify-grade-35",
+      reviewedAt: NOW - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+    {
+      id: "ungraded-proposal",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-103875",
+      sourceJobId: "gh-expensify-103875",
+      reviewedAt: NOW - 14 * day,
+      grade: null,
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+    {
+      id: "ungraded-manual",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-91935",
+      sourceJobId: "gh-expensify-91935",
+      reviewedAt: NOW - 15 * day,
+      workResult: "**Status** — Proposed manual checks for private review. No tests were run.",
+    },
+    {
+      id: "ungraded-evidence",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ungraded-evidence",
+      sourceJobId: "gh-expensify-ungraded-evidence",
+      reviewedAt: NOW - 3 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    },
+    {
+      id: "linked-proposal",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-proposal",
+      sourceJobId: "gh-expensify-linked-proposal",
+      reviewedAt: NOW - 16 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-5",
+      grade: null,
+      workResult: "**Private review draft.** All checks are proposed. No tests were run.",
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 1, unlinked: 2, oldestUnlinkedMs: 3 * day, oldestUnlinkedLabel: "3d 0h" },
+  ]);
+  assert.equal(overview.delivery.noDeliverable, 2);
+  assert.equal(overview.delivery.lowGrade, 1);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
+test("owner delivery queue ranks higher EV and grade and drops no-deliverable accepted claims", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const book = new GuildBook();
+  book.state.members.push({ id: "ada", email: "ada@example.com", handle: "ada", status: "active" });
+  const accepted = (id, extra = {}) => ({
+    id,
+    memberId: "ada",
+    status: "accepted",
+    jobId: "draft-" + id,
+    sourceJobId: id,
+    title: extra.title || id,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount || "250",
+    currency: "USD",
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade,
+    ...extra,
+  });
+  book.state.claims.push(
+    accepted("claim-ungraded-old", { reviewedAt: now - 14 * day }),
+    accepted("claim-low-35", {
+      reviewedAt: now - 10 * day,
+      grade: { score: 35, source: "heuristic", rationale: "Thin unverified notes.", flags: ["limited scope"] },
+    }),
+    accepted("claim-high-80", {
+      title: "Verified marketplace finding",
+      payer: "Ubiquity",
+      reviewedAt: now - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    }),
+    accepted("claim-no-deliverable", {
+      reviewedAt: now - 9 * day,
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+    accepted("claim-linked-no-deliverable", {
+      reviewedAt: now - 11 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-4",
+      grade: { score: 40, source: "model", rationale: "Proposal only.", flags: ["proposal-only", "no executed tests"] },
+    }),
+  );
+  const view = await book.adminState({ now, jobs: [] });
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), [
+    "claim-high-80",
+    "claim-ungraded-old",
+  ]);
+  const top = view.overview.delivery.ownerQueue[0];
+  assert.equal(top.payer, "Ubiquity");
+  assert.equal(top.grade, 80);
+  assert.equal(typeof top.ev, "number");
+  assert.ok(top.ev > view.overview.delivery.ownerQueue[1].ev);
+  assert.equal(view.overview.delivery.ownerQueue[1].grade, null);
+  const expensify = view.overview.delivery.payers.find((row) => row.payer === "Expensify");
+  assert.equal(expensify.linked, 1);
+  assert.equal(expensify.unlinked, 1);
+  assert.equal(view.overview.delivery.noDeliverable, 1);
+  assert.equal(view.overview.delivery.lowGrade, 1);
+});
+
+test("overview.delivery hides low-grade accepted drafts and keeps ready, ungraded, or already linked work", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const claims = [
+    {
+      id: "ready-80",
+      status: "accepted",
+      payer: "Ubiquity",
+      amount: "250",
+      jobId: "draft-ubiquity-os-marketplace",
+      sourceJobId: "ubiquity-os-marketplace",
+      reviewedAt: NOW - 2 * day,
+      grade: { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    },
+    {
+      id: "ready-60",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ready-60",
+      sourceJobId: "gh-expensify-ready-60",
+      reviewedAt: NOW - 3 * day,
+      grade: { score: 60, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] },
+    },
+    {
+      id: "ungraded-evidence",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-ungraded-evidence",
+      sourceJobId: "gh-expensify-ungraded-evidence",
+      reviewedAt: NOW - 4 * day,
+      grade: null,
+      workResult: "Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.",
+    },
+    {
+      id: "low-45",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-low-45",
+      sourceJobId: "gh-expensify-low-45",
+      reviewedAt: NOW - 6 * day - 8 * 60 * 60 * 1000,
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only; no full-app test; future dates", flags: ["limited scope"] },
+    },
+    {
+      id: "low-35",
+      status: "accepted",
+      payer: "javelin-anticheat",
+      amount: "250",
+      jobId: "draft-gh-javelin-anticheat",
+      sourceJobId: "gh-javelin-anticheat",
+      reviewedAt: NOW - 4 * day - 22 * 60 * 60 * 1000,
+      grade: { score: 35, source: "heuristic", rationale: "local only; wine only; no MSVC build; self-reported", flags: ["limited scope"] },
+    },
+    {
+      id: "linked-low-45",
+      status: "accepted",
+      payer: "Expensify",
+      amount: "250",
+      jobId: "draft-gh-expensify-linked-low-45",
+      sourceJobId: "gh-expensify-linked-low-45",
+      reviewedAt: NOW - 8 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-45",
+      grade: { score: 45, source: "heuristic", rationale: "hypothetical model only", flags: ["limited scope"] },
+    },
+  ];
+  const before = structuredClone(claims);
+  const overview = buildGuildOverview({ claims, now: NOW });
+  assert.deepEqual(claims, before);
+  assert.deepEqual(overview.delivery.payers, [
+    { payer: "Expensify", linked: 1, unlinked: 2, oldestUnlinkedMs: 4 * day, oldestUnlinkedLabel: "4d 0h" },
+    { payer: "Ubiquity", linked: 0, unlinked: 1, oldestUnlinkedMs: 2 * day, oldestUnlinkedLabel: "2d 0h" },
+  ]);
+  assert.equal(overview.delivery.lowGrade, 2);
+  assert.equal(overview.delivery.noDeliverable, 0);
+  assert.equal(overview.delivery.noPayableFinding, 0);
+  assert.equal(overview.delivery.closedUpstream, 0);
+});
+
 test("overview review queue hides externally closed submitted paid claims and keeps approved closures", () => {
   const claims = [
     {
@@ -1566,4 +1919,104 @@ test("overview review queue hides unexecuted proposal-only drafts and keeps real
   assert.equal(overview.action.review, 3);
   assert.equal(overview.reviewQueue.noDeliverable, 2);
   assert.equal(overview.reviewQueue.noPayableFinding, 1);
+});
+
+test("overview.liveTargets ranks live-blocked paid leads by stated reward and keeps source URLs", () => {
+  const jobs = [
+    {
+      id: "lead-small",
+      title: "Small live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "1000",
+      currency: "USD",
+      payLine: "$1,000",
+      programUrl: "https://hackenproof.com/programs/small",
+      sourceUrl: "https://hackenproof.com/programs/small",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-unpriced",
+      title: "Unpriced live site",
+      workBrief: "Read the live website.",
+      testMode: "live",
+      sourceUrl: "https://app.example.com",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-high",
+      title: "High live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "200000",
+      currency: "USD",
+      payLine: "up to $200,000",
+      programUrl: "https://immunefi.com/bug-bounty/high/information",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-tie-b",
+      title: "Tied live bounty B",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "50000",
+      currency: "USD",
+      payLine: "$50,000",
+      sourceUrl: "https://bugcrowd.com/engagements/tied-b",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-tie-a",
+      title: "Tied live bounty A",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "50000",
+      currency: "USD",
+      payLine: "$50,000",
+      programUrl: "https://immunefi.com/bug-bounty/tied-a/information",
+      sourceUrl: "https://bugcrowd.com/engagements/tied-a",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-closed-live",
+      title: "Closed live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "999999",
+      currency: "USD",
+      programUrl: "https://immunefi.com/bug-bounty/closed/information",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-local",
+      title: "Local repo bounty",
+      workBrief: "Fix the public repository.",
+      testMode: "local",
+      amount: "250",
+      currency: "USD",
+      sourceUrl: "https://github.com/Expensify/App/issues/1",
+      validUntil: NOW + 1000,
+    },
+  ];
+  const overview = buildGuildOverview({
+    now: NOW,
+    jobs,
+    closedIds: ["lead-closed-live"],
+  });
+  assert.deepEqual(overview.liveTargets.map((row) => row.id), [
+    "lead-high",
+    "lead-tie-a",
+    "lead-tie-b",
+    "lead-small",
+    "lead-unpriced",
+  ]);
+  const byId = Object.fromEntries(overview.liveTargets.map((row) => [row.id, row]));
+  assert.equal(byId["lead-high"].url, "https://immunefi.com/bug-bounty/high/information");
+  assert.equal(byId["lead-high"].amount, "200000");
+  assert.equal(byId["lead-tie-a"].url, "https://immunefi.com/bug-bounty/tied-a/information");
+  assert.equal(byId["lead-tie-b"].url, "https://bugcrowd.com/engagements/tied-b");
+  assert.equal(byId["lead-small"].url, "https://hackenproof.com/programs/small");
+  assert.equal(byId["lead-unpriced"].url, "https://app.example.com");
+  assert.equal(byId["lead-unpriced"].amount, undefined);
+  assert.equal(overview.counts.live, 5);
 });

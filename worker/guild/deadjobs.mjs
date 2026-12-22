@@ -1,7 +1,11 @@
 // Close Guild jobs the cron can prove are dead.
 // GitHub checks are cached and capped. A missing token uses the unauthenticated API.
+// Observed issue comment counts are cached with the issue and copied onto matching
+// lead jobs as competingProposals so offer ranking can price GitHub competition.
 
 import { deskCall, guildJobs } from "../guild.mjs";
+import { crowdCount, parseCount } from "./competition.mjs";
+import { readLeadJobs, writeLeadJobs } from "./leads.mjs";
 
 const CACHE_MS = 30 * 60 * 1000;
 const MAX_FETCHES = 6;
@@ -24,11 +28,77 @@ function expensifyLead(target) {
   return target?.isLead && /^expensify$/i.test(target.owner) && /^app$/i.test(target.repo);
 }
 
+function expensifyTarget(target) {
+  return (/^expensify$/i.test(target?.owner) && /^app$/i.test(target?.repo))
+    || /^gh-expensify-/i.test(String(target?.id || ""));
+}
+
+const INELIGIBLE_LABELS = ["internal", "reviewing", "proposal accepted", "hold"];
+const PAID_LABELS = [
+  "paid", "bounty paid", "awarded", "bounty awarded",
+  "bounty claimed", "pending payout", "awaiting payout", "payout pending",
+  "rewarded", "bounty rewarded",
+];
+const REJECTED_LABELS = ["duplicate", "wontfix", "won't fix", "invalid"];
+
+function ineligibleLabel(labels) {
+  return labels.some((name) => INELIGIBLE_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function paidLabel(labels) {
+  return labels.some((name) => PAID_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function rejectedLabel(labels) {
+  return labels.some((name) => REJECTED_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function listedRecord(job, listedById) {
+  return listedById.get(jobKey(job)) || job;
+}
+
+function unmeasuredCodeBountyLead(job, listedById) {
+  const listed = listedRecord(job, listedById);
+  const target = listedGithubTarget(job, listedById);
+  if (!target?.isLead) return false;
+  if (listed?.open === false || job?.open === false) return false;
+  const kind = listed?.kind || job?.kind;
+  if (kind !== "code_bounty") return false;
+  return crowdCount(listed) == null && crowdCount(job) == null;
+}
+
+function jobKey(job) {
+  return String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
+}
+
+function listedGithubTarget(job, listedById) {
+  let target = issueTarget(job);
+  if (!target) {
+    const id = jobKey(job);
+    const listed = listedById.get(id);
+    if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
+  }
+  return target;
+}
+
+function rotateJobs(jobs, offset) {
+  if (jobs.length < 2) return jobs.slice();
+  const start = ((Math.floor(offset) % jobs.length) + jobs.length) % jobs.length;
+  return start ? jobs.slice(start).concat(jobs.slice(0, start)) : jobs.slice();
+}
+
 export function githubDecision(issue, target = {}) {
   if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
+  // /issues/{number} returns pull_request when the target is a PR, not an issue.
+  if (issue.pull_request) return { close: true, reason: "pull_request" };
+  // A locked conversation cannot take new proposals or submissions.
+  if (issue.locked === true) return { close: true, reason: "github_locked" };
   if (target?.isLead && !Array.isArray(issue.labels)) return { close: false };
   const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
   const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
+  // Expensify stops taking proposals once Internal, Reviewing, Proposal Accepted,
+  // or HOLD is on the issue, even if Help Wanted is still present.
+  if (expensifyTarget(target) && ineligibleLabel(labels)) return { close: true, reason: "ineligible_label" };
   // Unlike an ordinary GitHub job, a lead can be open without a bounty label.
   // Expensify keeps issues open while paying contributors. Only a dated
   // payment marker plus a confirmed absence of an open offer retires the lead.
@@ -37,6 +107,11 @@ export function githubDecision(issue, target = {}) {
         PAYMENT_PREFIX.test(String(issue.title || ""))) {
       return { close: true, reason: "payment_due" };
     }
+    // Non-Expensify GitHub bounty leads stay open after payout unless a
+    // terminal paid/awarded label is present. Assignees alone are not enough:
+    // maintainers often self-assign open bounties.
+    if (!expensifyLead(target) && paidLabel(labels)) return { close: true, reason: "bounty_paid" };
+    if (!expensifyLead(target) && rejectedLabel(labels)) return { close: true, reason: "ineligible_label" };
     return { close: false };
   }
   if (!bounty) return { close: true, reason: "bounty_label" };
@@ -64,7 +139,21 @@ async function writeCache(kv, key, value) {
   try { await kv.put(key, JSON.stringify(value)); } catch { /* the next cron checks again */ }
 }
 
-export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = globalThis.fetch, env = {}, now = Date.now() } = {}) {
+function noteComments(competition, target, issue) {
+  if (!competition || !target?.id) return;
+  const comments = parseCount(issue?.comments);
+  if (comments == null) return;
+  if (typeof competition.set === "function") competition.set(target.id, comments);
+  else competition[target.id] = comments;
+}
+
+function commentsOf(competition, id) {
+  if (!competition || !id) return null;
+  if (typeof competition.get === "function") return parseCount(competition.get(id));
+  return parseCount(competition[id]);
+}
+
+export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = globalThis.fetch, env = {}, now = Date.now(), competition } = {}) {
   const closures = [];
   const seen = new Set();
   const consider = (id, reason) => {
@@ -92,9 +181,14 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   const remember = async (cacheKey, target, issue) => {
     const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
     // Keep the signal across cache hits and aliases, without storing the task text.
+    if (issue.pull_request) stored.pull_request = true;
+    if (issue.locked === true) stored.locked = true;
     const marker = String(issue.title || "").match(PAYMENT_PREFIX);
     if (marker && Array.isArray(issue.labels)) stored.title = marker[0];
+    const comments = parseCount(issue?.comments);
+    if (comments != null) stored.comments = comments;
     await writeCache(kv, cacheKey, { at: now, issue: stored });
+    noteComments(competition, target, stored);
     const decision = githubDecision(stored, target);
     if (decision.close) consider(target.id, decision.reason);
   };
@@ -124,25 +218,42 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     return "hit";
   };
   // The cache expires at the cron interval. A fixed six-request prefix can
-  // otherwise starve imported issues forever. Rotate one lead to the front
-  // and preserve the existing watch order for the remaining budget.
+  // otherwise starve watched claims and imported issues forever. Rotate the
+  // deduplicated GitHub-target queue by cache bucket, then keep one Expensify
+  // lead at the front so payment checks still share the same fetch budget.
+  // Unmeasured GitHub code_bounty leads jump ahead of already-measured rotated
+  // targets so offer ranking can price competition on the next sweep.
+  const bucket = Math.floor(now / CACHE_MS);
+  const githubJobs = [];
+  const githubIds = new Set();
+  for (const job of [...watch, ...jobs]) {
+    const target = listedGithubTarget(job, listedById);
+    if (!target || githubIds.has(target.id)) continue;
+    githubIds.add(target.id);
+    githubJobs.push(job);
+  }
   const leads = jobs.filter(job => expensifyLead(issueTarget(job)) && !seen.has(job.id));
-  const priority = leads.length ? leads[Math.floor(now / CACHE_MS) % leads.length] : null;
-  const queue = [...watch, ...jobs];
-  if (priority) queue.unshift(priority);
+  const priority = leads.length ? leads[bucket % leads.length] : null;
+  const priorityId = priority ? jobKey(priority) : "";
+  const queue = [];
+  if (priority) queue.push(priority);
+  const unmeasured = [];
+  const rotated = [];
+  for (const job of rotateJobs(githubJobs, bucket)) {
+    if (priorityId && jobKey(job) === priorityId) continue;
+    if (unmeasuredCodeBountyLead(job, listedById)) unmeasured.push(job);
+    else rotated.push(job);
+  }
+  queue.push(...unmeasured, ...rotated);
   const checked = new Set();
   for (const job of queue) {
-    let target = issueTarget(job);
-    if (!target) {
-      const id = String(job?.sourceJobId || job?.id || "").replace(/^draft-/, "");
-      const listed = listedById.get(id);
-      if (listed && listed !== job && (id.startsWith("gh-") || id.startsWith("lead-"))) target = issueTarget(listed);
-    }
+    const target = listedGithubTarget(job, listedById);
     if (!target || seen.has(target.id) || checked.has(target.id)) continue;
     checked.add(target.id);
     const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
     const cached = await readCache(kv, cacheKey);
     if (cached && Number.isFinite(cached.at) && now - cached.at < CACHE_MS && cached.issue) {
+      noteComments(competition, target, cached.issue);
       const decision = githubDecision(cached.issue, target);
       if (decision.close) consider(target.id, decision.reason);
       continue;
@@ -187,6 +298,27 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   return closures;
 }
 
+async function syncLeadCompetition(env, competition) {
+  if (!competition) return;
+  const observed = typeof competition.size === "number" ? competition.size : Object.keys(competition).length;
+  if (!observed) return;
+  try {
+    const jobs = await readLeadJobs(env?.GUILD);
+    let changed = false;
+    const next = jobs.map((job) => {
+      const id = String(job?.id || "").replace(/^draft-/, "");
+      const comments = commentsOf(competition, id);
+      if (comments == null) return job;
+      if (parseCount(job?.competingProposals) === comments) return job;
+      changed = true;
+      return { ...job, competingProposals: comments };
+    });
+    if (changed) await writeLeadJobs(env.GUILD, next);
+  } catch {
+    // Competition sync must not fail the dead-job sweep.
+  }
+}
+
 export async function sweepDeadJobs(env, deps = {}) {
   const now = deps.now || Date.now();
   const fetchImpl = deps.fetchImpl || env?.GUILD_FETCH || globalThis.fetch;
@@ -194,7 +326,9 @@ export async function sweepDeadJobs(env, deps = {}) {
   let watch = [];
   try { jobs = await guildJobs(env); } catch { jobs = []; }
   try { watch = await deskCall(env, "watchJobs", { now }) || []; } catch { watch = []; }
-  const closed = await planDeadJobs({ jobs, watch, kv: env?.GUILD, fetchImpl, env, now });
+  const competition = new Map();
+  const closed = await planDeadJobs({ jobs, watch, kv: env?.GUILD, fetchImpl, env, now, competition });
+  await syncLeadCompetition(env, competition);
   if (!closed.length) return { ok: true, released: 0 };
   try {
     const result = await deskCall(env, "closeDeadJobs", { closed, now });

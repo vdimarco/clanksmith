@@ -913,3 +913,664 @@ test("the owner report reads closures outside the 40 most recent rows and repric
   delete book.state.closedJobs.older;
   assert.deepEqual(await read(), live);
 });
+
+test("owner delivery section shows the stated reward and a safe upstream link", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const page = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "1e579bf5",
+            title: "Ubiquity DevPool fix",
+            acceptedAt,
+            payer: "Ubiquity",
+            ev: 0,
+            grade: 80,
+            maxReward: 37.5,
+            currency: "USD",
+            targetUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/12",
+          }],
+        },
+      },
+    },
+  });
+  assert.match(page, /EV \$0/);
+  assert.match(page, /stated \$37\.5 USD/);
+  assert.match(page, /grade 80/);
+  assert.match(page, /<a href="https:\/\/github.com\/ubiquity\/ubiquity-dollar\/issues\/12" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
+});
+
+test("owner delivery section omits unsafe upstream URLs and escapes the href", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const unsafe = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "unsafe",
+            title: "Unsafe listing",
+            acceptedAt,
+            payer: "Unsafe",
+            ev: 0,
+            grade: 80,
+            maxReward: 10,
+            currency: "USD",
+            targetUrl: "http://example.com/issue",
+          }, {
+            id: "relative",
+            title: "Relative listing",
+            acceptedAt,
+            payer: "Relative",
+            ev: 0,
+            grade: 80,
+            maxReward: 12,
+            currency: "USD",
+            targetUrl: "/jobs/lead-relative-program",
+          }],
+        },
+      },
+    },
+  });
+  assert.doesNotMatch(unsafe, />upstream</);
+  assert.doesNotMatch(unsafe, /href="http:\/\/example.com\/issue"/);
+  assert.doesNotMatch(unsafe, /href="\/jobs\/lead-relative-program"/);
+  const escaped = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "quoted",
+            title: "Quoted listing",
+            acceptedAt,
+            payer: "Quoted",
+            ev: 1,
+            grade: 80,
+            maxReward: 20,
+            currency: "USD",
+            targetUrl: 'https://example.com/issue?q="onclick="alert(1)',
+          }],
+        },
+      },
+    },
+  });
+  assert.match(escaped, /stated \$20 USD/);
+  assert.doesNotMatch(escaped, /href="https:\/\/example.com\/issue\?q="onclick=/);
+  assert.match(escaped, /<a href="https:\/\/example.com\/issue\?q=%22onclick=%22alert\(1\)" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
+});
+
+test("owner delivery section lists linked submissions awaiting a payer outcome", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const page = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [],
+          awaitingOutcome: [{
+            id: "awaiting-1",
+            title: "Linked Expensify finding",
+            acceptedAt,
+            payer: "Expensify",
+            ev: 120,
+            grade: 80,
+            maxReward: 250,
+            currency: "USD",
+            externalUrl: "https://github.com/Expensify/App/issues/1#issuecomment-9",
+          }, {
+            id: "awaiting-ungraded",
+            title: "Ungraded linked finding",
+            acceptedAt,
+            payer: "Ubiquity",
+            ev: 0,
+            grade: null,
+            maxReward: 37.5,
+            currency: "USD",
+            externalUrl: "http://example.com/not-https",
+          }],
+        },
+      },
+    },
+  });
+  assert.match(page, /id="owner-delivery"/);
+  assert.match(page, /<h3>Awaiting payer outcome<\/h3>/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=awaiting-1">Linked Expensify finding<\/a>/);
+  assert.match(page, /accepted 2026-12-20 00:00 UTC/);
+  assert.match(page, /Expensify/);
+  assert.match(page, /EV \$120/);
+  assert.match(page, /stated \$250 USD/);
+  assert.match(page, /grade 80/);
+  assert.match(page, /<a href="https:\/\/github.com\/Expensify\/App\/issues\/1#issuecomment-9" target="_blank" rel="noopener noreferrer">submission<\/a>/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=awaiting-ungraded">Ungraded linked finding<\/a>/);
+  assert.match(page, /stated \$37\.5 USD/);
+  assert.match(page, /ungraded/);
+  assert.doesNotMatch(page, /href="http:\/\/example.com\/not-https"/);
+  assert.doesNotMatch(page, /These accepted claims do not have an external submission link yet/);
+});
+
+function deadReviewWorld() {
+  const payable = (id, title, extra = {}) => ({
+    id,
+    status: "submitted",
+    title,
+    handle: "ada",
+    jobId: "draft-" + id,
+    sourceJobId: id + "-job",
+    amount: "100",
+    currency: "USD",
+    ev: extra.ev ?? 50,
+    workResult: "Confirmed a bug in withdraw().",
+    grade: { score: 80, source: "model", rationale: "Confirmed a reentrancy bug in withdraw().", flags: ["reentrancy"] },
+    ...extra,
+  });
+  const claims = [
+    payable("live-high", "Live high EV draft", { ev: 80 }),
+    payable("closed-up", "Closed upstream draft", { ev: 70, sourceJobId: "dead-job", jobId: "draft-dead-job" }),
+    payable("no-find", "No finding draft", {
+      ev: 0,
+      grade: { score: 80, source: "model", rationale: "Audit complete. No bugs found.", flags: ["no bugs found"] },
+    }),
+    payable("no-work", "No deliverable draft", {
+      ev: 0,
+      grade: { score: 10, source: "model", rationale: "The worker did not deliver.", flags: ["submission failed", "no external work"] },
+    }),
+    payable("live-low", "Live low EV draft", { ev: 40 }),
+    payable("approved-keep", "Approved closed job draft", { ev: 30, sourceJobId: "kept-job", jobId: "draft-kept-job" }),
+  ];
+  return {
+    claims,
+    closedJobs: [
+      { id: "dead-job", reason: "github_closed", at: 2 },
+      { id: "kept-job", reason: "approved", at: 1 },
+    ],
+    members: [],
+    overview: {
+      reviewQueue: { count: 3, totalEv: 150, top: [], closedUpstream: 1, noPayableFinding: 1, noDeliverable: 1 },
+    },
+  };
+}
+
+test("the claims review queue hides dead submitted claims and keeps them reachable", () => {
+  const state = deadReviewWorld();
+  const before = structuredClone(state);
+  const html = renderAdmin({ state, page: "claims" });
+  const queue = html.split('<section id="queue">')[1];
+  assert.match(queue, /Live high EV draft/);
+  assert.match(queue, /Live low EV draft/);
+  assert.match(queue, /Approved closed job draft/);
+  assert.doesNotMatch(queue, /Closed upstream draft|No finding draft|No deliverable draft/);
+  assert.match(queue, /3 submitted claims are hidden from this queue: 1 closed upstream, 1 no payable finding, 1 no deliverable/);
+  assert.match(queue, /They remain in the claims table and at their claim URLs/);
+  const submitted = renderAdmin({ state, page: "claims", view: "submitted" });
+  for (const title of ["Closed upstream draft", "No finding draft", "No deliverable draft", "Live high EV draft"]) {
+    assert.match(submitted, new RegExp(title));
+  }
+  assert.deepEqual(state, before);
+  const noneHidden = renderAdmin({
+    state: { claims: [state.claims[0]], closedJobs: [], members: [] },
+    page: "claims",
+  }).split('<section id="queue">')[1];
+  assert.doesNotMatch(noneHidden, /hidden from this queue/);
+});
+
+test("claim review navigation skips dead submitted claims and still opens a hidden claim", () => {
+  const state = deadReviewWorld();
+  const before = structuredClone(state);
+  const byId = (id) => state.claims.find((claim) => claim.id === id);
+  const high = renderClaimReview({ state, claim: byId("live-high") });
+  assert.match(high, /1 of 3 in the review queue/);
+  assert.doesNotMatch(high, />Previous</);
+  assert.match(high, /href="\/guild\/admin\/claim\?id=live-low">Next</);
+  assert.match(high, /name="next" value="\/guild\/admin\/claim\?id=live-low"/);
+  const low = renderClaimReview({ state, claim: byId("live-low") });
+  assert.match(low, /2 of 3 in the review queue/);
+  assert.match(low, /href="\/guild\/admin\/claim\?id=live-high">Previous</);
+  assert.match(low, /href="\/guild\/admin\/claim\?id=approved-keep">Next</);
+  const kept = renderClaimReview({ state, claim: byId("approved-keep") });
+  assert.match(kept, /3 of 3 in the review queue/);
+  assert.match(kept, /href="\/guild\/admin\/claim\?id=live-low">Previous</);
+  assert.doesNotMatch(kept, />Next</);
+  assert.match(kept, /name="next" value="\/guild\/admin\/claims"/);
+  for (const id of ["closed-up", "no-find", "no-work"]) {
+    const page = renderClaimReview({ state, claim: byId(id) });
+    assert.match(page, new RegExp(byId(id).title));
+    assert.match(page, /Not in the review queue/);
+    assert.match(page, /href="\/guild\/admin\/claim\?id=live-high">Next</);
+    assert.match(page, /name="decision" value="accept"/);
+    assert.doesNotMatch(page, />Previous</);
+  }
+  assert.deepEqual(state, before);
+});
+
+test("the admin review queue shows title, payer, stated reward, and grade", () => {
+  const page = renderAdmin({
+    page: "claims",
+    state: {
+      overview: {
+        reviewQueue: {
+          count: 2,
+          totalEv: 0,
+          top: [
+            {
+              id: "af377368-paid",
+              title: "Paid program_max bounty draft",
+              payer: "Immunefi",
+              ev: 0,
+              maxReward: 10000,
+              currency: "USD",
+              grade: 92,
+            },
+            {
+              id: "bare-uuid-claim",
+              ev: 0,
+              grade: null,
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=af377368-paid">Paid program_max bounty draft<\/a>/);
+  assert.match(page, /Immunefi/);
+  assert.match(page, /stated \$10000 USD/);
+  assert.match(page, /grade 92/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=bare-uuid-claim">bare-uuid-claim<\/a>/);
+  assert.match(page, /ungraded/);
+  assert.doesNotMatch(page, /<a href="\/guild\/admin\/claim\?id=af377368-paid">af377368-paid<\/a>/);
+});
+
+test("the leads page lists blocked paid leads by stated reward and omits the list when empty", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0 }, briefGaps: [] } },
+  });
+  assert.doesNotMatch(empty, /id="brief-gaps"/);
+  assert.doesNotMatch(empty, /Blocked paid leads \(missing work brief\)/);
+
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        briefGaps: [
+          {
+            id: "lead-immunefi",
+            title: "Immunefi max reward",
+            payer: "Immunefi",
+            amount: "1000000",
+            currency: "USD",
+            reason: "unresolved",
+            missing: "only an X post is stored; no repository or program page",
+            url: "https://x.com/immunefi/status/2",
+          },
+          {
+            id: "lead-tie-b",
+            title: "",
+            payer: "Sherlock",
+            amount: "500000",
+            currency: "USDC",
+            reason: "unresolved",
+            missing: "only an X post is stored; no repository or program page",
+            url: "https://twitter.com/sherlock/status/3",
+          },
+          {
+            id: "lead-unpriced",
+            title: "Unpriced live site",
+            payer: "Live Co",
+            amount: null,
+            currency: null,
+            reason: "no_work_brief",
+            missing: "stored link is a live website; no public repository is stored",
+            url: "http://insecure.example/listing",
+          },
+          {
+            id: "x2127809834158604789-7",
+            title: "huntr Lockdown",
+            payer: "huntr Lockdown",
+            amount: "15000",
+            currency: "USD",
+            reason: "no_work_brief",
+            missing: "stored link is a live website; no public repository is stored",
+            url: "https://huntr.com/bounties/1",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="brief-gaps"/);
+  assert.match(page, /Blocked paid leads \(missing work brief\)/);
+  const section = page.split('id="brief-gaps"')[1].split("</section>")[0];
+  const immunefiAt = section.indexOf("Immunefi max reward");
+  const sherlockAt = section.indexOf("lead-tie-b");
+  const unpricedAt = section.indexOf("Unpriced live site");
+  assert.ok(immunefiAt >= 0 && sherlockAt > immunefiAt && unpricedAt > sherlockAt);
+  assert.match(section, /Immunefi/);
+  assert.match(section, /stated \$1000000 USD/);
+  assert.match(section, /unresolved/);
+  assert.match(section, /only an X post is stored/);
+  assert.match(section, /<a href="https:\/\/x.com\/immunefi\/status\/2" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /stated \$500000 USDC/);
+  assert.match(section, /<a href="https:\/\/twitter.com\/sherlock\/status\/3" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /no_work_brief/);
+  assert.match(section, /live website/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-immunefi">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-tie-b">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-unpriced">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 3);
+  assert.doesNotMatch(section, /name="id" value="x2127809834158604789-7"/);
+
+  const updated = renderAdmin({
+    page: "leads",
+    notice: "lead-updated",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(updated, /Lead URL saved/);
+  const invalid = renderAdmin({
+    page: "leads",
+    notice: "lead-invalid",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(invalid, /That URL cannot resolve this lead/);
+  const missing = renderAdmin({
+    page: "leads",
+    notice: "lead-missing",
+    state: { overview: { counts: { leads: 1 }, briefGaps: [] } },
+  });
+  assert.match(missing, /That lead was not found/);
+});
+
+test("the leads page lets admins attach a GitHub repo URL to live-blocked stored leads", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0, live: 0 }, liveTargets: [] } },
+  });
+  assert.doesNotMatch(empty, />Live targets</);
+
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 2, live: 2 },
+        liveTargets: [
+          {
+            id: "lead-1inch",
+            title: "1inch Web bug bounty",
+            testMode: "live",
+            payer: "1inch",
+            amount: "100000",
+            currency: "USD",
+          },
+          {
+            id: "gh-live-board",
+            title: "Board live target",
+            testMode: "live",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="live-targets"/);
+  const section = page.split('id="live-targets"')[1].split("</section>")[0];
+  assert.match(section, /1inch Web bug bounty/);
+  assert.match(section, /1inch/);
+  assert.match(section, /stated \$100000 USD/);
+  assert.match(section, /Board live target/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-1inch">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 1);
+  assert.doesNotMatch(section, /name="id" value="gh-live-board"/);
+});
+
+test("the leads page renders live-target source links for safe HTTPS URLs", () => {
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3, live: 3 },
+        liveTargets: [
+          {
+            id: "lead-high",
+            title: "High live bounty",
+            testMode: "live",
+            payer: "Immunefi",
+            amount: "200000",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/high/information",
+          },
+          {
+            id: "lead-http",
+            title: "Insecure live bounty",
+            testMode: "live",
+            payer: "Live Co",
+            amount: "1000",
+            currency: "USD",
+            url: "http://insecure.example/listing",
+          },
+          {
+            id: "lead-js",
+            title: "Script live bounty",
+            testMode: "live",
+            url: "javascript:alert(1)",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="live-targets"/);
+  const section = page.split('id="live-targets"')[1].split("</section>")[0];
+  assert.match(section, /High live bounty/);
+  assert.match(section, /<a href="https:\/\/immunefi.com\/bug-bounty\/high\/information" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /Insecure live bounty/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.match(section, /Script live bounty/);
+  assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
+  assert.equal((section.match(/>source<\/a>/g) || []).length, 1);
+});
+
+test("the leads page lists failure-held paid jobs by stated reward with reasons, hold expiry, and source links", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0 }, failureHolds: [] } },
+  });
+  assert.doesNotMatch(empty, /id="failure-holds"/);
+  assert.doesNotMatch(empty, /Failure-held jobs/);
+
+  const holdUntil = Date.parse("2026-12-23T07:00:00Z");
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        failureHolds: [
+          {
+            jobId: "gh-hold-high",
+            title: "High Immunefi hold",
+            payer: "Immunefi",
+            amount: "100000",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/high/information",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [
+              { reason: "quality:no_evidence", count: 1 },
+              { reason: "model:unspecified", count: 1 },
+            ],
+          },
+          {
+            jobId: "gh-hold-tie-many",
+            title: "",
+            payer: "Sherlock",
+            amount: "50000",
+            currency: "USD",
+            url: "https://audits.sherlock.xyz/contests/many",
+            count: 3,
+            workers: 2,
+            holdUntil: holdUntil + 1000,
+            reasons: [
+              { reason: "quality:no_evidence", count: 2 },
+              { reason: "quality:tool_unavailable", count: 1 },
+            ],
+          },
+          {
+            jobId: "gh-hold-http",
+            title: "Insecure hold",
+            payer: "Live Co",
+            amount: "1000",
+            currency: "USD",
+            url: "http://insecure.example/listing",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [{ reason: "quality:no_evidence", count: 2 }],
+          },
+          {
+            jobId: "gh-hold-js",
+            title: "Script hold",
+            url: "javascript:alert(1)",
+            count: 2,
+            workers: 1,
+            holdUntil,
+            reasons: [{ reason: "model:unspecified", count: 2 }],
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="failure-holds"/);
+  assert.match(page, /Failure-held jobs/);
+  const section = page.split('id="failure-holds"')[1].split("</section>")[0];
+  const highAt = section.indexOf("High Immunefi hold");
+  const tieAt = section.indexOf("gh-hold-tie-many");
+  const httpAt = section.indexOf("Insecure hold");
+  assert.ok(highAt >= 0 && tieAt > highAt && httpAt > tieAt);
+  assert.match(section, /Immunefi/);
+  assert.match(section, /stated \$100000 USD/);
+  assert.match(section, /2 failures/);
+  assert.match(section, /2 workers/);
+  assert.match(section, /quality:no_evidence 1/);
+  assert.match(section, /model:unspecified 1/);
+  assert.match(section, /quality:no_evidence 2/);
+  assert.match(section, /quality:tool_unavailable 1/);
+  assert.match(section, /until /);
+  assert.match(section, /2026-12-23/);
+  assert.match(section, /<a href="https:\/\/immunefi.com\/bug-bounty\/high\/information" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /<a href="https:\/\/audits.sherlock.xyz\/contests\/many" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+  assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
+  assert.equal((section.match(/>source<\/a>/g) || []).length, 2);
+});
+
+test("the leads page lets admins attach URLs to stored failure-held leads and clear any failure hold", () => {
+  const holdUntil = Date.parse("2026-12-23T07:00:00Z");
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        failureHolds: [
+          {
+            jobId: "lead-sky",
+            title: "Sky bug bounty",
+            payer: "Sky",
+            amount: "10000000",
+            currency: "USD",
+            url: "https://x.com/sky/status/1",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [{ reason: "quality:no_evidence", count: 2 }],
+          },
+          {
+            jobId: "gh-hold-board",
+            title: "Board paid hold",
+            payer: "Immunefi",
+            amount: "3500",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/board/information",
+            count: 3,
+            workers: 1,
+            holdUntil,
+            reasons: [{ reason: "grade:no_deliverable", count: 3 }],
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="failure-holds"/);
+  const section = page.split('id="failure-holds"')[1].split("</section>")[0];
+  assert.match(section, /Sky bug bounty/);
+  assert.match(section, /Board paid hold/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-sky">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 1);
+  assert.doesNotMatch(section, /name="id" value="gh-hold-board"/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/clear-failure-hold">/);
+  assert.match(section, /<input type="hidden" name="jobId" value="lead-sky">/);
+  assert.match(section, /<input type="hidden" name="jobId" value="gh-hold-board">/);
+  assert.match(section, />Clear hold</);
+  assert.equal((section.match(/action="\/guild\/admin\/clear-failure-hold"/g) || []).length, 2);
+
+  const cleared = renderAdmin({
+    page: "leads",
+    notice: "hold-cleared",
+    state: { overview: { counts: { leads: 1 }, failureHolds: [] } },
+  });
+  assert.match(cleared, /Failure hold cleared/);
+  const missing = renderAdmin({
+    page: "leads",
+    notice: "hold-missing",
+    state: { overview: { counts: { leads: 1 }, failureHolds: [] } },
+  });
+  assert.match(missing, /That failure hold was not found/);
+});
+
+test("admin claims and overview pages offer a clear-pause button for paid-draft pauses", () => {
+  const until = Date.parse("2026-12-22T14:00:00Z");
+  const state = {
+    overview: {
+      counts: {},
+      paidDraftPauses: [{
+        workerId: "worker-pause-ui",
+        until,
+        failures: 3,
+        reasons: [{ reason: "quality:no_evidence", count: 3 }],
+        skipped: 0,
+      }],
+    },
+  };
+  const claims = renderAdmin({ state, page: "claims", now: until - 1000 });
+  assert.match(claims, /Paid drafts paused:/);
+  assert.match(claims, /worker-pause-ui/);
+  assert.match(claims, /<form method="post" action="\/guild\/admin\/clear-paid-draft-pause">/);
+  assert.match(claims, /<input type="hidden" name="workerId" value="worker-pause-ui">/);
+  assert.match(claims, />Clear pause</);
+
+  const overview = renderAdmin({ state, page: "overview", now: until - 1000 });
+  assert.match(overview, /<form method="post" action="\/guild\/admin\/clear-paid-draft-pause">/);
+  assert.match(overview, />Clear pause</);
+
+  const cleared = renderAdmin({
+    page: "claims",
+    notice: "pause-cleared",
+    state: { overview: { counts: {}, paidDraftPauses: [] } },
+  });
+  assert.match(cleared, /Paid-draft pause cleared/);
+  const missing = renderAdmin({
+    page: "claims",
+    notice: "pause-missing",
+    state: { overview: { counts: {}, paidDraftPauses: [] } },
+  });
+  assert.match(missing, /That paid-draft pause was not found/);
+});

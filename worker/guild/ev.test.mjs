@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_WEIGHT, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
+import { repoAccess, storedTargets } from "./repo-brief.mjs";
+import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
+import { guildJobs, handleGuild } from "../guild.mjs";
+import { writeLeadJobs } from "./leads.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
   const priced = claimExpectedValue({
@@ -140,11 +144,11 @@ test("expected value prices a claim, falls back to the program median, and ranks
     count: 7,
     totalEv: 370,
     top: [
-      { id: "priced-high", ev: 200, grade: 80 },
-      { id: "priced-score", ev: 100, grade: 100 },
-      { id: "job-priced", ev: 25, grade: 80 },
-      { id: "median-claim", ev: 25, grade: 50 },
-      { id: "tie-high-grade", ev: 10, grade: 80 },
+      { id: "priced-high", ev: 200, grade: 80, title: "Plain bounty", payer: "Expensify" },
+      { id: "priced-score", ev: 100, grade: 100, title: "Payer score bounty", payer: "Nova" },
+      { id: "job-priced", ev: 25, grade: 80, title: "Job bounty", payer: "Widget" },
+      { id: "median-claim", ev: 25, grade: 50, title: "Median bounty", payer: "Acme" },
+      { id: "tie-high-grade", ev: 10, grade: 80, title: "Tied high grade", payer: "Solo" },
     ],
     closedUpstream: 0,
     noPayableFinding: 0,
@@ -256,10 +260,10 @@ test("a program maximum is a cap, not the expected payout", async () => {
     count: 4,
     totalEv: 56.25,
     top: [
-      { id: "cap-median", ev: 31.25, grade: 100 },
-      { id: "posted-250", ev: 25, grade: 80 },
-      { id: "cap-grade-80", ev: 0, grade: 80 },
-      { id: "cap-grade-25", ev: 0, grade: 25 },
+      { id: "cap-median", ev: 31.25, grade: 100, title: "Proposal draft: Widget cap", payer: "Widget", maxReward: 10000000, currency: "USD" },
+      { id: "posted-250", ev: 25, grade: 80, title: "Proposal draft: Widget posted reward", payer: "Widget" },
+      { id: "cap-grade-25", ev: 0, grade: 25, title: "Proposal draft: Sky bug bounty (Immunefi)", payer: "Sky", maxReward: 10000000, currency: "USD" },
+      { id: "cap-grade-80", ev: 0, grade: 80, title: "Proposal draft: Metric bug bounty", payer: "Metric", maxReward: 500000, currency: "USD" },
     ],
     closedUpstream: 0,
     noPayableFinding: 0,
@@ -827,6 +831,7 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     "no exploitable bug",
     "no findings",
     "no finding",
+    "no specific finding",
     "no-finding",
     "no valid findings",
     "no valid finding",
@@ -908,7 +913,7 @@ test("a grade with no payable finding prices that claim at zero", async () => {
     assert.equal(isNoPayableFinding({ ...draft, grade: { score: 35, rationale: "Review note: " + phrase + ".", flags: [phrase] } }), false, phrase);
   }
 
-  for (const phrase of ["no bugs found", "no bugs confirmed", "no confirmed bug", "no finding", "no valid findings", "no valid finding", "known issue only"]) {
+  for (const phrase of ["no bugs found", "no bugs confirmed", "no confirmed bug", "no finding", "no specific finding", "no valid findings", "no valid finding", "known issue only"]) {
     const flagged = { ...draft, grade: { score: 88, rationale: "Audit complete.", flags: [phrase.toUpperCase()] } };
     assert.equal(isNoPayableFinding(flagged), true, phrase);
     const zeroedPhrase = annotateExpectedValues([flagged], [job])[0];
@@ -1026,8 +1031,10 @@ test("owner estimate omits QA and failed submissions but preserves real work and
   assert.deepEqual(desk.state.claims, before);
   assert.deepEqual(desk.state.ledger, []);
   const html = renderAdmin({ state: view, page: "claims" });
+  const queue = html.slice(html.indexOf('id="queue"'));
   assert.match(html, /Test or preview work/);
-  assert.match(html, /No deliverable/);
+  assert.match(queue, /2 submitted claims are hidden from this queue: 2 no deliverable/);
+  assert.doesNotMatch(queue, /claim\?id=failed|claim\?id=assigned/);
 });
 
 test("all paid cohorts value a real submission after a failed attempt without inventing a receipt", async () => {
@@ -1116,6 +1123,33 @@ test("unexecuted proposal-only drafts leave the review queue and keep real work"
     grade: { score: 10, flags: ["submission failed", "no external work"] },
   }), true);
   assert.equal(isNoDeliverable({ reviewScope: "triage" }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: {
+      score: 42,
+      flags: ["no commit SHA recorded", "no source file path identified", "no executed command output", "reproduction unverified", "proposed commands only", "observed result missing"],
+    },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: {
+      score: 42,
+      flags: ["commit SHA unverified", "no verified file path", "reproduction not executed", "no observed command output", "requested outcome not recorded", "submission channel not stated"],
+    },
+  }), true);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["proposed commands only"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["reproduction unverified"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    commissioned: true,
+    grade: { score: 42, flags: ["no commit SHA recorded", "no executed command output", "proposed commands only"] },
+  }), false);
 
   const hyphenated = {
     id: "hyphen-finding",
@@ -1173,4 +1207,1332 @@ test("unexecuted proposal-only drafts leave the review queue and keep real work"
   assert.deepEqual(desk.state.claims, before);
   assert.deepEqual(desk.state.ledger, []);
   assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
+});
+
+test("Cosmos hold-memo flags with no specific finding leave EV and the owner review queue", async () => {
+  const cosmosFlags = [
+    "no specific finding identified",
+    "affected files not supplied",
+    "reproduction command not established",
+    "no observed result or executed tests",
+    "required PoC evidence absent",
+    "bounty assignment unverified",
+  ];
+  const cosmos = {
+    id: "92aa2671-6775-42b2-a59f-d6e8bf3886a4",
+    status: "submitted",
+    title: "Proposal draft: Cosmos bug bounty (Immunefi)",
+    payer: "Immunefi",
+    amount: "250",
+    currency: "USD",
+    grade: {
+      score: 50,
+      source: "model",
+      model: "anthropic/claude-haiku-5.5",
+      rationale: "Hold memo. No specific finding identified.",
+      flags: cosmosFlags,
+    },
+  };
+  assert.equal(isNoPayableFinding(cosmos), true);
+  assert.equal(isNoDeliverable(cosmos), true);
+  const zeroed = annotateExpectedValues([cosmos], [])[0];
+  assert.equal(zeroed.ev, 0);
+  assert.equal(zeroed.evNote, "no_deliverable");
+  assert.equal(claimExpectedValue(cosmos).ev, 0);
+  const queued = [zeroed].filter((claim) => !isNoPayableFinding(claim) && !isNoDeliverable(claim));
+  assert.equal(reviewQueueSummary(queued).count, 0);
+
+  const genuine = {
+    id: "genuine-cosmos",
+    status: "submitted",
+    title: "Proposal draft: Cosmos bug bounty (Immunefi)",
+    payer: "Immunefi",
+    amount: "250",
+    currency: "USD",
+    grade: {
+      score: 88,
+      source: "model",
+      rationale: "Confirmed a reentrancy bug in withdraw() at contracts/Vault.sol. Ran forge test and observed the drained balance.",
+      flags: ["reentrancy", "needs owner review", "affected files supplied", "reproduction command established", "PoC evidence attached"],
+    },
+  };
+  assert.equal(isNoPayableFinding(genuine), false);
+  assert.equal(isNoDeliverable(genuine), false);
+  const kept = annotateExpectedValues([genuine], [])[0];
+  assert.equal(kept.ev, 55);
+  assert.equal(kept.evNote, undefined);
+
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 35, flags: ["limited scope", "no PoC", "no tests run"] },
+  }), false);
+  assert.equal(isNoDeliverable({
+    status: "submitted",
+    grade: { score: 42, flags: ["affected files not supplied"] },
+  }), false);
+  assert.equal(isNoPayableFinding({
+    status: "submitted",
+    grade: { score: 88, rationale: "The report names a specific finding in withdraw().", flags: ["specific finding"] },
+  }), false);
+
+  const desk = new GuildBook();
+  const now = Date.parse("2026-12-21T14:20:00Z");
+  desk.state.members.push({ id: "real", handle: "ada", status: "active", email: "ada@example.org" });
+  desk.state.claims.push(
+    { ...cosmos, memberId: "real", submittedAt: now - 100 },
+    { ...genuine, memberId: "real", submittedAt: now - 50 },
+  );
+  const before = structuredClone(desk.state.claims);
+  const view = await desk.adminState({ jobs: [], now });
+  const row = (id) => view.claims.find((claim) => claim.id === id);
+  assert.equal(row(cosmos.id).ev, 0);
+  assert.equal(row(cosmos.id).evNote, "no_deliverable");
+  assert.equal(row("genuine-cosmos").ev, 55);
+  assert.equal(row("genuine-cosmos").evNote, undefined);
+  assert.equal(view.overview.reviewQueue.count, 1);
+  assert.deepEqual(view.overview.reviewQueue.top.map((item) => item.id), ["genuine-cosmos"]);
+  assert.equal(view.overview.reviewQueue.noPayableFinding, 1);
+  assert.equal(view.overview.reviewQueue.noDeliverable, 0);
+  assert.equal(view.overview.counts.needsVaughn, 1);
+  assert.deepEqual(desk.state.claims, before);
+  assert.deepEqual(desk.state.ledger, []);
+  assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
+});
+
+test("repo-backed paid jobs rank ahead of higher-EV repo-less program pages", async () => {
+  const repoBacked = {
+    id: "gh-expensify-108189",
+    title: "[$250] Sort expenses",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+    sourceUrl: "https://github.com/Expensify/App/issues/108189",
+  };
+  const repoLess = {
+    id: "x2127809834158604789-4",
+    title: "OnRe Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/onre/information",
+    url: "https://immunefi.com/bug-bounty/onre/information",
+  };
+  const githubLead = {
+    id: "lead-github-repo",
+    title: "Widget repo bounty",
+    payLine: "$100 posted reward",
+    amount: "100",
+    currency: "USD",
+    sourceUrl: "https://github.com/widget/app/issues/4",
+  };
+  const draft = {
+    id: "draft-lead-widget-repo",
+    sourceJobId: "lead-widget-repo",
+    title: "Proposal draft: Widget repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+  };
+  const catalogRepo = {
+    id: "lead-widget-repo",
+    title: "Widget repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    sourceUrl: "https://github.com/widget/app/issues/9",
+  };
+
+  assert.ok(repoAccess(repoBacked) || storedTargets(repoBacked).repo);
+  assert.equal(Boolean(repoAccess(repoLess) || storedTargets(repoLess).repo), false);
+  assert.ok(storedTargets(githubLead).repo);
+  assert.equal(Boolean(repoAccess(draft) || storedTargets(draft).repo), false);
+  assert.ok(repoAccess(catalogRepo) || storedTargets(catalogRepo).repo);
+
+  const ranked = orderJobsByExpectedValue([repoLess, repoBacked, githubLead]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [repoBacked.id, githubLead.id, repoLess.id]);
+  assert.ok(ranked[0].ev < ranked[2].ev);
+  assert.ok(ranked[1].ev < ranked[2].ev);
+  assert.equal(jobExpectedValues([repoLess, repoBacked])[0].ev, 1000);
+  assert.equal(jobExpectedValues([repoLess, repoBacked])[1].ev, 125);
+
+  const inherited = orderJobsByExpectedValue([repoLess, draft], { jobs: [catalogRepo, repoLess] });
+  assert.deepEqual(inherited.map((row) => row.job.id), [draft.id, repoLess.id]);
+
+  const evMod = await import("./ev.mjs");
+  const briefMod = await import("./repo-brief.mjs");
+  assert.equal(typeof evMod.orderJobsByExpectedValue, "function");
+  assert.equal(typeof briefMod.repoAccess, "function");
+});
+
+test("higher EV still wins within repo-backed jobs and within repo-less program pages", () => {
+  const lowRepo = {
+    id: "gh-expensify-106782",
+    title: "[$80] Low repo bounty",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const highRepo = {
+    id: "gh-expensify-105153",
+    title: "[$250] High repo bounty",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const lowPage = {
+    id: "lead-sky-page",
+    title: "Sky Immunefi",
+    payLine: "$400 posted reward",
+    amount: "400",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const highPage = {
+    id: "lead-lido-page",
+    title: "Lido Immunefi",
+    payLine: "$900 posted reward",
+    amount: "900",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/lido/information",
+  };
+  const ranked = orderJobsByExpectedValue([lowRepo, lowPage, highPage, highRepo]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [highRepo.id, lowRepo.id, highPage.id, lowPage.id]);
+  assert.ok(ranked[0].ev > ranked[1].ev);
+  assert.ok(ranked[2].ev > ranked[3].ev);
+  assert.ok(ranked[1].ev < ranked[2].ev);
+});
+
+test("commissioned jobs and Proximity Prize jobs stay ranked with repo-backed jobs", () => {
+  const repoBacked = {
+    id: "gh-expensify-108189",
+    title: "[$250] Sort expenses",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const commissioned = {
+    id: "commission-owner-1",
+    title: "Owner commission",
+    commissioned: true,
+    payLine: "800 USD agreed fee",
+    amount: "800",
+    currency: "USD",
+  };
+  const proximity = {
+    id: "prox-upper-family-search-1",
+    title: "Proximity Prize search",
+    research: true,
+    researchKind: "proximity",
+    proximityKind: "upper-family-search",
+    proximityEvUsd: 300,
+  };
+  const repoLess = {
+    id: "lead-zama-page",
+    title: "Zama Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/zama/information",
+  };
+  assert.equal(Boolean(repoAccess(commissioned) || storedTargets(commissioned).repo), false);
+  assert.equal(Boolean(repoAccess(proximity) || storedTargets(proximity).repo), false);
+
+  const ranked = orderJobsByExpectedValue([repoLess, repoBacked, proximity, commissioned]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    commissioned.id,
+    proximity.id,
+    repoBacked.id,
+    repoLess.id,
+  ]);
+  assert.ok(ranked[3].ev > ranked[0].ev);
+});
+
+test("zero-EV jobs remain after all positive-EV jobs, including a high-cap zero-EV offer", () => {
+  const zeroFirst = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const repoLess = {
+    id: "lead-cosmos-page",
+    title: "Cosmos Immunefi",
+    payLine: "$2000 posted reward",
+    amount: "2000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/cosmos/information",
+  };
+  const zeroSecond = {
+    id: "math-3sat-6-18-2",
+    title: "3-SAT benchmark 2",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const repoBacked = {
+    id: "gh-expensify-106782",
+    title: "[$80] Invalidate sign-on",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const ranked = orderJobsByExpectedValue([zeroFirst, repoLess, zeroSecond, repoBacked]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    repoBacked.id,
+    repoLess.id,
+    zeroFirst.id,
+    zeroSecond.id,
+  ]);
+  assert.equal(ranked[2].ev, 0);
+  assert.equal(ranked[3].ev, 0);
+
+  const highCap = {
+    id: "lead-sky-cap",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const smallPosted = {
+    id: "gh-expensify-small",
+    title: "[$80] Small posted reward",
+    payLine: "$80 posted reward",
+    amount: "80",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const ahead = orderJobsByExpectedValue([highCap, smallPosted]);
+  assert.deepEqual(ahead.map((row) => row.job.id), [smallPosted.id, highCap.id]);
+  assert.ok(ahead[0].ev > 0);
+  assert.equal(ahead[1].ev, 0);
+  assert.equal(jobExpectedValues([highCap])[0].ev, 0);
+  assert.equal(jobExpectedValues([highCap])[0].evBasis, "program_max");
+});
+
+test("zero-EV actionable offers rank ahead of repo-less program pages", () => {
+  const repoLessCap = {
+    id: "lead-sky-page",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+  };
+  const verifiedRepo = {
+    id: "lead-282b31ca9230c8fe",
+    title: "Mezzanine bug bounty on Sherlock",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    repo: "https://github.com/mezzanine-finance/smart-contracts",
+    sourceUrl: "https://github.com/mezzanine-finance/smart-contracts",
+  };
+  const commissioned = {
+    id: "commission-zero-1",
+    title: "Owner commission",
+    commissioned: true,
+    payLine: "Unpaid owner commission",
+    amount: "",
+    currency: "",
+  };
+  const proximity = {
+    id: "prox-upper-family-search-zero",
+    title: "Proximity Prize search",
+    research: true,
+    researchKind: "proximity",
+    proximityKind: "upper-family-search",
+    proximityEvUsd: 0,
+  };
+  assert.ok(repoAccess(verifiedRepo) || storedTargets(verifiedRepo).repo);
+  assert.equal(Boolean(repoAccess(repoLessCap) || storedTargets(repoLessCap).repo), false);
+
+  const ranked = orderJobsByExpectedValue([repoLessCap, verifiedRepo, commissioned, proximity]);
+  // Proximity offers keep p_win 1, so they lead other fresh zero-EV actionable jobs.
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    proximity.id,
+    verifiedRepo.id,
+    commissioned.id,
+    repoLessCap.id,
+  ]);
+  for (const row of ranked) assert.equal(row.ev, 0, row.job.id);
+  assert.equal(ranked[0].p_win, 1);
+
+  const draft = {
+    id: "draft-lead-osero",
+    sourceJobId: "lead-0c06eacd40c74bc9",
+    title: "Proposal draft: Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+  };
+  const catalogRepo = {
+    id: "lead-0c06eacd40c74bc9",
+    title: "Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    repo: "https://github.com/osero-io/kit",
+  };
+  assert.equal(Boolean(repoAccess(draft) || storedTargets(draft).repo), false);
+  const inherited = orderJobsByExpectedValue([repoLessCap, draft], { jobs: [catalogRepo, repoLessCap] });
+  assert.deepEqual(inherited.map((row) => row.job.id), [draft.id, repoLessCap.id]);
+  assert.equal(inherited[0].ev, 0);
+  assert.equal(inherited[1].ev, 0);
+});
+
+test("zero-EV offers rank a fresh p_win ahead of a prior miss", () => {
+  const missed = {
+    id: "lead-osero-missed",
+    title: "Osero Sherlock bug bounty",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    repo: "https://github.com/osero-io/kit",
+  };
+  const fresh = {
+    id: "lead-mezzanine-fresh",
+    title: "Mezzanine bug bounty on Sherlock",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    repo: "https://github.com/mezzanine-finance/smart-contracts",
+  };
+  const claims = [{ jobId: "draft-" + missed.id, sourceJobId: missed.id, status: "released" }];
+  const priced = Object.fromEntries(jobExpectedValues([missed, fresh], { claims }).map((row) => [row.id, row]));
+  assert.equal(priced[missed.id].ev, 0);
+  assert.equal(priced[fresh.id].ev, 0);
+  assert.equal(priced[missed.id].p_win, 0.25);
+  assert.equal(priced[fresh.id].p_win, 0.5);
+
+  const ranked = orderJobsByExpectedValue([missed, fresh], { claims });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[1].p_win, 0.25);
+});
+
+test("zero-EV offers with equal tier and p_win rank by USD maxReward, then incoming order", () => {
+  const missing = {
+    id: "lead-unpriced-page",
+    title: "Unpriced program page",
+    payLine: "thanks for looking",
+    amount: "",
+    currency: "",
+    programUrl: "https://immunefi.com/bug-bounty/unpriced/information",
+  };
+  const lowCap = {
+    id: "lead-low-cap",
+    title: "Low cap program",
+    payLine: "up to $15,000",
+    amount: "15000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/low/information",
+  };
+  const highCap = {
+    id: "lead-high-cap",
+    title: "High cap program",
+    payLine: "up to $250,000",
+    amount: "250000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/high/information",
+  };
+  const cadCap = {
+    id: "lead-cad-cap",
+    title: "CAD cap program",
+    payLine: "up to $20,000 CAD",
+    amount: "20000",
+    currency: "CAD",
+    programUrl: "https://immunefi.com/bug-bounty/cad/information",
+  };
+  const tiedFirst = {
+    id: "lead-tied-a",
+    title: "Tied cap A",
+    payLine: "up to $50,000",
+    amount: "50000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/tied-a/information",
+  };
+  const tiedSecond = {
+    id: "lead-tied-b",
+    title: "Tied cap B",
+    payLine: "up to $50,000",
+    amount: "50000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/tied-b/information",
+  };
+  const ranked = orderJobsByExpectedValue([missing, lowCap, cadCap, highCap, tiedSecond, tiedFirst]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    highCap.id,
+    tiedSecond.id,
+    tiedFirst.id,
+    lowCap.id,
+    cadCap.id,
+    missing.id,
+  ]);
+  for (const row of ranked) {
+    assert.equal(row.ev, 0, row.job.id);
+    assert.equal(row.p_win, 0.5, row.job.id);
+  }
+
+  const inherited = {
+    id: "draft-lead-high-cap",
+    sourceJobId: highCap.id,
+    title: "Proposal draft: High cap program",
+    payLine: "",
+    amount: "",
+    currency: "",
+  };
+  const fromCatalog = orderJobsByExpectedValue([lowCap, inherited], { jobs: [highCap, lowCap] });
+  assert.deepEqual(fromCatalog.map((row) => row.job.id), [inherited.id, lowCap.id]);
+  assert.equal(jobExpectedValues([highCap])[0].ev, 0);
+  assert.equal(jobExpectedValues([cadCap])[0].ev, 0);
+});
+
+test("failed, expired, and rejected attempts halve offer p_win so a fresh job ranks first", () => {
+  const job = (id) => ({
+    id,
+    title: "[$250] " + id,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  });
+  const fresh = job("gh-expensify-fresh");
+  const failed = job("gh-expensify-108189");
+  const expired = job("gh-expensify-expired");
+  const rejected = job("gh-expensify-105153");
+  const submitted = job("gh-expensify-submitted");
+  const declined = job("gh-expensify-declined");
+  const removed = job("gh-expensify-removed");
+  const claim = (target, extra) => ({
+    jobId: "draft-" + target.id,
+    sourceJobId: target.id,
+    ...extra,
+  });
+  const claims = [
+    claim(failed, { status: "failed" }),
+    claim(expired, { status: "expired" }),
+    claim(rejected, { status: "rejected" }),
+    claim(submitted, { status: "submitted" }),
+    claim(declined, { status: "released", declined: true, note: "Released. The worker declined: Not this one." }),
+    claim(removed, { status: "released", note: "Released because the member was removed." }),
+  ];
+  const priced = Object.fromEntries(jobExpectedValues(
+    [fresh, failed, expired, rejected, submitted, declined, removed],
+    { claims },
+  ).map((row) => [row.id, row]));
+
+  assert.equal(priced[fresh.id].p_win, 0.5);
+  assert.equal(priced[fresh.id].ev, 125);
+  for (const id of [failed.id, expired.id, rejected.id]) {
+    assert.equal(priced[id].p_win, 0.25, id);
+    assert.equal(priced[id].ev, 62.5, id);
+  }
+  for (const id of [submitted.id, declined.id, removed.id]) {
+    assert.equal(priced[id].p_win, 0.5, id);
+    assert.equal(priced[id].ev, 125, id);
+  }
+
+  const draftFailed = jobExpectedValues([failed], {
+    claims: [{ jobId: "draft-" + failed.id, status: "failed" }],
+  })[0];
+  assert.equal(draftFailed.p_win, 0.25);
+  assert.equal(draftFailed.ev, 62.5);
+  const sourceExpired = jobExpectedValues([expired], {
+    claims: [{ sourceJobId: expired.id, status: "expired" }],
+  })[0];
+  assert.equal(sourceExpired.p_win, 0.25);
+  assert.equal(sourceExpired.ev, 62.5);
+  const draftRejected = jobExpectedValues([rejected], {
+    claims: [{ jobId: "draft-" + rejected.id, sourceJobId: rejected.id, status: "rejected" }],
+  })[0];
+  assert.equal(draftRejected.p_win, 0.25);
+  assert.equal(draftRejected.ev, 62.5);
+
+  const ranked = orderJobsByExpectedValue([failed, expired, rejected, fresh], { claims });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, failed.id, expired.id, rejected.id]);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[0].p_win, 0.5);
+  for (const row of ranked.slice(1)) {
+    assert.equal(row.ev, 62.5, row.job.id);
+    assert.equal(row.p_win, 0.25, row.job.id);
+  }
+});
+
+test("the review queue ranks a paid EV tie ahead of a higher-grade unpaid claim and keeps title, payer, and reward", () => {
+  const { top } = reviewQueueSummary([
+    {
+      id: "research-92",
+      ev: 0,
+      title: "Unpaid research plan",
+      grade: { score: 92 },
+    },
+    {
+      id: "bounty-40",
+      ev: 0,
+      title: "Paid program_max bounty draft",
+      payer: "Immunefi",
+      maxReward: 10000,
+      currency: "USD",
+      grade: { score: 40 },
+    },
+  ]);
+  assert.deepEqual(top.map((row) => row.id), ["bounty-40", "research-92"]);
+  assert.deepEqual(top[0], {
+    id: "bounty-40",
+    ev: 0,
+    grade: 40,
+    title: "Paid program_max bounty draft",
+    payer: "Immunefi",
+    maxReward: 10000,
+    currency: "USD",
+  });
+  assert.equal(top[1].title, "Unpaid research plan");
+  assert.equal(top[1].payer, undefined);
+  assert.equal(top[1].maxReward, undefined);
+  assert.equal(top[1].currency, undefined);
+
+  const byPayer = reviewQueueSummary([
+    { id: "internal-80", ev: 0, title: "Internal draft", grade: { score: 80 } },
+    { id: "payer-only", ev: 0, title: "Payer-only bounty", payer: "Scroll", grade: { score: 20 } },
+  ]);
+  assert.deepEqual(byPayer.top.map((row) => row.id), ["payer-only", "internal-80"]);
+
+  const higherEv = reviewQueueSummary([
+    { id: "paid-zero", ev: 0, payer: "Immunefi", maxReward: 5000, currency: "USD", grade: { score: 90 } },
+    { id: "unpaid-priced", ev: 12, grade: { score: 50 } },
+  ]);
+  assert.deepEqual(higherEv.top.map((row) => row.id), ["unpaid-priced", "paid-zero"]);
+
+  const stillByGrade = [
+    { id: "smaller-cap", ev: 0, grade: { score: 80 }, maxReward: 1000 },
+    { id: "larger-cap", ev: 0, grade: { score: 80 }, maxReward: 5000 },
+  ].sort(compareByExpectedValue);
+  assert.deepEqual(stillByGrade.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
+});
+
+test("contest prize pools are not reward floors and do not outrank real severity floors", () => {
+  const contestTable = "Rewards Range of bounty $0 - $40,000 Severity Critical $0 - $16,000 High $0 - $12,000 Medium $0 - $8,000 Low $0 - $2,000";
+  assert.equal(rewardFloorOf({
+    title: "Beldex Privacy Token Standard audit contest",
+    reward: contestTable,
+    payLine: "40000 USD",
+  }), null);
+  assert.equal(statedRewardFloor({
+    title: "Beldex Privacy Token Standard audit contest",
+    reward: "$40,000 pool",
+    payLine: "$40,000 pool",
+  }), null);
+  assert.equal(statedRewardFloor({
+    title: "Audit contest",
+    reward: "$40,000 prize pool for Low Medium High Critical findings",
+  }), null);
+  assert.equal(rewardFloorOf({
+    kind: "contest",
+    title: "Beldex Privacy Token Standard audit contest",
+    payLine: "40000 USD",
+    amount: "40000",
+    currency: "USD",
+    amounts: [{ amount: "40000", currency: "USD", tier: "low" }],
+    reward: "min 40000 USD max 40000 USD",
+  }), null);
+
+  assert.equal(statedRewardFloor({ reward: "Low | 1,000 USD" }).amount, "1000");
+  assert.equal(statedRewardFloor({ reward: "Medium Max: $10,000 Min: $1,000" }).amount, "1000");
+  assert.equal(statedRewardFloor({ reward: "Low | 100 USD - 250 USD" }).amount, "100");
+
+  const contestCatalog = {
+    id: "lead-1a05cbddbf287083",
+    title: "Beldex Privacy Token Standard audit contest",
+    workBrief: "yes",
+    payLine: "40000 USD",
+    amount: "40000",
+    currency: "USD",
+    reward: "min 40000 USD max 40000 USD",
+    rewardFloor: { amount: "40000", currency: "USD", source: "low 40000 USD" },
+    payerScore: 1,
+    repo: "https://github.com/Beldex-Coin/beldex",
+  };
+  const inverse = {
+    id: "lead-b0b222ebc10813f8",
+    title: "Sherlock Inverse Finance",
+    workBrief: "yes",
+    payLine: "up to $100,000",
+    amount: "100000",
+    currency: "USD",
+    reward: "Low | 1,000 USD",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low | 1,000 USD" },
+    payerScore: 1,
+    repo: "https://github.com/inverse-finance/example",
+  };
+  const cow = {
+    id: "lead-cowswap",
+    title: "CoW Swap Bug Bounty Program",
+    workBrief: "yes",
+    payLine: "up to $1,000,000",
+    amount: "1000000",
+    currency: "USD",
+    reward: "Medium Max: $10,000 Min: $1,000",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Medium Max: $10,000 Min: $1,000" },
+    payerScore: 1,
+    repo: "https://github.com/cowprotocol/example",
+  };
+
+  assert.equal(statedRewardFloor(contestCatalog), null);
+  assert.equal(statedRewardFloor(inverse).amount, "1000");
+  assert.equal(statedRewardFloor({
+    id: "lead-stored",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }).amount, "1000");
+  assert.equal(statedRewardFloor({
+    ...contestCatalog,
+    reward: contestTable,
+  }), null);
+
+  const ranked = jobExpectedValues([contestCatalog, inverse, cow]);
+  const byId = Object.fromEntries(ranked.map((row) => [row.id, row]));
+  assert.equal(byId[contestCatalog.id].rewardFloor, null);
+  assert.notEqual(byId[contestCatalog.id].evBasis, "reward_floor");
+  assert.equal(byId[inverse.id].evBasis, "reward_floor");
+  assert.equal(byId[inverse.id].rewardFloor.amount, "1000");
+  assert.equal(byId[inverse.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(byId[inverse.id].ev, 25);
+  assert.equal(byId[cow.id].evBasis, "reward_floor");
+  assert.equal(byId[cow.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(byId[cow.id].ev, 25);
+  assert.ok(byId[contestCatalog.id].ev < byId[inverse.id].ev);
+
+  const order = orderJobsByExpectedValue([contestCatalog, inverse, cow]);
+  assert.equal(order[0].job.id, inverse.id);
+  assert.equal(order[0].rewardFloor.amount, "1000");
+  assert.equal(order.some((row) => row.job.id === contestCatalog.id && row.ev >= 25), false);
+
+  const claim = annotateExpectedValues([{
+    id: "draft-lead-1a05cbddbf287083",
+    status: "submitted",
+    sourceJobId: contestCatalog.id,
+    jobId: "draft-" + contestCatalog.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [contestCatalog])[0];
+  assert.notEqual(claim.evBasis, "reward_floor");
+  assert.equal(claim.maxReward, 40000);
+  assert.equal(/low 40000 USD/.test(String(claim.evAmountSource || "")), false);
+
+  const storedClaim = annotateExpectedValues([{
+    id: "stored-floor",
+    status: "submitted",
+    sourceJobId: "lead-stored",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [{
+    id: "lead-stored",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }])[0];
+  assert.equal(storedClaim.evBasis, "reward_floor");
+  assert.equal(storedClaim.evAmountSource, "job:reward floor Low $1,000");
+  assert.equal(storedClaim.ev, 100);
+});
+
+test("fixed-price issue bounties outrank open-ended reward_floor programs in offer ranking", () => {
+  const codeBounty = {
+    id: "lead-ubiquity-stake-8",
+    kind: "code_bounty",
+    title: "Ubiquity stake.ubq.fi #8",
+    payLine: "$300 USD",
+    amount: "300",
+    currency: "USD",
+    programUrl: "https://github.com/ubiquity/stake.ubq.fi/issues/8",
+    sourceUrl: "https://github.com/ubiquity/stake.ubq.fi/issues/8",
+    workBrief: "Code bounty. Clone the repository locally. Program: https://github.com/ubiquity/stake.ubq.fi/issues/8.",
+    repo: "https://github.com/ubiquity/stake.ubq.fi",
+  };
+  const dozer = {
+    id: "lead-dozer-250",
+    kind: "code_bounty",
+    title: "Dozer + LLM $250 issue bounty",
+    payLine: "$250 USD",
+    amount: "250",
+    currency: "USD",
+    programUrl: "https://github.com/getdozer/dozer/issues/8",
+    sourceUrl: "https://github.com/getdozer/dozer/issues/8",
+    workBrief: "Program: https://github.com/getdozer/dozer/issues/8.",
+    repo: "https://github.com/getdozer/dozer",
+  };
+  const expensify = {
+    id: "gh-expensify-102630",
+    title: "[$250] Sort the expense list",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    sourceUrl: "https://github.com/Expensify/App/issues/102630",
+    repo: "https://github.com/Expensify/App",
+  };
+  const openEnded = {
+    id: "lead-cowswap",
+    kind: "bug_bounty",
+    title: "CoW Swap Bug Bounty Program",
+    workBrief: "yes",
+    payLine: "up to $1,000,000",
+    amount: "1000000",
+    currency: "USD",
+    reward: "Medium Max: $10,000 Min: $1,000",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Medium Max: $10,000 Min: $1,000" },
+    repo: "https://github.com/cowprotocol/example",
+  };
+  const programMax = {
+    id: "lead-sky-cap",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    repo: "https://github.com/sky-ecosystem/example",
+  };
+  const research = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+
+  assert.equal(OPEN_ENDED_DISCOVERY_WEIGHT, 0.05);
+  const offers = Object.fromEntries(jobExpectedValues([
+    codeBounty, dozer, expensify, openEnded, programMax, research,
+  ]).map((row) => [row.id, row]));
+  assert.equal(offers[codeBounty.id].evBasis, "priced");
+  assert.equal(offers[codeBounty.id].p_win, 0.5);
+  assert.equal(offers[codeBounty.id].ev, 150);
+  assert.equal(offers[dozer.id].evBasis, "priced");
+  assert.equal(offers[dozer.id].p_win, 0.5);
+  assert.equal(offers[dozer.id].ev, 125);
+  assert.equal(offers[expensify.id].evBasis, "priced");
+  assert.equal(offers[expensify.id].p_win, 0.5);
+  assert.equal(offers[expensify.id].ev, 125);
+  assert.equal(offers[openEnded.id].evBasis, "reward_floor");
+  assert.equal(offers[openEnded.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(offers[openEnded.id].ev, 25);
+  assert.ok(offers[openEnded.id].ev > 0);
+  assert.equal(offers[programMax.id].evBasis, "program_max");
+  assert.equal(offers[programMax.id].ev, 0);
+  assert.equal(offers[research.id].ev, 0);
+
+  const missed = jobExpectedValues([openEnded], {
+    claims: [{ jobId: "draft-" + openEnded.id, sourceJobId: openEnded.id, status: "released" }],
+  })[0];
+  assert.equal(missed.evBasis, "reward_floor");
+  assert.equal(missed.p_win, 0.25 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(missed.ev, 12.5);
+
+  const ranked = orderJobsByExpectedValue([openEnded, programMax, research, expensify, dozer, codeBounty]);
+  // Equal $250 offers keep incoming order, so Expensify stays ahead of Dozer.
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    codeBounty.id,
+    expensify.id,
+    dozer.id,
+    openEnded.id,
+    programMax.id,
+    research.id,
+  ]);
+  assert.ok(ranked[0].ev > ranked[3].ev);
+  assert.ok(ranked[1].ev > ranked[3].ev);
+  assert.ok(ranked[2].ev > ranked[3].ev);
+  assert.ok(ranked[3].ev > 0);
+  assert.equal(ranked[4].ev, 0);
+  assert.equal(ranked[5].ev, 0);
+
+  const claim = annotateExpectedValues([{
+    id: "cow-claim",
+    status: "submitted",
+    sourceJobId: openEnded.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [openEnded])[0];
+  assert.equal(claim.evBasis, "reward_floor");
+  // Claim EV stays on the stated floor. Discovery discount is offer ranking only.
+  assert.equal(claim.ev, 100);
+});
+
+test("fixed single-issue code_bounty leads price as posted rewards", () => {
+  const issue = "https://github.com/tenstorrent/tt-metal/issues/69167";
+  const tenstorrent = {
+    id: "lead-fb076916042f38a0",
+    kind: "code_bounty",
+    title: "Tenstorrent tt-metal #69167: fix ttnn.linear",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    currency: "USD",
+    programUrl: issue,
+    sourceUrl: issue,
+    workBrief: "Code bounty. Clone the repository locally. Program: " + issue + ".",
+    repo: "https://github.com/tenstorrent/tt-metal",
+    payerScore: 1,
+  };
+  const ubiquity = {
+    id: "lead-ubiquity-devpool",
+    kind: "code_bounty",
+    title: "Ubiquity DevPool $37.50",
+    payLine: "$37.50 USD",
+    amount: "37.50",
+    currency: "USD",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/12",
+    workBrief: "Program: https://github.com/ubiquity/ubiquity-dollar/issues/12.",
+    repo: "https://github.com/ubiquity/ubiquity-dollar",
+  };
+  const expensify = {
+    id: "lead-expensify-250",
+    kind: "code_bounty",
+    title: "[$250] Sort the expense list",
+    payLine: "$250 USD",
+    amount: "250",
+    currency: "USD",
+    sourceUrl: "https://github.com/Expensify/App/issues/102630",
+    workBrief: "Program: https://github.com/Expensify/App/issues/102630.",
+    repo: "https://github.com/Expensify/App",
+  };
+
+  const offers = Object.fromEntries(jobExpectedValues([tenstorrent, ubiquity, expensify]).map((row) => [row.id, row]));
+  assert.equal(offers[tenstorrent.id].evBasis, "priced");
+  assert.equal(offers[tenstorrent.id].ev, 1500);
+  assert.equal(offers[ubiquity.id].evBasis, "priced");
+  assert.equal(offers[ubiquity.id].ev, 18.75);
+  assert.equal(offers[expensify.id].evBasis, "priced");
+  assert.equal(offers[expensify.id].ev, 125);
+
+  const ranked = orderJobsByExpectedValue([ubiquity, tenstorrent, expensify]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [tenstorrent.id, expensify.id, ubiquity.id]);
+  assert.ok(ranked.every((row) => row.ev > 0));
+
+  const draft = {
+    id: "90e4c55b-9a83-4dfc-ba58-c91c70032a92",
+    status: "submitted",
+    title: "Proposal draft: Tenstorrent tt-metal #69167: fix ttnn.linear",
+    jobId: "draft-" + tenstorrent.id,
+    sourceJobId: tenstorrent.id,
+    payLine: "Private draft for review",
+    amount: null,
+    reviewBrief: tenstorrent.workBrief,
+    grade: { score: 80 },
+    payerScore: 1,
+  };
+  const claim = claimExpectedValue(draft, { jobs: [tenstorrent] });
+  assert.equal(claim.evBasis, "priced");
+  // $3,000 posted, grade 80, payer score 1, submitted: 3000 * 0.8 * 0.25 * 0.5.
+  assert.equal(claim.ev, 300);
+  const annotated = annotateExpectedValues([draft], [tenstorrent])[0];
+  assert.equal(annotated.evBasis, "priced");
+  assert.equal(annotated.maxReward, undefined);
+  assert.equal(annotated.amount, null);
+
+  const briefOnly = claimExpectedValue({
+    ...draft,
+    id: "brief-only",
+    offerMark: "$3,000 USD|3000|USD\n" + tenstorrent.workBrief + "\n",
+    kind: "code_bounty",
+  });
+  assert.equal(briefOnly.evBasis, "job_program");
+  assert.equal(briefOnly.ev, 300);
+
+  const capped = (payLine, amount) => ({
+    ...tenstorrent,
+    id: "lead-cap-" + payLine.replace(/[^a-z0-9]+/gi, "-"),
+    payLine,
+    amount,
+  });
+  for (const [payLine, amount] of [
+    ["up to $500", "500"],
+    ["max $1,000", "1000"],
+    ["maximum $1,000", "1000"],
+    ["$100-$500", "100"],
+    ["$100–$500", "100"],
+    ["$100 to $500", "100"],
+    ["starting at $100", "100"],
+    ["from $100", "100"],
+    ["$500 pool", "500"],
+    ["pool $500", "500"],
+  ]) {
+    const job = capped(payLine, amount);
+    const offer = jobExpectedValues([job])[0];
+    assert.equal(offer.evBasis, "program_max", payLine);
+    assert.equal(offer.ev, 0, payLine);
+    const pricedClaim = claimExpectedValue({
+      id: "claim-" + job.id,
+      status: "submitted",
+      sourceJobId: job.id,
+      jobId: "draft-" + job.id,
+      payLine: "Private draft for review",
+      amount: null,
+      reviewBrief: job.workBrief,
+      grade: { score: 80 },
+      payerScore: 1,
+    }, { jobs: [job] });
+    assert.equal(pricedClaim.evBasis, "program_max", payLine);
+    assert.equal(pricedClaim.ev, 0, payLine);
+  }
+
+  const repoLead = {
+    ...tenstorrent,
+    id: "lead-repo-only",
+    programUrl: "https://github.com/tenstorrent/tt-metal",
+    sourceUrl: "https://github.com/tenstorrent/tt-metal",
+    workBrief: "Code bounty. Clone the repository locally. Program: https://github.com/tenstorrent/tt-metal.",
+  };
+  assert.equal(jobExpectedValues([repoLead])[0].evBasis, "program_max");
+  assert.equal(jobExpectedValues([repoLead])[0].ev, 0);
+  assert.equal(claimExpectedValue({
+    id: "repo-claim",
+    status: "submitted",
+    sourceJobId: repoLead.id,
+    payLine: "Private draft for review",
+    amount: null,
+    reviewBrief: repoLead.workBrief,
+    grade: { score: 80 },
+  }, { jobs: [repoLead] }).evBasis, "program_max");
+
+  for (const kind of ["bug_bounty", "contest"]) {
+    const job = { ...tenstorrent, id: "lead-" + kind, kind, payLine: "$3,000 USD" };
+    assert.equal(jobExpectedValues([job])[0].evBasis, "program_max", kind);
+    assert.equal(jobExpectedValues([job])[0].ev, 0, kind);
+    assert.equal(claimExpectedValue({
+      id: "claim-" + kind,
+      status: "submitted",
+      sourceJobId: job.id,
+      payLine: "Private draft for review",
+      amount: null,
+      reviewBrief: job.workBrief,
+      grade: { score: 80 },
+    }, { jobs: [job] }).evBasis, "program_max", kind);
+  }
+});
+
+function memoryKv() {
+  const store = new Map();
+  return {
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) { store.set(key, String(value)); },
+    async list() { return { keys: [], list_complete: true }; },
+  };
+}
+
+function storedLead(overrides = {}) {
+  const issue = overrides.programUrl || "https://github.com/tenstorrent/tt-metal/issues/69167";
+  return {
+    id: "lead-admin-kind",
+    keys: ["url:" + issue],
+    kind: "code_bounty",
+    title: "Fixed GitHub issue bounty",
+    open: true,
+    openToAll: true,
+    payerName: "Tenstorrent",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    currency: "USD",
+    amounts: [{ amount: "3000", currency: "USD", tier: "" }],
+    workBrief: "Code bounty. Clone the repository locally. Program: " + issue + ".",
+    validUntil: Date.UTC(2100, 0, 1),
+    repo: "https://github.com/tenstorrent/tt-metal",
+    programUrl: issue,
+    sourceUrl: issue,
+    sourcePostUrl: "",
+    task: "Fixed GitHub issue bounty",
+    scope: "",
+    platform: "github",
+    payerScore: 1,
+    createdAt: Date.parse("2026-12-22T00:00:00.000Z"),
+    testMode: "local",
+    ...overrides,
+  };
+}
+
+test("GET /guild/admin JSON forwards lead kind so fixed code_bounty claims price as posted rewards", async () => {
+  const token = "review-secret";
+  const book = new GuildBook();
+  const kv = memoryKv();
+  const env = {
+    GUILD: kv,
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: token,
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+    GUILD_FETCH: async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } }),
+  };
+  const now = Date.now();
+  book.state.members.push({
+    id: "m-admin-kind",
+    status: "active",
+    email: "kind@example.com",
+    handle: "kindworker",
+    workLimit: "continuous",
+    allowResearch: false,
+  });
+
+  const posted = storedLead({
+    id: "lead-tenstorrent-69167",
+    title: "Tenstorrent tt-metal #69167: fix ttnn.linear",
+    programUrl: "https://github.com/tenstorrent/tt-metal/issues/69167",
+    sourceUrl: "https://github.com/tenstorrent/tt-metal/issues/69167",
+  });
+  const openPosted = storedLead({
+    id: "lead-dozer-250",
+    title: "Dozer $250 issue bounty",
+    payLine: "$250 USD",
+    amount: "250",
+    amounts: [{ amount: "250", currency: "USD", tier: "" }],
+    payerName: "Dozer",
+    programUrl: "https://github.com/getdozer/dozer/issues/8",
+    sourceUrl: "https://github.com/getdozer/dozer/issues/8",
+    repo: "https://github.com/getdozer/dozer",
+    workBrief: "Program: https://github.com/getdozer/dozer/issues/8.",
+  });
+  const ubiquity = storedLead({
+    id: "lead-ubiquity-242",
+    title: "Ubiquity DevPool $37.50",
+    payLine: "$37.50 USD",
+    amount: "37.50",
+    amounts: [{ amount: "37.50", currency: "USD", tier: "" }],
+    payerName: "Ubiquity",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/242",
+    sourceUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/242",
+    repo: "https://github.com/ubiquity/ubiquity-dollar",
+    workBrief: "Program: https://github.com/ubiquity/ubiquity-dollar/issues/242.",
+  });
+  const capped = storedLead({
+    id: "lead-code-cap",
+    title: "Capped code bounty",
+    payerName: "CappedCo",
+    payLine: "up to $500 USD",
+    amount: "500",
+    amounts: [{ amount: "500", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/capped/issues/1",
+    sourceUrl: "https://github.com/example/capped/issues/1",
+    repo: "https://github.com/example/capped",
+    workBrief: "Program: https://github.com/example/capped/issues/1.",
+  });
+  const ranged = storedLead({
+    id: "lead-code-range",
+    title: "Range code bounty",
+    payerName: "RangeCo",
+    payLine: "$100-$500 USD",
+    amount: "100",
+    amounts: [{ amount: "100", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/range/issues/2",
+    sourceUrl: "https://github.com/example/range/issues/2",
+    repo: "https://github.com/example/range",
+    workBrief: "Program: https://github.com/example/range/issues/2.",
+  });
+  const rangedClaimed = storedLead({
+    id: "lead-code-range-claimed",
+    title: "Range code bounty claimed",
+    payerName: "RangeCo",
+    payLine: "$100-$500 USD",
+    amount: "100",
+    amounts: [{ amount: "100", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/range/issues/12",
+    sourceUrl: "https://github.com/example/range/issues/12",
+    repo: "https://github.com/example/range",
+    workBrief: "Program: https://github.com/example/range/issues/12.",
+  });
+  const multi = storedLead({
+    id: "lead-code-multi",
+    title: "Multi-tier code bounty",
+    payerName: "MultiCo",
+    payLine: "$100 USD",
+    amount: "100",
+    amounts: [
+      { amount: "100", currency: "USD", tier: "low" },
+      { amount: "500", currency: "USD", tier: "high" },
+    ],
+    reward: "Low $100 USD. High $500 USD.",
+    programUrl: "https://github.com/example/multi/issues/3",
+    sourceUrl: "https://github.com/example/multi/issues/3",
+    repo: "https://github.com/example/multi",
+    workBrief: "Program: https://github.com/example/multi/issues/3.",
+  });
+  const multiClaimed = storedLead({
+    id: "lead-code-multi-claimed",
+    title: "Multi-tier code bounty claimed",
+    payerName: "MultiCo",
+    payLine: "$100 USD",
+    amount: "100",
+    amounts: [
+      { amount: "100", currency: "USD", tier: "low" },
+      { amount: "500", currency: "USD", tier: "high" },
+    ],
+    reward: "Low $100 USD. High $500 USD.",
+    programUrl: "https://github.com/example/multi/issues/13",
+    sourceUrl: "https://github.com/example/multi/issues/13",
+    repo: "https://github.com/example/multi",
+    workBrief: "Program: https://github.com/example/multi/issues/13.",
+  });
+  const bug = storedLead({
+    id: "lead-bug-fixed",
+    kind: "bug_bounty",
+    title: "Fixed-looking bug bounty",
+    payerName: "BugCo",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    programUrl: "https://github.com/example/bugs/issues/4",
+    sourceUrl: "https://github.com/example/bugs/issues/4",
+    repo: "https://github.com/example/bugs",
+    workBrief: "Program: https://github.com/example/bugs/issues/4.",
+  });
+
+  await writeLeadJobs(kv, [posted, openPosted, ubiquity, capped, ranged, rangedClaimed, multi, multiClaimed, bug]);
+  await kv.put("guild:imported", "1");
+  for (const job of await guildJobs(env)) {
+    if (!String(job.id || "").startsWith("lead-")) book.state.closedJobs[job.id] = { reason: "deadline", at: 1 };
+  }
+
+  book.state.claims.push({
+    id: "claim-tenstorrent-draft",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Tenstorrent tt-metal #69167: fix ttnn.linear",
+    jobId: "draft-" + posted.id,
+    sourceJobId: posted.id,
+    payLine: "Private draft for review",
+    amount: null,
+    currency: "",
+    payer: "Tenstorrent",
+    reviewBrief: posted.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1000,
+  }, {
+    id: "1e579bf5",
+    memberId: "m-admin-kind",
+    status: "accepted",
+    title: "Proposal draft: Ubiquity DevPool $37.50",
+    jobId: "draft-" + ubiquity.id,
+    sourceJobId: ubiquity.id,
+    payLine: "Private draft for review",
+    amount: null,
+    currency: "",
+    payer: "Ubiquity",
+    reviewBrief: ubiquity.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 2000,
+    reviewedAt: now - 1000,
+  }, {
+    id: "claim-code-cap",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Capped code bounty",
+    jobId: "draft-" + capped.id,
+    sourceJobId: capped.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "CappedCo",
+    reviewBrief: capped.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1500,
+  }, {
+    id: "claim-bug-fixed",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Fixed-looking bug bounty",
+    jobId: "draft-" + bug.id,
+    sourceJobId: bug.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "BugCo",
+    reviewBrief: bug.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1600,
+  }, {
+    id: "claim-code-range",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Range code bounty",
+    jobId: "draft-" + rangedClaimed.id,
+    sourceJobId: rangedClaimed.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "RangeCo",
+    reviewBrief: rangedClaimed.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1700,
+  }, {
+    id: "claim-code-multi",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Multi-tier code bounty",
+    jobId: "draft-" + multiClaimed.id,
+    sourceJobId: multiClaimed.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "MultiCo",
+    reviewBrief: multiClaimed.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1800,
+  });
+
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", {
+    headers: { authorization: "Bearer " + token },
+  }), env);
+  assert.equal(admin.status, 200);
+  const body = await admin.json();
+
+  const draft = body.claims.find((row) => row.id === "claim-tenstorrent-draft");
+  assert.equal(draft.evBasis, "priced");
+  assert.equal(draft.maxReward, undefined);
+  // $3,000 posted, grade 80, payer score 1 (factor 0.25), submitted: 3000 * 0.8 * 0.25 * 0.5.
+  assert.equal(draft.ev, 300);
+
+  const accepted = body.claims.find((row) => row.id === "1e579bf5");
+  assert.equal(accepted.evBasis, "priced");
+  assert.equal(accepted.maxReward, undefined);
+  // $37.50 posted, grade 80, payer score 1 (factor 0.25), accepted: 37.50 * 0.8 * 0.25 * 0.8.
+  assert.equal(accepted.ev, 6);
+
+  assert.equal(body.claims.find((row) => row.id === "claim-code-cap").evBasis, "program_max");
+  assert.equal(body.claims.find((row) => row.id === "claim-code-range").evBasis, "program_max");
+  assert.equal(body.claims.find((row) => row.id === "claim-code-multi").evBasis, "reward_floor");
+  assert.equal(body.claims.find((row) => row.id === "claim-bug-fixed").evBasis, "program_max");
+  assert.equal(body.overview.evBasis.priced, 2);
+  assert.equal(body.overview.evBasis.program_max, 3);
+  assert.equal(body.overview.evBasis.reward_floor, 1);
+
+  const ranked = body.overview.nextJobOrder.find((row) => row.id === openPosted.id);
+  assert.ok(ranked, "fixed code_bounty lead should rank in nextJobOrder");
+  // $250 posted times unknown-competition p_win 0.5.
+  assert.equal(ranked.ev, 125);
+  const postedIndex = body.overview.nextJobOrder.findIndex((row) => row.id === openPosted.id);
+  for (const id of [ranged.id, multi.id]) {
+    const row = body.overview.nextJobOrder.find((item) => item.id === id);
+    assert.ok(row, id + " should remain eligible");
+    assert.ok(row.ev < ranked.ev, id);
+    assert.ok(postedIndex < body.overview.nextJobOrder.findIndex((item) => item.id === id), id);
+  }
+
+  const queued = body.overview.delivery.ownerQueue.find((row) => row.id === "1e579bf5");
+  assert.ok(queued, "accepted fixed code_bounty claim should appear in ownerQueue");
+  assert.equal(queued.ev, 6);
+  assert.equal(queued.maxReward, null);
+
+  const catalog = await guildJobs(env);
+  assert.equal(catalog.find((job) => job.id === posted.id).kind, "code_bounty");
+  assert.equal(catalog.find((job) => job.id === bug.id).kind, "bug_bounty");
 });
