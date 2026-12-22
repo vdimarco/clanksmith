@@ -8018,9 +8018,10 @@ test("newly accepted deliverable paid claims appear in the owner delivery queue 
   assert.match(html, /Only the Guild owner may submit externally/);
   assert.match(html, /These accepted claims do not have an external submission link yet/);
   assert.match(html, /Check for an existing submission first/);
+  assert.match(html, /Awaiting payer outcome/);
+  assert.match(html, /Fresh linked finding/);
   assert.doesNotMatch(html, /waited over 24 hours/);
   for (const title of [
-    "Fresh linked finding",
     "Fresh low-grade draft",
     "Fresh no-deliverable draft",
     "Fresh closed-upstream finding",
@@ -8041,13 +8042,134 @@ test("newly accepted deliverable paid claims appear in the owner delivery queue 
   const outcomesHtml = await (await handleGuild(new Request("https://clanksmith.com/guild/admin/outcomes", { headers }), env)).text();
   assert.match(outcomesHtml, /Fresh paid finding/);
   assert.match(outcomesHtml, /These accepted claims do not have an external submission link yet/);
+  assert.match(outcomesHtml, /Awaiting payer outcome/);
+  assert.match(outcomesHtml, /Fresh linked finding/);
   assert.doesNotMatch(outcomesHtml, /waited over 24 hours/);
-  assert.equal(outcomesHtml.includes("Fresh linked finding"), false);
   assert.equal(outcomesHtml.includes("Fresh low-grade draft"), false);
   assert.equal(outcomesHtml.includes("Fresh no-deliverable draft"), false);
   assert.equal(outcomesHtml.includes("Fresh closed-upstream finding"), false);
   assert.equal(outcomesHtml.includes("Fresh unpaid research receipt"), false);
   assert.equal(adminHtml.includes("Fresh linked finding"), false);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
+});
+
+test("awaitingOutcome lists linked accepted paid claims until a payer outcome is recorded", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "awaiting-outcome@example.com", handle: "awaitingoutcome", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Expensify",
+    amount: extra.amount === undefined ? "250" : extra.amount,
+    currency: extra.currency === undefined ? "USD" : extra.currency,
+    deliverableUrl: extra.deliverableUrl || "",
+    outcomeUrl: extra.outcomeUrl || "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade === undefined ? { score: 80, source: "heuristic", rationale: "Confirmed finding with a repro.", flags: ["reproduced"] } : extra.grade,
+    ...extra,
+  });
+  const floor = { amount: "50", currency: "USD", source: "Minimum bounty $50" };
+  desk.state.claims.push(
+    accepted("claim-unlinked", "gh-expensify-unlinked", { title: "Unlinked paid finding" }),
+    accepted("claim-high-ev", "gh-expensify-high-ev", {
+      title: "High EV linked finding",
+      amount: "400",
+      reviewedAt: now - 1 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/1#issuecomment-high",
+    }),
+    accepted("claim-cap-high", "lead-cap-high", {
+      title: "High cap linked finding",
+      amount: null,
+      payLine: "up to $500",
+      rewardFloor: floor,
+      reviewedAt: now - 3 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/2#issuecomment-cap-high",
+    }),
+    accepted("claim-cap-low-old", "lead-cap-low-old", {
+      title: "Older low cap linked finding",
+      amount: null,
+      payLine: "up to $200",
+      rewardFloor: floor,
+      reviewedAt: now - 5 * day,
+      outcomeUrl: "https://github.com/Expensify/App/issues/3",
+    }),
+    accepted("claim-cap-low-new", "lead-cap-low-new", {
+      title: "Newer low cap linked finding",
+      amount: null,
+      payLine: "up to $200",
+      rewardFloor: floor,
+      reviewedAt: now - 1 * day,
+      deliverableUrl: "https://github.com/Expensify/App/issues/4#issuecomment-cap-low",
+    }),
+    accepted("claim-paid", "gh-expensify-paid", {
+      title: "Already paid linked finding",
+      outcome: "paid",
+      paidAmount: 250,
+      paidCurrency: "USD",
+      deliverableUrl: "https://github.com/Expensify/App/issues/5#issuecomment-paid",
+    }),
+    accepted("claim-rejected", "gh-expensify-rejected", {
+      title: "Already rejected linked finding",
+      outcome: "rejected",
+      deliverableUrl: "https://github.com/Expensify/App/issues/6#issuecomment-rejected",
+    }),
+    accepted("claim-pending", "gh-expensify-pending", {
+      title: "Pending outcome linked finding",
+      outcome: "pending",
+      outcomeUrl: "https://github.com/Expensify/App/issues/7",
+    }),
+    accepted("claim-undeliverable", "gh-expensify-undeliverable", {
+      title: "Undeliverable linked finding",
+      undeliverableReason: "Issue already assigned",
+      deliverableUrl: "https://github.com/Expensify/App/issues/8#issuecomment-undeliverable",
+    }),
+    accepted("claim-unsafe-link", "gh-expensify-unsafe-link", {
+      title: "Unsafe linked finding",
+      amount: "10",
+      reviewedAt: now - 6 * day,
+      deliverableUrl: "http://example.com/not-https",
+    }),
+  );
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs: [] });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  assert.deepEqual(view.overview.delivery.ownerQueue.map((row) => row.id), ["claim-unlinked"]);
+  const awaiting = view.overview.delivery.awaitingOutcome;
+  assert.deepEqual(awaiting.map((row) => row.id), [
+    "claim-high-ev",
+    "claim-cap-high",
+    "claim-cap-low-old",
+    "claim-cap-low-new",
+    "claim-unsafe-link",
+  ]);
+  assert.equal(awaiting[0].title, "High EV linked finding");
+  assert.equal(awaiting[0].payer, "Expensify");
+  assert.equal(awaiting[0].acceptedAt, now - 1 * day);
+  assert.equal(awaiting[0].grade, 80);
+  assert.equal(awaiting[0].maxReward, 400);
+  assert.equal(awaiting[0].currency, "USD");
+  assert.equal(awaiting[0].externalUrl, "https://github.com/Expensify/App/issues/1#issuecomment-high");
+  assert.ok(awaiting[0].ev > awaiting[1].ev);
+  assert.equal(awaiting[1].ev, awaiting[2].ev);
+  assert.equal(awaiting[1].maxReward, 500);
+  assert.equal(awaiting[2].maxReward, 200);
+  assert.equal(awaiting[2].acceptedAt, now - 5 * day);
+  assert.equal(awaiting[3].acceptedAt, now - 1 * day);
+  assert.equal(awaiting[2].externalUrl, "https://github.com/Expensify/App/issues/3");
+  assert.equal(awaiting[4].externalUrl, "");
+  assert.equal(awaiting.some((row) => ["claim-unlinked", "claim-paid", "claim-rejected", "claim-pending", "claim-undeliverable"].includes(row.id)), false);
+  const handed = await desk.nextWork({ memberId: member.id, workerId: "awaiting-outcome-worker", now, jobs: [] });
+  assert.equal(handed.overview, undefined);
+  assert.equal(JSON.stringify(handed).includes("awaitingOutcome"), false);
   assert.equal(desk.state.settings.memberBps, 8000);
   assert.deepEqual(Object.keys(desk.state).sort(), Object.keys(emptyBook()).sort());
 });
