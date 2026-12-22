@@ -1996,6 +1996,7 @@ async function adminLeadUrl(request, env) {
         const next = { ...pending[at] };
         delete next.reward;
         delete next.rewardAttempts;
+        delete next.repoChecked;
         pending[at] = next;
         await writeLeadJobs(env.GUILD, pending);
       }
