@@ -1385,6 +1385,255 @@ async function loadHackenProofCatalog(fetchImpl, cache, url, kind) {
   return cache[key];
 }
 
+const IMMUNEFI_CATALOG = "https://immunefi.com/bug-bounty/";
+const IMMUNEFI_HTML_CAP = 2000000;
+const IMMUNEFI_RESERVED = new Set(["information", "scope", "resources", "bounty"]);
+const IMMUNEFI_NAME_STRIP = [
+  "bug bounty program", "bug bounties", "bug bounty", "bounty program", "on immunefi", "immunefi", "program",
+];
+
+export function immunefiProgramSlug(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return ""; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "immunefi.com") return "";
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const index = parts.findIndex((part) => part === "bug-bounty" || part === "bounty");
+  const slug = index >= 0 ? parts[index + 1] : "";
+  if (!slug || IMMUNEFI_RESERVED.has(slug)) return "";
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return "";
+  return slug;
+}
+
+function immunefiLeadSlug(job) {
+  return immunefiProgramSlug(job?.programUrl)
+    || immunefiProgramSlug(job?.url)
+    || immunefiProgramSlug(job?.sourceUrl);
+}
+
+function isImmunefiLead(job) {
+  const payer = String(job?.payerName || job?.payer || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (payer === "immunefi") return true;
+  if (String(job?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "") === "immunefi") return true;
+  const blob = [job?.title, job?.url, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl].filter(Boolean).join(" ");
+  return /\bimmunefi\b/i.test(blob) || /immunefi\.com/i.test(blob);
+}
+
+function needsImmunefiResolve(job) {
+  if (!isLeadJob(job) || Object.hasOwn(job, "immunefiResolved")) return false;
+  if (immunefiProgramSlug(job?.programUrl)) return false;
+  if (immunefiLeadSlug(job)) return true;
+  return isImmunefiLead(job);
+}
+
+function normalizeImmunefiName(value) {
+  let text = String(value || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of IMMUNEFI_NAME_STRIP) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  return text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function immunefiSlugName(slug) {
+  return normalizeImmunefiName(String(slug || "").replace(/[-_]+/g, " "));
+}
+
+function immunefiFieldMatch(leadName, row) {
+  const names = [row?.project, row?.name, immunefiSlugName(row?.slug)];
+  for (const field of names) {
+    const kind = sherlockNameMatch(leadName, normalizeImmunefiName(field));
+    if (kind) return kind;
+  }
+  return "";
+}
+
+function uniqueImmunefiRows(rows) {
+  const unique = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const slug = String(row?.slug || "");
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    unique.push(row);
+  }
+  return unique;
+}
+
+function matchImmunefiProgram(job, items) {
+  const leadName = normalizeImmunefiName(job?.title);
+  if (!leadName || leadName.length < 3) return null;
+  const rows = Array.isArray(items) ? items : [];
+  const exact = [];
+  const prefix = [];
+  for (const row of rows) {
+    const kind = immunefiFieldMatch(leadName, row);
+    if (kind === "exact") exact.push(row);
+    else if (kind === "prefix") prefix.push(row);
+  }
+  const exactUnique = uniqueImmunefiRows(exact);
+  if (exactUnique.length === 1) return exactUnique[0];
+  if (exactUnique.length > 1) return null;
+  const prefixUnique = uniqueImmunefiRows(prefix);
+  if (prefixUnique.length === 1) return prefixUnique[0];
+  if (prefixUnique.length > 1) return null;
+  const token = leadName.split(" ")[0] || "";
+  if (token.length < 3) return null;
+  const tokenHits = [];
+  for (const row of rows) {
+    const project = normalizeImmunefiName(row?.project || row?.name);
+    const slugName = immunefiSlugName(row?.slug);
+    const slug = String(row?.slug || "");
+    if (project === token || project.startsWith(token + " ") || slugName === token || slug.startsWith(token)) {
+      tokenHits.push(row);
+    }
+  }
+  const uniqueToken = uniqueImmunefiRows(tokenHits);
+  return uniqueToken.length === 1 ? uniqueToken[0] : null;
+}
+
+function unescapeImmunefiHtml(text) {
+  return String(text || "")
+    .replace(/\\"/g, "\"")
+    .replace(/\\\//g, "/")
+    .replace(/\\n/g, "\n")
+    .replace(/\\\\/g, "\\");
+}
+
+function extractJsonArray(text, start) {
+  if (start < 0 || text[start] !== "[") return "";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") inString = true;
+    else if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return "";
+}
+
+function parseImmunefiBounties(text) {
+  const source = String(text || "");
+  const marker = source.search(/"bounties"\s*:\s*\[/);
+  if (marker < 0) return null;
+  const start = source.indexOf("[", marker);
+  const raw = extractJsonArray(source, start);
+  if (!raw) return null;
+  try {
+    const rows = JSON.parse(raw);
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+function immunefiCatalogRow(row) {
+  const slug = String(row?.slug || immunefiProgramSlug("https://immunefi.com" + String(row?.url || "")) || "")
+    .trim()
+    .toLowerCase();
+  if (!slug || IMMUNEFI_RESERVED.has(slug) || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) return null;
+  return {
+    slug,
+    project: String(row?.project || row?.name || slug),
+    url: String(row?.url || "/bug-bounty/" + slug + "/information/"),
+    maxBounty: row?.maxBounty,
+    pausedAt: row?.pausedAt ?? null,
+  };
+}
+
+// The public Immunefi catalog is embedded in the Next.js RSC payload on /bug-bounty/.
+// Live HTML often stores that payload as an escaped JavaScript string.
+export function immunefiCatalogFromHtml(html) {
+  const raw = String(html || "");
+  const rows = parseImmunefiBounties(raw) || parseImmunefiBounties(unescapeImmunefiHtml(raw)) || [];
+  const items = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const item = immunefiCatalogRow(row);
+    if (!item || seen.has(item.slug)) continue;
+    seen.add(item.slug);
+    items.push(item);
+  }
+  return items;
+}
+
+function immunefiInformationUrl(slug) {
+  return slug ? "https://immunefi.com/bug-bounty/" + slug + "/information/" : "";
+}
+
+function missingImmunefiFloor(job) {
+  const floor = job?.rewardFloor;
+  return !(floor && typeof floor === "object" && floor.amount && floor.currency);
+}
+
+function applyImmunefiMatch(job, slug) {
+  const programUrl = immunefiInformationUrl(slug);
+  if (!programUrl) return;
+  if (!immunefiProgramSlug(job?.programUrl)) {
+    job.programUrl = programUrl;
+    if (!String(job?.repo || "").trim()) {
+      delete job.repoChecked;
+      delete job.scopeRepoChecked;
+      delete job.scopeRepoAttempts;
+      delete job.rewardAttempts;
+    }
+    if (missingImmunefiFloor(job)) {
+      delete job.reward;
+      delete job.rewardFloor;
+    }
+  }
+  job.testMode = classifyTestMode(job);
+}
+
+async function fetchImmunefiHtml(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "text/html" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (!response?.ok) return { retry: false, html: "" };
+  try {
+    return { retry: false, html: String(await response.text()).slice(0, IMMUNEFI_HTML_CAP) };
+  } catch {
+    return { retry: true };
+  }
+}
+
+async function loadImmunefiCatalog(fetchImpl, cache) {
+  if (cache.items || cache.retry || cache.loaded) return cache;
+  const result = await fetchImmunefiHtml(fetchImpl, IMMUNEFI_CATALOG);
+  if (result.retry) {
+    cache.retry = true;
+    return cache;
+  }
+  cache.loaded = true;
+  cache.items = immunefiCatalogFromHtml(result.html);
+  return cache;
+}
+
 function xReadToken(env) {
   return String(env?.X_BEARER_TOKEN || env?.X_OAUTH2_USER_TOKEN || "");
 }
@@ -1790,6 +2039,11 @@ async function mapLimit(items, limit, fn) {
 // program URL is known, otherwise by a conservative title match on the search hits.
 // HackenProof leads resolve through the public program and audit-program catalogs:
 // by slug when the program URL is known, otherwise by a conservative title match.
+// Immunefi leads resolve through the public /bug-bounty/ catalog: by slug when a
+// program URL is known, otherwise by a conservative project-name match. A tracking
+// URL or catalog index is rewritten to /bug-bounty/<slug>/information/. The catalog
+// maximum is not a reward floor. After that rewrite, the information and scope
+// pages are read even if an earlier pass checked the tracking URL.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -2030,6 +2284,33 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     applyHackenProofMatch(job, row.path, row.catalogRow, hackenproofDetailFromHtml(result?.html || ""));
     job.hackenproofResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
+    changed = true;
+  }
+  const immunefiPending = [];
+  for (const job of jobs) {
+    if (!needsImmunefiResolve(job)) continue;
+    if (immunefiPending.length >= FETCH_CAP) continue;
+    immunefiPending.push(job);
+  }
+  const immunefiCache = { items: null, retry: false, loaded: false };
+  if (immunefiPending.some((job) => !immunefiLeadSlug(job))) {
+    await loadImmunefiCatalog(fetchImpl, immunefiCache);
+  }
+  for (const job of immunefiPending) {
+    let slug = immunefiLeadSlug(job);
+    if (!slug) {
+      if (immunefiCache.retry) continue;
+      const match = matchImmunefiProgram(job, immunefiCache.items || []);
+      slug = String(match?.slug || "");
+      if (!slug) {
+        job.immunefiResolved = true;
+        changed = true;
+        continue;
+      }
+    }
+    applyImmunefiMatch(job, slug);
+    job.immunefiResolved = true;
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
