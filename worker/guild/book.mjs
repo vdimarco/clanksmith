@@ -65,11 +65,15 @@ export const REWORK_STALL_MS = 4 * 60 * 60 * 1000;
 export const DRAFT_MISS_LIMIT = 3;
 export const DRAFT_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
-// Paid listing drafts only. Three quality_failed, model_failed, automatic
-// no-deliverable drafts, or abandoned automatic drafts that already missed the
-// quality gate in a day withhold those listings for 6 hours after the latest
-// failure. Six of those in 7 days withhold them for 24 hours after the latest
-// failure. The count is read from claims. It is not a new stored section.
+// Paid listing drafts only. Three quality_failed, quality:no_evidence, other
+// real quality failures, automatic no-deliverable drafts, or abandoned
+// automatic drafts that already missed the quality gate in a day withhold
+// those listings for 6 hours after the latest failure. Six of those in 7 days
+// withhold them for 24 hours after the latest failure. Grader errors
+// (model_failed, model:unspecified) and worker tool mismatches
+// (quality:tool_unavailable) stay in failure telemetry and tool holds, and
+// they do not count toward this worker pause. The count is read from claims.
+// It is not a new stored section.
 export const PAID_DRAFT_FAIL_LIMIT = 3;
 export const PAID_DRAFT_FAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const PAID_DRAFT_PAUSE_MS = 6 * 60 * 60 * 1000;
@@ -2718,15 +2722,20 @@ function gradedNoDeliverable(claim) {
   return isNoDeliverable({ ...claim, status: "submitted" });
 }
 
-// Paid-draft pause events. Quality/model failures stay first. Abandoned
+// Paid-draft pause events. Real quality failures stay first. Abandoned
 // automatic drafts that already missed the quality gate count next. Automatic
 // submitted or rejected no-deliverable drafts count the same way, including
 // unpaid research drafts, matching the existing pause and failure-hold counts.
+// Grader errors and tool mismatches in FAILURE_HOLD_SKIP stay out of this count.
 function paidDraftFailureEvent(claim) {
   const reason = draftFailureReason(claim);
-  if (reason) return { reason, at: draftFailureStamp(claim) };
+  if (reason) {
+    if (FAILURE_HOLD_SKIP.has(reason)) return null;
+    return { reason, at: draftFailureStamp(claim) };
+  }
   const abandoned = abandonedQualityMissReason(claim);
   if (abandoned) {
+    if (FAILURE_HOLD_SKIP.has(abandoned)) return null;
     const at = abandonedQualityMissStamp(claim);
     if (!(at > 0)) return null;
     return { reason: abandoned, at };
