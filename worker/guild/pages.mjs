@@ -1688,6 +1688,8 @@ function liveTargetsSection(overview) {
     const extras = ["Live"];
     if (row.payer) extras.push(esc(row.payer));
     if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
     const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
     return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
   }).join("");

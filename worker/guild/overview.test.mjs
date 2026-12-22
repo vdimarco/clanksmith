@@ -1920,3 +1920,103 @@ test("overview review queue hides unexecuted proposal-only drafts and keeps real
   assert.equal(overview.reviewQueue.noDeliverable, 2);
   assert.equal(overview.reviewQueue.noPayableFinding, 1);
 });
+
+test("overview.liveTargets ranks live-blocked paid leads by stated reward and keeps source URLs", () => {
+  const jobs = [
+    {
+      id: "lead-small",
+      title: "Small live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "1000",
+      currency: "USD",
+      payLine: "$1,000",
+      programUrl: "https://hackenproof.com/programs/small",
+      sourceUrl: "https://hackenproof.com/programs/small",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-unpriced",
+      title: "Unpriced live site",
+      workBrief: "Read the live website.",
+      testMode: "live",
+      sourceUrl: "https://app.example.com",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-high",
+      title: "High live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "200000",
+      currency: "USD",
+      payLine: "up to $200,000",
+      programUrl: "https://immunefi.com/bug-bounty/high/information",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-tie-b",
+      title: "Tied live bounty B",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "50000",
+      currency: "USD",
+      payLine: "$50,000",
+      sourceUrl: "https://bugcrowd.com/engagements/tied-b",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-tie-a",
+      title: "Tied live bounty A",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "50000",
+      currency: "USD",
+      payLine: "$50,000",
+      programUrl: "https://immunefi.com/bug-bounty/tied-a/information",
+      sourceUrl: "https://bugcrowd.com/engagements/tied-a",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-closed-live",
+      title: "Closed live bounty",
+      workBrief: "Read the live program page.",
+      testMode: "live",
+      amount: "999999",
+      currency: "USD",
+      programUrl: "https://immunefi.com/bug-bounty/closed/information",
+      validUntil: NOW + 1000,
+    },
+    {
+      id: "lead-local",
+      title: "Local repo bounty",
+      workBrief: "Fix the public repository.",
+      testMode: "local",
+      amount: "250",
+      currency: "USD",
+      sourceUrl: "https://github.com/Expensify/App/issues/1",
+      validUntil: NOW + 1000,
+    },
+  ];
+  const overview = buildGuildOverview({
+    now: NOW,
+    jobs,
+    closedIds: ["lead-closed-live"],
+  });
+  assert.deepEqual(overview.liveTargets.map((row) => row.id), [
+    "lead-high",
+    "lead-tie-a",
+    "lead-tie-b",
+    "lead-small",
+    "lead-unpriced",
+  ]);
+  const byId = Object.fromEntries(overview.liveTargets.map((row) => [row.id, row]));
+  assert.equal(byId["lead-high"].url, "https://immunefi.com/bug-bounty/high/information");
+  assert.equal(byId["lead-high"].amount, "200000");
+  assert.equal(byId["lead-tie-a"].url, "https://immunefi.com/bug-bounty/tied-a/information");
+  assert.equal(byId["lead-tie-b"].url, "https://bugcrowd.com/engagements/tied-b");
+  assert.equal(byId["lead-small"].url, "https://hackenproof.com/programs/small");
+  assert.equal(byId["lead-unpriced"].url, "https://app.example.com");
+  assert.equal(byId["lead-unpriced"].amount, undefined);
+  assert.equal(overview.counts.live, 5);
+});
