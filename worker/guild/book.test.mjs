@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { StateStore } from "../state-store.mjs";
-import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS, PAID_DRAFT_PAUSE_LONG_MS, PAID_DRAFT_FAIL_LONG_LIMIT, PAID_DRAFT_FAIL_LONG_WINDOW_MS } from "./book.mjs";
+import { GuildBook, emptyBook, loadBook, saveBook, splitAmount, RESEARCH_DAILY_CAP, formatDue, REWORK_STALL_MS, DRAFT_IDLE_MS, DRAFT_WINDOW_MS, PROOF_IDLE_MS, DECLINED_NOT_OPEN_PHRASES, declineSaysNotOpen, PAID_DRAFT_SKIP_CAP, PAID_DRAFT_PAUSE_MS, PAID_DRAFT_PAUSE_LONG_MS, PAID_DRAFT_FAIL_LONG_LIMIT, PAID_DRAFT_FAIL_LONG_WINDOW_MS } from "./book.mjs";
 import { AUTO_REVIEW, decideReview, decisionNote, reviewFacts } from "./auto-review.mjs";
 import { usesAutomaticReview } from "./review.mjs";
 import { renderAdmin, renderClaimReview, renderDashboard } from "./pages.mjs";
@@ -1583,7 +1583,7 @@ test("an unserved automatic claim is released instead of expiring, and a served 
   assert.equal(target.state.claims.length, before);
   const held = target.state.claims.find((row) => row.id === "unserved-open");
   assert.equal(held.servedAt, now + minute);
-  assert.equal(held.expiresAt, now + minute + 30 * minute);
+  assert.equal(held.expiresAt, now + minute + DRAFT_WINDOW_MS);
   assert.equal(held.status, "open");
 
   target.state.claims.push({
@@ -5585,7 +5585,7 @@ test("Fair Game does not reassign an idle lease with saved progress or start ano
   const check = await target.checkWork({ memberId, claimId, attemptId, workerId, pairedWorker: true, now: now + 1,
     result: "Add a test to src/Timesheet.tsx that expects a CSV header and two data rows." });
   assert.equal(check.pass, true);
-  const extended = await target.nextWork({ ...poll, now: now + 26 * 60000 });
+  const extended = await target.nextWork({ ...poll, now: now + 41 * 60000 });
   assert.ok(extended.expiresAt > now + DRAFT_IDLE_MS);
   const idle = await target.nextWork({ ...poll, workerId: crypto.randomUUID(), now: now + DRAFT_IDLE_MS + 2 });
   assert.notEqual(idle.state, "assigned");
@@ -9311,4 +9311,83 @@ test("POST /guild/admin/clear-paid-draft-pause requires admin auth and lifts the
   const kept = await restored.adminState({ now: Date.now(), jobs });
   assert.equal(kept.overview.paidDraftPauses.length, 0);
   assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+});
+
+test("a fresh automatic proposal draft stays open at 31 minutes and releases at 45 with no progress", async () => {
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const now = 70_000_000;
+  const { proofJobs, PROOF_WINDOW_MS } = await import("./proof.mjs");
+  const proposal = {
+    id: "lead-inverse-finance",
+    title: "Inverse Finance Sherlock bug bounty",
+    workBrief: "Draft a private proposal from the public Inverse Finance scope. Stay on a local checkout.",
+    payLine: "1000 USD posted reward",
+    amount: "1000",
+    currency: "USD",
+    url: "https://immunefi.com/bug-bounty/inverse-finance/information",
+    validUntil: now + 30 * 24 * hour,
+  };
+
+  const desk = book();
+  const member = await activeMember(desk, { email: "window@example.com", handle: "window" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const assigned = await desk.nextWork({ memberId: member.id, workerId: "8836d75b", now, jobs: [proposal] });
+  assert.equal(assigned.state, "assigned");
+  const claim = desk.state.claims.find((row) => row.id === assigned.claimId);
+  assert.equal(DRAFT_WINDOW_MS, DRAFT_IDLE_MS);
+  assert.equal(claim.expiresAt, now + DRAFT_WINDOW_MS);
+  assert.equal(Number(claim.progressAt) || 0, 0);
+
+  await desk.nextWork({ memberId: member.id, workerId: "8836d75b", now: now + 16 * minute, jobs: [proposal] });
+  const at31 = await desk.nextWork({ memberId: member.id, workerId: "8836d75b", now: now + 31 * minute, jobs: [proposal] });
+  assert.equal(claim.status, "open");
+  assert.equal(at31.claimId, claim.id);
+  assert.equal(claim.draftMissed, undefined);
+
+  await desk.nextWork({ memberId: member.id, workerId: "8836d75b", now: now + DRAFT_IDLE_MS, jobs: [proposal] });
+  assert.equal(claim.status, "released");
+  assert.equal(claim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.equal(claim.draftMissed, true);
+  assert.ok(claim.giveUp);
+
+  const proofDesk = book();
+  const prover = await activeMember(proofDesk, { email: "proof-window@example.com", handle: "proofwindow", skills: "research" });
+  await proofDesk.setWorkLimit({ memberId: prover.id, limit: "continuous", research: true, now });
+  const proofAssigned = await proofDesk.nextWork({
+    memberId: prover.id, workerId: "proof-worker", now, jobs: [proofJobs[0]],
+  });
+  assert.equal(proofAssigned.state, "assigned");
+  const proofClaim = proofDesk.state.claims.find((row) => row.id === proofAssigned.claimId);
+  assert.equal(proofClaim.expiresAt, now + PROOF_WINDOW_MS);
+  const proofAt31 = await proofDesk.nextWork({
+    memberId: prover.id, workerId: "proof-worker", now: now + 31 * minute, jobs: [proofJobs[0]],
+  });
+  assert.equal(proofClaim.status, "open");
+  assert.equal(proofAt31.claimId, proofClaim.id);
+
+  const marketDesk = book();
+  const marketer = await activeMember(marketDesk, { email: "market-window@example.com", handle: "marketwindow" });
+  await marketDesk.setWorkLimit({ memberId: marketer.id, limit: "continuous", now });
+  const marketWorker = "11111111-1111-4111-8111-111111111111";
+  const ticket = {
+    id: "market-" + "ab".repeat(16),
+    task: "jokes",
+    version: "cd".repeat(32),
+    validUntil: now + 2 * hour,
+  };
+  const marketAssigned = await marketDesk.nextWork({
+    memberId: marketer.id, workerId: marketWorker, now, jobs: [], marketTickets: [ticket],
+    pairedWorker: true, draftOnly: true, railwayWorker: true,
+  });
+  assert.equal(marketAssigned.state, "assigned");
+  const marketClaim = marketDesk.state.claims.find((row) => row.id === marketAssigned.claimId);
+  assert.equal(marketClaim.marketDraft, true);
+  assert.equal(marketClaim.expiresAt, now + 30 * minute);
+  await marketDesk.nextWork({
+    memberId: marketer.id, workerId: marketWorker, now: now + 31 * minute, jobs: [], marketTickets: [ticket],
+    pairedWorker: true, draftOnly: true, railwayWorker: true,
+  });
+  assert.equal(marketClaim.status, "released");
+  assert.equal(marketClaim.note, "Market draft window expired.");
 });
