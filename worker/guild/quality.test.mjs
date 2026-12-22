@@ -138,3 +138,54 @@ test("planRequested drafts still pass through hasPlanEvidence", () => {
   assert.equal(missing.ok, false);
   assert.equal(missing.reason, PLAN_EVIDENCE_REASON);
 });
+
+test("proposal-only and no-checkout write-ups stay held even with a path or repro heading", () => {
+  for (const text of [
+    "Proposal-only write-up for src/swap/router.sol. Repository not cloned or inspected. Reproduction steps: clone the repo and run the candidate check. No executed test results.",
+    "The draft for contracts/Vault.sol is proposal-only. No checkout, test run, or commit SHA exists. Proposed checks: read the withdraw path.",
+    "Scroll bug bounty notes for src/scroll.sol. PoC files not supplied. No command executed or recorded. No execution result. Verification steps are prospective only.",
+    "Hold memo for the paid bounty review. See worker/guild/quality.mjs. Repo not cloned. No tests executed.",
+    "Candidate defect in src/app.ts. Did not clone the repository. Reproduction steps: open the form and submit.",
+    "Notes on contracts/Token.sol. Without cloning, I list proposed checks only. No observed result.",
+    "Unable to clone the target. The likely file is src/auth.js. Reproduction steps are listed for later.",
+    "Paid review of worker/guild/book.mjs. No commands executed. Verification steps are prospective only.",
+  ]) {
+    const gate = submissionQuality(text);
+    assert.equal(gate.ok, false, text);
+    assert.match(gate.reason, /not checked out|no command was executed/i);
+    assert.match(gate.directive, /still held/);
+    assert.match(gate.directive, /finish_guild_work/);
+    assert.match(gate.directive, /next_guild_work/);
+    assert.match(gate.add, /Check out the repository/);
+    assert.match(gate.add, /commit SHA/);
+    assert.equal(gate.directive.includes("\u2014") || gate.directive.includes("\u2013"), false);
+  }
+});
+
+test("plan, practice, market, live scope, and executed reviews still pass", () => {
+  const proposalWithPath = "Proposal-only write-up for src/swap/router.sol. Repository not cloned. Reproduction steps: clone the repo later.";
+  const plan = [
+    "Proposed checks only, not run. Use a fake clock, delayed KV and a read counter.",
+    "1) At 30 min, poll and cron see stale KV. Assert one fetch, primary visible.",
+    "2) At 45 min, poll again. The standby is visible and the primary is hidden.",
+    "This plan is proposal-only. Repository not cloned.",
+  ].join("\n");
+  assert.equal(submissionQuality(plan, { planRequested: true }).ok, true, plan);
+  assert.equal(submissionQuality(proposalWithPath, { planRequested: true }).ok, true, proposalWithPath);
+  assert.equal(submissionQuality("Practice checklist. Connected the agent. No checkout is required.", { practice: true }).ok, true);
+  const marketId = "market-" + "a".repeat(32);
+  assert.equal(submissionQuality(proposalWithPath, { jobId: marketId, marketTask: "csv-to-json" }).ok, true, proposalWithPath);
+  const live = "This target is live-only and has no public source. I did not test a production site. There is no repository to fork.";
+  assert.equal(submissionQuality(live).scopeReview, true, live);
+  assert.equal(submissionQuality("No issue found after reviewing src/foo.sol at commit abc1234. I read the withdraw path.").ok, true);
+  assert.equal(submissionQuality("I ran npm test on the local checkout. The suite finished with 12 passed and the handler still failing.").ok, true);
+  assert.equal(submissionQuality("Reviewed src/libs/ReportUtils.ts at commit abc1234. Repro: open the report preview. No tests were run on CI, but the crash still happens locally.").ok, true);
+  assert.equal(submissionQuality("Checked out commit abc1234 and ran npm test. 4 passed. One optional fuzz check was skipped.").ok, true);
+  assert.equal(submissionQuality("The save control stays disabled after submit. Expected: the button re-enables. Actual: the button stays disabled. One optional mobile check was skipped.").ok, true);
+  const sat = JSON.stringify({
+    protocol: "clanksmith-3sat-v1",
+    formulaAndModelCountSha256: "a".repeat(64),
+    note: "proposal-only padding so the receipt stays long enough to review",
+  });
+  assert.equal(submissionQuality(sat).ok, true, sat);
+});
