@@ -26,7 +26,7 @@
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
-import { normalizeRewardFloor, statedRewardFloor } from "./reward-floor.mjs";
+import { statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
 
@@ -106,11 +106,12 @@ function floorSourceRecord(record) {
 }
 
 // A posted price wins. Otherwise the lowest tier the record already states.
-// The admin catalog replaces a brief with "yes", so a stored floor still counts.
+// statedRewardFloor keeps a valid stored floor when the admin catalog replaces
+// a brief with "yes", and rejects a pool, a cap, or a stale contest total.
 function concreteFloor(record) {
   if (!record || typeof record !== "object") return null;
   const view = floorSourceRecord(record);
-  const floor = statedRewardFloor(view) || normalizeRewardFloor(record.rewardFloor);
+  const floor = statedRewardFloor(view);
   if (!floor) return null;
   const amount = Number(floor.amount);
   const rate = USD_RATE[String(floor.currency || "").toUpperCase()];
