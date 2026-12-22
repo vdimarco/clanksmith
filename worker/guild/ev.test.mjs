@@ -3,6 +3,7 @@ import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
 import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
+import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
@@ -1814,4 +1815,137 @@ test("the review queue ranks a paid EV tie ahead of a higher-grade unpaid claim 
     { id: "larger-cap", ev: 0, grade: { score: 80 }, maxReward: 5000 },
   ].sort(compareByExpectedValue);
   assert.deepEqual(stillByGrade.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
+});
+
+test("contest prize pools are not reward floors and do not outrank real severity floors", () => {
+  const contestTable = "Rewards Range of bounty $0 - $40,000 Severity Critical $0 - $16,000 High $0 - $12,000 Medium $0 - $8,000 Low $0 - $2,000";
+  assert.equal(rewardFloorOf({
+    title: "Beldex Privacy Token Standard audit contest",
+    reward: contestTable,
+    payLine: "40000 USD",
+  }), null);
+  assert.equal(statedRewardFloor({
+    title: "Beldex Privacy Token Standard audit contest",
+    reward: "$40,000 pool",
+    payLine: "$40,000 pool",
+  }), null);
+  assert.equal(statedRewardFloor({
+    title: "Audit contest",
+    reward: "$40,000 prize pool for Low Medium High Critical findings",
+  }), null);
+  assert.equal(rewardFloorOf({
+    kind: "contest",
+    title: "Beldex Privacy Token Standard audit contest",
+    payLine: "40000 USD",
+    amount: "40000",
+    currency: "USD",
+    amounts: [{ amount: "40000", currency: "USD", tier: "low" }],
+    reward: "min 40000 USD max 40000 USD",
+  }), null);
+
+  assert.equal(statedRewardFloor({ reward: "Low | 1,000 USD" }).amount, "1000");
+  assert.equal(statedRewardFloor({ reward: "Medium Max: $10,000 Min: $1,000" }).amount, "1000");
+  assert.equal(statedRewardFloor({ reward: "Low | 100 USD - 250 USD" }).amount, "100");
+
+  const contestCatalog = {
+    id: "lead-1a05cbddbf287083",
+    title: "Beldex Privacy Token Standard audit contest",
+    workBrief: "yes",
+    payLine: "40000 USD",
+    amount: "40000",
+    currency: "USD",
+    reward: "min 40000 USD max 40000 USD",
+    rewardFloor: { amount: "40000", currency: "USD", source: "low 40000 USD" },
+    payerScore: 1,
+    repo: "https://github.com/Beldex-Coin/beldex",
+  };
+  const inverse = {
+    id: "lead-b0b222ebc10813f8",
+    title: "Sherlock Inverse Finance",
+    workBrief: "yes",
+    payLine: "up to $100,000",
+    amount: "100000",
+    currency: "USD",
+    reward: "Low | 1,000 USD",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low | 1,000 USD" },
+    payerScore: 1,
+    repo: "https://github.com/inverse-finance/example",
+  };
+  const cow = {
+    id: "lead-cowswap",
+    title: "CoW Swap Bug Bounty Program",
+    workBrief: "yes",
+    payLine: "up to $1,000,000",
+    amount: "1000000",
+    currency: "USD",
+    reward: "Medium Max: $10,000 Min: $1,000",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Medium Max: $10,000 Min: $1,000" },
+    payerScore: 1,
+    repo: "https://github.com/cowprotocol/example",
+  };
+
+  assert.equal(statedRewardFloor(contestCatalog), null);
+  assert.equal(statedRewardFloor(inverse).amount, "1000");
+  assert.equal(statedRewardFloor({
+    id: "lead-stored",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }).amount, "1000");
+  assert.equal(statedRewardFloor({
+    ...contestCatalog,
+    reward: contestTable,
+  }), null);
+
+  const ranked = jobExpectedValues([contestCatalog, inverse, cow]);
+  const byId = Object.fromEntries(ranked.map((row) => [row.id, row]));
+  assert.equal(byId[contestCatalog.id].rewardFloor, null);
+  assert.notEqual(byId[contestCatalog.id].evBasis, "reward_floor");
+  assert.equal(byId[inverse.id].evBasis, "reward_floor");
+  assert.equal(byId[inverse.id].rewardFloor.amount, "1000");
+  assert.equal(byId[inverse.id].ev, 500);
+  assert.equal(byId[cow.id].evBasis, "reward_floor");
+  assert.equal(byId[cow.id].ev, 500);
+  assert.ok(byId[contestCatalog.id].ev < byId[inverse.id].ev);
+
+  const order = orderJobsByExpectedValue([contestCatalog, inverse, cow]);
+  assert.equal(order[0].job.id, inverse.id);
+  assert.equal(order[0].rewardFloor.amount, "1000");
+  assert.equal(order.some((row) => row.job.id === contestCatalog.id && row.ev >= 500), false);
+
+  const claim = annotateExpectedValues([{
+    id: "draft-lead-1a05cbddbf287083",
+    status: "submitted",
+    sourceJobId: contestCatalog.id,
+    jobId: "draft-" + contestCatalog.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [contestCatalog])[0];
+  assert.notEqual(claim.evBasis, "reward_floor");
+  assert.equal(claim.maxReward, 40000);
+  assert.equal(/low 40000 USD/.test(String(claim.evAmountSource || "")), false);
+
+  const storedClaim = annotateExpectedValues([{
+    id: "stored-floor",
+    status: "submitted",
+    sourceJobId: "lead-stored",
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [{
+    id: "lead-stored",
+    payLine: "up to $150,000",
+    amount: "150000",
+    currency: "USD",
+    workBrief: "yes",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low $1,000" },
+  }])[0];
+  assert.equal(storedClaim.evBasis, "reward_floor");
+  assert.equal(storedClaim.evAmountSource, "job:reward floor Low $1,000");
+  assert.equal(storedClaim.ev, 100);
 });

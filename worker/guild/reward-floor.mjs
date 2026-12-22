@@ -8,6 +8,11 @@ import { payAmounts } from "./bounty.mjs";
 const SEVERITY = /\b(informational|low|medium|high|critical)\b/gi;
 const RANK = Object.freeze({ informational: 0, low: 1, medium: 2, high: 3, critical: 4 });
 const TEXT_KEYS = ["reward", "notes", "payLine", "workBrief", "scope", "task"];
+const POOL_PHRASE = /\b(?:prize\s+pool|contest\s+pool|reward\s+pool|pool)\b/i;
+const CONTEST_PHRASE = /\b(?:audit\s+)?(?:contest|competition)\b/i;
+const CAP_WORD = /\b(?:up\s+to|max(?:imum)?)\b/i;
+const TABLE_MONEY = /(?:\$|US\$)\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:USD|USDC|USDT|DAI|CAD)\b/i;
+const TABLE_SEVERITY = /\b(?:informational|low|medium|high|critical)\b/i;
 
 function plainAmount(value) {
   const text = String(value ?? "").replace(/,/g, "").trim();
@@ -30,6 +35,47 @@ function rewardText(record) {
   return parts.join("\n");
 }
 
+function listingBlob(record) {
+  return [
+    record?.kind,
+    record?.title,
+    record?.payLine,
+    record?.reward,
+    record?.notes,
+    record?.workBrief,
+    record?.scope,
+    record?.task,
+    record?.programUrl,
+    record?.url,
+    record?.sourceUrl,
+  ].map((part) => String(part || "")).join("\n");
+}
+
+function contestOrPoolListing(record) {
+  if (!record || typeof record !== "object") return false;
+  if (String(record.kind || "").toLowerCase() === "contest") return true;
+  if ((Array.isArray(record.amounts) ? record.amounts : []).some((row) => String(row?.tier || "").toLowerCase() === "pool")) {
+    return true;
+  }
+  const blob = listingBlob(record);
+  if (POOL_PHRASE.test(blob) || CONTEST_PHRASE.test(blob)) return true;
+  return /\/audit-programs\//i.test(blob);
+}
+
+function listingCapAmount(record) {
+  const candidates = [];
+  const push = (value) => {
+    const amount = plainAmount(value);
+    if (amount) candidates.push(amount);
+  };
+  push(record?.amount);
+  for (const row of Array.isArray(record?.amounts) ? record.amounts : []) push(row?.amount);
+  const text = [record?.payLine, record?.reward].map((part) => String(part || "")).join(" ");
+  for (const row of payAmounts(text)) push(row.amount);
+  if (!candidates.length) return "";
+  return candidates.reduce((best, amount) => (Number(amount) > Number(best) ? amount : best));
+}
+
 function isCap(text, amount) {
   // Program pages put a colon, or a short phrase, between "up to" / "max" and the figure.
   const before = text.slice(Math.max(0, amount.index - 48), amount.index);
@@ -40,6 +86,13 @@ function isRangeTop(text, amount) {
   // "$0 - $50" states no positive minimum. The second figure is the top of that range.
   const before = text.slice(Math.max(0, amount.index - 16), amount.index);
   return /(?:^|\s)(?:\$|US\$)?0\s*[-–—]\s*$/.test(before);
+}
+
+function isPool(text, amount) {
+  // "$40,000 pool" and "prize pool $40,000" are contest totals, not a severity floor.
+  const start = Math.max(0, amount.index - 40);
+  const end = Math.min(String(text || "").length, amount.end + 40);
+  return POOL_PHRASE.test(String(text || "").slice(start, end));
 }
 
 function sameClause(text, start, end) {
@@ -83,7 +136,7 @@ function floorsFromText(text) {
   const mentioned = new Set(marks.map((mark) => mark.rank));
   const grouped = new Map();
   for (const amount of payAmounts(source)) {
-    if (isCap(source, amount) || isRangeTop(source, amount)) continue;
+    if (isCap(source, amount) || isRangeTop(source, amount) || isPool(source, amount)) continue;
     const mark = nearestSeverity(source, amount, marks);
     if (!mark) continue;
     const list = grouped.get(mark.rank);
@@ -106,13 +159,18 @@ function floorsFromText(text) {
 
 function structuredFloors(record, mentioned) {
   const floors = new Map();
+  const poolListing = contestOrPoolListing(record);
+  const cap = poolListing ? listingCapAmount(record) : "";
   for (const row of Array.isArray(record?.amounts) ? record.amounts : []) {
     const tier = String(row?.tier || "").toLowerCase();
+    if (tier === "pool") continue;
     const rank = RANK[tier];
     if (rank == null || mentioned.has(rank)) continue;
     const amount = plainAmount(row?.amount);
     const currency = cleanCurrency(row?.currency);
     if (!amount || !currency) continue;
+    // HackenProof audit contests store the prize-pool total as a synthetic "low" tier.
+    if (poolListing && cap && amount === cap) continue;
     const prior = floors.get(rank);
     if (prior && Number(prior.amount) <= Number(amount)) continue;
     floors.set(rank, { amount, currency, source: (tier + " " + amount + " " + currency).slice(0, 160) });
@@ -125,6 +183,27 @@ function lowest(floors) {
   const rank = Math.min(...floors.keys());
   const floor = floors.get(rank);
   return { amount: floor.amount, currency: floor.currency, source: floor.source };
+}
+
+function usableFloor(record, floor) {
+  if (!floor) return null;
+  const source = String(floor.source || "");
+  if (POOL_PHRASE.test(source)) return null;
+  if (CAP_WORD.test(source) && !/\bmin(?:imum)?\b/i.test(source)) return null;
+  if (contestOrPoolListing(record)) {
+    const cap = listingCapAmount(record);
+    if (cap && floor.amount === cap) return null;
+  }
+  return floor;
+}
+
+function rewardTablePresent(record) {
+  const text = rewardText(record);
+  return TABLE_SEVERITY.test(text) && TABLE_MONEY.test(text);
+}
+
+function structuredSeverityPresent(record) {
+  return (Array.isArray(record?.amounts) ? record.amounts : []).some((row) => RANK[String(row?.tier || "").toLowerCase()] != null);
 }
 
 export function normalizeRewardFloor(value) {
@@ -143,19 +222,19 @@ export function rewardFloorOf(record) {
   for (const [rank, row] of structuredFloors(record, mentioned)) {
     if (!floors.has(rank)) floors.set(rank, row);
   }
-  return lowest(floors);
+  return usableFloor(record, lowest(floors));
 }
 
-// Parsed text wins. A stored floor is used only when the listing has nothing left to read.
+// Parsed text wins. A stored floor is used when the listing has no severity
+// table left to read, including a trimmed admin catalog whose brief is "yes".
+// A pool, a cap, or a contest total is never a stored floor.
 export function statedRewardFloor(record) {
+  if (!record || typeof record !== "object") return null;
   const parsed = rewardFloorOf(record);
   if (parsed) return parsed;
-  if (!record || typeof record !== "object") return null;
-  const stored = normalizeRewardFloor(record.rewardFloor);
+  const stored = usableFloor(record, normalizeRewardFloor(record.rewardFloor));
   if (!stored) return null;
-  if (rewardText(record).trim()) return null;
-  if ((Array.isArray(record.amounts) ? record.amounts : []).some((row) => RANK[String(row?.tier || "").toLowerCase()] != null)) {
-    return null;
-  }
+  if (rewardTablePresent(record)) return null;
+  if (structuredSeverityPresent(record)) return null;
   return stored;
 }

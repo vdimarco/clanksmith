@@ -1313,9 +1313,18 @@ function applyHackenProofRewards(job, bounds) {
   if (!bounds || !missingHackenProofReward(job)) return;
   const min = bounds.min;
   const max = bounds.max;
-  const floor = min || max;
-  if (!floor) return;
   const currency = "USD";
+  // A contest range that starts at $0 has no severity floor. The top figure is the pool.
+  if (!min) {
+    if (!max) return;
+    job.amount = max;
+    job.currency = currency;
+    job.payLine = max + " " + currency;
+    job.amounts = [{ amount: max, currency, tier: "" }];
+    job.rewardFloor = null;
+    return;
+  }
+  const floor = min;
   job.amount = floor;
   job.currency = currency;
   job.payLine = (max && max !== floor ? floor + "-" + max : floor) + " " + currency;

@@ -539,6 +539,15 @@ test("a captured reward table sets the floor to the lowest tier and a cap-only l
   assert.equal(statedRewardFloor({
     reward: "Severity Critical $15,000 - $50,000 High $5,000 - $15,000 Medium $1,000 - $5,000 Low $100 - $1,000",
   }).amount, "100");
+  assert.equal(statedRewardFloor({
+    title: "Beldex Privacy Token Standard audit contest",
+    reward: "Rewards Range of bounty $0 - $40,000 Severity Critical $0 - $16,000 High $0 - $12,000 Medium $0 - $8,000 Low $0 - $2,000",
+  }), null);
+  assert.equal(statedRewardFloor({
+    title: "Audit contest",
+    reward: "$40,000 prize pool. Low Medium High Critical share the pool.",
+    rewardFloor: { amount: "40000", currency: "USD", source: "low 40000 USD" },
+  }), null);
 });
 
 test("refresh reads the program page once and the overview ranks the stored floor", async () => {
@@ -3329,7 +3338,8 @@ test("refreshLeadRewards matches HackenProof programs and audit contests, fills 
   assert.equal(beldex.testMode, "local");
   assert.equal(beldex.amount, "40000");
   assert.equal(beldex.currency, "USD");
-  assert.equal(beldex.rewardFloor.amount, "40000");
+  assert.equal(beldex.rewardFloor, null);
+  assert.equal(statedRewardFloor(beldex), null);
   assert.match(beldex.workBrief, /Clone: git clone https:\/\/github.com\/Beldex-Coin\/beldex\.git/);
   assert.equal(quotedBounty(beldex).amount, "40000");
   assert.equal(String(beldex.repo).includes("hackenproof-public"), false);
