@@ -610,12 +610,22 @@ function duplicativeClaim(claim) {
   return /duplicat/i.test([flags, grade.rationale, claim?.note, claim?.releaseReason, reasons].join("\n"));
 }
 
+// A released automatic claim that was never served is marked on the note
+// ("never served") or by releaseReason "unserved". No worker saw or attempted
+// the issue, so that release is not a prior miss, even when grade is 0 or the
+// stored grade would otherwise look like no payable finding or no deliverable.
+function neverServedRelease(claim) {
+  return /never served/i.test(String(claim?.note || ""))
+    || claim?.releaseReason === "unserved";
+}
+
 // A released Guild draft on this issue, a failed, expired, or rejected attempt,
 // a grade that calls the work duplicative, or a submitted draft graded as having
 // no payable finding or no deliverable. A decline is the member's choice.
-// A release caused by removing the member is not about the issue. Those two do
-// not change the offer. A submitted draft with a real deliverable and a payable
-// finding does not either. Accepted work is not a miss.
+// A release caused by removing the member is not about the issue. A never-served
+// automatic release is not about the issue either. Those three do not change
+// the offer. A submitted draft with a real deliverable and a payable finding
+// does not either. Accepted work is not a miss.
 function claimIsPriorMiss(claim) {
   if (duplicativeClaim(claim)) return true;
   if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
@@ -623,10 +633,12 @@ function claimIsPriorMiss(claim) {
     claim?.status !== "accepted"
     && claim?.declined !== true
     && !/member was removed/i.test(String(claim?.note || ""))
+    && !neverServedRelease(claim)
     && (isNoPayableFinding(claim) || isNoDeliverable(claim))
   ) return true;
   if (claim?.status !== "released" || claim.declined === true) return false;
   if (/member was removed/i.test(String(claim?.note || ""))) return false;
+  if (neverServedRelease(claim)) return false;
   return true;
 }
 
