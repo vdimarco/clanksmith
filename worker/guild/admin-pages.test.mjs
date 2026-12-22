@@ -1002,6 +1002,55 @@ test("owner delivery section omits unsafe upstream URLs and escapes the href", (
   assert.match(escaped, /<a href="https:\/\/example.com\/issue\?q=%22onclick=%22alert\(1\)" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
 });
 
+test("owner delivery section lists linked submissions awaiting a payer outcome", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const page = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [],
+          awaitingOutcome: [{
+            id: "awaiting-1",
+            title: "Linked Expensify finding",
+            acceptedAt,
+            payer: "Expensify",
+            ev: 120,
+            grade: 80,
+            maxReward: 250,
+            currency: "USD",
+            externalUrl: "https://github.com/Expensify/App/issues/1#issuecomment-9",
+          }, {
+            id: "awaiting-ungraded",
+            title: "Ungraded linked finding",
+            acceptedAt,
+            payer: "Ubiquity",
+            ev: 0,
+            grade: null,
+            maxReward: 37.5,
+            currency: "USD",
+            externalUrl: "http://example.com/not-https",
+          }],
+        },
+      },
+    },
+  });
+  assert.match(page, /id="owner-delivery"/);
+  assert.match(page, /<h3>Awaiting payer outcome<\/h3>/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=awaiting-1">Linked Expensify finding<\/a>/);
+  assert.match(page, /accepted 2026-12-20 00:00 UTC/);
+  assert.match(page, /Expensify/);
+  assert.match(page, /EV \$120/);
+  assert.match(page, /stated \$250 USD/);
+  assert.match(page, /grade 80/);
+  assert.match(page, /<a href="https:\/\/github.com\/Expensify\/App\/issues\/1#issuecomment-9" target="_blank" rel="noopener noreferrer">submission<\/a>/);
+  assert.match(page, /<a href="\/guild\/admin\/claim\?id=awaiting-ungraded">Ungraded linked finding<\/a>/);
+  assert.match(page, /stated \$37\.5 USD/);
+  assert.match(page, /ungraded/);
+  assert.doesNotMatch(page, /href="http:\/\/example.com\/not-https"/);
+  assert.doesNotMatch(page, /These accepted claims do not have an external submission link yet/);
+});
+
 function deadReviewWorld() {
   const payable = (id, title, extra = {}) => ({
     id,

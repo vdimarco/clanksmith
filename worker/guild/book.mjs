@@ -3495,6 +3495,38 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
     });
 }
 
+function ownerAwaitingExternalUrl(claim) {
+  return ownerQueueHttpsUrl(claim?.deliverableUrl) || ownerQueueHttpsUrl(claim?.outcomeUrl) || "";
+}
+
+// Linked accepted paid claims waiting on a recorded payer paid/rejected result.
+// Read-only admin view. Does not change payouts, the ledger, or work allocation.
+function ownerAwaitingOutcome(claims, jobs = []) {
+  const rows = Array.isArray(claims) ? claims : [];
+  const valued = annotateExpectedValues(rows, jobs);
+  return valued
+    .filter((claim) => payerDeliveryClaim(claim) && hasPayerLink(claim) && !OUTSIDE_OUTCOMES.has(claim?.outcome) && !closedForCollection(claim))
+    .map((claim) => {
+      const job = catalogJob(claim, jobs);
+      const maxReward = ownerQueueMaxReward(claim);
+      return {
+        id: claim.id,
+        title: claim.title || claim.jobId || claim.id,
+        acceptedAt: acceptedAt(claim),
+        payer: quotedBounty(claim).payer,
+        ev: Number(claim.ev) || 0,
+        grade: ownerQueueGrade(claim),
+        maxReward,
+        currency: ownerQueueCurrency(claim, job, maxReward),
+        externalUrl: ownerAwaitingExternalUrl(claim),
+      };
+    })
+    .sort((a, b) => (b.ev - a.ev)
+      || ((Number(b.maxReward) || 0) - (Number(a.maxReward) || 0))
+      || (a.acceptedAt - b.acceptedAt)
+      || String(a.id).localeCompare(String(b.id)));
+}
+
 // A submitted or accepted base batch is settled. The next batch reuses the same trial parameters under a new id.
 function withResearchGeneration(jobs, claims) {
   const list = jobs || [];
@@ -7156,6 +7188,7 @@ export class GuildBook {
       overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
       overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs, catalog);
+      overview.delivery.awaitingOutcome = ownerAwaitingOutcome(this.state.claims, catalog);
       overview.serving = servingOverview(this.state.serving, now);
       const dropView = dropsOverview(this.state.drops, now);
       overview.declines24h = dropView.declines24h;
