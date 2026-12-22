@@ -1662,6 +1662,10 @@ function leadUrlForm(id) {
   return `<form method="post" action="/guild/admin/lead-url"><input type="hidden" name="id" value="${esc(id)}"><input name="url" type="url" required placeholder="https://github.com/org/repo or program URL"><button class="btn" type="submit">Save URL</button></form>`;
 }
 
+function clearFailureHoldForm(jobId) {
+  return `<form method="post" action="/guild/admin/clear-failure-hold"><input type="hidden" name="jobId" value="${esc(jobId)}"><button class="btn" type="submit">Clear hold</button></form>`;
+}
+
 function briefGapsSection(overview) {
   const gaps = Array.isArray(overview?.briefGaps) ? overview.briefGaps : [];
   if (!gaps.length) return "";
@@ -1725,10 +1729,12 @@ function failureHoldsSection(overview) {
     if (reasons) extras.push(esc(reasons));
     const url = httpsUrl(row.url);
     if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
-    return `<div class="row"><span>${esc(row.title || row.jobId)}</span><span class="meta">${extras.join(" · ")}</span></div>`;
+    const jobId = String(row.jobId || "");
+    const urlForm = jobId.startsWith("lead-") ? leadUrlForm(jobId) : "";
+    return `<div class="row"><span>${esc(row.title || row.jobId)}</span><span class="meta">${extras.join(" · ")}</span></div>${urlForm}${clearFailureHoldForm(jobId)}`;
   }).join("");
   return `<div id="failure-holds"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Failure-held jobs</h3>
-<p class="meta">These paid jobs stay off the worker queue while repeated quality or model failures hold them. Holds expire on their own.</p>
+<p class="meta">These paid jobs stay off the worker queue while repeated quality or model failures hold them. Holds expire on their own. Attach a repository or program URL to a stored lead, or clear a hold, to return the job to the paid queue.</p>
 ${rows}</div>`;
 }
 
@@ -1914,6 +1920,8 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "lead-updated" ? "Lead URL saved."
     : notice === "lead-invalid" ? "That URL cannot resolve this lead. Use a repository or program page."
     : notice === "lead-missing" ? "That lead was not found."
+    : notice === "hold-cleared" ? "Failure hold cleared."
+    : notice === "hold-missing" ? "That failure hold was not found."
     : noticeText(notice);
   if (page === "attribution") {
     const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);

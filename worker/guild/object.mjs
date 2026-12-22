@@ -109,6 +109,7 @@ const METHODS = new Set([
   "watchJobs",
   "closeDeadJobs",
   "reopenJob",
+  "clearFailureHold",
   "reopenDraftCloses",
   "settleStaleHolds",
 ]);

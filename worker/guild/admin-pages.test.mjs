@@ -1469,3 +1469,69 @@ test("the leads page lists failure-held paid jobs by stated reward with reasons,
   assert.doesNotMatch(section, /href="javascript:alert\(1\)"/);
   assert.equal((section.match(/>source<\/a>/g) || []).length, 2);
 });
+
+test("the leads page lets admins attach URLs to stored failure-held leads and clear any failure hold", () => {
+  const holdUntil = Date.parse("2026-12-23T07:00:00Z");
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        failureHolds: [
+          {
+            jobId: "lead-sky",
+            title: "Sky bug bounty",
+            payer: "Sky",
+            amount: "10000000",
+            currency: "USD",
+            url: "https://x.com/sky/status/1",
+            count: 2,
+            workers: 2,
+            holdUntil,
+            reasons: [{ reason: "quality:no_evidence", count: 2 }],
+          },
+          {
+            jobId: "gh-hold-board",
+            title: "Board paid hold",
+            payer: "Immunefi",
+            amount: "3500",
+            currency: "USD",
+            url: "https://immunefi.com/bug-bounty/board/information",
+            count: 3,
+            workers: 1,
+            holdUntil,
+            reasons: [{ reason: "grade:no_deliverable", count: 3 }],
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="failure-holds"/);
+  const section = page.split('id="failure-holds"')[1].split("</section>")[0];
+  assert.match(section, /Sky bug bounty/);
+  assert.match(section, /Board paid hold/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/lead-url">/);
+  assert.match(section, /<input type="hidden" name="id" value="lead-sky">/);
+  assert.match(section, /name="url" type="url" required placeholder="https:\/\/github.com\/org\/repo or program URL"/);
+  assert.match(section, />Save URL</);
+  assert.equal((section.match(/action="\/guild\/admin\/lead-url"/g) || []).length, 1);
+  assert.doesNotMatch(section, /name="id" value="gh-hold-board"/);
+  assert.match(section, /<form method="post" action="\/guild\/admin\/clear-failure-hold">/);
+  assert.match(section, /<input type="hidden" name="jobId" value="lead-sky">/);
+  assert.match(section, /<input type="hidden" name="jobId" value="gh-hold-board">/);
+  assert.match(section, />Clear hold</);
+  assert.equal((section.match(/action="\/guild\/admin\/clear-failure-hold"/g) || []).length, 2);
+
+  const cleared = renderAdmin({
+    page: "leads",
+    notice: "hold-cleared",
+    state: { overview: { counts: { leads: 1 }, failureHolds: [] } },
+  });
+  assert.match(cleared, /Failure hold cleared/);
+  const missing = renderAdmin({
+    page: "leads",
+    notice: "hold-missing",
+    state: { overview: { counts: { leads: 1 }, failureHolds: [] } },
+  });
+  assert.match(missing, /That failure hold was not found/);
+});
