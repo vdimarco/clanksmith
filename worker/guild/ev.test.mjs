@@ -1949,3 +1949,155 @@ test("contest prize pools are not reward floors and do not outrank real severity
   assert.equal(storedClaim.evAmountSource, "job:reward floor Low $1,000");
   assert.equal(storedClaim.ev, 100);
 });
+
+test("fixed single-issue code_bounty leads price as posted rewards", () => {
+  const issue = "https://github.com/tenstorrent/tt-metal/issues/69167";
+  const tenstorrent = {
+    id: "lead-fb076916042f38a0",
+    kind: "code_bounty",
+    title: "Tenstorrent tt-metal #69167: fix ttnn.linear",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    currency: "USD",
+    programUrl: issue,
+    sourceUrl: issue,
+    workBrief: "Code bounty. Clone the repository locally. Program: " + issue + ".",
+    repo: "https://github.com/tenstorrent/tt-metal",
+    payerScore: 1,
+  };
+  const ubiquity = {
+    id: "lead-ubiquity-devpool",
+    kind: "code_bounty",
+    title: "Ubiquity DevPool $37.50",
+    payLine: "$37.50 USD",
+    amount: "37.50",
+    currency: "USD",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/12",
+    workBrief: "Program: https://github.com/ubiquity/ubiquity-dollar/issues/12.",
+    repo: "https://github.com/ubiquity/ubiquity-dollar",
+  };
+  const expensify = {
+    id: "lead-expensify-250",
+    kind: "code_bounty",
+    title: "[$250] Sort the expense list",
+    payLine: "$250 USD",
+    amount: "250",
+    currency: "USD",
+    sourceUrl: "https://github.com/Expensify/App/issues/102630",
+    workBrief: "Program: https://github.com/Expensify/App/issues/102630.",
+    repo: "https://github.com/Expensify/App",
+  };
+
+  const offers = Object.fromEntries(jobExpectedValues([tenstorrent, ubiquity, expensify]).map((row) => [row.id, row]));
+  assert.equal(offers[tenstorrent.id].evBasis, "priced");
+  assert.equal(offers[tenstorrent.id].ev, 1500);
+  assert.equal(offers[ubiquity.id].evBasis, "priced");
+  assert.equal(offers[ubiquity.id].ev, 18.75);
+  assert.equal(offers[expensify.id].evBasis, "priced");
+  assert.equal(offers[expensify.id].ev, 125);
+
+  const ranked = orderJobsByExpectedValue([ubiquity, tenstorrent, expensify]);
+  assert.deepEqual(ranked.map((row) => row.job.id), [tenstorrent.id, expensify.id, ubiquity.id]);
+  assert.ok(ranked.every((row) => row.ev > 0));
+
+  const draft = {
+    id: "90e4c55b-9a83-4dfc-ba58-c91c70032a92",
+    status: "submitted",
+    title: "Proposal draft: Tenstorrent tt-metal #69167: fix ttnn.linear",
+    jobId: "draft-" + tenstorrent.id,
+    sourceJobId: tenstorrent.id,
+    payLine: "Private draft for review",
+    amount: null,
+    reviewBrief: tenstorrent.workBrief,
+    grade: { score: 80 },
+    payerScore: 1,
+  };
+  const claim = claimExpectedValue(draft, { jobs: [tenstorrent] });
+  assert.equal(claim.evBasis, "priced");
+  // $3,000 posted, grade 80, payer score 1, submitted: 3000 * 0.8 * 0.25 * 0.5.
+  assert.equal(claim.ev, 300);
+  const annotated = annotateExpectedValues([draft], [tenstorrent])[0];
+  assert.equal(annotated.evBasis, "priced");
+  assert.equal(annotated.maxReward, undefined);
+  assert.equal(annotated.amount, null);
+
+  const briefOnly = claimExpectedValue({
+    ...draft,
+    id: "brief-only",
+    offerMark: "$3,000 USD|3000|USD\n" + tenstorrent.workBrief + "\n",
+    kind: "code_bounty",
+  });
+  assert.equal(briefOnly.evBasis, "job_program");
+  assert.equal(briefOnly.ev, 300);
+
+  const capped = (payLine, amount) => ({
+    ...tenstorrent,
+    id: "lead-cap-" + payLine.replace(/[^a-z0-9]+/gi, "-"),
+    payLine,
+    amount,
+  });
+  for (const [payLine, amount] of [
+    ["up to $500", "500"],
+    ["max $1,000", "1000"],
+    ["maximum $1,000", "1000"],
+    ["$100-$500", "100"],
+    ["$100–$500", "100"],
+    ["$100 to $500", "100"],
+    ["starting at $100", "100"],
+    ["from $100", "100"],
+    ["$500 pool", "500"],
+    ["pool $500", "500"],
+  ]) {
+    const job = capped(payLine, amount);
+    const offer = jobExpectedValues([job])[0];
+    assert.equal(offer.evBasis, "program_max", payLine);
+    assert.equal(offer.ev, 0, payLine);
+    const pricedClaim = claimExpectedValue({
+      id: "claim-" + job.id,
+      status: "submitted",
+      sourceJobId: job.id,
+      jobId: "draft-" + job.id,
+      payLine: "Private draft for review",
+      amount: null,
+      reviewBrief: job.workBrief,
+      grade: { score: 80 },
+      payerScore: 1,
+    }, { jobs: [job] });
+    assert.equal(pricedClaim.evBasis, "program_max", payLine);
+    assert.equal(pricedClaim.ev, 0, payLine);
+  }
+
+  const repoLead = {
+    ...tenstorrent,
+    id: "lead-repo-only",
+    programUrl: "https://github.com/tenstorrent/tt-metal",
+    sourceUrl: "https://github.com/tenstorrent/tt-metal",
+    workBrief: "Code bounty. Clone the repository locally. Program: https://github.com/tenstorrent/tt-metal.",
+  };
+  assert.equal(jobExpectedValues([repoLead])[0].evBasis, "program_max");
+  assert.equal(jobExpectedValues([repoLead])[0].ev, 0);
+  assert.equal(claimExpectedValue({
+    id: "repo-claim",
+    status: "submitted",
+    sourceJobId: repoLead.id,
+    payLine: "Private draft for review",
+    amount: null,
+    reviewBrief: repoLead.workBrief,
+    grade: { score: 80 },
+  }, { jobs: [repoLead] }).evBasis, "program_max");
+
+  for (const kind of ["bug_bounty", "contest"]) {
+    const job = { ...tenstorrent, id: "lead-" + kind, kind, payLine: "$3,000 USD" };
+    assert.equal(jobExpectedValues([job])[0].evBasis, "program_max", kind);
+    assert.equal(jobExpectedValues([job])[0].ev, 0, kind);
+    assert.equal(claimExpectedValue({
+      id: "claim-" + kind,
+      status: "submitted",
+      sourceJobId: job.id,
+      payLine: "Private draft for review",
+      amount: null,
+      reviewBrief: job.workBrief,
+      grade: { score: 80 },
+    }, { jobs: [job] }).evBasis, "program_max", kind);
+  }
+});

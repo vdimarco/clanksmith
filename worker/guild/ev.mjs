@@ -6,7 +6,8 @@
 // that figure on the job amount, and a proposal draft leaves its own amount empty.
 // Scout text often drops those words ("$250,000 pool", "$250K", "$3,000"). Any
 // amount on a lead job is still a cap, unless the pay line is an explicit posted
-// reward for that work. The cap is reported as maxReward and is not the ev amount.
+// reward for that work, or the lead is a fixed-price code_bounty for one GitHub
+// issue. The cap is reported as maxReward and is not the ev amount.
 // With only a cap, ev uses a stated reward floor when the listing already has
 // one, otherwise the program's median posted reward, otherwise 0. The floor is
 // the lowest tier on the job, its stored reward table, or the claim's copied
@@ -25,7 +26,7 @@
 
 import { crowdCount } from "./competition.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { payerOf, quotedBounty } from "./bounty.mjs";
+import { payAmounts, payerOf, quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
 import { isProximityRecord, proximityOfferUsd } from "./proximity.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
@@ -73,6 +74,8 @@ function roundUsd(value) {
 }
 
 const CAP_PHRASE = /\b(?:up\s+to|max(?:imum)?)\b/i;
+const GITHUB_ISSUE_URL = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9]\d*/i;
+const RANGE_OR_OPEN_AMOUNT = /(?:\$\s*)?\d[\d,]*(?:\.\d+)?\s*(?:[-–—]|\bto\b)\s*(?:\$\s*)?\d|\bstarting\s+at\b|\bfrom\s+\$?\d|\bpool\b/i;
 
 function isLeadRecord(record) {
   return /^(?:draft-)?lead-/.test(String(record?.id || ""));
@@ -82,7 +85,73 @@ function isPostedRewardLine(record) {
   return /posted reward/i.test(String(record?.payLine || ""));
 }
 
-function rewardReading(record) {
+function fieldText(record, key) {
+  return String(record?.[key] || "");
+}
+
+function leadKind(record, companion) {
+  return fieldText(record, "kind") || fieldText(companion, "kind");
+}
+
+function githubIssueText(record) {
+  return ["programUrl", "sourceUrl", "url", "workBrief", "reviewBrief"].map((key) => fieldText(record, key)).join("\n");
+}
+
+function hasGithubIssueUrl(record, companion) {
+  return GITHUB_ISSUE_URL.test(githubIssueText(record)) || GITHUB_ISSUE_URL.test(githubIssueText(companion));
+}
+
+function statedPayText(record, companion) {
+  return [record?.payLine, record?.reward, companion?.payLine, companion?.reward]
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+function multiTierAmounts(record) {
+  const seen = new Set();
+  for (const row of Array.isArray(record?.amounts) ? record.amounts : []) {
+    const amount = String(row?.amount || "").trim();
+    if (amount) seen.add(amount);
+  }
+  return seen.size > 1;
+}
+
+function fixedSingleAmount(text) {
+  if (!text || CAP_PHRASE.test(text) || RANGE_OR_OPEN_AMOUNT.test(text)) return false;
+  const found = payAmounts(text);
+  if (!found.length) return false;
+  const unique = new Set(found.map((row) => row.amount + ":" + row.currency));
+  return unique.size === 1;
+}
+
+// A lead amount is a posted reward only for one unpaid-free, fixed-price GitHub issue.
+function isFixedIssueCodeBounty(record, companion) {
+  if (leadKind(record, companion) !== "code_bounty") return false;
+  if (!hasGithubIssueUrl(record, companion)) return false;
+  if (saysUnpaid(record, companion)) return false;
+  if (multiTierAmounts(record) || multiTierAmounts(companion)) return false;
+  return fixedSingleAmount(statedPayText(record, companion));
+}
+
+function priceCompanion(record, job) {
+  if (!job || job === record) return record;
+  return {
+    kind: record?.kind || job.kind,
+    programUrl: record?.programUrl || job.programUrl,
+    sourceUrl: record?.sourceUrl || job.sourceUrl,
+    url: record?.url || job.url,
+    workBrief: record?.workBrief || job.workBrief,
+    reviewBrief: record?.reviewBrief || job.reviewBrief,
+    payLine: record?.payLine || job.payLine,
+    reward: record?.reward || job.reward,
+    title: record?.title || job.title,
+    offerMark: record?.offerMark || job.offerMark,
+    amounts: record?.amounts || job.amounts,
+  };
+}
+
+function rewardReading(record, companion) {
   if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
   const price = quotedBounty(record);
   const amount = Number(price?.amount);
@@ -92,7 +161,10 @@ function rewardReading(record) {
   if (finite && CAP_PHRASE.test(line)) return { postedUsd: null, maxReward: amount, currency };
   const rate = USD_RATE[currency || ""];
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
-  if (isLeadRecord(record) && !isPostedRewardLine(record)) return { postedUsd: null, maxReward: amount, currency };
+  if (isLeadRecord(record) && !isPostedRewardLine(record)) {
+    if (isFixedIssueCodeBounty(record, companion)) return { postedUsd: amount * rate, maxReward: null, currency };
+    return { postedUsd: null, maxReward: amount, currency };
+  }
   return { postedUsd: amount * rate, maxReward: null, currency };
 }
 
@@ -358,9 +430,9 @@ function rewardPool(claims, jobs, testIds) {
   const covered = new Set();
   rows.forEach((claim, index) => {
     if (isProximityRecord(claim) || testIds?.has(claim.memberId)) return;
-    const usd = rewardReading(claim).postedUsd;
-    if (usd == null) return;
     const job = links[index];
+    const usd = rewardReading(claim, job).postedUsd;
+    if (usd == null) return;
     add(programKey(claim, job), usd);
     if (job?.id) covered.add(String(job.id));
   });
@@ -374,8 +446,8 @@ function rewardPool(claims, jobs, testIds) {
 }
 
 function pricedAmount(record, job, pool) {
-  const own = rewardReading(record);
-  const fromJob = job ? rewardReading(job) : null;
+  const own = rewardReading(record, job);
+  const fromJob = job ? rewardReading(job, record) : null;
   let amount = own.postedUsd;
   let evAmountSource = amount != null ? amountSource("claim", record) : "";
   let maxReward = own.maxReward;
@@ -393,7 +465,7 @@ function pricedAmount(record, job, pool) {
   // A cap stays a cap. Unpaid research is not given a number.
   if (amount == null && maxReward == null && claimRecord(record) && !saysUnpaid(record, job)) {
     const stored = offerListing(record);
-    const read = stored ? rewardReading(stored) : null;
+    const read = stored ? rewardReading(stored, priceCompanion(record, job)) : null;
     if (read?.postedUsd != null) {
       amount = read.postedUsd;
       evAmountSource = "job_program";
@@ -607,7 +679,7 @@ function offerTier(job, ev, catalog) {
 
 // Ranking-only USD cap. Never used as the offer amount or claim price.
 function rankingCapUsd(record) {
-  const reading = rewardReading(record);
+  const reading = rewardReading(record, record);
   if (reading.maxReward == null) return null;
   const rate = USD_RATE[String(reading.currency || "").toUpperCase()];
   if (rate == null) return null;
