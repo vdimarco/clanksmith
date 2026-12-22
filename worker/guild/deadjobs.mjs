@@ -34,7 +34,12 @@ function expensifyTarget(target) {
 }
 
 const INELIGIBLE_LABELS = ["internal", "reviewing", "proposal accepted", "hold"];
-const PAID_LABELS = ["paid", "bounty paid", "awarded", "bounty awarded"];
+const PAID_LABELS = [
+  "paid", "bounty paid", "awarded", "bounty awarded",
+  "bounty claimed", "pending payout", "awaiting payout", "payout pending",
+  "rewarded", "bounty rewarded",
+];
+const REJECTED_LABELS = ["duplicate", "wontfix", "won't fix", "invalid"];
 
 function ineligibleLabel(labels) {
   return labels.some((name) => INELIGIBLE_LABELS.includes(String(name || "").trim().toLowerCase()));
@@ -42,6 +47,10 @@ function ineligibleLabel(labels) {
 
 function paidLabel(labels) {
   return labels.some((name) => PAID_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function rejectedLabel(labels) {
+  return labels.some((name) => REJECTED_LABELS.includes(String(name || "").trim().toLowerCase()));
 }
 
 function listedRecord(job, listedById) {
@@ -80,6 +89,10 @@ function rotateJobs(jobs, offset) {
 
 export function githubDecision(issue, target = {}) {
   if (!issue || issue.message === "Not Found" || issue.state === "closed") return { close: true, reason: "github_closed" };
+  // /issues/{number} returns pull_request when the target is a PR, not an issue.
+  if (issue.pull_request) return { close: true, reason: "pull_request" };
+  // A locked conversation cannot take new proposals or submissions.
+  if (issue.locked === true) return { close: true, reason: "github_locked" };
   if (target?.isLead && !Array.isArray(issue.labels)) return { close: false };
   const labels = (issue.labels || []).map((label) => (typeof label === "string" ? label : label?.name || ""));
   const bounty = labels.some((name) => /bounty|help wanted/i.test(name));
@@ -98,6 +111,7 @@ export function githubDecision(issue, target = {}) {
     // terminal paid/awarded label is present. Assignees alone are not enough:
     // maintainers often self-assign open bounties.
     if (!expensifyLead(target) && paidLabel(labels)) return { close: true, reason: "bounty_paid" };
+    if (!expensifyLead(target) && rejectedLabel(labels)) return { close: true, reason: "ineligible_label" };
     return { close: false };
   }
   if (!bounty) return { close: true, reason: "bounty_label" };
@@ -167,6 +181,8 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   const remember = async (cacheKey, target, issue) => {
     const stored = { state: issue.state, labels: issue.labels || [], message: issue.message || "" };
     // Keep the signal across cache hits and aliases, without storing the task text.
+    if (issue.pull_request) stored.pull_request = true;
+    if (issue.locked === true) stored.locked = true;
     const marker = String(issue.title || "").match(PAYMENT_PREFIX);
     if (marker && Array.isArray(issue.labels)) stored.title = marker[0];
     const comments = parseCount(issue?.comments);
