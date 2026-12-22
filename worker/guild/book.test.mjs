@@ -8675,3 +8675,262 @@ test("overview.failureHolds ranks held paid jobs by stated reward and keeps job 
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
 });
+
+test("clearing a worker paid-draft pause lifts it, later failures pause again, and the clear survives a restart", async () => {
+  const now = Date.parse("2026-12-22T08:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const paid = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const jobs = [
+    paid("x-pause-clear-a", "3500"),
+    paid("x-pause-clear-b", "2500"),
+    paid("x-pause-clear-c", "2000"),
+    paid("x-pause-clear-d", "1500"),
+    paid("x-pause-clear-e", "1200"),
+    paid("x-pause-clear-f", "1100"),
+    paid("x-pause-clear-g", "1000"),
+  ];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "clear-pause@example.com", handle: "clearpause", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const workerId = "worker-pause-clear";
+  const pull = (at) => desk.nextWork({
+    memberId: member.id, workerId, now: at, draftOnly: true, jobs,
+  });
+  const fail = async (taken, at) => {
+    const failed = await desk.updateWorkerDraft({
+      action: "failed", memberId: member.id, workerId, claimId: taken.claimId,
+      reason: "quality_failed", detail: "no_evidence", now: at,
+    });
+    assert.equal(failed.ok, true);
+  };
+
+  const first = await pull(now);
+  assert.equal(first.state, "assigned");
+  await fail(first, now + 1);
+  const second = await pull(now + 2);
+  assert.equal(second.state, "assigned");
+  await fail(second, now + 3);
+  const third = await pull(now + 4);
+  assert.equal(third.state, "assigned");
+  await fail(third, now + 5);
+
+  const pausedAt = now + 6;
+  const paused = await pull(pausedAt);
+  assert.equal(paused.state, "waiting");
+  assert.equal(paused.reason, "paid_draft_pause");
+  const before = await desk.adminState({ now: pausedAt, jobs });
+  assert.equal(before.overview.paidDraftPauses.length, 1);
+  assert.equal(before.overview.paidDraftPauses[0].workerId, workerId);
+  const claimsBefore = structuredClone(desk.state.claims);
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauseClears"), true);
+  assert.deepEqual(emptyBook().paidDraftPauseClears, {});
+
+  const missing = await desk.clearPaidDraftPause({ workerId: "", now: pausedAt + 1 });
+  assert.deepEqual(missing, { ok: false, reason: "missing" });
+  const unknown = await desk.clearPaidDraftPause({ workerId: "no-such-worker", now: pausedAt + 1 });
+  assert.deepEqual(unknown, { ok: false, reason: "missing" });
+
+  const cleared = await desk.clearPaidDraftPause({ workerId, now: pausedAt + 2 });
+  assert.deepEqual(cleared, { ok: true, workerId });
+  assert.equal(desk.state.paidDraftPauseClears[workerId], pausedAt + 2);
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.equal(desk.state.ledger.length, 0);
+
+  const afterClear = await desk.adminState({ now: pausedAt + 3, jobs });
+  assert.equal(afterClear.overview.paidDraftPauses.length, 0);
+  const served = await pull(pausedAt + 4);
+  assert.equal(served.state, "assigned");
+  assert.equal(jobs.some((job) => job.id === served.job.id), true);
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state, { persist: (state) => restart.save(state) });
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(restored.state.paidDraftPauseClears[workerId], pausedAt + 2);
+  const kept = await restored.adminState({ now: pausedAt + 5, jobs });
+  assert.equal(kept.overview.paidDraftPauses.length, 0);
+  const keptServed = await restored.nextWork({
+    memberId: member.id, workerId, now: pausedAt + 6, draftOnly: true, jobs,
+  });
+  assert.equal(keptServed.state, "assigned");
+
+  const failRestored = async (taken, at) => {
+    const failed = await restored.updateWorkerDraft({
+      action: "failed", memberId: member.id, workerId, claimId: taken.claimId,
+      reason: "quality_failed", detail: "no_evidence", now: at,
+    });
+    assert.equal(failed.ok, true);
+  };
+  await failRestored(keptServed, pausedAt + 7);
+  const again = await restored.nextWork({
+    memberId: member.id, workerId, now: pausedAt + 8, draftOnly: true, jobs,
+  });
+  assert.equal(again.state, "assigned");
+  await failRestored(again, pausedAt + 9);
+  const thirdAfter = await restored.nextWork({
+    memberId: member.id, workerId, now: pausedAt + 10, draftOnly: true, jobs,
+  });
+  assert.equal(thirdAfter.state, "assigned");
+  await failRestored(thirdAfter, pausedAt + 11);
+
+  const repaused = await restored.nextWork({
+    memberId: member.id, workerId, now: pausedAt + 12, draftOnly: true, jobs,
+  });
+  assert.equal(repaused.state, "waiting");
+  assert.equal(repaused.reason, "paid_draft_pause");
+  const pausedView = await restored.adminState({ now: pausedAt + 12, jobs });
+  assert.equal(pausedView.overview.paidDraftPauses.length, 1);
+  assert.equal(pausedView.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(pausedView.overview.paidDraftPauses[0].failures, 3);
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
+});
+
+test("POST /guild/admin/clear-paid-draft-pause requires admin auth and lifts the pause for HTML and JSON", async () => {
+  const now = Date.now();
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const paid = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const jobs = [
+    paid("x-http-pause-a", "3500"),
+    paid("x-http-pause-b", "2500"),
+    paid("x-http-pause-c", "2000"),
+    paid("x-http-pause-d", "1500"),
+  ];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(book, { email: "http-pause@example.com", handle: "httppause", skills: "" });
+  await book.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const workerId = "worker-http-pause";
+  const pull = (at) => book.nextWork({
+    memberId: member.id, workerId, now: at, draftOnly: true, jobs,
+  });
+  const fail = async (taken, at) => {
+    const failed = await book.updateWorkerDraft({
+      action: "failed", memberId: member.id, workerId, claimId: taken.claimId,
+      reason: "quality_failed", detail: "no_evidence", now: at,
+    });
+    assert.equal(failed.ok, true);
+  };
+  await fail(await pull(now), now + 1);
+  await fail(await pull(now + 2), now + 3);
+  await fail(await pull(now + 4), now + 5);
+  const paused = await pull(now + 6);
+  assert.equal(paused.reason, "paid_draft_pause");
+
+  const env = {
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: "review-secret",
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+  };
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ workerId }),
+  }), env);
+  assert.equal(denied.status, 401);
+
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: "review-secret" }).toString(),
+  }), env);
+  const cookieMatch = (login.headers.get("set-cookie") || "").match(/guild_admin=([^;]+)/);
+  assert.ok(cookieMatch, login.headers.get("set-cookie") || String(login.status));
+  const cookie = "guild_admin=" + decodeURIComponent(cookieMatch[1]);
+
+  const badOrigin = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://evil.example",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ workerId }).toString(),
+  }), env);
+  assert.equal(badOrigin.status, 403);
+
+  const missing = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ workerId: "no-such-worker" }).toString(),
+  }), env);
+  assert.equal(missing.status, 303);
+  assert.equal(missing.headers.get("location"), "https://clanksmith.com/guild/admin/claims?notice=pause-missing");
+
+  const jsonMissing = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: { authorization: "Bearer review-secret", accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "no-such-worker" }),
+  }), env);
+  assert.equal(jsonMissing.status, 404);
+  assert.deepEqual(await jsonMissing.json(), { ok: false, error: "missing" });
+
+  const jsonCleared = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: { authorization: "Bearer review-secret", accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ workerId }),
+  }), env);
+  assert.equal(jsonCleared.status, 200);
+  assert.deepEqual(await jsonCleared.json(), { ok: true, workerId });
+
+  const cleared = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-paid-draft-pause", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ id: workerId, next: "/guild/admin" }).toString(),
+  }), env);
+  assert.equal(cleared.status, 303);
+  assert.equal(cleared.headers.get("location"), "https://clanksmith.com/guild/admin?notice=pause-cleared");
+
+  const after = await book.adminState({ now: Date.now(), jobs });
+  assert.equal(after.overview.paidDraftPauses.length, 0);
+  const served = await pull(Date.now());
+  assert.equal(served.state, "assigned");
+  assert.equal(book.state.ledger.length, 0);
+
+  const page = renderAdmin({ state: after, notice: "pause-cleared", page: "claims", now: Date.now() });
+  assert.match(page, /Paid-draft pause cleared/);
+
+  store.save(book.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = await restored.adminState({ now: Date.now(), jobs });
+  assert.equal(kept.overview.paidDraftPauses.length, 0);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+});

@@ -2073,6 +2073,26 @@ async function adminClearFailureHold(request, env) {
   }
 }
 
+async function adminClearPaidDraftPause(request, env) {
+  const auth = await adminAuth(request, env);
+  if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
+  let input;
+  try { input = await readBody(request); } catch (error) { return fail(request, "That form is too large.", error.status || 413); }
+  const workerId = String(input.workerId || input.id || "").trim();
+  try {
+    const result = await deskCall(env, "clearPaidDraftPause", { workerId, now: Date.now() });
+    if (!result?.ok) {
+      if (wantsJson(request)) return json({ ok: false, error: result?.reason || "missing" }, 404);
+      return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=pause-missing"));
+    }
+    if (wantsJson(request)) return json({ ok: true, workerId: result.workerId });
+    return redirect(safeAdminNext(request, input.next, "/guild/admin/claims?notice=pause-cleared"));
+  } catch (error) {
+    console.log(JSON.stringify({ event: "guild.clear_paid_draft_pause", result: error?.code || "error" }));
+    return fail(request, "The guild desk is not ready.", 503);
+  }
+}
+
 async function adminImportLeads(request, env) {
   const auth = await adminAuth(request, env);
   if (!auth.ok) return json({ error: auth.status === 404 ? "not found" : "unauthorized" }, auth.status);
@@ -3056,6 +3076,7 @@ async function handleGuildRequest(request, env, ctx) {
   if (path === "/guild/admin/import-leads") return request.method === "POST" ? adminImportLeads(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/lead-url") return request.method === "POST" ? adminLeadUrl(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/clear-failure-hold") return request.method === "POST" ? adminClearFailureHold(request, env) : json({ error: "method" }, 405);
+  if (path === "/guild/admin/clear-paid-draft-pause") return request.method === "POST" ? adminClearPaidDraftPause(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/reinstate") return request.method === "POST" ? adminMembership(request, env, true) : json({ error: "method" }, 405);
   if (path === "/guild/admin/remove") return request.method === "POST" ? adminMembership(request, env) : json({ error: "method" }, 405);
   if (path === "/guild/admin/resend-signin") return request.method === "POST" ? adminResendSignin(request, env) : json({ error: "method" }, 405);
