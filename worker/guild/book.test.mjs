@@ -1725,6 +1725,135 @@ test("a decline keeps the job from that member and does not block everyone", asy
   assert.equal(other.job.id, jobA.id);
 });
 
+test("a worker-busy decline does not block another worker on the same member", async () => {
+  const hour = 60 * 60 * 1000;
+  const minute = 60 * 1000;
+  const now = 11_000_000;
+  const lead = (id, title) => ({
+    id, title, workBrief: "Draft a private proposal. Stay on a local checkout.",
+    payLine: "1000 USD", amount: "1000", currency: "USD",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * 24 * hour,
+  });
+  const notSame = (result, id) => {
+    assert.notEqual(result?.job?.id, id);
+  };
+
+  const busyDesk = book();
+  const member = await activeMember(busyDesk, { email: "busy-scope@example.com", handle: "busyscope" });
+  await busyDesk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const busyJob = lead("lead-busy-scope", "Busy scope");
+  const taken = await busyDesk.nextWork({ memberId: member.id, workerId: "worker-a", now, jobs: [busyJob] });
+  assert.equal(taken.state, "assigned");
+  const declined = await busyDesk.declineWork({
+    memberId: member.id,
+    claimId: taken.claimId,
+    workerId: "worker-a",
+    attemptId: taken.attemptId,
+    reason: "This session is implementing Guild desk checkpointing, so this Expensify review cannot be finished here.",
+    now: now + 1,
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.released, true);
+  const declinedAt = now + 1;
+  assert.equal(busyDesk.startBlock(busyJob.id, declinedAt + 1, [], member.id), "");
+
+  const sibling = await busyDesk.nextWork({
+    memberId: member.id, workerId: "worker-b", now: declinedAt + 2, jobs: [busyJob],
+  });
+  assert.equal(sibling.state, "assigned");
+  assert.equal(sibling.job.id, busyJob.id);
+  const siblingClaim = busyDesk.state.claims.find((row) => row.id === sibling.claimId);
+  await busyDesk.declineWork({
+    memberId: member.id,
+    claimId: sibling.claimId,
+    workerId: "worker-b",
+    attemptId: sibling.attemptId,
+    reason: "Assigned to Guild EV ranking code change; cannot finish this review before this claim expires.",
+    now: declinedAt + 3,
+  });
+  assert.equal(siblingClaim.declined, true);
+
+  const sameSoon = await busyDesk.nextWork({
+    memberId: member.id, workerId: "worker-a", now: declinedAt + 5 * minute, jobs: [busyJob],
+  });
+  notSame(sameSoon, busyJob.id);
+  const sameView = await busyDesk.adminState({ now: declinedAt + 5 * minute, jobs: [busyJob] });
+  const samePerson = sameView.overview.people.find((row) => row.id === member.id);
+  assert.equal(samePerson.eligibility.reasons.declined, 1);
+  assert.equal(samePerson.eligibility.reasons.death_cooldown, undefined);
+
+  const sameLater = await busyDesk.nextWork({
+    memberId: member.id, workerId: "worker-a", now: declinedAt + 16 * minute, jobs: [busyJob],
+  });
+  assert.equal(sameLater.state, "assigned");
+  assert.equal(sameLater.job.id, busyJob.id);
+
+  const scopedDesk = book();
+  const scopedMember = await activeMember(scopedDesk, { email: "scoped@example.com", handle: "scoped" });
+  await scopedDesk.setWorkLimit({ memberId: scopedMember.id, limit: "continuous", now });
+  const scopedJob = lead("lead-scoped-run", "Scoped run");
+  const scopedTake = await scopedDesk.nextWork({
+    memberId: scopedMember.id, workerId: "worker-a", now, jobs: [scopedJob],
+  });
+  await scopedDesk.declineWork({
+    memberId: scopedMember.id,
+    claimId: scopedTake.claimId,
+    workerId: "worker-a",
+    attemptId: scopedTake.attemptId,
+    reason: "This run is scoped to Guild gauntlet Round 106 code work on X-post lead resolution.",
+    now: now + 1,
+  });
+  const scopedSibling = await scopedDesk.nextWork({
+    memberId: scopedMember.id, workerId: "worker-b", now: now + 2, jobs: [scopedJob],
+  });
+  assert.equal(scopedSibling.state, "assigned");
+  assert.equal(scopedSibling.job.id, scopedJob.id);
+
+  const plainDesk = book();
+  const plainMember = await activeMember(plainDesk, { email: "plain-hold@example.com", handle: "plainhold" });
+  await plainDesk.setWorkLimit({ memberId: plainMember.id, limit: "continuous", now });
+  const plainJob = lead("lead-plain-hold", "Plain hold");
+  const plainTake = await plainDesk.nextWork({
+    memberId: plainMember.id, workerId: "worker-a", now, jobs: [plainJob],
+  });
+  await plainDesk.declineWork({
+    memberId: plainMember.id,
+    claimId: plainTake.claimId,
+    workerId: "worker-a",
+    attemptId: plainTake.attemptId,
+    reason: "Not this one.",
+    now: now + 1,
+  });
+  const plainSibling = await plainDesk.nextWork({
+    memberId: plainMember.id, workerId: "worker-b", now: now + 7 * hour, jobs: [plainJob],
+  });
+  notSame(plainSibling, plainJob.id);
+  const plainView = await plainDesk.adminState({ now: now + 7 * hour, jobs: [plainJob] });
+  const plainPerson = plainView.overview.people.find((row) => row.id === plainMember.id);
+  assert.ok(plainPerson.eligibility.reasons.declined === 1 || plainPerson.eligibility.reasons.death_cooldown === 1);
+
+  const issueDesk = book();
+  const issueMember = await activeMember(issueDesk, { email: "issue-hold@example.com", handle: "issuehold" });
+  await issueDesk.setWorkLimit({ memberId: issueMember.id, limit: "continuous", now });
+  const issueJob = lead("lead-issue-hold", "Issue hold");
+  const issueTake = await issueDesk.nextWork({
+    memberId: issueMember.id, workerId: "worker-a", now, jobs: [issueJob],
+  });
+  await issueDesk.declineWork({
+    memberId: issueMember.id,
+    claimId: issueTake.claimId,
+    workerId: "worker-a",
+    attemptId: issueTake.attemptId,
+    reason: "Live-only target, no public source.",
+    now: now + 1,
+  });
+  const issueSibling = await issueDesk.nextWork({
+    memberId: issueMember.id, workerId: "worker-b", now: now + 7 * hour, jobs: [issueJob],
+  });
+  notSame(issueSibling, issueJob.id);
+});
+
 test("a stalled rework claim is released so the worker can take other work", async () => {
   const hour = 60 * 60 * 1000;
   const stall = REWORK_STALL_MS;

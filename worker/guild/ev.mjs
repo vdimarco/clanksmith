@@ -624,7 +624,12 @@ function declineReasonText(claim) {
 }
 
 // Worker-busy / session-scoped declines are about the worker, not the issue.
-const WORKER_BUSY_DECLINE = /\b(?:this session is|session is implementing|assigned to guild gauntlet|guild desk checkpointing)\b/i;
+const WORKER_BUSY_DECLINE = /\b(?:this session is|session is implementing|assigned to guild gauntlet|guild desk checkpointing|this run is scoped to|assigned to guild ev)\b/i;
+
+export function isWorkerBusyDecline(claim) {
+  if (claim?.declined !== true) return false;
+  return WORKER_BUSY_DECLINE.test(declineReasonText(claim));
+}
 
 // Issue-level decline: the worker inspected the target and found no payable
 // work, the issue already taken or fixed, a live-only or unreproducible scope,

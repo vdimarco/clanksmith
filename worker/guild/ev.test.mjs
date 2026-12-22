@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_BY_TIER, OPEN_ENDED_DISCOVERY_WEIGHT, openEndedDiscoveryWeight, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_BY_TIER, OPEN_ENDED_DISCOVERY_WEIGHT, openEndedDiscoveryWeight, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
@@ -1968,9 +1968,36 @@ test("a worker-busy or plain decline does not count as a prior miss", () => {
 
   keepOffer("Released. The worker declined: This session is implementing Guild desk checkpointing.", {}, "session checkpointing");
   keepOffer("Released. The worker declined: Assigned to Guild gauntlet Round 129 EV ranking code change.", {}, "gauntlet session");
+  keepOffer("Released. The worker declined: This run is scoped to Guild gauntlet Round 106 code work.", {}, "scoped run");
+  keepOffer("Released. The worker declined: Assigned to Guild EV ranking code change.", {}, "guild ev assignment");
   keepOffer("Released. The worker declined: Not this one.", {}, "plain decline");
   keepOffer("Released. The worker declined: Not this draft.", {}, "plain draft decline");
   keepOffer("", { note: "", releaseReason: "Not this one." }, "plain releaseReason");
+});
+
+test("isWorkerBusyDecline matches session-scoped reasons and leaves issue-level and plain declines alone", () => {
+  const busy = (note, extra = {}) => isWorkerBusyDecline({
+    declined: true,
+    note,
+    ...extra,
+  });
+  assert.equal(busy("Released. The worker declined: This session is implementing Guild desk checkpointing, so this Expensify review cannot be finished here."), true);
+  assert.equal(busy("Released. The worker declined: This session is implementing Guild gauntlet Round 101 in the clanksmith repo, not the Expensify write-up."), true);
+  assert.equal(busy("Released. The worker declined: This run is scoped to Guild gauntlet Round 106 code work on X-post lead resolution."), true);
+  assert.equal(busy("Released. The worker declined: Assigned to Guild EV ranking code change; cannot finish local-fork Mezzanine review before this claim expires."), true);
+  assert.equal(busy("Released. The worker declined: Assigned to Guild gauntlet Round 129 EV ranking code change; cannot finish local-fork Fireblocks review before this claim expires."), true);
+  assert.equal(isWorkerBusyDecline({
+    declined: true,
+    note: "",
+    releaseReason: "This run is scoped to Guild gauntlet Round 106 code work.",
+  }), true);
+  assert.equal(busy("Released. The worker declined: Not this one."), false);
+  assert.equal(busy("Released. The worker declined: Live-only target, no public source."), false);
+  assert.equal(busy("Released. The worker declined: Honest fork-only review found no reportable bug"), false);
+  assert.equal(isWorkerBusyDecline({
+    declined: false,
+    note: "Released. The worker declined: This session is implementing Guild desk checkpointing.",
+  }), false);
 });
 
 function postedOfferJob(id) {

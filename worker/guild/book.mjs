@@ -28,7 +28,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -2088,6 +2088,10 @@ const REPEAT_FAIL_MS = 24 * HOUR_MS;
 // A member who released a job with no progress, or declined it, does not see that
 // job again until this window ends or the reward, review, or brief changes.
 const GIVE_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
+// A worker-busy decline is about that session, not the issue. The same worker
+// waits this long so it does not immediately redraw the job. Other workers on
+// the same member can take it at once.
+const WORKER_BUSY_COOLDOWN_MS = 15 * 60 * 1000;
 
 function recentDeaths(claims, jobId, memberId, now) {
   const draftId = "draft-" + jobId;
@@ -2098,6 +2102,7 @@ function recentDeaths(claims, jobId, memberId, now) {
     if (claim.status !== "released" && claim.status !== "expired" && claim.status !== "failed") continue;
     if (claim.submittedAt) continue;
     if (/member was removed/i.test(String(claim.note || ""))) continue;
+    if (isWorkerBusyDecline(claim)) continue;
     const at = Number(claim.releasedAt || claim.expiresAt);
     if (!Number.isFinite(at)) continue;
     const age = now - at;
@@ -2384,8 +2389,19 @@ function sameSource(claim, jobId) {
   return bare === id || bare === id.replace(/^draft-/, "");
 }
 
+function workerBusyBlocksWorker(claim, workerId, now) {
+  if (String(claim?.workerId || "") !== String(workerId || "")) return false;
+  const at = Number(claim?.giveUp?.at) || Number(claim?.releasedAt) || 0;
+  if (!(at > 0)) return true;
+  return now - at < WORKER_BUSY_COOLDOWN_MS;
+}
+
 // True while this claim should keep its job from the member who gave it up.
-function claimBlocksJob(claim, job, now) {
+function claimBlocksJob(claim, job, now, workerId) {
+  if (isWorkerBusyDecline(claim)) {
+    if (!workerBusyBlocksWorker(claim, workerId, now)) return false;
+    return !offerChanged(claim, job);
+  }
   const recordedAt = Number(claim?.giveUp?.at) || 0;
   if (recordedAt > 0) {
     if (!(now - recordedAt < GIVE_UP_WINDOW_MS)) return false;
@@ -2398,11 +2414,11 @@ function claimBlocksJob(claim, job, now) {
   return !offerChanged(claim, job);
 }
 
-function memberSkippedJob(claims, memberId, job, now) {
+function memberSkippedJob(claims, memberId, job, now, workerId) {
   const id = String(job?.id || "");
   for (const claim of claims || []) {
     if (claim?.memberId !== memberId || !sameSource(claim, id)) continue;
-    if (claimBlocksJob(claim, job, now)) return true;
+    if (claimBlocksJob(claim, job, now, workerId)) return true;
   }
   return false;
 }
@@ -3069,8 +3085,9 @@ function paidDraftPauses(claims, jobs, now, serving, clears) {
   return pauses.slice(0, 20);
 }
 
-function declinedSourceActive(claim, now) {
+function declinedSourceActive(claim, now, workerId) {
   if (!claim?.declined || !claim.sourceJobId) return false;
+  if (isWorkerBusyDecline(claim)) return workerBusyBlocksWorker(claim, workerId, now);
   const at = Number(claim.giveUp?.at) || Number(claim.releasedAt) || 0;
   if (!(at > 0)) return true;
   return now - at < GIVE_UP_WINDOW_MS;
@@ -5357,8 +5374,8 @@ export class GuildBook {
       if (capacityFull(member, this.state.claims, now)) return answer(waiting(member, "capacity_full"));
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
-      const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId));
-      const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now);
+      const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now, workerId)).map((row) => row.sourceJobId));
+      const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now, workerId);
       const ranked = rankOffers(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
         member, { claims: this.state.claims, jobs: catalog }, commissions,
@@ -7210,7 +7227,7 @@ export class GuildBook {
           isClosed,
           allowResearch: member.allowResearch,
           now,
-          declined: new Set(claims.filter((row) => declinedSourceActive(row, now)).map((row) => row.sourceJobId)),
+          declined: new Set(claims.filter((row) => declinedSourceActive(row, now, workerId)).map((row) => row.sourceJobId)),
           researchCapped: researchCapStarts(this.state.claims, member.id, now).length >= RESEARCH_DAILY_CAP,
           // MCP next_guild_work. A paired worker also requires a compatible brief.
           draftOnly: false,
