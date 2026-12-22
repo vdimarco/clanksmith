@@ -84,8 +84,6 @@ const REWORK_STALL_NOTE = "Released. This rework was served with no new progress
 const SWEEP_RELEASE_NOTES = new Set([NO_PROGRESS_NOTE, NO_PROOF_PROGRESS_NOTE, CHECKIN_RELEASE_NOTE]);
 const RELEASE_LEAD_MS = 5 * 60 * 1000;
 const HOLD_LINK_MS = 6 * 60 * 60 * 1000;
-// Accepted work with no payer link. Older than this, nextWork hands it back before a new draft.
-const DELIVERY_UNLINKED_MS = 24 * HOUR_MS;
 const GRADE_RETRY_DELAYS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS];
 // Scheduled maintenance retries heuristic grades in small batches. The stamp is
 // written before the model call, so a provider outage cannot retry inside this window.
@@ -3485,7 +3483,7 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
         targetUrl: ownerQueueTargetUrl(claim, job),
       };
     })
-    .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
+    .filter((row) => row.acceptedAt > 0)
     .sort((a, b) => {
       const aReady = Number.isFinite(a.grade) && a.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
       const bReady = Number.isFinite(b.grade) && b.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
