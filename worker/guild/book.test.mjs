@@ -2161,8 +2161,8 @@ test("a stated reward floor ranks a lead above unpaid practice and leaves claim 
   const row = (id) => order.find((item) => item.id === id);
   assert.equal(row(tiered.id).rewardFloor.amount, "1000");
   assert.equal(row(tiered.id).rewardFloor.currency, "USD");
-  assert.equal(row(tiered.id).ev, 500);
-  assert.equal(row(tiered.id).p_win, 0.5);
+  assert.equal(row(tiered.id).ev, 25);
+  assert.equal(row(tiered.id).p_win, 0.025);
   assert.equal(row(bare.id).rewardFloor, null);
   assert.equal(row(bare.id).ev, 0);
   assert.equal(row(bare.id).p_win, 0.5);
@@ -4364,7 +4364,9 @@ test("a guild lead brief is served to a brief-only worker, and paid compatibilit
   assert.equal(lead.draftCompatible, true);
   assert.equal(lead.rewardFloor.amount, "1000");
   const priced = jobExpectedValues([lead])[0];
-  assert.equal(priced.ev, 500);
+  assert.equal(priced.evBasis, "reward_floor");
+  assert.equal(priced.p_win, 0.025);
+  assert.equal(priced.ev, 25);
   const research = {
     id: "math-3sat-6-18-1",
     title: "3-SAT benchmark",
