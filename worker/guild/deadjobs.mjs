@@ -4,7 +4,7 @@
 // lead jobs as competingProposals so offer ranking can price GitHub competition.
 
 import { deskCall, guildJobs } from "../guild.mjs";
-import { parseCount } from "./competition.mjs";
+import { crowdCount, parseCount } from "./competition.mjs";
 import { readLeadJobs, writeLeadJobs } from "./leads.mjs";
 
 const CACHE_MS = 30 * 60 * 1000;
@@ -34,9 +34,28 @@ function expensifyTarget(target) {
 }
 
 const INELIGIBLE_LABELS = ["internal", "reviewing", "proposal accepted", "hold"];
+const PAID_LABELS = ["paid", "bounty paid", "awarded", "bounty awarded"];
 
 function ineligibleLabel(labels) {
   return labels.some((name) => INELIGIBLE_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function paidLabel(labels) {
+  return labels.some((name) => PAID_LABELS.includes(String(name || "").trim().toLowerCase()));
+}
+
+function listedRecord(job, listedById) {
+  return listedById.get(jobKey(job)) || job;
+}
+
+function unmeasuredCodeBountyLead(job, listedById) {
+  const listed = listedRecord(job, listedById);
+  const target = listedGithubTarget(job, listedById);
+  if (!target?.isLead) return false;
+  if (listed?.open === false || job?.open === false) return false;
+  const kind = listed?.kind || job?.kind;
+  if (kind !== "code_bounty") return false;
+  return crowdCount(listed) == null && crowdCount(job) == null;
 }
 
 function jobKey(job) {
@@ -75,6 +94,10 @@ export function githubDecision(issue, target = {}) {
         PAYMENT_PREFIX.test(String(issue.title || ""))) {
       return { close: true, reason: "payment_due" };
     }
+    // Non-Expensify GitHub bounty leads stay open after payout unless a
+    // terminal paid/awarded label is present. Assignees alone are not enough:
+    // maintainers often self-assign open bounties.
+    if (!expensifyLead(target) && paidLabel(labels)) return { close: true, reason: "bounty_paid" };
     return { close: false };
   }
   if (!bounty) return { close: true, reason: "bounty_label" };
@@ -182,6 +205,8 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   // otherwise starve watched claims and imported issues forever. Rotate the
   // deduplicated GitHub-target queue by cache bucket, then keep one Expensify
   // lead at the front so payment checks still share the same fetch budget.
+  // Unmeasured GitHub code_bounty leads jump ahead of already-measured rotated
+  // targets so offer ranking can price competition on the next sweep.
   const bucket = Math.floor(now / CACHE_MS);
   const githubJobs = [];
   const githubIds = new Set();
@@ -196,10 +221,14 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   const priorityId = priority ? jobKey(priority) : "";
   const queue = [];
   if (priority) queue.push(priority);
+  const unmeasured = [];
+  const rotated = [];
   for (const job of rotateJobs(githubJobs, bucket)) {
     if (priorityId && jobKey(job) === priorityId) continue;
-    queue.push(job);
+    if (unmeasuredCodeBountyLead(job, listedById)) unmeasured.push(job);
+    else rotated.push(job);
   }
+  queue.push(...unmeasured, ...rotated);
   const checked = new Set();
   for (const job of queue) {
     const target = listedGithubTarget(job, listedById);

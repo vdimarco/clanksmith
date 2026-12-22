@@ -33,6 +33,7 @@ import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
+import { crowdCount } from "./competition.mjs";
 
 export { formatDue };
 
@@ -3484,6 +3485,7 @@ function closeNote(title, reason) {
   if (reason === "payment_due") return name + " was closed because Expensify marked the issue due for payment. The claim was released. Do not submit this work.";
   if (reason === "bounty_label") return name + " was closed because the bounty label was removed. The claim was released. Do not submit this work.";
   if (reason === "ineligible_label") return name + " was closed because Expensify is no longer accepting proposals. The claim was released. Do not submit this work.";
+  if (reason === "bounty_paid") return name + " was closed because the GitHub bounty is already paid or awarded. The claim was released. Do not submit this work.";
   return name + " was closed because the deadline passed. The claim was released. Do not submit this work.";
 }
 
@@ -7088,7 +7090,7 @@ export class GuildBook {
       for (const row of closed || []) {
         const id = String(row?.id || "").replace(/^draft-/, "");
         const reason = row?.reason;
-        if (!id || !["github_closed", "bounty_label", "payment_due", "deadline", "ineligible_label"].includes(reason)) continue;
+        if (!id || !["github_closed", "bounty_label", "payment_due", "deadline", "ineligible_label", "bounty_paid"].includes(reason)) continue;
         this.state.closedJobs[id] = { reason, at: now };
         for (const claim of this.state.claims) {
           if (claim.status !== "open") continue;
@@ -7274,7 +7276,7 @@ export class GuildBook {
     }
     const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
       .slice(0, 5)
-      .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null }));
+      .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null, competingProposals: crowdCount(job) }));
     const briefGaps = pool.flatMap((job) => {
       const reason = !String(job?.workBrief || "").trim() ? "no_work_brief" : job?.testMode === "unresolved" ? "unresolved" : "";
       if (!reason) return [];

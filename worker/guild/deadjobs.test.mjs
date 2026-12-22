@@ -943,6 +943,111 @@ test("sweepDeadJobs records GitHub comment counts on stored leads and ranks crow
   assert.equal(stored.find((job) => job.id === crowded.id).competingProposals, 66);
 });
 
+test("planDeadJobs fetches unmeasured code_bounty leads before already-measured rotated GitHub jobs", async () => {
+  const cacheMs = 30 * 60 * 1000;
+  const now = 200 * cacheMs;
+  const measured = Array.from({ length: 8 }, (_, i) => ({
+    id: "gh-expensify-" + (80000 + i),
+    competingProposals: 4,
+  }));
+  const unmeasuredA = githubLead("lead-ed62b0b555827404", 11);
+  const unmeasuredB = githubLead("lead-be12395d15347354", 1690);
+  const measuredLead = githubLead("lead-already-counted", 12, { competingProposals: 0 });
+  const expensifyLeadJob = {
+    id: "lead-expensify-priority",
+    kind: "code_bounty",
+    competingProposals: 2,
+    programUrl: "https://github.com/Expensify/App/issues/106793",
+    sourceUrl: "https://github.com/Expensify/App/issues/106793",
+  };
+  const calls = [];
+  await planDeadJobs({
+    jobs: [...measured, measuredLead, unmeasuredA, unmeasuredB, expensifyLeadJob],
+    kv: { get: async () => null, put: async () => {} },
+    now,
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return response(200, { state: "open", labels: [{ name: "Help Wanted" }], comments: 1 });
+    },
+  });
+  assert.equal(calls.length, 6);
+  assert.match(calls[0], /Expensify\/App\/issues\/106793$/);
+  const unmeasuredCalls = calls.filter((url) => url.endsWith("/issues/11") || url.endsWith("/issues/1690"));
+  assert.equal(unmeasuredCalls.length, 2);
+  assert.equal(calls.slice(1, 3).every((url) => url.endsWith("/issues/11") || url.endsWith("/issues/1690")), true);
+  assert.equal(calls.slice(3).some((url) => url.endsWith("/issues/11") || url.endsWith("/issues/1690")), false);
+});
+
+test("githubDecision closes non-Expensify leads with paid or awarded labels", () => {
+  const lead = {
+    id: "lead-be12395d15347354",
+    owner: "getdozer",
+    repo: "dozer",
+    isLead: true,
+  };
+  const expensify = {
+    id: "lead-3ea2919b943443ce",
+    owner: "Expensify",
+    repo: "App",
+    isLead: true,
+  };
+  const gh = { id: "gh-example-12", owner: "Example", repo: "Board", isLead: false };
+  for (const label of ["paid", "bounty paid", "awarded", "bounty awarded", "Paid", "  BOUNTY AWARDED  "]) {
+    assert.equal(githubDecision({ state: "open", labels: [{ name: label }] }, lead).reason, "bounty_paid");
+    assert.equal(githubDecision({ state: "open", labels: [label] }, lead).close, true);
+  }
+  assert.equal(githubDecision({ state: "open", labels: [{ name: "bounty" }] }, lead).close, false);
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "help wanted" }],
+    assignees: [{ login: "maintainer" }],
+  }, lead).close, false);
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "Help Wanted" }, { name: "paid" }],
+  }, expensify).close, false);
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "Help Wanted" }, { name: "paid" }],
+  }, gh).close, false);
+});
+
+test("planDeadJobs closes a paid non-Expensify GitHub lead and leaves a normal open lead", async () => {
+  const now = 10_000_000;
+  const paid = githubLead("lead-paid-bounty", 44);
+  const open = githubLead("lead-open-bounty", 45);
+  const closed = await planDeadJobs({
+    jobs: [paid, open],
+    kv: { get: async () => null, put: async () => {} },
+    fetchImpl: async (url) => {
+      if (url.endsWith("/44")) {
+        return response(200, { state: "open", labels: [{ name: "Bounty Paid" }], comments: 3 });
+      }
+      if (url.endsWith("/45")) {
+        return response(200, { state: "open", labels: [{ name: "bounty" }], comments: 1, assignees: [{ login: "maintainer" }] });
+      }
+      return response(404, { message: "Not Found" });
+    },
+    now,
+  });
+  assert.deepEqual(closed, [{ id: "lead-paid-bounty", reason: "bounty_paid" }]);
+  const book = new GuildBook();
+  const holder = await member(book, "paid@example.com");
+  const claimed = await book.claim({
+    memberId: holder,
+    job: { id: paid.id, title: paid.title, url: "/jobs/" + paid.id, payLine: "250", amount: "250", currency: "USD" },
+    now,
+  });
+  assert.equal(claimed.ok, true);
+  const result = await book.closeDeadJobs({ closed, now: now + 1 });
+  assert.equal(result.ok, true);
+  assert.equal(result.released, 1);
+  assert.equal(book.state.closedJobs[paid.id].reason, "bounty_paid");
+  assert.equal(book.state.closedJobs[open.id], undefined);
+  assert.equal(book.state.claims.find((row) => row.id === claimed.claim.id).status, "released");
+  assert.match(book.state.claims.find((row) => row.id === claimed.claim.id).note, /already paid or awarded/);
+});
+
 test("sweepDeadJobs still succeeds when competition sync cannot write leads", async () => {
   const now = 10_000_000;
   const kv = memoryKv();

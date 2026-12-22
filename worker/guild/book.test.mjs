@@ -1871,9 +1871,9 @@ test("next work serves an EV-positive job before a zero-value math job", async (
   const jobs = [math("math-3sat-6-18-1"), cap, live, posted];
   const preview = await target.adminState({ now, jobs });
   assert.deepEqual(preview.overview.nextJobOrder, [
-    { id: posted.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: cap.id, ev: 0, p_win: 0.5, rewardFloor: null },
-    { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null },
+    { id: posted.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: cap.id, ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: "math-3sat-6-18-1", ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
   ]);
   const first = await target.nextWork({ memberId: member.id, workerId: "mcp", now, jobs });
   assert.equal(first.state, "assigned");
@@ -2247,9 +2247,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   await plain.setWorkLimit({ memberId: plainMember.id, limit: "continuous", research: true, now });
   const open = await plain.adminState({ now, jobs: [alpha, beta, math] });
   assert.deepEqual(open.overview.nextJobOrder, [
-    { id: alpha.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: beta.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null },
+    { id: alpha.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: beta.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
   ]);
   const same = await plain.nextWork({ memberId: plainMember.id, workerId: "mcp", now, jobs: [alpha, beta, math] });
   assert.equal(same.job.id, alpha.id);
@@ -2265,9 +2265,9 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
     return { view, picked };
   })();
   assert.deepEqual(ranked.view.overview.nextJobOrder, [
-    { id: quiet.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: crowded.id, ev: 11.9, p_win: 0.0476, rewardFloor: null },
-    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null },
+    { id: quiet.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: 1 },
+    { id: crowded.id, ev: 11.9, p_win: 0.0476, rewardFloor: null, competingProposals: 20 },
+    { id: math.id, ev: 0, p_win: 0.5, rewardFloor: null, competingProposals: null },
   ]);
   assert.equal(ranked.picked.job.id, quiet.id);
 
@@ -2309,12 +2309,41 @@ test("a crowded job ranks below an equal reward, and a duplicative or released d
   );
   const discounted = await missed.adminState({ now, jobs: [released, duplicative, fresh] });
   assert.deepEqual(discounted.overview.nextJobOrder, [
-    { id: fresh.id, ev: 125, p_win: 0.5, rewardFloor: null },
-    { id: released.id, ev: 62.5, p_win: 0.25, rewardFloor: null },
-    { id: duplicative.id, ev: 62.5, p_win: 0.25, rewardFloor: null },
+    { id: fresh.id, ev: 125, p_win: 0.5, rewardFloor: null, competingProposals: null },
+    { id: released.id, ev: 62.5, p_win: 0.25, rewardFloor: null, competingProposals: null },
+    { id: duplicative.id, ev: 62.5, p_win: 0.25, rewardFloor: null, competingProposals: null },
   ]);
   const next = await missed.nextWork({ memberId: reader.id, workerId: "mcp", now, jobs: [released, duplicative, fresh] });
   assert.equal(next.job.id, fresh.id);
+});
+
+test("nextJobOrder surfaces competingProposals as null when unmeasured and as the observed count", async () => {
+  const now = 60_000_000;
+  const day = 24 * 60 * 60 * 1000;
+  const posted = (id, extra = {}) => ({
+    id,
+    title: id,
+    workBrief: "Check the public issue on a local checkout.",
+    validUntil: now + day,
+    sourceUrl: "https://github.com/Expensify/App/issues/1",
+    repo: "https://github.com/Expensify/App",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    payerName: "Expensify",
+    ...extra,
+  });
+  const unmeasured = posted("gh-expensify-unmeasured");
+  const quiet = posted("gh-expensify-zero", { competingProposals: 0 });
+  const crowded = posted("gh-expensify-counted", { comments: 7 });
+  const target = book();
+  const member = await activeMember(target, { email: "crowd-view@example.com", handle: "crowdview", skills: "" });
+  await target.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const view = await target.adminState({ now, jobs: [unmeasured, quiet, crowded] });
+  const row = (id) => view.overview.nextJobOrder.find((item) => item.id === id);
+  assert.equal(row(unmeasured.id).competingProposals, null);
+  assert.equal(row(quiet.id).competingProposals, 0);
+  assert.equal(row(crowded.id).competingProposals, 7);
 });
 
 test("next and claim requests record a bounded serve log with the outcome reason", async () => {
