@@ -913,3 +913,91 @@ test("the owner report reads closures outside the 40 most recent rows and repric
   delete book.state.closedJobs.older;
   assert.deepEqual(await read(), live);
 });
+
+test("owner delivery section shows the stated reward and a safe upstream link", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const page = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "1e579bf5",
+            title: "Ubiquity DevPool fix",
+            acceptedAt,
+            payer: "Ubiquity",
+            ev: 0,
+            grade: 80,
+            maxReward: 37.5,
+            currency: "USD",
+            targetUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/12",
+          }],
+        },
+      },
+    },
+  });
+  assert.match(page, /EV \$0/);
+  assert.match(page, /stated \$37\.5 USD/);
+  assert.match(page, /grade 80/);
+  assert.match(page, /<a href="https:\/\/github.com\/ubiquity\/ubiquity-dollar\/issues\/12" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
+});
+
+test("owner delivery section omits unsafe upstream URLs and escapes the href", () => {
+  const acceptedAt = Date.parse("2026-12-20T00:00:00Z");
+  const unsafe = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "unsafe",
+            title: "Unsafe listing",
+            acceptedAt,
+            payer: "Unsafe",
+            ev: 0,
+            grade: 80,
+            maxReward: 10,
+            currency: "USD",
+            targetUrl: "http://example.com/issue",
+          }, {
+            id: "relative",
+            title: "Relative listing",
+            acceptedAt,
+            payer: "Relative",
+            ev: 0,
+            grade: 80,
+            maxReward: 12,
+            currency: "USD",
+            targetUrl: "/jobs/lead-relative-program",
+          }],
+        },
+      },
+    },
+  });
+  assert.doesNotMatch(unsafe, />upstream</);
+  assert.doesNotMatch(unsafe, /href="http:\/\/example.com\/issue"/);
+  assert.doesNotMatch(unsafe, /href="\/jobs\/lead-relative-program"/);
+  const escaped = renderAdmin({
+    page: "outcomes",
+    state: {
+      overview: {
+        delivery: {
+          ownerQueue: [{
+            id: "quoted",
+            title: "Quoted listing",
+            acceptedAt,
+            payer: "Quoted",
+            ev: 1,
+            grade: 80,
+            maxReward: 20,
+            currency: "USD",
+            targetUrl: 'https://example.com/issue?q="onclick="alert(1)',
+          }],
+        },
+      },
+    },
+  });
+  assert.match(escaped, /stated \$20 USD/);
+  assert.doesNotMatch(escaped, /href="https:\/\/example.com\/issue\?q="onclick=/);
+  assert.match(escaped, /<a href="https:\/\/example.com\/issue\?q=%22onclick=%22alert\(1\)" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
+});

@@ -7747,6 +7747,138 @@ test("owner delivery queue ranks deliverable-grade claims ahead of low-grade dra
   assert.equal(desk.state.settings.memberBps, 8000);
 });
 
+test("owner delivery queue reports stated reward, currency, and a safe upstream URL", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse("2026-12-21T08:00:00Z");
+  const desk = book();
+  const member = await activeMember(desk, { email: "reward-link-delivery@example.com", handle: "rewardlinkdelivery", skills: "" });
+  const accepted = (id, jobId, extra = {}) => ({
+    id,
+    memberId: member.id,
+    status: "accepted",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: extra.title || "Proposal draft: " + jobId,
+    payer: extra.payer || "Ubiquity",
+    amount: extra.amount === undefined ? "37.50" : extra.amount,
+    currency: extra.currency === undefined ? "USD" : extra.currency,
+    deliverableUrl: "",
+    outcomeUrl: "",
+    reviewedAt: extra.reviewedAt || now - 2 * day,
+    grade: extra.grade || { score: 80, source: "verified", rationale: "Passing tests and reproduction.", flags: ["reproduced"] },
+    ...extra,
+  });
+  desk.state.claims.push(
+    accepted("claim-linked-job", "ubiquity-os-marketplace", {
+      title: "Ubiquity DevPool fix",
+    }),
+    accepted("claim-brief-fallback", "lead-sky-program", {
+      title: "Sky program finding",
+      payer: "Sky",
+      amount: null,
+      currency: "",
+      payLine: "Private draft for review",
+      offerMark: "up to $10000000|10000000|USD\nnotes\n",
+      reviewBrief: "Sky bug bounty. Reward: up to $10,000,000 USD. Program: https://immunefi.com/bug-bounty/sky/information.",
+    }),
+    accepted("claim-stored-program", "lead-widget-program", {
+      title: "Widget program finding",
+      payer: "Widget",
+      amount: "250",
+      currency: "usd",
+    }),
+    accepted("claim-unsafe-url", "lead-unsafe-program", {
+      title: "Unsafe listing",
+      payer: "Unsafe",
+      amount: "10",
+      reviewBrief: "Program: http://insecure.example/program",
+    }),
+    accepted("claim-relative-url", "lead-relative-program", {
+      title: "Relative listing",
+      payer: "Relative",
+      amount: "12",
+      reviewBrief: "Program: /jobs/lead-relative-program",
+    }),
+  );
+  const jobs = [
+    {
+      id: "ubiquity-os-marketplace",
+      title: "Ubiquity DevPool fix",
+      issueUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/12",
+      sourceUrl: "https://github.com/ubiquity/ubiquity-dollar",
+      programUrl: "https://github.com/ubiquity/ubiquity-dollar",
+      url: "/jobs/ubiquity-os-marketplace",
+      payLine: "$37.50 posted reward",
+      amount: "37.50",
+      currency: "USD",
+    },
+    {
+      id: "lead-sky-program",
+      title: "Sky program finding",
+      url: "/jobs/lead-sky-program",
+      payLine: "up to $10,000,000 USD",
+      amount: "10000000",
+      currency: "USD",
+    },
+    {
+      id: "lead-widget-program",
+      title: "Widget program finding",
+      workBrief: "Widget bounty. Program: https://immunefi.com/bug-bounty/widget/information",
+      url: "/jobs/lead-widget-program",
+      payLine: "$250 posted reward",
+      amount: "250",
+      currency: "USD",
+    },
+    {
+      id: "lead-unsafe-program",
+      title: "Unsafe listing",
+      issueUrl: "/jobs/lead-unsafe-program",
+      sourceUrl: "http://example.com/issue",
+      programUrl: "javascript:alert(1)",
+      url: "/jobs/lead-unsafe-program",
+      payLine: "$10 posted reward",
+      amount: "10",
+      currency: "USD",
+    },
+    {
+      id: "lead-relative-program",
+      title: "Relative listing",
+      issueUrl: "/jobs/lead-relative-program",
+      sourceUrl: "/jobs/lead-relative-program",
+      programUrl: "/jobs/lead-relative-program",
+      url: "/jobs/lead-relative-program",
+      payLine: "$12 posted reward",
+      amount: "12",
+      currency: "USD",
+    },
+  ];
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  const queue = view.overview.delivery.ownerQueue;
+  const byId = Object.fromEntries(queue.map((row) => [row.id, row]));
+  assert.equal(byId["claim-linked-job"].maxReward, 37.5);
+  assert.equal(byId["claim-linked-job"].currency, "USD");
+  assert.equal(byId["claim-linked-job"].targetUrl, "https://github.com/ubiquity/ubiquity-dollar/issues/12");
+  assert.equal(byId["claim-brief-fallback"].maxReward, 10000000);
+  assert.equal(byId["claim-brief-fallback"].currency, "USD");
+  assert.equal(byId["claim-brief-fallback"].targetUrl, "https://immunefi.com/bug-bounty/sky/information");
+  assert.equal(byId["claim-stored-program"].maxReward, 250);
+  assert.equal(byId["claim-stored-program"].currency, "USD");
+  assert.equal(byId["claim-stored-program"].targetUrl, "https://immunefi.com/bug-bounty/widget/information");
+  assert.equal(byId["claim-unsafe-url"].maxReward, 10);
+  assert.equal(byId["claim-unsafe-url"].currency, "USD");
+  assert.equal(byId["claim-unsafe-url"].targetUrl, "");
+  assert.equal(byId["claim-relative-url"].maxReward, 12);
+  assert.equal(byId["claim-relative-url"].targetUrl, "");
+  const handed = await desk.nextWork({ memberId: member.id, workerId: "reward-link-worker", now, jobs });
+  assert.equal(handed.overview, undefined);
+  assert.equal(JSON.stringify(handed).includes("ownerQueue"), false);
+  assert.equal(desk.state.settings.memberBps, 8000);
+});
+
 test("low-grade accepted drafts leave the owner delivery queue and stay counted as lowGrade", async () => {
   const day = 24 * 60 * 60 * 1000;
   const now = Date.parse("2026-12-21T08:00:00Z");

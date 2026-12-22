@@ -1338,7 +1338,12 @@ function ownerDeliverySection(state) {
     const extras = [];
     if (claim.payer) extras.push(esc(claim.payer));
     if (Number.isFinite(claim.ev)) extras.push("EV $" + esc(claim.ev));
+    if (Number.isFinite(claim.maxReward) && claim.maxReward > 0) {
+      extras.push("stated $" + esc(claim.maxReward) + (claim.currency ? " " + esc(claim.currency) : ""));
+    }
     extras.push(Number.isFinite(claim.grade) ? "grade " + esc(claim.grade) : "ungraded");
+    const target = httpsUrl(claim.targetUrl);
+    if (target) extras.push(`<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">upstream</a>`);
     return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
   }).join("");
   return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
