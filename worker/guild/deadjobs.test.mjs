@@ -1048,6 +1048,119 @@ test("planDeadJobs closes a paid non-Expensify GitHub lead and leaves a normal o
   assert.match(book.state.claims.find((row) => row.id === claimed.claim.id).note, /already paid or awarded/);
 });
 
+test("githubDecision closes pull requests, locked issues, expanded paid labels, and rejection labels", () => {
+  const lead = {
+    id: "lead-be12395d15347354",
+    owner: "getdozer",
+    repo: "dozer",
+    isLead: true,
+  };
+  const expensify = {
+    id: "lead-3ea2919b943443ce",
+    owner: "Expensify",
+    repo: "App",
+    isLead: true,
+  };
+  const openLead = { state: "open", labels: [{ name: "bounty" }], comments: 2 };
+  assert.equal(githubDecision({ ...openLead, pull_request: { url: "https://api.github.com/repos/getdozer/dozer/pulls/44" } }, lead).reason, "pull_request");
+  assert.equal(githubDecision({ ...openLead, pull_request: true }, lead).close, true);
+  assert.equal(githubDecision({ ...openLead, locked: true }, lead).reason, "github_locked");
+  assert.equal(githubDecision({ ...openLead, locked: false }, lead).close, false);
+  assert.equal(githubDecision(openLead, lead).close, false);
+  for (const label of [
+    "bounty claimed", "pending payout", "awaiting payout", "payout pending",
+    "rewarded", "bounty rewarded", "Bounty Claimed", "  PENDING PAYOUT  ",
+  ]) {
+    assert.equal(githubDecision({ state: "open", labels: [{ name: label }] }, lead).reason, "bounty_paid");
+    assert.equal(githubDecision({ state: "open", labels: [label] }, lead).close, true);
+  }
+  for (const label of ["duplicate", "wontfix", "won't fix", "invalid", "Duplicate", "  WONTFIX  ", "Won't Fix"]) {
+    assert.equal(githubDecision({ state: "open", labels: [{ name: "bounty" }, { name: label }] }, lead).reason, "ineligible_label");
+  }
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "Help Wanted" }, { name: "duplicate" }],
+  }, expensify).close, false);
+  assert.equal(githubDecision({
+    state: "open",
+    labels: [{ name: "Help Wanted" }, { name: "bounty claimed" }],
+  }, expensify).close, false);
+});
+
+test("planDeadJobs closes pull-request, locked, paid, and rejected GitHub leads from cache", async () => {
+  const now = 10_000_000;
+  const prLead = githubLead("lead-pr-target", 44);
+  const lockedLead = githubLead("lead-locked-issue", 45);
+  const claimedLead = githubLead("lead-claimed-bounty", 46);
+  const rejectedLead = githubLead("lead-duplicate-issue", 47);
+  const openLead = githubLead("lead-open-bounty", 48);
+  const kv = memoryKv();
+  const jobs = [prLead, lockedLead, claimedLead, rejectedLead, openLead];
+  const fetchImpl = async (url) => {
+    if (url.endsWith("/44")) {
+      return response(200, {
+        state: "open",
+        labels: [{ name: "bounty" }],
+        comments: 1,
+        pull_request: { url: "https://api.github.com/repos/getdozer/dozer/pulls/44" },
+      });
+    }
+    if (url.endsWith("/45")) {
+      return response(200, { state: "open", labels: [{ name: "bounty" }], comments: 2, locked: true });
+    }
+    if (url.endsWith("/46")) {
+      return response(200, { state: "open", labels: [{ name: "Bounty Claimed" }], comments: 4 });
+    }
+    if (url.endsWith("/47")) {
+      return response(200, { state: "open", labels: [{ name: "bounty" }, { name: "duplicate" }], comments: 1 });
+    }
+    if (url.endsWith("/48")) {
+      return response(200, { state: "open", labels: [{ name: "bounty" }], comments: 1, locked: false });
+    }
+    return response(404, { message: "Not Found" });
+  };
+  const closed = await planDeadJobs({ jobs, kv, fetchImpl, now });
+  assert.deepEqual(closed, [
+    { id: "lead-pr-target", reason: "pull_request" },
+    { id: "lead-locked-issue", reason: "github_locked" },
+    { id: "lead-claimed-bounty", reason: "bounty_paid" },
+    { id: "lead-duplicate-issue", reason: "ineligible_label" },
+  ]);
+  const cachedPr = JSON.parse(kv.store.get("guild:gh-issue:getdozer/dozer/44"));
+  assert.equal(cachedPr.issue.pull_request, true);
+  assert.equal(cachedPr.issue.title, undefined);
+  const cachedLocked = JSON.parse(kv.store.get("guild:gh-issue:getdozer/dozer/45"));
+  assert.equal(cachedLocked.issue.locked, true);
+  const cachedOpen = JSON.parse(kv.store.get("guild:gh-issue:getdozer/dozer/48"));
+  assert.equal(cachedOpen.issue.pull_request, undefined);
+  assert.equal(cachedOpen.issue.locked, undefined);
+  const again = await planDeadJobs({
+    jobs,
+    kv,
+    fetchImpl: async () => { throw new Error("cache hit must not fetch"); },
+    now: now + 1000,
+  });
+  assert.deepEqual(again, closed);
+  const book = new GuildBook();
+  const holder = await member(book, "dead-flags@example.com");
+  const claimed = await book.claim({
+    memberId: holder,
+    job: { id: prLead.id, title: prLead.title, url: "/jobs/" + prLead.id, payLine: "250", amount: "250", currency: "USD" },
+    now,
+  });
+  assert.equal(claimed.ok, true);
+  const result = await book.closeDeadJobs({ closed, now: now + 1 });
+  assert.equal(result.ok, true);
+  assert.equal(result.released, 1);
+  assert.equal(book.state.closedJobs[prLead.id].reason, "pull_request");
+  assert.equal(book.state.closedJobs[lockedLead.id].reason, "github_locked");
+  assert.equal(book.state.closedJobs[claimedLead.id].reason, "bounty_paid");
+  assert.equal(book.state.closedJobs[rejectedLead.id].reason, "ineligible_label");
+  assert.equal(book.state.closedJobs[openLead.id], undefined);
+  assert.equal(book.state.claims.find((row) => row.id === claimed.claim.id).status, "released");
+  assert.match(book.state.claims.find((row) => row.id === claimed.claim.id).note, /pull request/);
+});
+
 test("sweepDeadJobs still succeeds when competition sync cannot write leads", async () => {
   const now = 10_000_000;
   const kv = memoryKv();
