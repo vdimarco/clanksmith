@@ -2,7 +2,7 @@
 // The raw text is stored on the lead. The existing reward-floor parser reads it.
 // A maximum, a pool, and an "up to" line stay out of the floor.
 
-import { readLeadJobs, writeLeadJobs } from "./leads.mjs";
+import { canonicalUrl, readLeadJobs, writeLeadJobs } from "./leads.mjs";
 import { presentJob } from "./repo-brief.mjs";
 import { rewardFloorOf } from "./reward-floor.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
@@ -13,6 +13,12 @@ const FETCH_CAP = 40;
 const FETCH_WIDTH = 5;
 const FETCH_ATTEMPTS = 3;
 const SKIP_HOSTS = new Set(["x.com", "twitter.com", "mobile.twitter.com", "t.co"]);
+const X_IGNORE_HOSTS = new Set(["x.com", "twitter.com", "mobile.twitter.com", "t.co", "pic.twitter.com"]);
+const X_STATUS = /(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/i;
+const PROGRAM_HOSTS = [
+  "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com", "hackerone.com",
+  "code4rena.com", "sherlock.xyz", "cantina.xyz", "algora.io",
+];
 const STOP_LINE = /^(?:rewards body|program overview|project types|view impacts in scope|kyc\/kyb requirement)$/i;
 const SEVERITY_WORD = /\b(?:informational|low|medium|high|critical)\b/i;
 const MONEY = /(?:\$|US\$)\s?\d|\b\d[\d,]*(?:\.\d+)?\s?[kKmM]?\s+(?:USD|USDC|USDT|DAI|CAD)\b/i;
@@ -149,6 +155,130 @@ function needsRepoCheck(job) {
     && !Object.hasOwn(job, "repoChecked");
 }
 
+function xStatusId(url) {
+  const match = String(url || "").match(X_STATUS);
+  return match ? match[1] : "";
+}
+
+function needsXResolve(job) {
+  return isLeadJob(job)
+    && !String(job?.repo || "").trim()
+    && !Object.hasOwn(job, "xResolved")
+    && Boolean(xStatusId(leadUrl(job)));
+}
+
+function xReadToken(env) {
+  return String(env?.X_BEARER_TOKEN || env?.X_OAUTH2_USER_TOKEN || "");
+}
+
+function ignoredXHost(host) {
+  if (!host) return true;
+  if (X_IGNORE_HOSTS.has(host)) return true;
+  return host.endsWith(".x.com") || host.endsWith(".twitter.com");
+}
+
+function programHost(host) {
+  return PROGRAM_HOSTS.some((item) => host === item || host.endsWith("." + item));
+}
+
+function tweetEntityUrls(tweet) {
+  return [...(tweet?.note_tweet?.entities?.urls || []), ...(tweet?.entities?.urls || [])];
+}
+
+function expandedTweetText(tweet) {
+  let text = String(tweet?.note_tweet?.text || tweet?.text || "");
+  for (const row of tweetEntityUrls(tweet)) {
+    if (row?.url && row?.expanded_url) text = text.split(row.url).join(row.expanded_url);
+  }
+  return text;
+}
+
+function collectTweetUrls(tweet) {
+  const found = [];
+  const seen = new Set();
+  const push = (value) => {
+    const cleaned = String(value || "").replace(/[),.;:]+$/g, "");
+    const url = publicHttps(cleaned);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    found.push(url);
+  };
+  for (const row of tweetEntityUrls(tweet)) {
+    if (row?.expanded_url) push(row.expanded_url);
+  }
+  for (const match of expandedTweetText(tweet).match(/https:\/\/[^\s)>"']+/gi) || []) push(match);
+  return found;
+}
+
+function githubRepoFromUrl(value) {
+  try {
+    const parts = new URL(String(value || "")).pathname.split("/").filter(Boolean);
+    return githubOwnerRepo(parts[0], parts[1]);
+  } catch {
+    return "";
+  }
+}
+
+function pickTweetTargets(urls) {
+  let programUrl = "";
+  let fallback = "";
+  let repo = "";
+  for (const url of urls) {
+    const host = hostOf(url);
+    if (ignoredXHost(host)) continue;
+    if (host === "github.com") {
+      if (!repo) repo = githubRepoFromUrl(url);
+      continue;
+    }
+    if (!programUrl && programHost(host)) programUrl = url;
+    else if (!fallback) fallback = url;
+  }
+  return { programUrl: programUrl || fallback, repo };
+}
+
+function applyXTargets(job, targets) {
+  if (targets.repo && !String(job?.repo || "").trim()) {
+    job.repo = targets.repo;
+    job.testMode = classifyTestMode(job);
+    const presented = presentJob(job);
+    const brief = String(presented?.workBrief || "").trim();
+    if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+  }
+  if (targets.programUrl) {
+    job.programUrl = canonicalUrl(targets.programUrl) || targets.programUrl;
+    job.testMode = classifyTestMode(job);
+  }
+}
+
+function finishXResolve(job) {
+  job.xResolved = true;
+  delete job.xResolveAttempts;
+}
+
+async function fetchTweet(fetchImpl, id, token) {
+  let response;
+  try {
+    response = await fetchImpl(
+      "https://api.x.com/2/tweets/" + encodeURIComponent(id) + "?tweet.fields=text,entities,note_tweet",
+      {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (!response?.ok) return { retry: false, tweet: null };
+  try {
+    const payload = await response.json();
+    return { retry: false, tweet: payload?.data || null };
+  } catch {
+    return { retry: true };
+  }
+}
+
 function remember(job, text) {
   job.reward = String(text || "").slice(0, REWARD_CAP);
   job.rewardFloor = rewardFloorOf(job);
@@ -207,6 +337,7 @@ async function mapLimit(items, limit, fn) {
 
 // Fills reward text on leads that do not have it yet. One pass, then the cron stops asking.
 // Existing leads that already stored a reward still get one repo-discovery pass.
+// An X-only paid lead is resolved once to a program page or GitHub repo when a read token is present.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -214,11 +345,38 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
   const jobs = await readLeadJobs(kv);
   if (!jobs.length) return { checked: 0, filled: 0 };
   let changed = false;
+  const xProgramReady = new Set();
+  const token = xReadToken(env);
+  if (token) {
+    const xPending = [];
+    for (const job of jobs) {
+      if (!needsXResolve(job)) continue;
+      if (xPending.length >= FETCH_CAP) continue;
+      xPending.push({ job, id: xStatusId(leadUrl(job)) });
+    }
+    const tweets = await mapLimit(xPending, FETCH_WIDTH, (row) => fetchTweet(fetchImpl, row.id, token));
+    for (let index = 0; index < xPending.length; index += 1) {
+      const job = xPending[index].job;
+      const result = tweets[index];
+      if (result?.retry) {
+        job.xResolveAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.xResolveAttempts) || 0) + 1);
+        if (job.xResolveAttempts >= FETCH_ATTEMPTS) finishXResolve(job);
+        changed = true;
+        continue;
+      }
+      const targets = pickTweetTargets(collectTweetUrls(result?.tweet));
+      applyXTargets(job, targets);
+      finishXResolve(job);
+      if (targets.programUrl) xProgramReady.add(job);
+      changed = true;
+    }
+  }
   const pending = [];
   for (const job of jobs) {
     const rewardNeeded = needsReward(job);
     const repoNeeded = needsRepoCheck(job);
-    if (!rewardNeeded && !repoNeeded) continue;
+    const fromX = xProgramReady.has(job);
+    if (!rewardNeeded && !repoNeeded && !fromX) continue;
     const url = leadUrl(job);
     const host = hostOf(url);
     if (!url || SKIP_HOSTS.has(host)) {

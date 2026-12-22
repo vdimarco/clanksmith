@@ -1248,3 +1248,211 @@ test("POST /guild/admin/lead-url clears a failure hold on a stored lead and rest
   assert.equal(assigned.job.id, "lead-cowswap");
   assert.equal(book.state.ledger.length, 0);
 });
+
+function tweetPayload(expandedUrls, extra = {}) {
+  const urls = expandedUrls.map((expanded, index) => ({
+    url: "https://t.co/link" + index,
+    expanded_url: expanded,
+  }));
+  return {
+    data: {
+      text: extra.text || ("Program links " + urls.map((row) => row.url).join(" ")),
+      entities: { urls },
+      ...extra.data,
+    },
+  };
+}
+
+function authHeader(init) {
+  const headers = init?.headers || {};
+  if (typeof headers.get === "function") return headers.get("authorization") || headers.get("Authorization") || "";
+  return headers.Authorization || headers.authorization || "";
+}
+
+test("refreshLeadRewards resolves an x.com status lead to a program page and fetches its reward and repo", async () => {
+  const { env, kv } = world();
+  env.X_BEARER_TOKEN = "x-read-token";
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const seen = [];
+  env.GUILD_FETCH = async (url, init) => {
+    seen.push(String(url));
+    if (String(url).includes("api.x.com/2/tweets/111")) {
+      assert.equal(authHeader(init), "Bearer x-read-token");
+      assert.match(String(url), /tweet\.fields=text,entities,note_tweet/);
+      return new Response(JSON.stringify(tweetPayload([
+        "https://immunefi.com/bug-bounty/cowswap/information",
+      ])), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url).includes("immunefi.com/bug-bounty/cowswap")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.reward, /Low/);
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.xResolved, true);
+  assert.equal(Object.hasOwn(stored, "xResolveAttempts"), false);
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.equal(seen.some((url) => url.includes("api.x.com/2/tweets/111")), true);
+  assert.equal(seen.some((url) => url.includes("immunefi.com/bug-bounty/cowswap")), true);
+});
+
+test("refreshLeadRewards resolves an x.com status lead directly to a GitHub repo and writes a repo workBrief", async () => {
+  const { env, kv } = world();
+  env.X_OAUTH2_USER_TOKEN = "x-user-token";
+  await writeLeadJobs(kv, [xOnlyLead({
+    programUrl: "https://twitter.com/cowswap/status/222",
+    sourceUrl: "https://twitter.com/cowswap/status/222",
+    sourcePostUrl: "https://twitter.com/cowswap/status/222",
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url, init) => {
+    seen.push(String(url));
+    if (String(url).includes("api.x.com/2/tweets/222")) {
+      assert.equal(authHeader(init), "Bearer x-user-token");
+      return new Response(JSON.stringify({
+        data: {
+          text: "Source https://t.co/repo",
+          note_tweet: {
+            text: "Source https://t.co/repo",
+            entities: { urls: [{ url: "https://t.co/repo", expanded_url: "https://github.com/cowprotocol/contracts" }] },
+          },
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.testMode, "local");
+  assert.equal(stored.xResolved, true);
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /api\.x\.com\/2\/tweets\/222/);
+});
+
+test("refreshLeadRewards backfills an existing x.com lead that already stored an empty reward", async () => {
+  const { env, kv } = world();
+  env.X_BEARER_TOKEN = "x-read-token";
+  await writeLeadJobs(kv, [xOnlyLead({
+    reward: "",
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("api.x.com/2/tweets/111")) {
+      return new Response(JSON.stringify(tweetPayload([
+        "https://immunefi.com/bug-bounty/cowswap/information",
+      ])), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url).includes("immunefi.com")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.match(stored.reward, /Low/);
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.xResolved, true);
+  assert.equal(stored.repoChecked, true);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards retries X resolution after retryable 429 and 5xx responses", async () => {
+  const { env, kv } = world();
+  env.X_BEARER_TOKEN = "x-read-token";
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  let calls = 0;
+  env.GUILD_FETCH = async (url) => {
+    if (!String(url).includes("api.x.com/2/tweets/111")) {
+      return new Response("unexpected " + url, { status: 500 });
+    }
+    calls += 1;
+    if (calls === 1) return new Response("slow down", { status: 429 });
+    if (calls === 2) return new Response("upstream", { status: 503 });
+    return new Response("still down", { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "xResolved"), false);
+  assert.equal(stored.xResolveAttempts, 1);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "xResolved"), false);
+  assert.equal(stored.xResolveAttempts, 2);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.xResolved, true);
+  assert.equal(Object.hasOwn(stored, "xResolveAttempts"), false);
+  assert.equal(calls, 3);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards leaves xResolved unset and skips the X API when no token is configured", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "xResolved"), false);
+  assert.equal(stored.reward, "");
+  assert.equal(stored.repoChecked, true);
+  assert.equal(seen.length, 0);
+});
+
+test("refreshLeadRewards ignores x.com, t.co, and platform or generic GitHub URLs in tweet entities", async () => {
+  const { env, kv } = world();
+  env.X_BEARER_TOKEN = "x-read-token";
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("api.x.com/2/tweets/111")) {
+      return new Response(JSON.stringify({
+        data: {
+          text: "See https://t.co/self https://example.org/not-the-program https://t.co/prog",
+          entities: {
+            urls: [
+              { url: "https://t.co/self", expanded_url: "https://x.com/cowswap/status/111" },
+              { url: "https://t.co/short", expanded_url: "https://t.co/abc" },
+              { url: "https://t.co/pic", expanded_url: "https://pic.twitter.com/media" },
+              { url: "https://t.co/plat", expanded_url: "https://github.com/immunefi-team/Web3-Security-Library" },
+              { url: "https://t.co/feat", expanded_url: "https://github.com/features" },
+              { url: "https://t.co/prog", expanded_url: "https://immunefi.com/bug-bounty/cowswap/information" },
+            ],
+          },
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url).includes("immunefi.com")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.xResolved, true);
+  assert.equal(seen.some((url) => url.includes("example.org")), false);
+  assert.equal(seen.some((url) => url.includes("github.com/immunefi-team")), false);
+  assert.equal(seen.some((url) => url.includes("github.com/features")), false);
+});
