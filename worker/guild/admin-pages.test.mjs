@@ -1001,3 +1001,97 @@ test("owner delivery section omits unsafe upstream URLs and escapes the href", (
   assert.doesNotMatch(escaped, /href="https:\/\/example.com\/issue\?q="onclick=/);
   assert.match(escaped, /<a href="https:\/\/example.com\/issue\?q=%22onclick=%22alert\(1\)" target="_blank" rel="noopener noreferrer">upstream<\/a>/);
 });
+
+function deadReviewWorld() {
+  const payable = (id, title, extra = {}) => ({
+    id,
+    status: "submitted",
+    title,
+    handle: "ada",
+    jobId: "draft-" + id,
+    sourceJobId: id + "-job",
+    amount: "100",
+    currency: "USD",
+    ev: extra.ev ?? 50,
+    workResult: "Confirmed a bug in withdraw().",
+    grade: { score: 80, source: "model", rationale: "Confirmed a reentrancy bug in withdraw().", flags: ["reentrancy"] },
+    ...extra,
+  });
+  const claims = [
+    payable("live-high", "Live high EV draft", { ev: 80 }),
+    payable("closed-up", "Closed upstream draft", { ev: 70, sourceJobId: "dead-job", jobId: "draft-dead-job" }),
+    payable("no-find", "No finding draft", {
+      ev: 0,
+      grade: { score: 80, source: "model", rationale: "Audit complete. No bugs found.", flags: ["no bugs found"] },
+    }),
+    payable("no-work", "No deliverable draft", {
+      ev: 0,
+      grade: { score: 10, source: "model", rationale: "The worker did not deliver.", flags: ["submission failed", "no external work"] },
+    }),
+    payable("live-low", "Live low EV draft", { ev: 40 }),
+    payable("approved-keep", "Approved closed job draft", { ev: 30, sourceJobId: "kept-job", jobId: "draft-kept-job" }),
+  ];
+  return {
+    claims,
+    closedJobs: [
+      { id: "dead-job", reason: "github_closed", at: 2 },
+      { id: "kept-job", reason: "approved", at: 1 },
+    ],
+    members: [],
+    overview: {
+      reviewQueue: { count: 3, totalEv: 150, top: [], closedUpstream: 1, noPayableFinding: 1, noDeliverable: 1 },
+    },
+  };
+}
+
+test("the claims review queue hides dead submitted claims and keeps them reachable", () => {
+  const state = deadReviewWorld();
+  const before = structuredClone(state);
+  const html = renderAdmin({ state, page: "claims" });
+  const queue = html.split('<section id="queue">')[1];
+  assert.match(queue, /Live high EV draft/);
+  assert.match(queue, /Live low EV draft/);
+  assert.match(queue, /Approved closed job draft/);
+  assert.doesNotMatch(queue, /Closed upstream draft|No finding draft|No deliverable draft/);
+  assert.match(queue, /3 submitted claims are hidden from this queue: 1 closed upstream, 1 no payable finding, 1 no deliverable/);
+  assert.match(queue, /They remain in the claims table and at their claim URLs/);
+  const submitted = renderAdmin({ state, page: "claims", view: "submitted" });
+  for (const title of ["Closed upstream draft", "No finding draft", "No deliverable draft", "Live high EV draft"]) {
+    assert.match(submitted, new RegExp(title));
+  }
+  assert.deepEqual(state, before);
+  const noneHidden = renderAdmin({
+    state: { claims: [state.claims[0]], closedJobs: [], members: [] },
+    page: "claims",
+  }).split('<section id="queue">')[1];
+  assert.doesNotMatch(noneHidden, /hidden from this queue/);
+});
+
+test("claim review navigation skips dead submitted claims and still opens a hidden claim", () => {
+  const state = deadReviewWorld();
+  const before = structuredClone(state);
+  const byId = (id) => state.claims.find((claim) => claim.id === id);
+  const high = renderClaimReview({ state, claim: byId("live-high") });
+  assert.match(high, /1 of 3 in the review queue/);
+  assert.doesNotMatch(high, />Previous</);
+  assert.match(high, /href="\/guild\/admin\/claim\?id=live-low">Next</);
+  assert.match(high, /name="next" value="\/guild\/admin\/claim\?id=live-low"/);
+  const low = renderClaimReview({ state, claim: byId("live-low") });
+  assert.match(low, /2 of 3 in the review queue/);
+  assert.match(low, /href="\/guild\/admin\/claim\?id=live-high">Previous</);
+  assert.match(low, /href="\/guild\/admin\/claim\?id=approved-keep">Next</);
+  const kept = renderClaimReview({ state, claim: byId("approved-keep") });
+  assert.match(kept, /3 of 3 in the review queue/);
+  assert.match(kept, /href="\/guild\/admin\/claim\?id=live-low">Previous</);
+  assert.doesNotMatch(kept, />Next</);
+  assert.match(kept, /name="next" value="\/guild\/admin\/claims"/);
+  for (const id of ["closed-up", "no-find", "no-work"]) {
+    const page = renderClaimReview({ state, claim: byId(id) });
+    assert.match(page, new RegExp(byId(id).title));
+    assert.match(page, /Not in the review queue/);
+    assert.match(page, /href="\/guild\/admin\/claim\?id=live-high">Next</);
+    assert.match(page, /name="decision" value="accept"/);
+    assert.doesNotMatch(page, />Previous</);
+  }
+  assert.deepEqual(state, before);
+});
