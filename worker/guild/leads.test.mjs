@@ -25,7 +25,7 @@ import {
 } from "./leads.mjs";
 import { quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, hackenproofProgramPath, immunefiCatalogFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
+import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, hackenproofProgramPath, immunefiCatalogFromHtml, immunefiScopeUrl, intigritiProgramPath, platformIndexUrl, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -2561,6 +2561,14 @@ test("intigritiProgramPath reads Intigriti program URLs", () => {
   });
   assert.equal(intigritiProgramPath("https://immunefi.com/bug-bounty/sky"), null);
   assert.equal(intigritiProgramPath("https://x.com/intigriti/status/1"), null);
+  assert.deepEqual(intigritiProgramPath("https://app.intigriti.com/programs/uz leuven/uzleuven/detail"), {
+    companyHandle: "uz leuven",
+    handle: "uzleuven",
+  });
+  assert.deepEqual(intigritiProgramPath("https://app.intigriti.com/programs/uz%20leuven/uzleuven/detail"), {
+    companyHandle: "uz leuven",
+    handle: "uzleuven",
+  });
 });
 
 test("refreshLeadRewards matches a paid Intigriti program over a 0-EUR VDP and fills rewards and GitHub repos", async () => {
@@ -3753,4 +3761,241 @@ test("refreshLeadRewards does not match ambiguous Immunefi titles or treat maxBo
   assert.equal(stored.programUrl, "https://syncdrop.live?campaign=cowprotocol");
   assert.equal(stored.rewardFloor, null);
   assert.equal(stored.repo, "");
+});
+
+const MOONWELL_REWARD_DESCRIPTION = [
+  "# Moonwell Bug Bounty Program",
+  "Public contracts at https://github.com/moonwell-fi/moonwell-contracts-v2",
+  "## Reward Structure",
+  "### Reward Amounts",
+  "| Severity Level | Reward Range |",
+  "| --- | --- |",
+  "| Critical | 20,000 USD - 250,000 USD |",
+  "| High | 10,000 USD - 20,000 USD |",
+  "| Medium | 1,000 USD - 5,000 USD |",
+].join("\n");
+
+function moonwellSherlockLead(overrides = {}) {
+  const index = "https://audits.sherlock.xyz/bug-bounties";
+  return sherlockLead({
+    id: "lead-9beeac8d249e5371",
+    keys: ["url:" + index, "title:moonwell"],
+    title: "Moonwell bug bounty",
+    task: "Moonwell bug bounty",
+    programUrl: index,
+    url: index,
+    sourceUrl: index,
+    sourcePostUrl: "",
+    workBrief: "Read " + index + ".",
+    payLine: "",
+    amounts: [],
+    reward: "",
+    rewardFloor: null,
+    repo: "",
+    ...overrides,
+  });
+}
+
+function moonwellDetail() {
+  return sherlockDetail({
+    id: 350,
+    title: "Moonwell",
+    payout: 250000,
+    display_currency: "USDC",
+    description: MOONWELL_REWARD_DESCRIPTION,
+    extra_scope: [],
+    covered_scope: [{ repo_name: "moonwell-fi/moonwell-contracts-v2" }],
+  });
+}
+
+test("platformIndexUrl treats generic catalog pages as unresolved listings", () => {
+  const listings = [
+    "https://audits.sherlock.xyz/bug-bounties",
+    "https://audits.sherlock.xyz/bug-bounties/",
+    "https://audits.sherlock.xyz/bug-bounties?tab=open",
+    "https://audits.sherlock.xyz/contests",
+    "https://app.intigriti.com/programs",
+    "https://app.intigriti.com/programs/",
+    "https://bugcrowd.com/engagements",
+    "https://bugcrowd.com/programs",
+    "https://hackenproof.com/programs",
+    "https://hackenproof.com/audit-programs",
+    "https://immunefi.com/bug-bounty",
+    "https://immunefi.com/bug-bounty/",
+    "https://immunefi.com/bug-bounty?tab=bounties",
+    "https://cantina.xyz/bounties",
+    "https://code4rena.com/audits",
+  ];
+  for (const url of listings) assert.equal(platformIndexUrl(url), true, url);
+  assert.equal(platformIndexUrl("https://audits.sherlock.xyz/bug-bounties/350"), false);
+  assert.equal(platformIndexUrl("https://app.intigriti.com/programs/uz%20leuven/uzleuven/detail"), false);
+  assert.equal(platformIndexUrl("https://immunefi.com/bug-bounty/sky/information/"), false);
+  assert.equal(platformIndexUrl("https://bugcrowd.com/engagements/fireblocks-mbb-og2"), false);
+  assert.equal(platformIndexUrl("https://hackenproof.com/programs/phemex-web-and-mobile"), false);
+});
+
+test("refreshLeadRewards resolves a Sherlock catalog URL to the Moonwell program, repo, and reward floor", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [moonwellSherlockLead()]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties?page=1") {
+      return jsonResponse(sherlockListPage([
+        { id: 350, title: "Moonwell", payout: 250000, display_currency: "USDC" },
+        { id: 455, title: "Osero SDK and Swap API", payout: 15000, display_currency: "USDC" },
+      ]));
+    }
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/350") {
+      return jsonResponse(moonwellDetail());
+    }
+    if (String(url).includes("audits.sherlock.xyz/bug-bounties/350")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/bug-bounties/350");
+  assert.equal(stored.repo, "https://github.com/moonwell-fi/moonwell-contracts-v2");
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.rewardFloor.currency, "USD");
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.platformIndexBackfill, true);
+});
+
+test("refreshLeadRewards backfills a sherlockResolved catalog URL once", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [moonwellSherlockLead({
+    sherlockResolved: true,
+    sherlockRewardResolved: true,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties?page=1") {
+      return jsonResponse(sherlockListPage([
+        { id: 350, title: "Moonwell", payout: 250000, display_currency: "USDC" },
+      ]));
+    }
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/350") {
+      return jsonResponse(moonwellDetail());
+    }
+    if (String(url).includes("audits.sherlock.xyz/bug-bounties/350")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/bug-bounties/350");
+  assert.equal(stored.repo, "https://github.com/moonwell-fi/moonwell-contracts-v2");
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.platformIndexBackfill, true);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/bug-bounties/350");
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards resolves an Intigriti URL with a spaced company handle through the catalog", async () => {
+  const { env, kv } = world();
+  const malformed = "https://app.intigriti.com/programs/uz leuven/uzleuven/detail";
+  await writeLeadJobs(kv, [intigritiLead({
+    id: "lead-3ae6c58c7cc69c2d",
+    keys: ["url:" + malformed, "title:uz leuven"],
+    title: "UZ Leuven bug bounty on Intigriti",
+    task: "UZ Leuven bug bounty on Intigriti",
+    programUrl: malformed,
+    url: malformed,
+    sourceUrl: malformed,
+    sourcePostUrl: "",
+    workBrief: "Read " + malformed + ".",
+    reward: "",
+    rewardFloor: null,
+    repo: "",
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs") {
+      return jsonResponse([
+        {
+          companyHandle: "uz leuven",
+          handle: "uzleuven",
+          name: "UZ Leuven",
+          companyName: "UZ Leuven",
+          minBounty: { value: 50, currency: "EUR" },
+          maxBounty: { value: 5000, currency: "EUR" },
+          status: 4,
+        },
+      ]);
+    }
+    if (String(url) === "https://app.intigriti.com/api/core/public/programs/uz%20leuven/uzleuven") {
+      return jsonResponse(intigritiDetail({
+        companyHandle: "uz leuven",
+        handle: "uzleuven",
+        name: "UZ Leuven",
+        companyName: "UZ Leuven",
+        minBounty: { value: 50, currency: "EUR" },
+        maxBounty: { value: 5000, currency: "EUR" },
+        assetsCollection: [{
+          content: {
+            assetsAndGroups: [
+              { name: "https://github.com/uzleuven/uzl-portal", description: "portal" },
+            ],
+          },
+        }],
+        inScopes: [],
+      }));
+    }
+    if (String(url).includes("intigriti.com/programs/uz")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://app.intigriti.com/programs/uz%20leuven/uzleuven/detail");
+  assert.equal(stored.repo, "https://github.com/uzleuven/uzl-portal");
+  assert.equal(stored.rewardFloor.amount, "50");
+  assert.equal(stored.rewardFloor.currency, "EUR");
+  assert.equal(stored.intigritiResolved, true);
+  assert.equal(seen.some((url) => url.includes("/programs/uz%20leuven/uzleuven")), true);
+});
+
+test("refreshLeadRewards retries an unmatched catalog URL once and then stops", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [moonwellSherlockLead({
+    id: "lead-unknown-sherlock-index",
+    title: "Unknown Sherlock Catalog Program",
+    task: "Unknown Sherlock Catalog Program",
+    sherlockResolved: true,
+    sherlockRewardResolved: true,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/bug_bounties?page=")) {
+      return jsonResponse(sherlockListPage([
+        { id: 350, title: "Moonwell", payout: 250000, display_currency: "USDC" },
+      ]));
+    }
+    if (String(url).includes("/contests?page=")) {
+      return jsonResponse(sherlockListPage([]));
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/bug-bounties");
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.platformIndexBackfill, true);
+  assert.equal(seen.some((url) => url.includes("/bug_bounties?page=")), true);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.platformIndexBackfill, true);
+  assert.equal(seen.length, again);
 });
