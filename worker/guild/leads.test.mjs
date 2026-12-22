@@ -22,7 +22,7 @@ import {
   writeLeadJobs,
 } from "./leads.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { githubRepoFromHtml, refreshLeadRewards, rewardTableText } from "./reward-text.mjs";
+import { githubRepoFromHtml, immunefiScopeUrl, refreshLeadRewards, rewardTableText } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -1042,7 +1042,20 @@ test("refreshLeadRewards retries a repo backfill after a transient fetch failure
   assert.equal(stored.reward, "");
   assert.equal(calls, 3);
   await refreshLeadRewards(env, env.GUILD_FETCH);
-  assert.equal(calls, 3);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "scopeRepoChecked"), false);
+  assert.equal(stored.scopeRepoAttempts, 1);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "scopeRepoChecked"), false);
+  assert.equal(stored.scopeRepoAttempts, 2);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.scopeRepoChecked, true);
+  assert.equal(Object.hasOwn(stored, "scopeRepoAttempts"), false);
+  assert.equal(calls, 6);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(calls, 6);
 });
 
 function memoryDisk() {
@@ -1455,4 +1468,151 @@ test("refreshLeadRewards ignores x.com, t.co, and platform or generic GitHub URL
   assert.equal(seen.some((url) => url.includes("example.org")), false);
   assert.equal(seen.some((url) => url.includes("github.com/immunefi-team")), false);
   assert.equal(seen.some((url) => url.includes("github.com/features")), false);
+});
+
+const SCOPE_HTML_WITH_REPO = "<html><body>"
+  + "<a href=\"https://github.com/immunefi-team/Web3-Security-Library\">Immunefi library</a>"
+  + "<a href=\"https://github.com/sky-ecosystem/dss.git\">dss</a>"
+  + "<p>Assets in scope</p></body></html>";
+
+test("immunefiScopeUrl derives the scope page from Immunefi program URLs", () => {
+  assert.equal(immunefiScopeUrl("https://immunefi.com/bug-bounty/sky"), "https://immunefi.com/bug-bounty/sky/scope/");
+  assert.equal(immunefiScopeUrl("https://immunefi.com/bug-bounty/sky/"), "https://immunefi.com/bug-bounty/sky/scope/");
+  assert.equal(immunefiScopeUrl("https://immunefi.com/bug-bounty/sky/information/"), "https://immunefi.com/bug-bounty/sky/scope/");
+  assert.equal(immunefiScopeUrl("https://www.immunefi.com/bug-bounty/sky/information"), "https://immunefi.com/bug-bounty/sky/scope/");
+  assert.equal(immunefiScopeUrl("https://immunefi.com/bug-bounty/sky/scope/"), "");
+  assert.equal(immunefiScopeUrl("https://immunefi.com/bug-bounty/sky/scope"), "");
+  assert.equal(immunefiScopeUrl("https://hackenproof.com/programs/1inch-web"), "");
+  assert.equal(immunefiScopeUrl("https://github.com/sky-ecosystem/dss"), "");
+});
+
+test("refreshLeadRewards falls back to the Immunefi scope page when the program page has no repo", async () => {
+  for (const programUrl of [
+    "https://immunefi.com/bug-bounty/sky",
+    "https://immunefi.com/bug-bounty/sky/information/",
+  ]) {
+    const { env, kv } = world();
+    await writeLeadJobs(kv, [xOnlyLead({
+      title: "Sky bug bounty",
+      programUrl,
+      sourceUrl: "https://x.com/sky/status/111",
+      testMode: "unknown",
+      repo: "",
+    })]);
+    const seen = [];
+    env.GUILD_FETCH = async (url) => {
+      seen.push(String(url));
+      if (String(url).includes("/scope")) {
+        return new Response(SCOPE_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return new Response(SKY_HTML, { status: 200, headers: { "content-type": "text/html" } });
+    };
+    const result = await refreshLeadRewards(env, env.GUILD_FETCH);
+    assert.equal(result.checked, 2);
+    assert.equal(seen.some((url) => url === "https://immunefi.com/bug-bounty/sky/scope/"), true);
+    const stored = (await readLeadJobs(kv))[0];
+    assert.equal(stored.repo, "https://github.com/sky-ecosystem/dss");
+    assert.equal(stored.testMode, "local");
+    assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/sky-ecosystem\/dss\.git/);
+    assert.equal(stored.repoChecked, true);
+    assert.equal(stored.scopeRepoChecked, true);
+    assert.ok(stored.workBrief.length <= 4000);
+  }
+});
+
+test("refreshLeadRewards backfills a GitHub repo from the Immunefi scope page once", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    title: "Sky bug bounty",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    sourceUrl: "https://x.com/sky/status/111",
+    testMode: "unknown",
+    repo: "",
+    reward: "",
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    return new Response(SCOPE_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+  };
+  const result = await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(result.checked, 1);
+  assert.deepEqual(seen, ["https://immunefi.com/bug-bounty/sky/scope/"]);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/sky-ecosystem/dss");
+  assert.equal(stored.testMode, "local");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/sky-ecosystem\/dss\.git/);
+  assert.equal(stored.scopeRepoChecked, true);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, 1);
+});
+
+test("refreshLeadRewards retries an Immunefi scope repo fetch after retryable 429 and 5xx responses", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    title: "Sky bug bounty",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    repo: "",
+    reward: "",
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  let calls = 0;
+  env.GUILD_FETCH = async (url) => {
+    calls += 1;
+    assert.equal(String(url), "https://immunefi.com/bug-bounty/sky/scope/");
+    if (calls === 1) return new Response("slow down", { status: 429 });
+    if (calls === 2) return new Response("upstream", { status: 503 });
+    return new Response("still down", { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "scopeRepoChecked"), false);
+  assert.equal(stored.scopeRepoAttempts, 1);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "scopeRepoChecked"), false);
+  assert.equal(stored.scopeRepoAttempts, 2);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.scopeRepoChecked, true);
+  assert.equal(Object.hasOwn(stored, "scopeRepoAttempts"), false);
+  assert.equal(stored.repo, "");
+  assert.equal(calls, 3);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards skips the Immunefi scope page when it is unnecessary", async () => {
+  const cases = [
+    liveWebLead({ reward: "", rewardFloor: null }),
+    xOnlyLead({
+      programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+      repo: "https://github.com/cowprotocol/contracts",
+      reward: "",
+      rewardFloor: null,
+      repoChecked: true,
+    }),
+    xOnlyLead({
+      programUrl: "https://immunefi.com/bug-bounty/sky/information",
+      repo: "",
+      reward: "",
+      rewardFloor: null,
+      repoChecked: true,
+      scopeRepoChecked: true,
+    }),
+  ];
+  for (const job of cases) {
+    const { env, kv } = world();
+    await writeLeadJobs(kv, [job]);
+    const seen = [];
+    env.GUILD_FETCH = async (url) => {
+      seen.push(String(url));
+      return new Response(SCOPE_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    };
+    await refreshLeadRewards(env, env.GUILD_FETCH);
+    assert.equal(seen.some((url) => String(url).includes("/scope")), false);
+  }
 });
