@@ -619,6 +619,291 @@ async function loadIntigritiList(fetchImpl, cache) {
   return cache;
 }
 
+const BUGCROWD_SEARCH = "https://bugcrowd.com/engagements.json?category=bug_bounty&search=";
+const BUGCROWD_JSON_CAP = 2000000;
+const BUGCROWD_PAGE_CAP = 3;
+const BUGCROWD_RESERVED = new Set(["engagements", "hackers", "programs", "login", "dashboard", "user", "assets"]);
+const BUGCROWD_NAME_STRIP = [
+  "managed bug bounty engagement", "bug bounty engagement", "bug bounty program", "bug bounties",
+  "bug bounty", "bounty program", "on bugcrowd", "bugcrowd", "engagement", "program",
+];
+const BUGCROWD_CHANGELOG = /\/engagements\/([A-Za-z0-9._-]+)\/changelog\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/gi;
+
+export function bugcrowdEngagementSlug(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return ""; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "bugcrowd.com") return "";
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const index = parts.indexOf("engagements");
+  const slug = index >= 0 ? parts[index + 1] : parts[0];
+  if (!slug || BUGCROWD_RESERVED.has(slug) || slug === "changelog") return "";
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(slug)) return "";
+  return slug;
+}
+
+function bugcrowdLeadSlug(job) {
+  return bugcrowdEngagementSlug(job?.programUrl)
+    || bugcrowdEngagementSlug(job?.url)
+    || bugcrowdEngagementSlug(job?.sourceUrl);
+}
+
+function isBugcrowdLead(job) {
+  const payer = String(job?.payerName || job?.payer || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (payer === "bugcrowd") return true;
+  if (String(job?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "") === "bugcrowd") return true;
+  const blob = [job?.title, job?.url, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl].filter(Boolean).join(" ");
+  return /\bbugcrowd\b/i.test(blob) || /bugcrowd\.com/i.test(blob);
+}
+
+function missingBugcrowdReward(job) {
+  const price = quotedBounty(job);
+  return !price.amount || !price.currency;
+}
+
+function needsBugcrowdResolve(job) {
+  if (!isLeadJob(job) || Object.hasOwn(job, "bugcrowdResolved")) return false;
+  if (bugcrowdLeadSlug(job)) {
+    return !String(job?.repo || "").trim() || missingBugcrowdReward(job);
+  }
+  if (String(job?.repo || "").trim()) return false;
+  return isBugcrowdLead(job) && !hasResolvedProgram(job);
+}
+
+function normalizeBugcrowdName(value) {
+  let text = String(value || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of BUGCROWD_NAME_STRIP) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  return text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function bugcrowdSlugName(row) {
+  const brief = String(row?.briefUrl || "");
+  const slug = brief.split("/").filter(Boolean).pop() || "";
+  return normalizeBugcrowdName(slug.replace(/[-_]+/g, " "));
+}
+
+function bugcrowdFieldMatch(leadName, row) {
+  const names = [row?.name, bugcrowdSlugName(row)];
+  for (const field of names) {
+    const kind = sherlockNameMatch(leadName, normalizeBugcrowdName(field));
+    if (kind) return kind;
+  }
+  return "";
+}
+
+function uniqueBugcrowdRows(rows) {
+  const unique = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const slug = bugcrowdEngagementSlug("https://bugcrowd.com" + String(row?.briefUrl || ""));
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    unique.push(row);
+  }
+  return unique;
+}
+
+function matchBugcrowdProgram(job, items) {
+  const leadName = normalizeBugcrowdName(job?.title);
+  if (!leadName || leadName.length < 3) return null;
+  const rows = Array.isArray(items) ? items : [];
+  const exact = [];
+  const prefix = [];
+  for (const row of rows) {
+    const kind = bugcrowdFieldMatch(leadName, row);
+    if (kind === "exact") exact.push(row);
+    else if (kind === "prefix") prefix.push(row);
+  }
+  const exactUnique = uniqueBugcrowdRows(exact);
+  if (exactUnique.length === 1) return exactUnique[0];
+  if (exactUnique.length > 1) return null;
+  const prefixUnique = uniqueBugcrowdRows(prefix);
+  if (prefixUnique.length === 1) return prefixUnique[0];
+  return null;
+}
+
+function bugcrowdSearchQuery(job) {
+  return String(job?.title || job?.task || "").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+function parseBugcrowdMoney(value) {
+  const text = String(value || "");
+  const match = text.match(/\$\s*([\d,]+(?:\.\d+)?)/);
+  if (!match) return "";
+  return bountyAmount(match[1].replace(/,/g, ""));
+}
+
+function applyBugcrowdRewards(job, engagement) {
+  if (!engagement || !missingBugcrowdReward(job)) return;
+  const summary = engagement?.rewardSummary || {};
+  const min = parseBugcrowdMoney(summary.minReward);
+  const max = parseBugcrowdMoney(summary.maxReward);
+  const floor = min || max;
+  if (!floor) return;
+  const currency = "USD";
+  job.amount = floor;
+  job.currency = currency;
+  job.payLine = (max && max !== floor ? floor + "-" + max : floor) + " " + currency;
+  job.amounts = [{ amount: floor, currency, tier: "low" }];
+  const reward = "min " + floor + " " + currency + (max ? " max " + max + " " + currency : "");
+  if (!Object.hasOwn(job, "reward") || !String(job.reward || "").trim()) {
+    job.reward = reward.slice(0, REWARD_CAP);
+  }
+  job.rewardFloor = { amount: floor, currency, source: "minReward " + floor + " " + currency };
+}
+
+function applyBugcrowdAccess(job, engagement) {
+  const status = String(engagement?.accessStatus || "").trim().toLowerCase();
+  if (status && status !== "open") job.open = false;
+  if (engagement?.isPrivate === true) job.open = false;
+}
+
+function bugcrowdProgramUrl(briefUrl, slug) {
+  const path = String(briefUrl || "").trim();
+  if (path.startsWith("/")) return "https://bugcrowd.com" + path.split("?")[0].replace(/\/+$/, "");
+  if (slug) return "https://bugcrowd.com/engagements/" + slug;
+  return "";
+}
+
+export function bugcrowdChangelogPath(html, slug) {
+  const text = decode(String(html || "")).replace(/\\\//g, "/");
+  const wanted = String(slug || "").toLowerCase();
+  let fallback = "";
+  let match;
+  BUGCROWD_CHANGELOG.lastIndex = 0;
+  while ((match = BUGCROWD_CHANGELOG.exec(text))) {
+    const foundSlug = String(match[1] || "").toLowerCase();
+    const uuid = String(match[2] || "").toLowerCase();
+    const path = "/engagements/" + foundSlug + "/changelog/" + uuid;
+    if (wanted && foundSlug === wanted) return path;
+    if (!fallback) fallback = path;
+  }
+  return wanted ? "" : fallback;
+}
+
+function githubHint(value) {
+  const text = String(value || "").trim();
+  if (/^github\.com\//i.test(text)) return "https://" + text;
+  return text;
+}
+
+function bugcrowdRepoFromChangelog(payload) {
+  const chunks = [];
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  const scope = Array.isArray(data?.scope) ? data.scope : [];
+  for (const group of scope) {
+    if (group?.inScope === false) continue;
+    chunks.push(JSON.stringify(group || {}));
+    if (group?.descriptionHtml) chunks.push(String(group.descriptionHtml));
+    if (group?.description) chunks.push(String(group.description));
+    const targets = Array.isArray(group?.targets) ? group.targets : [];
+    for (const target of targets) {
+      if (target?.uri) chunks.push(githubHint(target.uri));
+      if (target?.url) chunks.push(githubHint(target.url));
+      if (target?.name) chunks.push(githubHint(target.name));
+    }
+  }
+  chunks.push(String(data?.brief?.description || ""));
+  chunks.push(String(data?.brief?.targetsOverview || ""));
+  chunks.push(String(data?.brief?.additionalInformation || ""));
+  return githubRepoFromHtml(chunks.join("\n"));
+}
+
+function applyBugcrowdMatch(job, engagement, changelog) {
+  const slug = bugcrowdEngagementSlug("https://bugcrowd.com" + String(engagement?.briefUrl || ""))
+    || bugcrowdLeadSlug(job);
+  const programUrl = bugcrowdProgramUrl(engagement?.briefUrl, slug);
+  if (programUrl && !hasResolvedProgram(job)) {
+    job.programUrl = programUrl;
+    job.testMode = classifyTestMode(job);
+  }
+  applyBugcrowdRewards(job, engagement);
+  applyBugcrowdAccess(job, engagement);
+  if (!String(job?.repo || "").trim()) {
+    const repo = bugcrowdRepoFromChangelog(changelog);
+    if (repo) {
+      job.repo = repo;
+      const presented = presentJob(job);
+      const brief = String(presented?.workBrief || "").trim();
+      if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+    }
+  }
+  job.testMode = classifyTestMode(job);
+}
+
+async function fetchBugcrowdJson(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "application/json" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (status === 404 || !response?.ok) return { retry: false, payload: null };
+  try {
+    const text = await response.text();
+    if (String(text || "").length > BUGCROWD_JSON_CAP) return { retry: false, payload: null };
+    return { retry: false, payload: JSON.parse(text) };
+  } catch {
+    return { retry: false, payload: null };
+  }
+}
+
+async function fetchBugcrowdHtml(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "text/html" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (!response?.ok) return { retry: false, html: "" };
+  try {
+    return { retry: false, html: String(await response.text()).slice(0, PAGE_CAP) };
+  } catch {
+    return { retry: true };
+  }
+}
+
+async function loadBugcrowdSearch(fetchImpl, cache, query) {
+  const key = String(query || "");
+  if (!key) return { items: [], retry: false };
+  if (cache[key]) return cache[key];
+  const items = [];
+  for (let page = 1; page <= BUGCROWD_PAGE_CAP; page += 1) {
+    const url = BUGCROWD_SEARCH + encodeURIComponent(key) + (page > 1 ? "&page=" + page : "");
+    const result = await fetchBugcrowdJson(fetchImpl, url);
+    if (result.retry) {
+      cache[key] = { items: null, retry: true };
+      return cache[key];
+    }
+    const rows = Array.isArray(result.payload?.engagements) ? result.payload.engagements : [];
+    items.push(...rows);
+    const total = Number(result.payload?.paginationMeta?.totalCount);
+    if (!rows.length || (Number.isFinite(total) && items.length >= total) || rows.length < 24) break;
+  }
+  cache[key] = { items, retry: false };
+  return cache[key];
+}
+
 function xReadToken(env) {
   return String(env?.X_BEARER_TOKEN || env?.X_OAUTH2_USER_TOKEN || "");
 }
@@ -1018,6 +1303,8 @@ async function mapLimit(items, limit, fn) {
 // program URL is known, otherwise by a conservative title match on the list.
 // Intigriti leads resolve through the public programs API: by handle when the
 // program URL is known, otherwise by a conservative name match on the catalog.
+// Bugcrowd leads resolve through the public engagements search: by slug when the
+// program URL is known, otherwise by a conservative title match on the search hits.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -1131,6 +1418,57 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.payload) applyIntigritiDetail(job, result.payload, intigritiReady[index].catalogRow);
     else if (intigritiReady[index].catalogRow) applyIntigritiDetail(job, intigritiReady[index].catalogRow, intigritiReady[index].catalogRow);
     job.intigritiResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
+    changed = true;
+  }
+  const bugcrowdPending = [];
+  for (const job of jobs) {
+    if (!needsBugcrowdResolve(job)) continue;
+    if (bugcrowdPending.length >= FETCH_CAP) continue;
+    bugcrowdPending.push(job);
+  }
+  const bugcrowdCache = {};
+  const bugcrowdReady = [];
+  for (const job of bugcrowdPending) {
+    let slug = bugcrowdLeadSlug(job);
+    let engagement = null;
+    const query = bugcrowdSearchQuery(job) || (slug ? slug.replace(/[-_]+/g, " ") : "");
+    if (!slug) {
+      const listed = await loadBugcrowdSearch(fetchImpl, bugcrowdCache, query);
+      if (listed.retry) continue;
+      engagement = matchBugcrowdProgram(job, listed.items || []);
+      slug = bugcrowdEngagementSlug("https://bugcrowd.com" + String(engagement?.briefUrl || ""));
+      if (!slug) {
+        job.bugcrowdResolved = true;
+        changed = true;
+        continue;
+      }
+    } else {
+      const listed = await loadBugcrowdSearch(fetchImpl, bugcrowdCache, query);
+      if (listed.retry) continue;
+      engagement = (listed.items || []).find((item) => (
+        bugcrowdEngagementSlug("https://bugcrowd.com" + String(item?.briefUrl || "")) === slug
+      )) || { briefUrl: "/engagements/" + slug };
+    }
+    bugcrowdReady.push({ job, slug, engagement });
+  }
+  const bugcrowdPages = await mapLimit(bugcrowdReady, FETCH_WIDTH, async (row) => {
+    const programUrl = bugcrowdProgramUrl(row.engagement?.briefUrl, row.slug);
+    const html = await fetchBugcrowdHtml(fetchImpl, programUrl);
+    if (html.retry) return { retry: true };
+    const changelogPath = bugcrowdChangelogPath(html.html, row.slug);
+    if (!changelogPath) return { retry: false, changelog: null };
+    const changelog = await fetchBugcrowdJson(fetchImpl, "https://bugcrowd.com" + changelogPath + ".json");
+    if (changelog.retry) return { retry: true };
+    return { retry: false, changelog: changelog.payload };
+  });
+  for (let index = 0; index < bugcrowdReady.length; index += 1) {
+    const row = bugcrowdReady[index];
+    const job = row.job;
+    const result = bugcrowdPages[index];
+    if (result?.retry) continue;
+    applyBugcrowdMatch(job, row.engagement, result?.changelog);
+    job.bugcrowdResolved = true;
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }

@@ -23,7 +23,7 @@ import {
 } from "./leads.mjs";
 import { quotedBounty } from "./bounty.mjs";
 import { statedRewardFloor } from "./reward-floor.mjs";
-import { githubRepoFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
+import { bugcrowdChangelogPath, bugcrowdEngagementSlug, githubRepoFromHtml, immunefiScopeUrl, intigritiProgramPath, refreshLeadRewards, rewardTableText, sherlockBountyId } from "./reward-text.mjs";
 
 const TOKEN = "review-secret";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -2410,4 +2410,363 @@ test("refreshLeadRewards resolves an Intigriti program URL by handle without lis
   assert.equal(stored.repo, "https://github.com/TrueLayer/truelayer-dotnet");
   assert.equal(stored.intigritiResolved, true);
   assert.equal(seen.some((url) => url === "https://app.intigriti.com/api/core/public/programs"), false);
+});
+
+function bugcrowdLead(overrides = {}) {
+  const post = "https://x.com/BugBountyFYI/status/888";
+  return xOnlyLead({
+    id: "lead-fireblocks-mpc",
+    keys: ["url:" + post, "title:fireblocks mpc"],
+    title: "Fireblocks MPC Managed Bug Bounty Engagement",
+    payerName: "Bugcrowd",
+    payLine: "",
+    amounts: [],
+    workBrief: "Read " + post + ".",
+    programUrl: post,
+    sourceUrl: post,
+    sourcePostUrl: post,
+    task: "Fireblocks MPC Managed Bug Bounty Engagement",
+    platform: "bugcrowd",
+    amount: null,
+    currency: null,
+    ...overrides,
+  });
+}
+
+function bugcrowdSearch(engagements, totalCount = engagements.length) {
+  return { engagements, paginationMeta: { limit: 24, totalCount } };
+}
+
+function fireblocksEngagements() {
+  return [
+    {
+      name: "Fireblocks Web Managed Bug Bounty Engagement",
+      tagline: "Fireblocks is a user-friendly platform.",
+      briefUrl: "/engagements/fireblocks-mbb-og",
+      rewardSummary: { minReward: "$20", maxReward: "$12,000", summary: "$20 - $12,000" },
+      accessStatus: "open",
+    },
+    {
+      name: "Fireblocks MPC Managed Bug Bounty Engagement",
+      tagline: "Fireblocks is a user-friendly platform.",
+      briefUrl: "/engagements/fireblocks-mbb-og2",
+      rewardSummary: { minReward: "$200", maxReward: "$150,000", summary: "$200 - $150,000" },
+      accessStatus: "open",
+    },
+    {
+      name: "Zendesk Managed Bug Bounty Engagement",
+      briefUrl: "/engagements/zendesk",
+      rewardSummary: { minReward: "$100", maxReward: "$50,000", summary: "$100 - $50,000" },
+      accessStatus: "open",
+    },
+  ];
+}
+
+function aivenEngagement() {
+  return {
+    name: "Aiven Managed Bug Bounty",
+    briefUrl: "/engagements/aiven-mbb-og",
+    rewardSummary: { minReward: "$50", maxReward: "$25,000", summary: "$50 - $25,000" },
+    accessStatus: "open",
+  };
+}
+
+function bugcrowdProgramHtml(slug, uuid) {
+  return "<html><script>{\"getBriefVersionDocument\":\"/engagements/" + slug + "/changelog/" + uuid + "\"}</script></html>";
+}
+
+function fireblocksChangelog() {
+  return {
+    id: "11ef7ff2-db1e-4c0d-90b6-b530d08857b7",
+    data: {
+      brief: { name: "Fireblocks MPC Managed Bug Bounty Engagement", description: "MPC library." },
+      scope: [{
+        name: "In scope",
+        inScope: true,
+        descriptionHtml: "<p>This repository contains Fireblocks C++ MPC.</p>",
+        targets: [{ name: "github.com/fireblocks/mpc-lib", uri: "https://github.com/fireblocks/mpc-lib" }],
+      }],
+    },
+  };
+}
+
+function aivenChangelog() {
+  return {
+    id: "326ffefd-402d-4c50-a6c5-490f1286413a",
+    data: {
+      brief: { name: "Aiven Managed Bug Bounty", description: "Cloud data platform." },
+      scope: [
+        {
+          name: "Aiven Open Source Repositories",
+          inScope: true,
+          targets: [
+            { name: "github.com/Aiven-Open", uri: "https://github.com/Aiven-Open" },
+            { name: "github.com/Aiven", uri: "https://github.com/Aiven" },
+          ],
+        },
+        {
+          name: "Website Console",
+          inScope: true,
+          targets: [{ name: "console.aiven.io", uri: "https://console.aiven.io/login" }],
+        },
+        {
+          name: "Out of Scope",
+          inScope: false,
+          targets: [{ name: "github.com/Aiven-Labs/secret", uri: "https://github.com/Aiven-Labs/secret" }],
+        },
+      ],
+    },
+  };
+}
+
+test("bugcrowdEngagementSlug and bugcrowdChangelogPath read public Bugcrowd URLs", () => {
+  assert.equal(bugcrowdEngagementSlug("https://bugcrowd.com/engagements/fireblocks-mbb-og2"), "fireblocks-mbb-og2");
+  assert.equal(bugcrowdEngagementSlug("https://www.bugcrowd.com/engagements/aiven-mbb-og/"), "aiven-mbb-og");
+  assert.equal(bugcrowdEngagementSlug("https://bugcrowd.com/aiven-mbb-og"), "aiven-mbb-og");
+  assert.equal(bugcrowdEngagementSlug("https://immunefi.com/bug-bounty/sky"), "");
+  assert.equal(bugcrowdEngagementSlug("https://x.com/bugcrowd/status/1"), "");
+  const html = "prefix &quot;getBriefVersionDocument&quot;:&quot;/engagements/fireblocks-mbb-og2/changelog/11ef7ff2-db1e-4c0d-90b6-b530d08857b7&quot;";
+  assert.equal(
+    bugcrowdChangelogPath(html, "fireblocks-mbb-og2"),
+    "/engagements/fireblocks-mbb-og2/changelog/11ef7ff2-db1e-4c0d-90b6-b530d08857b7",
+  );
+  assert.equal(bugcrowdChangelogPath(html, "aiven-mbb-og"), "");
+  assert.equal(bugcrowdChangelogPath("<html><p>No changelog</p></html>", "fireblocks-mbb-og2"), "");
+});
+
+test("refreshLeadRewards matches the Fireblocks MPC Bugcrowd program and fills rewards and the GitHub repo", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [
+    bugcrowdLead(),
+    bugcrowdLead({
+      id: "lead-aiven",
+      keys: ["url:https://x.com/BugBountyFYI/status/889", "title:aiven"],
+      title: "Aiven Managed Bug Bounty",
+      programUrl: "https://x.com/BugBountyFYI/status/889",
+      sourceUrl: "https://x.com/BugBountyFYI/status/889",
+      sourcePostUrl: "https://x.com/BugBountyFYI/status/889",
+      task: "Aiven Managed Bug Bounty",
+    }),
+  ]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).startsWith("https://bugcrowd.com/engagements.json?category=bug_bounty&search=Fireblocks")) {
+      return jsonResponse(bugcrowdSearch(fireblocksEngagements()));
+    }
+    if (String(url).startsWith("https://bugcrowd.com/engagements.json?category=bug_bounty&search=Aiven")) {
+      return jsonResponse(bugcrowdSearch([
+        aivenEngagement(),
+        { name: "Cash App", briefUrl: "/engagements/cashapp", rewardSummary: { minReward: "$100", maxReward: "$18,000" }, accessStatus: "open" },
+      ]));
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2") {
+      return new Response(bugcrowdProgramHtml("fireblocks-mbb-og2", "11ef7ff2-db1e-4c0d-90b6-b530d08857b7"), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2/changelog/11ef7ff2-db1e-4c0d-90b6-b530d08857b7.json") {
+      return jsonResponse(fireblocksChangelog());
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/aiven-mbb-og") {
+      return new Response(bugcrowdProgramHtml("aiven-mbb-og", "326ffefd-402d-4c50-a6c5-490f1286413a"), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/aiven-mbb-og/changelog/326ffefd-402d-4c50-a6c5-490f1286413a.json") {
+      return jsonResponse(aivenChangelog());
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = await readLeadJobs(kv);
+  const fireblocks = stored.find((row) => row.id === "lead-fireblocks-mpc");
+  const aiven = stored.find((row) => row.id === "lead-aiven");
+  assert.equal(fireblocks.programUrl, "https://bugcrowd.com/engagements/fireblocks-mbb-og2");
+  assert.equal(fireblocks.repo, "https://github.com/fireblocks/mpc-lib");
+  assert.equal(fireblocks.bugcrowdResolved, true);
+  assert.equal(fireblocks.testMode, "local");
+  assert.equal(fireblocks.amount, "200");
+  assert.equal(fireblocks.currency, "USD");
+  assert.equal(fireblocks.rewardFloor.amount, "200");
+  assert.equal(fireblocks.rewardFloor.currency, "USD");
+  assert.match(String(fireblocks.payLine), /200/);
+  assert.match(String(fireblocks.payLine), /150000/);
+  assert.match(fireblocks.workBrief, /Clone: git clone https:\/\/github.com\/fireblocks\/mpc-lib\.git/);
+  assert.equal(quotedBounty(fireblocks).amount, "200");
+  assert.equal(aiven.programUrl, "https://bugcrowd.com/engagements/aiven-mbb-og");
+  assert.equal(aiven.repo, "");
+  assert.equal(aiven.bugcrowdResolved, true);
+  assert.equal(aiven.testMode, "live");
+  assert.equal(aiven.amount, "50");
+  assert.equal(aiven.currency, "USD");
+  assert.equal(aiven.rewardFloor.amount, "50");
+  const overview = await adminOverview(env);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-aiven"), false);
+  assert.equal(overview.overview.eligibility.paid.reasons.live >= 1, true);
+  assert.equal((overview.overview.nextJobOrder || []).some((row) => row.id === "lead-aiven"), false);
+  assert.equal(seen.some((url) => url.includes("/engagements/fireblocks-mbb-og") && !url.includes("og2")), false);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards resolves a Bugcrowd program URL by slug and marks invite-only engagements closed", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [bugcrowdLead({
+    programUrl: "https://bugcrowd.com/engagements/fireblocks-mbb-og2",
+    sourceUrl: "https://x.com/BugBountyFYI/status/888",
+    testMode: "live",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).startsWith("https://bugcrowd.com/engagements.json?category=bug_bounty&search=")) {
+      return jsonResponse(bugcrowdSearch([{
+        ...fireblocksEngagements()[1],
+        accessStatus: "invite_only",
+      }]));
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2") {
+      return new Response(bugcrowdProgramHtml("fireblocks-mbb-og2", "11ef7ff2-db1e-4c0d-90b6-b530d08857b7"), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2/changelog/11ef7ff2-db1e-4c0d-90b6-b530d08857b7.json") {
+      return jsonResponse(fireblocksChangelog());
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://bugcrowd.com/engagements/fireblocks-mbb-og2");
+  assert.equal(stored.repo, "https://github.com/fireblocks/mpc-lib");
+  assert.equal(stored.bugcrowdResolved, true);
+  assert.equal(stored.open, false);
+  assert.equal(stored.amount, "200");
+});
+
+test("refreshLeadRewards stamps bugcrowdResolved after a clean miss and retries 429 or 5xx", async () => {
+  const miss = world();
+  await writeLeadJobs(miss.kv, [bugcrowdLead({ title: "Unknown Bugcrowd Program", task: "Unknown Bugcrowd Program" })]);
+  const missSeen = [];
+  miss.env.GUILD_FETCH = async (url) => {
+    missSeen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/engagements.json")) {
+      return jsonResponse(bugcrowdSearch(fireblocksEngagements()));
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  let stored = (await readLeadJobs(miss.kv))[0];
+  assert.equal(stored.bugcrowdResolved, true);
+  assert.equal(stored.repo, "");
+  assert.equal(stored.programUrl, "https://x.com/BugBountyFYI/status/888");
+  const missAgain = missSeen.length;
+  await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
+  assert.equal(missSeen.length, missAgain);
+
+  const malformed = world();
+  await writeLeadJobs(malformed.kv, [bugcrowdLead()]);
+  malformed.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/engagements.json")) {
+      return new Response("{not-json", { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(malformed.env, malformed.env.GUILD_FETCH);
+  stored = (await readLeadJobs(malformed.kv))[0];
+  assert.equal(stored.bugcrowdResolved, true);
+  assert.equal(String(stored.programUrl).includes("x.com"), true);
+
+  const retry = world();
+  await writeLeadJobs(retry.kv, [bugcrowdLead()]);
+  let calls = 0;
+  retry.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/engagements.json")) {
+      calls += 1;
+      if (calls === 1) return new Response("slow down", { status: 429 });
+      if (calls === 2) return new Response("upstream", { status: 503 });
+      return jsonResponse(bugcrowdSearch(fireblocksEngagements()));
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2") {
+      return new Response(bugcrowdProgramHtml("fireblocks-mbb-og2", "11ef7ff2-db1e-4c0d-90b6-b530d08857b7"), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (String(url).includes("/changelog/")) {
+      return jsonResponse(fireblocksChangelog());
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "bugcrowdResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(Object.hasOwn(stored, "bugcrowdResolved"), false);
+  await refreshLeadRewards(retry.env, retry.env.GUILD_FETCH);
+  stored = (await readLeadJobs(retry.kv))[0];
+  assert.equal(stored.bugcrowdResolved, true);
+  assert.equal(stored.repo, "https://github.com/fireblocks/mpc-lib");
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards does not match ambiguous Bugcrowd titles or overwrite a stored repo", async () => {
+  const ambiguous = world();
+  await writeLeadJobs(ambiguous.kv, [bugcrowdLead({
+    title: "Fireblocks",
+    task: "Fireblocks",
+  })]);
+  ambiguous.env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/engagements.json")) {
+      return jsonResponse(bugcrowdSearch(fireblocksEngagements()));
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(ambiguous.env, ambiguous.env.GUILD_FETCH);
+  let stored = (await readLeadJobs(ambiguous.kv))[0];
+  assert.equal(stored.bugcrowdResolved, true);
+  assert.equal(stored.repo, "");
+  assert.equal(String(stored.programUrl).includes("x.com"), true);
+
+  const kept = world();
+  await writeLeadJobs(kept.kv, [bugcrowdLead({
+    programUrl: "https://bugcrowd.com/engagements/fireblocks-mbb-og2",
+    repo: "https://github.com/fireblocks/existing",
+    sourceUrl: "https://x.com/BugBountyFYI/status/888",
+    testMode: "local",
+    reward: "",
+    rewardFloor: null,
+    amount: null,
+    currency: null,
+    payLine: "",
+    amounts: [],
+    repoChecked: true,
+  })]);
+  kept.env.GUILD_FETCH = async (url) => {
+    if (String(url).startsWith("https://bugcrowd.com/engagements.json")) {
+      return jsonResponse(bugcrowdSearch(fireblocksEngagements()));
+    }
+    if (String(url) === "https://bugcrowd.com/engagements/fireblocks-mbb-og2") {
+      return new Response(bugcrowdProgramHtml("fireblocks-mbb-og2", "11ef7ff2-db1e-4c0d-90b6-b530d08857b7"), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (String(url).includes("/changelog/")) {
+      return jsonResponse(fireblocksChangelog());
+    }
+    return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  await refreshLeadRewards(kept.env, kept.env.GUILD_FETCH);
+  stored = (await readLeadJobs(kept.kv))[0];
+  assert.equal(stored.programUrl, "https://bugcrowd.com/engagements/fireblocks-mbb-og2");
+  assert.equal(stored.repo, "https://github.com/fireblocks/existing");
 });
