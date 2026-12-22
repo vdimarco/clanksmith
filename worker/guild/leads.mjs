@@ -1,4 +1,4 @@
-import { competitionFields } from "./competition.mjs";
+import { competitionFields, crowdCount } from "./competition.mjs";
 import { classifyTestMode } from "./test-mode.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
@@ -340,6 +340,10 @@ function mergeLead(survivor, extra) {
     if (key && !keys.includes(key)) keys.push(key);
   }
   next.keys = keys;
+  if (crowdCount(next) == null) {
+    const extraCount = crowdCount(extra);
+    if (extraCount != null) next.competingProposals = extraCount;
+  }
   return next;
 }
 

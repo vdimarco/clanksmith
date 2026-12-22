@@ -1,7 +1,11 @@
 // Close Guild jobs the cron can prove are dead.
 // GitHub checks are cached and capped. A missing token uses the unauthenticated API.
+// Observed issue comment counts are cached with the issue and copied onto matching
+// lead jobs as competingProposals so offer ranking can price GitHub competition.
 
 import { deskCall, guildJobs } from "../guild.mjs";
+import { parseCount } from "./competition.mjs";
+import { readLeadJobs, writeLeadJobs } from "./leads.mjs";
 
 const CACHE_MS = 30 * 60 * 1000;
 const MAX_FETCHES = 6;
@@ -98,7 +102,21 @@ async function writeCache(kv, key, value) {
   try { await kv.put(key, JSON.stringify(value)); } catch { /* the next cron checks again */ }
 }
 
-export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = globalThis.fetch, env = {}, now = Date.now() } = {}) {
+function noteComments(competition, target, issue) {
+  if (!competition || !target?.id) return;
+  const comments = parseCount(issue?.comments);
+  if (comments == null) return;
+  if (typeof competition.set === "function") competition.set(target.id, comments);
+  else competition[target.id] = comments;
+}
+
+function commentsOf(competition, id) {
+  if (!competition || !id) return null;
+  if (typeof competition.get === "function") return parseCount(competition.get(id));
+  return parseCount(competition[id]);
+}
+
+export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = globalThis.fetch, env = {}, now = Date.now(), competition } = {}) {
   const closures = [];
   const seen = new Set();
   const consider = (id, reason) => {
@@ -128,7 +146,10 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     // Keep the signal across cache hits and aliases, without storing the task text.
     const marker = String(issue.title || "").match(PAYMENT_PREFIX);
     if (marker && Array.isArray(issue.labels)) stored.title = marker[0];
+    const comments = parseCount(issue?.comments);
+    if (comments != null) stored.comments = comments;
     await writeCache(kv, cacheKey, { at: now, issue: stored });
+    noteComments(competition, target, stored);
     const decision = githubDecision(stored, target);
     if (decision.close) consider(target.id, decision.reason);
   };
@@ -187,6 +208,7 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
     const cacheKey = "guild:gh-issue:" + target.owner + "/" + target.repo + "/" + target.number;
     const cached = await readCache(kv, cacheKey);
     if (cached && Number.isFinite(cached.at) && now - cached.at < CACHE_MS && cached.issue) {
+      noteComments(competition, target, cached.issue);
       const decision = githubDecision(cached.issue, target);
       if (decision.close) consider(target.id, decision.reason);
       continue;
@@ -231,6 +253,27 @@ export async function planDeadJobs({ jobs = [], watch = [], kv, fetchImpl = glob
   return closures;
 }
 
+async function syncLeadCompetition(env, competition) {
+  if (!competition) return;
+  const observed = typeof competition.size === "number" ? competition.size : Object.keys(competition).length;
+  if (!observed) return;
+  try {
+    const jobs = await readLeadJobs(env?.GUILD);
+    let changed = false;
+    const next = jobs.map((job) => {
+      const id = String(job?.id || "").replace(/^draft-/, "");
+      const comments = commentsOf(competition, id);
+      if (comments == null) return job;
+      if (parseCount(job?.competingProposals) === comments) return job;
+      changed = true;
+      return { ...job, competingProposals: comments };
+    });
+    if (changed) await writeLeadJobs(env.GUILD, next);
+  } catch {
+    // Competition sync must not fail the dead-job sweep.
+  }
+}
+
 export async function sweepDeadJobs(env, deps = {}) {
   const now = deps.now || Date.now();
   const fetchImpl = deps.fetchImpl || env?.GUILD_FETCH || globalThis.fetch;
@@ -238,7 +281,9 @@ export async function sweepDeadJobs(env, deps = {}) {
   let watch = [];
   try { jobs = await guildJobs(env); } catch { jobs = []; }
   try { watch = await deskCall(env, "watchJobs", { now }) || []; } catch { watch = []; }
-  const closed = await planDeadJobs({ jobs, watch, kv: env?.GUILD, fetchImpl, env, now });
+  const competition = new Map();
+  const closed = await planDeadJobs({ jobs, watch, kv: env?.GUILD, fetchImpl, env, now, competition });
+  await syncLeadCompetition(env, competition);
   if (!closed.length) return { ok: true, released: 0 };
   try {
     const result = await deskCall(env, "closeDeadJobs", { closed, now });
