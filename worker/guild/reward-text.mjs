@@ -204,10 +204,101 @@ function xLeadId(job) {
     || xStatusId(job?.programUrl);
 }
 
+function decodePathPart(part) {
+  try { return decodeURIComponent(String(part || "")); }
+  catch { return String(part || ""); }
+}
+
+function parsedHttpsUrl(value) {
+  const href = publicHttps(value);
+  if (!href) return null;
+  try { return new URL(href); } catch { return null; }
+}
+
+function urlPathParts(url) {
+  return url.pathname.split("/").filter(Boolean).map((part) => decodePathPart(part).trim().toLowerCase());
+}
+
+// Generic listing pages are not a resolved program. Query strings and trailing
+// slashes are ignored so stored catalog URLs still match.
+export function platformIndexUrl(value) {
+  const url = parsedHttpsUrl(value);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  const path = urlPathParts(url).join("/");
+  if (host === "sherlock.xyz" || host === "audits.sherlock.xyz" || host === "app.sherlock.xyz") {
+    return path === "bug-bounties" || path === "contests"
+      || path === "audits/bug-bounties" || path === "audits/contests";
+  }
+  if (host === "intigriti.com" || host === "app.intigriti.com") {
+    return path === "programs" || path === "researcher/programs";
+  }
+  if (host === "bugcrowd.com") return path === "engagements" || path === "programs";
+  if (host === "hackenproof.com") return path === "programs" || path === "audit-programs";
+  if (host === "immunefi.com") return path === "bug-bounty" || path === "bounty";
+  if (host === "cantina.xyz") return path === "bounties";
+  if (host === "code4rena.com") return path === "audits";
+  return false;
+}
+
+function intigritiHost(value) {
+  const url = parsedHttpsUrl(value);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  return host === "intigriti.com" || host === "app.intigriti.com";
+}
+
+function malformedIntigritiProgramUrl(value) {
+  if (!intigritiHost(value) || platformIndexUrl(value)) return false;
+  const url = parsedHttpsUrl(value);
+  if (!url) return false;
+  const parts = urlPathParts(url);
+  if (!parts.includes("programs") || parts.length < 3) return false;
+  return !intigritiProgramPath(value);
+}
+
+function spacedIntigritiProgramUrl(value) {
+  if (!intigritiHost(value)) return false;
+  const raw = String(value || "");
+  let path = raw;
+  try { path = new URL(raw.trim()).pathname; } catch { /* keep the raw value */ }
+  return /(?:%20|\s)/i.test(path) || /(?:%20|\s)/i.test(raw);
+}
+
+function stuckPlatformLead(job) {
+  for (const value of [job?.programUrl, job?.url, job?.sourceUrl]) {
+    if (platformIndexUrl(value) || malformedIntigritiProgramUrl(value) || spacedIntigritiProgramUrl(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function platformAlreadyResolved(job) {
+  return Object.hasOwn(job, "sherlockResolved")
+    || Object.hasOwn(job, "intigritiResolved")
+    || Object.hasOwn(job, "bugcrowdResolved")
+    || Object.hasOwn(job, "hackenproofResolved")
+    || Object.hasOwn(job, "immunefiResolved");
+}
+
+function needsPlatformIndexBackfill(job) {
+  return isLeadJob(job)
+    && platformAlreadyResolved(job)
+    && !Object.hasOwn(job, "platformIndexBackfill")
+    && stuckPlatformLead(job);
+}
+
+function stampPlatformIndexBackfill(job) {
+  job.platformIndexBackfill = true;
+}
+
 function hasResolvedProgram(job) {
   const url = publicHttps(job?.programUrl || "");
   if (!url) return false;
   if (xStatusId(url)) return false;
+  if (platformIndexUrl(url)) return false;
+  if (intigritiHost(url) && !intigritiProgramPath(url)) return false;
   const host = hostOf(url);
   return Boolean(host) && !SKIP_HOSTS.has(host) && !ignoredXHost(host);
 }
@@ -299,6 +390,7 @@ function sherlockLeadKnown(job) {
 
 function needsSherlockResolve(job) {
   if (!isLeadJob(job) || !sherlockLeadKnown(job)) return false;
+  if (needsPlatformIndexBackfill(job) && Object.hasOwn(job, "sherlockResolved")) return true;
   if (Object.hasOwn(job, "sherlockResolved")) {
     if (Object.hasOwn(job, "sherlockRewardResolved")) return false;
     if (missingSherlockReward(job)) return true;
@@ -510,12 +602,13 @@ export function intigritiProgramPath(value) {
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
   if (host !== "intigriti.com" && host !== "app.intigriti.com") return null;
-  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => decodePathPart(part).trim().toLowerCase());
   const index = parts.lastIndexOf("programs");
   const companyHandle = index >= 0 ? parts[index + 1] : "";
   const handle = index >= 0 ? parts[index + 2] : "";
   if (!companyHandle || !handle || handle === "detail") return null;
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(companyHandle) || !/^[a-z0-9][a-z0-9_-]*$/.test(handle)) return null;
+  // Intigriti company handles can contain spaces, stored as %20 in the path.
+  if (!/^[a-z0-9][a-z0-9 _-]*$/.test(companyHandle) || !/^[a-z0-9][a-z0-9_-]*$/.test(handle)) return null;
   return { companyHandle, handle };
 }
 
@@ -539,7 +632,9 @@ function missingIntigritiReward(job) {
 }
 
 function needsIntigritiResolve(job) {
-  if (!isLeadJob(job) || Object.hasOwn(job, "intigritiResolved")) return false;
+  if (!isLeadJob(job)) return false;
+  if (needsPlatformIndexBackfill(job) && Object.hasOwn(job, "intigritiResolved")) return true;
+  if (Object.hasOwn(job, "intigritiResolved")) return false;
   if (intigritiLeadPath(job)) {
     return !String(job?.repo || "").trim() || missingIntigritiReward(job);
   }
@@ -690,8 +785,9 @@ function applyIntigritiRewards(job, source) {
 function applyIntigritiDetail(job, detail, catalogRow) {
   const companyHandle = String(detail?.companyHandle || catalogRow?.companyHandle || "").trim();
   const handle = String(detail?.handle || catalogRow?.handle || "").trim();
-  if (companyHandle && handle && !hasResolvedProgram(job)) {
-    job.programUrl = "https://app.intigriti.com/programs/" + companyHandle + "/" + handle + "/detail";
+  if (companyHandle && handle && (!hasResolvedProgram(job) || spacedIntigritiProgramUrl(job?.programUrl))) {
+    job.programUrl = "https://app.intigriti.com/programs/"
+      + encodeURIComponent(companyHandle) + "/" + encodeURIComponent(handle) + "/detail";
     job.testMode = classifyTestMode(job);
   }
   applyIntigritiRewards(job, intigritiRewardSource(detail, catalogRow));
@@ -786,7 +882,9 @@ function missingBugcrowdReward(job) {
 }
 
 function needsBugcrowdResolve(job) {
-  if (!isLeadJob(job) || Object.hasOwn(job, "bugcrowdResolved")) return false;
+  if (!isLeadJob(job)) return false;
+  if (needsPlatformIndexBackfill(job) && Object.hasOwn(job, "bugcrowdResolved")) return true;
+  if (Object.hasOwn(job, "bugcrowdResolved")) return false;
   if (bugcrowdLeadSlug(job)) {
     return !String(job?.repo || "").trim() || missingBugcrowdReward(job);
   }
@@ -1076,7 +1174,9 @@ function missingHackenProofReward(job) {
 }
 
 function needsHackenProofResolve(job) {
-  if (!isLeadJob(job) || Object.hasOwn(job, "hackenproofResolved")) return false;
+  if (!isLeadJob(job)) return false;
+  if (needsPlatformIndexBackfill(job) && Object.hasOwn(job, "hackenproofResolved")) return true;
+  if (Object.hasOwn(job, "hackenproofResolved")) return false;
   if (hackenproofLeadPath(job)) {
     return !String(job?.repo || "").trim() || missingHackenProofReward(job);
   }
@@ -1430,7 +1530,9 @@ function isImmunefiLead(job) {
 }
 
 function needsImmunefiResolve(job) {
-  if (!isLeadJob(job) || Object.hasOwn(job, "immunefiResolved")) return false;
+  if (!isLeadJob(job)) return false;
+  if (needsPlatformIndexBackfill(job) && Object.hasOwn(job, "immunefiResolved")) return true;
+  if (Object.hasOwn(job, "immunefiResolved")) return false;
   if (immunefiProgramSlug(job?.programUrl)) return false;
   if (immunefiLeadSlug(job)) return true;
   return isImmunefiLead(job);
@@ -2129,6 +2231,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (!contest?.id) {
       job.sherlockResolved = true;
       job.sherlockRewardResolved = true;
+      stampPlatformIndexBackfill(job);
       changed = true;
       continue;
     }
@@ -2142,6 +2245,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.payload) applySherlockDetail(job, result.payload);
     job.sherlockResolved = true;
     job.sherlockRewardResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
@@ -2155,6 +2259,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.payload) applySherlockContestDetail(job, result.payload);
     job.sherlockResolved = true;
     job.sherlockRewardResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
@@ -2177,13 +2282,15 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
       catalogRow = matchIntigritiProgram(job, intigritiCache.items || []);
       if (!catalogRow?.companyHandle || !catalogRow?.handle) {
         job.intigritiResolved = true;
+        stampPlatformIndexBackfill(job);
         changed = true;
         continue;
       }
       path = { companyHandle: catalogRow.companyHandle, handle: catalogRow.handle };
     } else if (!intigritiCache.retry) {
       catalogRow = (intigritiCache.items || []).find((row) => (
-        String(row?.companyHandle || "") === path.companyHandle && String(row?.handle || "") === path.handle
+        String(row?.companyHandle || "").trim().toLowerCase() === path.companyHandle
+        && String(row?.handle || "").trim().toLowerCase() === path.handle
       )) || null;
     }
     intigritiReady.push({ job, path, catalogRow });
@@ -2198,6 +2305,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.payload) applyIntigritiDetail(job, result.payload, intigritiReady[index].catalogRow);
     else if (intigritiReady[index].catalogRow) applyIntigritiDetail(job, intigritiReady[index].catalogRow, intigritiReady[index].catalogRow);
     job.intigritiResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
@@ -2220,6 +2328,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
       slug = bugcrowdEngagementSlug("https://bugcrowd.com" + String(engagement?.briefUrl || ""));
       if (!slug) {
         job.bugcrowdResolved = true;
+        stampPlatformIndexBackfill(job);
         changed = true;
         continue;
       }
@@ -2249,6 +2358,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     applyBugcrowdMatch(job, row.engagement, result?.changelog);
     job.bugcrowdResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
@@ -2276,6 +2386,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
       catalogRow = matchHackenProofProgram(job, [...(programs.items || []), ...(audits.items || [])]);
       if (!catalogRow?.slug || !catalogRow?.kind) {
         job.hackenproofResolved = true;
+        stampPlatformIndexBackfill(job);
         changed = true;
         continue;
       }
@@ -2293,6 +2404,7 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     applyHackenProofMatch(job, row.path, row.catalogRow, hackenproofDetailFromHtml(result?.html || ""));
     job.hackenproofResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
@@ -2314,12 +2426,14 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
       slug = String(match?.slug || "");
       if (!slug) {
         job.immunefiResolved = true;
+        stampPlatformIndexBackfill(job);
         changed = true;
         continue;
       }
     }
     applyImmunefiMatch(job, slug);
     job.immunefiResolved = true;
+    stampPlatformIndexBackfill(job);
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
