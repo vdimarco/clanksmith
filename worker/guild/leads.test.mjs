@@ -632,6 +632,7 @@ test("resolveLeadUrl rejects a missing lead, an X post, a bounty mill, and an em
 
 test("POST /guild/admin/lead-url is admin only and writes the resolved program URL", async () => {
   const { env, kv } = world();
+  env.GUILD_FETCH = async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
   await writeLeadJobs(kv, [xOnlyLead()]);
   const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
     method: "POST",
@@ -719,4 +720,81 @@ test("POST /guild/admin/lead-url is admin only and writes the resolved program U
   }), env);
   assert.equal(missingForm.status, 303);
   assert.equal(missingForm.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=lead-missing#brief-gaps");
+});
+
+test("POST /guild/admin/lead-url refreshes stated reward text from the attached program page", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({ reward: "", rewardFloor: null })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    return new Response(SKY_HTML, { status: 200, headers: { "content-type": "text/html" } });
+  };
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.id, "lead-cowswap");
+  assert.equal(body.url, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(body.repo, "");
+  assert.notEqual(body.testMode, "unresolved");
+  assert.equal(body.rewardRefreshed, true);
+  assert.equal(body.rewardFloor.amount, "1000");
+  assert.equal(body.rewardFloor.currency, "USD");
+  assert.match(body.rewardFloor.source, /Low/);
+  assert.equal(body.briefRefreshed, false);
+  assert.equal(seen.some((url) => url.includes("immunefi.com/bug-bounty/cowswap")), true);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.match(stored.reward, /Low/);
+  assert.match(stored.reward, /\$1,000/);
+  assert.equal(stored.rewardFloor.amount, "1000");
+  assert.equal(stored.payLine, "up to $1,000,000 USD");
+  assert.equal(stored.amounts[0].amount, "1000000");
+});
+
+test("POST /guild/admin/lead-url stores a repo brief when the attached URL is a GitHub repository", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({ reward: "", rewardFloor: null })]);
+  env.GUILD_FETCH = async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://github.com/cowprotocol/contracts" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(body.briefRefreshed, true);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.match(stored.workBrief, /Clone: git clone https:\/\/github.com\/cowprotocol\/contracts\.git/);
+  assert.match(stored.workBrief, /cowprotocol\/contracts/);
+  assert.match(stored.workBrief, /finish_guild_work/);
+});
+
+test("POST /guild/admin/lead-url keeps the attached URL when reward or brief fetch fails", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({ reward: "", rewardFloor: null })]);
+  env.GUILD_FETCH = async () => { throw new Error("upstream down"); };
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://immunefi.com/bug-bounty/cowswap/information" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.id, "lead-cowswap");
+  assert.equal(body.url, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(body.rewardRefreshed, false);
+  assert.equal(body.rewardFloor, null);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.sourcePostUrl, "https://x.com/cowswap/status/111");
+  assert.equal(Object.hasOwn(stored, "reward"), false);
 });

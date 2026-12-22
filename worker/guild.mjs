@@ -26,6 +26,7 @@ import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
 import { LEAD_OPEN_UNTIL, importLeads, leadOffer, readLeadJobs, resolveLeadUrl, writeLeadJobs } from "./guild/leads.mjs";
 import { refreshLeadRewards } from "./guild/reward-text.mjs";
+import { statedRewardFloor } from "./guild/reward-floor.mjs";
 import { canonicalGithubRepo, presentJob, withStoredBrief } from "./guild/repo-brief.mjs";
 import { withTestMode } from "./guild/test-mode.mjs";
 import { withVerifiedSource } from "./guild/verified-sources.mjs";
@@ -1985,13 +1986,58 @@ async function adminLeadUrl(request, env) {
       return redirect(new URL("/guild/admin/leads?notice=" + (missing ? "lead-missing" : "lead-invalid") + "#brief-gaps", request.url).toString());
     }
     await writeLeadJobs(env.GUILD, result.jobs);
+    let job = result.job;
+    let rewardRefreshed = false;
+    let briefRefreshed = false;
+    try {
+      const pending = await readLeadJobs(env.GUILD);
+      const at = pending.findIndex((row) => String(row?.id || "") === String(job.id || ""));
+      if (at >= 0) {
+        const next = { ...pending[at] };
+        delete next.reward;
+        delete next.rewardAttempts;
+        pending[at] = next;
+        await writeLeadJobs(env.GUILD, pending);
+      }
+      await refreshLeadRewards(env, env.GUILD_FETCH || fetch);
+      const refreshed = (await readLeadJobs(env.GUILD)).find((row) => String(row?.id || "") === String(job.id || ""));
+      if (refreshed) {
+        job = refreshed;
+        rewardRefreshed = Object.hasOwn(job, "reward");
+      }
+    } catch {
+      /* the attached URL stays even if the program page cannot be read */
+    }
+    try {
+      if (job?.repo) {
+        const presented = presentJob(job);
+        const brief = String(presented?.workBrief || "").trim();
+        if (brief.includes("github.com/") && brief !== String(job.workBrief || "").trim()) {
+          const jobs = await readLeadJobs(env.GUILD);
+          const at = jobs.findIndex((row) => String(row?.id || "") === String(job.id || ""));
+          if (at >= 0) {
+            jobs[at] = { ...jobs[at], workBrief: brief.slice(0, 4000), repo: job.repo };
+            await writeLeadJobs(env.GUILD, jobs);
+            job = jobs[at];
+          }
+          briefRefreshed = true;
+        } else if (String(job.workBrief || "").includes("github.com/")) {
+          briefRefreshed = true;
+        }
+      }
+    } catch {
+      /* a missing repo page must not undo the attached URL */
+    }
     if (wantsJson(request)) {
       return json({
         ok: true,
-        id: result.job.id,
-        url: result.job.programUrl,
-        repo: result.job.repo,
-        testMode: result.job.testMode,
+        id: job.id,
+        url: job.programUrl,
+        repo: job.repo,
+        testMode: job.testMode,
+        rewardRefreshed,
+        rewardFloor: statedRewardFloor(job),
+        briefRefreshed,
       });
     }
     return redirect(new URL("/guild/admin/leads?notice=lead-updated#brief-gaps", request.url).toString());
