@@ -1737,6 +1737,7 @@ async function adminPage(request, env, section = "overview") {
       jobs = (await guildJobs(env)).map((job) => ({
         id: String(job?.id || ""),
         title: String(job?.title || "").slice(0, 160),
+        kind: String(job?.kind || "").slice(0, 40),
         workBrief: job?.workBrief ? "yes" : "",
         validUntil: Number(job?.validUntil) || 0,
         research: job?.research === true,

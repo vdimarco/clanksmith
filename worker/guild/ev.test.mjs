@@ -5,6 +5,8 @@ import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isN
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
+import { guildJobs, handleGuild } from "../guild.mjs";
+import { writeLeadJobs } from "./leads.mjs";
 
 test("expected value prices a claim, falls back to the program median, and ranks the review queue", async () => {
   const priced = claimExpectedValue({
@@ -2100,4 +2102,312 @@ test("fixed single-issue code_bounty leads price as posted rewards", () => {
       grade: { score: 80 },
     }, { jobs: [job] }).evBasis, "program_max", kind);
   }
+});
+
+function memoryKv() {
+  const store = new Map();
+  return {
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) { store.set(key, String(value)); },
+    async list() { return { keys: [], list_complete: true }; },
+  };
+}
+
+function storedLead(overrides = {}) {
+  const issue = overrides.programUrl || "https://github.com/tenstorrent/tt-metal/issues/69167";
+  return {
+    id: "lead-admin-kind",
+    keys: ["url:" + issue],
+    kind: "code_bounty",
+    title: "Fixed GitHub issue bounty",
+    open: true,
+    openToAll: true,
+    payerName: "Tenstorrent",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    currency: "USD",
+    amounts: [{ amount: "3000", currency: "USD", tier: "" }],
+    workBrief: "Code bounty. Clone the repository locally. Program: " + issue + ".",
+    validUntil: Date.UTC(2100, 0, 1),
+    repo: "https://github.com/tenstorrent/tt-metal",
+    programUrl: issue,
+    sourceUrl: issue,
+    sourcePostUrl: "",
+    task: "Fixed GitHub issue bounty",
+    scope: "",
+    platform: "github",
+    payerScore: 1,
+    createdAt: Date.parse("2026-12-22T00:00:00.000Z"),
+    testMode: "local",
+    ...overrides,
+  };
+}
+
+test("GET /guild/admin JSON forwards lead kind so fixed code_bounty claims price as posted rewards", async () => {
+  const token = "review-secret";
+  const book = new GuildBook();
+  const kv = memoryKv();
+  const env = {
+    GUILD: kv,
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: token,
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+    GUILD_FETCH: async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } }),
+  };
+  const now = Date.now();
+  book.state.members.push({
+    id: "m-admin-kind",
+    status: "active",
+    email: "kind@example.com",
+    handle: "kindworker",
+    workLimit: "continuous",
+    allowResearch: false,
+  });
+
+  const posted = storedLead({
+    id: "lead-tenstorrent-69167",
+    title: "Tenstorrent tt-metal #69167: fix ttnn.linear",
+    programUrl: "https://github.com/tenstorrent/tt-metal/issues/69167",
+    sourceUrl: "https://github.com/tenstorrent/tt-metal/issues/69167",
+  });
+  const openPosted = storedLead({
+    id: "lead-dozer-250",
+    title: "Dozer $250 issue bounty",
+    payLine: "$250 USD",
+    amount: "250",
+    amounts: [{ amount: "250", currency: "USD", tier: "" }],
+    payerName: "Dozer",
+    programUrl: "https://github.com/getdozer/dozer/issues/8",
+    sourceUrl: "https://github.com/getdozer/dozer/issues/8",
+    repo: "https://github.com/getdozer/dozer",
+    workBrief: "Program: https://github.com/getdozer/dozer/issues/8.",
+  });
+  const ubiquity = storedLead({
+    id: "lead-ubiquity-242",
+    title: "Ubiquity DevPool $37.50",
+    payLine: "$37.50 USD",
+    amount: "37.50",
+    amounts: [{ amount: "37.50", currency: "USD", tier: "" }],
+    payerName: "Ubiquity",
+    programUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/242",
+    sourceUrl: "https://github.com/ubiquity/ubiquity-dollar/issues/242",
+    repo: "https://github.com/ubiquity/ubiquity-dollar",
+    workBrief: "Program: https://github.com/ubiquity/ubiquity-dollar/issues/242.",
+  });
+  const capped = storedLead({
+    id: "lead-code-cap",
+    title: "Capped code bounty",
+    payerName: "CappedCo",
+    payLine: "up to $500 USD",
+    amount: "500",
+    amounts: [{ amount: "500", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/capped/issues/1",
+    sourceUrl: "https://github.com/example/capped/issues/1",
+    repo: "https://github.com/example/capped",
+    workBrief: "Program: https://github.com/example/capped/issues/1.",
+  });
+  const ranged = storedLead({
+    id: "lead-code-range",
+    title: "Range code bounty",
+    payerName: "RangeCo",
+    payLine: "$100-$500 USD",
+    amount: "100",
+    amounts: [{ amount: "100", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/range/issues/2",
+    sourceUrl: "https://github.com/example/range/issues/2",
+    repo: "https://github.com/example/range",
+    workBrief: "Program: https://github.com/example/range/issues/2.",
+  });
+  const rangedClaimed = storedLead({
+    id: "lead-code-range-claimed",
+    title: "Range code bounty claimed",
+    payerName: "RangeCo",
+    payLine: "$100-$500 USD",
+    amount: "100",
+    amounts: [{ amount: "100", currency: "USD", tier: "" }],
+    programUrl: "https://github.com/example/range/issues/12",
+    sourceUrl: "https://github.com/example/range/issues/12",
+    repo: "https://github.com/example/range",
+    workBrief: "Program: https://github.com/example/range/issues/12.",
+  });
+  const multi = storedLead({
+    id: "lead-code-multi",
+    title: "Multi-tier code bounty",
+    payerName: "MultiCo",
+    payLine: "$100 USD",
+    amount: "100",
+    amounts: [
+      { amount: "100", currency: "USD", tier: "low" },
+      { amount: "500", currency: "USD", tier: "high" },
+    ],
+    reward: "Low $100 USD. High $500 USD.",
+    programUrl: "https://github.com/example/multi/issues/3",
+    sourceUrl: "https://github.com/example/multi/issues/3",
+    repo: "https://github.com/example/multi",
+    workBrief: "Program: https://github.com/example/multi/issues/3.",
+  });
+  const multiClaimed = storedLead({
+    id: "lead-code-multi-claimed",
+    title: "Multi-tier code bounty claimed",
+    payerName: "MultiCo",
+    payLine: "$100 USD",
+    amount: "100",
+    amounts: [
+      { amount: "100", currency: "USD", tier: "low" },
+      { amount: "500", currency: "USD", tier: "high" },
+    ],
+    reward: "Low $100 USD. High $500 USD.",
+    programUrl: "https://github.com/example/multi/issues/13",
+    sourceUrl: "https://github.com/example/multi/issues/13",
+    repo: "https://github.com/example/multi",
+    workBrief: "Program: https://github.com/example/multi/issues/13.",
+  });
+  const bug = storedLead({
+    id: "lead-bug-fixed",
+    kind: "bug_bounty",
+    title: "Fixed-looking bug bounty",
+    payerName: "BugCo",
+    payLine: "$3,000 USD",
+    amount: "3000",
+    programUrl: "https://github.com/example/bugs/issues/4",
+    sourceUrl: "https://github.com/example/bugs/issues/4",
+    repo: "https://github.com/example/bugs",
+    workBrief: "Program: https://github.com/example/bugs/issues/4.",
+  });
+
+  await writeLeadJobs(kv, [posted, openPosted, ubiquity, capped, ranged, rangedClaimed, multi, multiClaimed, bug]);
+  await kv.put("guild:imported", "1");
+  for (const job of await guildJobs(env)) {
+    if (!String(job.id || "").startsWith("lead-")) book.state.closedJobs[job.id] = { reason: "deadline", at: 1 };
+  }
+
+  book.state.claims.push({
+    id: "claim-tenstorrent-draft",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Tenstorrent tt-metal #69167: fix ttnn.linear",
+    jobId: "draft-" + posted.id,
+    sourceJobId: posted.id,
+    payLine: "Private draft for review",
+    amount: null,
+    currency: "",
+    payer: "Tenstorrent",
+    reviewBrief: posted.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1000,
+  }, {
+    id: "1e579bf5",
+    memberId: "m-admin-kind",
+    status: "accepted",
+    title: "Proposal draft: Ubiquity DevPool $37.50",
+    jobId: "draft-" + ubiquity.id,
+    sourceJobId: ubiquity.id,
+    payLine: "Private draft for review",
+    amount: null,
+    currency: "",
+    payer: "Ubiquity",
+    reviewBrief: ubiquity.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 2000,
+    reviewedAt: now - 1000,
+  }, {
+    id: "claim-code-cap",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Capped code bounty",
+    jobId: "draft-" + capped.id,
+    sourceJobId: capped.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "CappedCo",
+    reviewBrief: capped.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1500,
+  }, {
+    id: "claim-bug-fixed",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Fixed-looking bug bounty",
+    jobId: "draft-" + bug.id,
+    sourceJobId: bug.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "BugCo",
+    reviewBrief: bug.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1600,
+  }, {
+    id: "claim-code-range",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Range code bounty",
+    jobId: "draft-" + rangedClaimed.id,
+    sourceJobId: rangedClaimed.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "RangeCo",
+    reviewBrief: rangedClaimed.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1700,
+  }, {
+    id: "claim-code-multi",
+    memberId: "m-admin-kind",
+    status: "submitted",
+    title: "Proposal draft: Multi-tier code bounty",
+    jobId: "draft-" + multiClaimed.id,
+    sourceJobId: multiClaimed.id,
+    payLine: "Private draft for review",
+    amount: null,
+    payer: "MultiCo",
+    reviewBrief: multiClaimed.workBrief,
+    grade: { score: 80 },
+    submittedAt: now - 1800,
+  });
+
+  const admin = await handleGuild(new Request("https://clanksmith.com/guild/admin?format=json", {
+    headers: { authorization: "Bearer " + token },
+  }), env);
+  assert.equal(admin.status, 200);
+  const body = await admin.json();
+
+  const draft = body.claims.find((row) => row.id === "claim-tenstorrent-draft");
+  assert.equal(draft.evBasis, "priced");
+  assert.equal(draft.maxReward, undefined);
+  // $3,000 posted, grade 80, payer score 1 (factor 0.25), submitted: 3000 * 0.8 * 0.25 * 0.5.
+  assert.equal(draft.ev, 300);
+
+  const accepted = body.claims.find((row) => row.id === "1e579bf5");
+  assert.equal(accepted.evBasis, "priced");
+  assert.equal(accepted.maxReward, undefined);
+  // $37.50 posted, grade 80, payer score 1 (factor 0.25), accepted: 37.50 * 0.8 * 0.25 * 0.8.
+  assert.equal(accepted.ev, 6);
+
+  assert.equal(body.claims.find((row) => row.id === "claim-code-cap").evBasis, "program_max");
+  assert.equal(body.claims.find((row) => row.id === "claim-code-range").evBasis, "program_max");
+  assert.equal(body.claims.find((row) => row.id === "claim-code-multi").evBasis, "reward_floor");
+  assert.equal(body.claims.find((row) => row.id === "claim-bug-fixed").evBasis, "program_max");
+  assert.equal(body.overview.evBasis.priced, 2);
+  assert.equal(body.overview.evBasis.program_max, 3);
+  assert.equal(body.overview.evBasis.reward_floor, 1);
+
+  const ranked = body.overview.nextJobOrder.find((row) => row.id === openPosted.id);
+  assert.ok(ranked, "fixed code_bounty lead should rank in nextJobOrder");
+  // $250 posted times unknown-competition p_win 0.5.
+  assert.equal(ranked.ev, 125);
+  const postedIndex = body.overview.nextJobOrder.findIndex((row) => row.id === openPosted.id);
+  for (const id of [ranged.id, multi.id]) {
+    const row = body.overview.nextJobOrder.find((item) => item.id === id);
+    assert.ok(row, id + " should remain eligible");
+    assert.ok(row.ev < ranked.ev, id);
+    assert.ok(postedIndex < body.overview.nextJobOrder.findIndex((item) => item.id === id), id);
+  }
+
+  const queued = body.overview.delivery.ownerQueue.find((row) => row.id === "1e579bf5");
+  assert.ok(queued, "accepted fixed code_bounty claim should appear in ownerQueue");
+  assert.equal(queued.ev, 6);
+  assert.equal(queued.maxReward, null);
+
+  const catalog = await guildJobs(env);
+  assert.equal(catalog.find((job) => job.id === posted.id).kind, "code_bounty");
+  assert.equal(catalog.find((job) => job.id === bug.id).kind, "bug_bounty");
 });
