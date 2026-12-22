@@ -2093,6 +2093,26 @@ const GIVE_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 // the same member can take it at once.
 const WORKER_BUSY_COOLDOWN_MS = 15 * 60 * 1000;
 
+// A released automatic claim that was never served is marked on the note
+// ("never served") or by releaseReason "unserved". No worker saw the job.
+function neverServedRelease(claim) {
+  return /never served/i.test(String(claim?.note || ""))
+    || claim?.releaseReason === "unserved";
+}
+
+// Grader errors and worker tool mismatches are infrastructure failures, not
+// issue deaths. Matches the offer prior-miss, failure-hold, and paid-draft
+// pause exclusions for model_failed, model:*, and quality:tool_unavailable.
+function infrastructureFailure(claim) {
+  if (claim?.status !== "failed") return false;
+  const failReason = String(claim.failReason || "");
+  const note = String(claim.note || "");
+  if (failReason === "quality:tool_unavailable") return true;
+  if (failReason === "model_failed" || failReason.startsWith("model:")) return true;
+  if (failReason) return false;
+  return note === "model_failed" || note.startsWith("model:");
+}
+
 function recentDeaths(claims, jobId, memberId, now) {
   const draftId = "draft-" + jobId;
   let all = 0;
@@ -2103,6 +2123,8 @@ function recentDeaths(claims, jobId, memberId, now) {
     if (claim.submittedAt) continue;
     if (/member was removed/i.test(String(claim.note || ""))) continue;
     if (isWorkerBusyDecline(claim)) continue;
+    if (neverServedRelease(claim)) continue;
+    if (infrastructureFailure(claim)) continue;
     const at = Number(claim.releasedAt || claim.expiresAt);
     if (!Number.isFinite(at)) continue;
     const age = now - at;
@@ -4972,7 +4994,9 @@ export class GuildBook {
   }
 
   startBlock(jobId, now, todaysClaims, memberId) {
-    const stillHeld = (todaysClaims || []).filter((claim) => claim.status !== "released" && claim.status !== "expired");
+    const stillHeld = (todaysClaims || []).filter((claim) => (
+      claim.status !== "released" && claim.status !== "expired" && !infrastructureFailure(claim)
+    ));
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
     if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
     if (this.isClosedJob(jobId)) return "closed";
