@@ -75,7 +75,7 @@ export function programKey(value) {
     return name ? "immunefi:" + name : "";
   }
   if (host === "hackenproof.com") {
-    const index = parts.lastIndexOf("programs");
+    const index = parts.findIndex((part) => part === "programs" || part === "audit-programs");
     const name = index >= 0 ? parts[index + 1] : "";
     if (!name || name === "companies") return "";
     return "hackenproof:" + name;

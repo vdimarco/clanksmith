@@ -7,7 +7,7 @@ const PLATFORM_HOSTS = [
   "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com", "hackerone.com",
   "code4rena.com", "sherlock.xyz", "cantina.xyz", "algora.io", "clanksmith.com", "x.com", "twitter.com",
 ];
-const SAAS_HOSTS = ["bugcrowd.com", "hackerone.com", "intigriti.com"];
+const SAAS_HOSTS = ["bugcrowd.com", "hackerone.com", "intigriti.com", "hackenproof.com"];
 
 function hostOf(value) {
   try { return new URL(String(value)).hostname.toLowerCase().replace(/^www\./, ""); }
