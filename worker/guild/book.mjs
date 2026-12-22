@@ -10,7 +10,7 @@ import { sampleStatus, updateSample } from "./samples.mjs";
 import { PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
-import { missingBriefPiece, presentJob } from "./repo-brief.mjs";
+import { missingBriefPiece, presentJob, storedTargets } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
@@ -3419,6 +3419,48 @@ function ownerQueueGrade(claim) {
   return Number.isFinite(score) ? score : null;
 }
 
+function ownerQueueAmount(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function ownerQueueMaxReward(claim) {
+  return ownerQueueAmount(claim?.maxReward) ?? ownerQueueAmount(quotedBounty(claim).amount);
+}
+
+function ownerQueueCurrency(claim, job, maxReward) {
+  if (maxReward == null) return "";
+  return payoutCurrency(claim?.currency)
+    || payoutCurrency(quotedBounty(claim).currency)
+    || payoutCurrency(job?.currency)
+    || payoutCurrency(quotedBounty(job).currency)
+    || "";
+}
+
+function ownerQueueHttpsUrl(value) {
+  const raw = String(value || "").trim().replace(/[.,;]+$/, "");
+  if (!raw || raw.startsWith("/")) return "";
+  return httpsUrl(raw);
+}
+
+function ownerQueueBriefUrl(text) {
+  const match = String(text || "").match(/\bProgram:\s*(https:\/\/[^\s<>"']+)/i);
+  return ownerQueueHttpsUrl(match?.[1]);
+}
+
+function ownerQueueTargetUrl(claim, job) {
+  const linked = ownerQueueHttpsUrl(job?.issueUrl)
+    || ownerQueueHttpsUrl(job?.sourceUrl)
+    || ownerQueueHttpsUrl(job?.programUrl);
+  if (linked) return linked;
+  const targets = storedTargets(job || claim);
+  return ownerQueueHttpsUrl(targets.program)
+    || ownerQueueHttpsUrl(targets.repo)
+    || ownerQueueHttpsUrl(targets.live)
+    || ownerQueueBriefUrl(claim?.reviewBrief)
+    || "";
+}
+
 // Only the owner can submit accepted work externally. The admin queue is
 // read-only and never participates in member polling or work allocation.
 function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
@@ -3428,14 +3470,21 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
   const valued = annotateExpectedValues(rows, jobs);
   return valued
     .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !isLowGradeForOwnerDelivery(claim) && !closed.has(deliveryJobId(claim)))
-    .map((claim) => ({
-      id: claim.id,
-      title: claim.title || claim.jobId || claim.id,
-      acceptedAt: acceptedAt(claim),
-      payer: quotedBounty(claim).payer,
-      ev: Number(claim.ev) || 0,
-      grade: ownerQueueGrade(claim),
-    }))
+    .map((claim) => {
+      const job = catalogJob(claim, jobs);
+      const maxReward = ownerQueueMaxReward(claim);
+      return {
+        id: claim.id,
+        title: claim.title || claim.jobId || claim.id,
+        acceptedAt: acceptedAt(claim),
+        payer: quotedBounty(claim).payer,
+        ev: Number(claim.ev) || 0,
+        grade: ownerQueueGrade(claim),
+        maxReward,
+        currency: ownerQueueCurrency(claim, job, maxReward),
+        targetUrl: ownerQueueTargetUrl(claim, job),
+      };
+    })
     .filter((row) => row.acceptedAt > 0 && now - row.acceptedAt > DELIVERY_UNLINKED_MS)
     .sort((a, b) => {
       const aReady = Number.isFinite(a.grade) && a.grade >= OWNER_DELIVERY_MIN_GRADE ? 1 : 0;
