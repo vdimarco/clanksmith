@@ -954,8 +954,9 @@ test("a grade with no payable finding prices that claim at zero", async () => {
 
   const offered = jobExpectedValues([job], { claims: [draft] })[0];
   const offeredAlone = jobExpectedValues([job])[0];
-  assert.equal(offered.ev, offeredAlone.ev);
-  assert.equal(offered.p_win, offeredAlone.p_win);
+  // A submitted draft graded no_payable_finding is a prior miss, so offer p_win halves.
+  assert.equal(offered.p_win, offeredAlone.p_win / 2);
+  assert.equal(offered.ev, offeredAlone.ev / 2);
   const released = { ...draft, status: "released" };
   const releasedPlain = { ...released, grade: { score: 35, rationale: "Returned.", flags: [] } };
   assert.equal(jobExpectedValues([job], { claims: [released] })[0].ev, jobExpectedValues([job], { claims: [releasedPlain] })[0].ev);
@@ -1765,6 +1766,116 @@ test("failed, expired, and rejected attempts halve offer p_win so a fresh job ra
     assert.equal(row.ev, 62.5, row.job.id);
     assert.equal(row.p_win, 0.25, row.job.id);
   }
+});
+
+test("a submitted draft graded no_payable_finding halves offer p_win and lowers offer EV", () => {
+  const job = (id) => ({
+    id,
+    title: "[$250] " + id,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  });
+  const missed = job("gh-expensify-no-finding");
+  const fresh = job("gh-expensify-fresh-finding");
+  const draft = {
+    jobId: "draft-" + missed.id,
+    sourceJobId: missed.id,
+    status: "submitted",
+    grade: {
+      score: 35,
+      rationale: "Detailed single-file review but no bug found",
+      flags: ["no vulnerability", "limited scope"],
+    },
+  };
+  assert.equal(isNoPayableFinding(draft), true);
+  assert.equal(isNoDeliverable(draft), false);
+
+  const priced = Object.fromEntries(jobExpectedValues([missed, fresh], { claims: [draft] }).map((row) => [row.id, row]));
+  assert.equal(priced[fresh.id].p_win, 0.5);
+  assert.equal(priced[fresh.id].ev, 125);
+  assert.equal(priced[missed.id].p_win, 0.25);
+  assert.equal(priced[missed.id].ev, 62.5);
+
+  const ranked = orderJobsByExpectedValue([missed, fresh], { claims: [draft] });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.25);
+  assert.equal(ranked[1].ev, 62.5);
+});
+
+test("a submitted draft graded no_deliverable halves offer p_win and lowers offer EV", () => {
+  const job = (id) => ({
+    id,
+    title: "[$250] " + id,
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  });
+  const missed = job("lead-c8619c24bfad477d");
+  const fresh = job("gh-expensify-fresh-deliverable");
+  const draft = {
+    jobId: "draft-" + missed.id,
+    sourceJobId: missed.id,
+    status: "submitted",
+    grade: {
+      score: 35,
+      rationale: "Proposal-only write-up with no executed command.",
+      flags: ["proposal-only", "no executed command"],
+    },
+  };
+  assert.equal(isNoDeliverable(draft), true);
+  assert.equal(isNoPayableFinding(draft), false);
+
+  const priced = Object.fromEntries(jobExpectedValues([missed, fresh], { claims: [draft] }).map((row) => [row.id, row]));
+  assert.equal(priced[fresh.id].p_win, 0.5);
+  assert.equal(priced[fresh.id].ev, 125);
+  assert.equal(priced[missed.id].p_win, 0.25);
+  assert.equal(priced[missed.id].ev, 62.5);
+
+  const ranked = orderJobsByExpectedValue([missed, fresh], { claims: [draft] });
+  assert.deepEqual(ranked.map((row) => row.job.id), [fresh.id, missed.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.25);
+  assert.equal(ranked[1].ev, 62.5);
+});
+
+test("a normal submitted draft does not halve offer p_win", () => {
+  const job = {
+    id: "gh-expensify-normal-draft",
+    title: "[$250] Normal submitted draft",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    repo: "https://github.com/Expensify/App",
+  };
+  const draft = {
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    status: "submitted",
+    grade: {
+      score: 80,
+      rationale: "Confirmed a reentrancy bug in withdraw() with a local PoC.",
+      flags: ["reentrancy", "needs owner review"],
+    },
+  };
+  assert.equal(isNoPayableFinding(draft), false);
+  assert.equal(isNoDeliverable(draft), false);
+
+  const offered = jobExpectedValues([job], { claims: [draft] })[0];
+  const alone = jobExpectedValues([job])[0];
+  assert.equal(offered.p_win, 0.5);
+  assert.equal(offered.ev, 125);
+  assert.equal(offered.p_win, alone.p_win);
+  assert.equal(offered.ev, alone.ev);
+
+  const ranked = orderJobsByExpectedValue([job], { claims: [draft] });
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
 });
 
 test("the review queue ranks a paid EV tie ahead of a higher-grade unpaid claim and keeps title, payer, and reward", () => {
