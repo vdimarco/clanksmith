@@ -1837,6 +1837,104 @@ test("a normal submitted draft does not halve offer p_win", () => {
   assert.equal(orderJobsByExpectedValue([job], { claims: [draft] })[0].ev, 125);
 });
 
+test("each distinct prior miss halves offer p_win, and a 1-miss lead ranks ahead of a 2-miss lead", () => {
+  const job = postedOfferJob("lead-repeat-miss");
+  const miss = (id, extra) => ({
+    id,
+    jobId: "draft-" + job.id,
+    sourceJobId: job.id,
+    ...extra,
+  });
+  const none = jobExpectedValues([job])[0];
+  assert.equal(none.p_win, 0.5);
+  assert.equal(none.ev, 125);
+
+  const one = jobExpectedValues([job], { claims: [miss("miss-1", { status: "released" })] })[0];
+  assert.equal(one.p_win, 0.25);
+  assert.equal(one.ev, 62.5);
+
+  const twoClaims = [
+    miss("miss-dup", {
+      status: "released",
+      grade: { score: 15, rationale: "Duplicate of an earlier finding.", flags: ["duplicate"] },
+    }),
+    miss("miss-empty", {
+      status: "submitted",
+      grade: {
+        score: 35,
+        rationale: "Proposal-only write-up with no executed command.",
+        flags: ["proposal-only", "no executed command"],
+      },
+    }),
+  ];
+  const two = jobExpectedValues([job], { claims: twoClaims })[0];
+  assert.equal(two.p_win, 0.125);
+  assert.equal(two.ev, 31.25);
+
+  const three = jobExpectedValues([job], {
+    claims: [
+      ...twoClaims,
+      miss("miss-expired", { status: "expired" }),
+    ],
+  })[0];
+  assert.equal(three.p_win, 0.0625);
+  assert.equal(three.ev, 15.63);
+
+  const onceMissed = postedOfferJob("lead-one-miss");
+  const twiceMissed = postedOfferJob("lead-two-miss");
+  const ranked = orderJobsByExpectedValue([twiceMissed, onceMissed], {
+    claims: [
+      { id: "once", jobId: "draft-" + onceMissed.id, sourceJobId: onceMissed.id, status: "released" },
+      { id: "twice-a", jobId: "draft-" + twiceMissed.id, sourceJobId: twiceMissed.id, status: "released" },
+      { id: "twice-b", jobId: "draft-" + twiceMissed.id, sourceJobId: twiceMissed.id, status: "expired" },
+    ],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [onceMissed.id, twiceMissed.id]);
+  assert.equal(ranked[0].p_win, 0.25);
+  assert.equal(ranked[0].ev, 62.5);
+  assert.equal(ranked[1].p_win, 0.125);
+  assert.equal(ranked[1].ev, 31.25);
+});
+
+test("a prior-miss claim matching both a draft job and its linked lead is counted once", () => {
+  const lead = postedOfferJob("lead-linked-miss");
+  const draft = {
+    id: "draft-" + lead.id,
+    sourceJobId: lead.id,
+    title: "Proposal draft: " + lead.title,
+    payLine: "",
+    amount: "",
+    currency: "",
+  };
+  const shared = {
+    id: "shared-miss",
+    jobId: draft.id,
+    sourceJobId: lead.id,
+    status: "released",
+  };
+  const fromLead = jobExpectedValues([lead], { claims: [shared], jobs: [lead] })[0];
+  const fromDraft = jobExpectedValues([draft], { claims: [shared], jobs: [lead] })[0];
+  assert.equal(fromLead.p_win, 0.25);
+  assert.equal(fromDraft.p_win, 0.25);
+  assert.equal(fromLead.ev, 62.5);
+  assert.equal(fromDraft.ev, 62.5);
+
+  const sameIdTwice = jobExpectedValues([lead], { claims: [shared, { ...shared }], jobs: [lead] })[0];
+  assert.equal(sameIdTwice.p_win, 0.25);
+
+  const anonymous = { jobId: draft.id, sourceJobId: lead.id, status: "released" };
+  const byIdentity = jobExpectedValues([draft], { claims: [anonymous, anonymous], jobs: [lead] })[0];
+  assert.equal(byIdentity.p_win, 0.25);
+  const twoAnonymous = jobExpectedValues([draft], {
+    claims: [
+      { jobId: draft.id, sourceJobId: lead.id, status: "released" },
+      { jobId: draft.id, sourceJobId: lead.id, status: "expired" },
+    ],
+    jobs: [lead],
+  })[0];
+  assert.equal(twoAnonymous.p_win, 0.125);
+});
+
 test("the review queue ranks a paid EV tie ahead of a higher-grade unpaid claim and keeps title, payer, and reward", () => {
   const { top } = reviewQueueSummary([
     {

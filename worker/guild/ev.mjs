@@ -578,24 +578,45 @@ function duplicativeClaim(claim) {
 // A release caused by removing the member is not about the issue. Those two do
 // not change the offer. A submitted draft with a real deliverable and a payable
 // finding does not either. Accepted work is not a miss.
-function priorMiss(job, claims) {
+function claimIsPriorMiss(claim) {
+  if (duplicativeClaim(claim)) return true;
+  if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
+  if (
+    claim?.status !== "accepted"
+    && claim?.declined !== true
+    && !/member was removed/i.test(String(claim?.note || ""))
+    && (isNoPayableFinding(claim) || isNoDeliverable(claim))
+  ) return true;
+  if (claim?.status !== "released" || claim.declined === true) return false;
+  if (/member was removed/i.test(String(claim?.note || ""))) return false;
+  return true;
+}
+
+function claimMissKey(claim) {
+  const id = claim?.id;
+  if (id != null && String(id) !== "") return "id:" + String(id);
+  return claim;
+}
+
+// Distinct prior-miss claims on this offer. A draft job and its linked lead
+// share claims, so one claim id or object is counted once.
+function priorMissCount(job, claims, linked) {
   const jobId = issueKey(job?.id);
-  if (!jobId) return false;
+  const linkedId = linked && linked !== job ? issueKey(linked?.id) : "";
+  if (!jobId && !linkedId) return 0;
+  const seen = new Set();
+  let misses = 0;
   for (const claim of claims || []) {
-    if (!claimOnIssue(claim, jobId)) continue;
-    if (duplicativeClaim(claim)) return true;
-    if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
-    if (
-      claim?.status !== "accepted"
-      && claim?.declined !== true
-      && !/member was removed/i.test(String(claim?.note || ""))
-      && (isNoPayableFinding(claim) || isNoDeliverable(claim))
-    ) return true;
-    if (claim?.status !== "released" || claim.declined === true) continue;
-    if (/member was removed/i.test(String(claim?.note || ""))) continue;
-    return true;
+    const onJob = Boolean(jobId) && claimOnIssue(claim, jobId);
+    const onLinked = Boolean(linkedId) && claimOnIssue(claim, linkedId);
+    if (!onJob && !onLinked) continue;
+    if (!claimIsPriorMiss(claim)) continue;
+    const key = claimMissKey(claim);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    misses += 1;
   }
-  return false;
+  return misses;
 }
 
 function roundProb(value) {
@@ -609,12 +630,12 @@ function roundProb(value) {
 // on the job or its lead. The Guild draft is one more proposal, and each of
 // those proposals is equally likely to be the one that gets paid.
 // Unknown competition gets the weight of one rival. An explicit zero keeps
-// full weight. A prior miss halves either estimate.
+// full weight. Each distinct prior miss halves either estimate.
 function offerWin(job, claims, linked) {
   const competing = crowdCount(job) ?? (linked && linked !== job ? crowdCount(linked) : null);
   const crowd = competing == null ? UNKNOWN_COMPETITION_WEIGHT : 1 / (1 + competing);
-  const missed = priorMiss(job, claims) || (linked && linked !== job && priorMiss(linked, claims));
-  return roundProb(missed ? crowd / 2 : crowd);
+  const misses = priorMissCount(job, claims, linked);
+  return roundProb(crowd * (0.5 ** misses));
 }
 
 function floorUsd(floor) {
