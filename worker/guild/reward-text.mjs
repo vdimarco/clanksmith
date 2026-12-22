@@ -37,7 +37,7 @@ const GENERIC_GITHUB_OWNERS = new Set([
 ]);
 const PLATFORM_GITHUB_OWNERS = new Set([
   "immunefi-team", "bugcrowd", "hackerone", "intigriti", "hackenproof",
-  "sherlock-protocol", "code-423n4", "cantinasec", "github",
+  "sherlock-protocol", "sherlock-audit", "code-423n4", "cantinasec", "github",
 ]);
 
 function decode(text) {
@@ -230,28 +230,53 @@ function needsXOembedBackfill(job) {
 }
 
 const SHERLOCK_API = "https://mainnet-contest.sherlock.xyz/bug_bounties";
+const SHERLOCK_CONTESTS = "https://mainnet-contest.sherlock.xyz/contests";
 const SHERLOCK_PAGE_CAP = 10;
+const SHERLOCK_CONTEST_PAGE_CAP = 10;
 const SHERLOCK_NAME_STRIP = [
   "bug bounty program", "bug bounties", "bug bounty", "bounty program", "on sherlock", "sherlock", "program",
 ];
+const SHERLOCK_REWARD_HEAD = /^(?:reward amounts|reward structure|severity and rewards|rewards)$/i;
+const SHERLOCK_REWARD_STOP = /^(?:scope|out of scope|platform rules|disclosure policy|testing|prohibited actions)$/i;
 
-// Sherlock program pages use /bug-bounties/<id> on audits, app, or the apex host.
-export function sherlockBountyId(value) {
+function sherlockHost(value) {
   let url;
   try { url = new URL(String(value || "").trim()); } catch { return ""; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return "";
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
   if (host !== "sherlock.xyz" && host !== "audits.sherlock.xyz" && host !== "app.sherlock.xyz") return "";
+  return host;
+}
+
+function sherlockPathId(value, key) {
+  if (!sherlockHost(value)) return "";
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return ""; }
   const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
-  const index = parts.lastIndexOf("bug-bounties");
+  const index = parts.lastIndexOf(key);
   const id = index >= 0 ? parts[index + 1] : "";
   return /^\d+$/.test(id) ? id : "";
+}
+
+// Sherlock program pages use /bug-bounties/<id> on audits, app, or the apex host.
+export function sherlockBountyId(value) {
+  return sherlockPathId(value, "bug-bounties");
+}
+
+export function sherlockContestId(value) {
+  return sherlockPathId(value, "contests");
 }
 
 function sherlockLeadId(job) {
   return sherlockBountyId(job?.programUrl)
     || sherlockBountyId(job?.url)
     || sherlockBountyId(job?.sourceUrl);
+}
+
+function sherlockLeadContestId(job) {
+  return sherlockContestId(job?.programUrl)
+    || sherlockContestId(job?.url)
+    || sherlockContestId(job?.sourceUrl);
 }
 
 function isSherlockLead(job) {
@@ -262,10 +287,25 @@ function isSherlockLead(job) {
   return /\bsherlock\b/i.test(blob) || /sherlock\.xyz/i.test(blob);
 }
 
+function missingSherlockReward(job) {
+  const floor = job?.rewardFloor;
+  const hasFloor = Boolean(floor && typeof floor === "object" && floor.amount && floor.currency);
+  return !hasFloor || !String(job?.reward || "").trim();
+}
+
+function sherlockLeadKnown(job) {
+  return Boolean(sherlockLeadId(job) || sherlockLeadContestId(job) || isSherlockLead(job));
+}
+
 function needsSherlockResolve(job) {
-  if (!isLeadJob(job) || Object.hasOwn(job, "sherlockResolved")) return false;
+  if (!isLeadJob(job) || !sherlockLeadKnown(job)) return false;
+  if (Object.hasOwn(job, "sherlockResolved")) {
+    if (Object.hasOwn(job, "sherlockRewardResolved")) return false;
+    if (missingSherlockReward(job)) return true;
+    return !hasResolvedProgram(job) && !String(job?.repo || "").trim();
+  }
+  if (sherlockLeadId(job) || sherlockLeadContestId(job)) return true;
   if (String(job?.repo || "").trim()) return false;
-  if (sherlockLeadId(job)) return true;
   return isSherlockLead(job) && !hasResolvedProgram(job);
 }
 
@@ -322,20 +362,94 @@ function sherlockRepoFromDetail(detail) {
   return githubRepoFromHtml(chunks.join("\n"));
 }
 
+function sherlockHeading(line) {
+  return String(line || "").replace(/[*#]/g, "").replace(/\s+/g, " ").trim();
+}
+
+// Keep the stated reward section. A program maximum stays in the text so the
+// floor parser can ignore it. The payout field is a cap and is not copied in.
+export function sherlockRewardText(detail) {
+  const lines = String(detail?.description || "").split(/\n/);
+  let start = -1;
+  for (const pattern of [/^reward amounts$/i, /^reward structure$/i, /^rewards$/i, SHERLOCK_REWARD_HEAD]) {
+    for (let index = 0; index < lines.length; index += 1) {
+      if (pattern.test(sherlockHeading(lines[index]))) {
+        start = index;
+        break;
+      }
+    }
+    if (start >= 0) break;
+  }
+  if (start < 0) return "";
+  const slice = [];
+  for (let index = start; index < lines.length; index += 1) {
+    const raw = lines[index];
+    const heading = sherlockHeading(raw);
+    const marked = /^\s{0,3}#{1,2}\s/.test(raw) || /^\*\*[^*].*\*\*$/.test(String(raw || "").trim());
+    if (index > start && marked && SHERLOCK_REWARD_STOP.test(heading)) break;
+    if (index > start && /^\s{0,3}##\s/.test(raw) && !/reward|severity/i.test(heading)) break;
+    slice.push(String(raw || "").replace(/\*\*/g, "").trim());
+    if (slice.join("\n").length >= REWARD_CAP) break;
+  }
+  const text = slice.filter(Boolean).join("\n").slice(0, REWARD_CAP);
+  if (!text) return "";
+  const currency = bountyCurrency(detail?.display_currency || detail?.token);
+  if (currency && !new RegExp("\\b" + currency + "\\b|\\bUSD\\b|\\$", "i").test(text) && /\d/.test(text)) {
+    return (text + "\n" + currency).slice(0, REWARD_CAP);
+  }
+  return text;
+}
+
+function applySherlockRewards(job, detail) {
+  const text = sherlockRewardText(detail);
+  if (text && (!Object.hasOwn(job, "reward") || !String(job.reward || "").trim())) {
+    job.reward = text;
+  }
+  const floor = rewardFloorOf(job);
+  job.rewardFloor = floor;
+}
+
+function adoptSherlockRepo(job, repo) {
+  if (!repo || String(job?.repo || "").trim()) return;
+  job.repo = repo;
+  const presented = presentJob(job);
+  const brief = String(presented?.workBrief || "").trim();
+  if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+}
+
 function applySherlockDetail(job, detail) {
   const id = String(detail?.id || "").trim();
   if (/^\d+$/.test(id) && !hasResolvedProgram(job)) {
     job.programUrl = "https://audits.sherlock.xyz/bug-bounties/" + id;
-    job.testMode = classifyTestMode(job);
   }
-  if (String(job?.repo || "").trim()) return;
-  const repo = sherlockRepoFromDetail(detail);
-  if (!repo) return;
-  job.repo = repo;
+  applySherlockRewards(job, detail);
+  adoptSherlockRepo(job, sherlockRepoFromDetail(detail));
   job.testMode = classifyTestMode(job);
-  const presented = presentJob(job);
-  const brief = String(presented?.workBrief || "").trim();
-  if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+}
+
+function sherlockContestRepo(detail) {
+  const chunks = [
+    String(detail?.description || ""),
+    String(detail?.short_description || ""),
+    JSON.stringify(detail?.scope || []),
+  ];
+  return githubRepoFromHtml(chunks.join("\n"));
+}
+
+function applySherlockContestDetail(job, detail) {
+  const id = String(detail?.id || "").trim();
+  if (/^\d+$/.test(id) && !hasResolvedProgram(job)) {
+    job.programUrl = "https://audits.sherlock.xyz/contests/" + id;
+  }
+  applySherlockRewards(job, detail);
+  adoptSherlockRepo(job, sherlockContestRepo(detail));
+  job.testMode = classifyTestMode(job);
+}
+
+function sherlockContestOpen(row) {
+  if (row?.private === true) return false;
+  const label = String(row?.type_label || "").toLowerCase();
+  return !/\bprivate\b/.test(label);
 }
 
 async function fetchSherlockJson(fetchImpl, url) {
@@ -359,11 +473,11 @@ async function fetchSherlockJson(fetchImpl, url) {
   }
 }
 
-async function loadSherlockList(fetchImpl, cache) {
+async function loadSherlockPages(fetchImpl, cache, api, pageCap) {
   if (cache.items || cache.retry) return cache;
   const items = [];
-  for (let page = 1; page <= SHERLOCK_PAGE_CAP; page += 1) {
-    const result = await fetchSherlockJson(fetchImpl, SHERLOCK_API + "?page=" + page);
+  for (let page = 1; page <= pageCap; page += 1) {
+    const result = await fetchSherlockJson(fetchImpl, api + "?page=" + page);
     if (result.retry) {
       cache.retry = true;
       return cache;
@@ -374,6 +488,14 @@ async function loadSherlockList(fetchImpl, cache) {
   }
   cache.items = items;
   return cache;
+}
+
+async function loadSherlockList(fetchImpl, cache) {
+  return loadSherlockPages(fetchImpl, cache, SHERLOCK_API, SHERLOCK_PAGE_CAP);
+}
+
+async function loadSherlockContests(fetchImpl, cache) {
+  return loadSherlockPages(fetchImpl, cache, SHERLOCK_CONTESTS, SHERLOCK_CONTEST_PAGE_CAP);
 }
 
 const INTIGRITI_API = "https://app.intigriti.com/api/core/public/programs";
@@ -1660,6 +1782,8 @@ async function mapLimit(items, limit, fn) {
 // Already-resolved X leads with no program page and no repo get one oEmbed pass.
 // Sherlock leads resolve through the public bug-bounty API: by id when the
 // program URL is known, otherwise by a conservative title match on the list.
+// Unmatched Sherlock leads then try the public contests list. Already-resolved
+// Sherlock leads missing a reward floor get one reward refresh.
 // Intigriti leads resolve through the public programs API: by handle when the
 // program URL is known, otherwise by a conservative name match on the catalog.
 // Bugcrowd leads resolve through the public engagements search: by slug when the
@@ -1711,23 +1835,39 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     sherlockPending.push(job);
   }
   const sherlockCache = { items: null, retry: false };
-  if (sherlockPending.some((job) => !sherlockLeadId(job))) {
+  const sherlockContestCache = { items: null, retry: false };
+  if (sherlockPending.some((job) => !sherlockLeadId(job) && !sherlockLeadContestId(job))) {
     await loadSherlockList(fetchImpl, sherlockCache);
   }
   const sherlockReady = [];
+  const sherlockContestReady = [];
   for (const job of sherlockPending) {
+    const contestId = sherlockLeadContestId(job);
     let id = sherlockLeadId(job);
+    if (!id && contestId) {
+      sherlockContestReady.push({ job, id: contestId });
+      continue;
+    }
     if (!id) {
       if (sherlockCache.retry) continue;
       const match = matchSherlockProgram(job, sherlockCache.items || []);
-      if (!match?.id) {
-        job.sherlockResolved = true;
-        changed = true;
-        continue;
-      }
-      id = String(match.id);
+      if (match?.id) id = String(match.id);
     }
-    sherlockReady.push({ job, id });
+    if (id) {
+      sherlockReady.push({ job, id });
+      continue;
+    }
+    if (sherlockCache.retry) continue;
+    await loadSherlockContests(fetchImpl, sherlockContestCache);
+    if (sherlockContestCache.retry) continue;
+    const contest = matchSherlockProgram(job, (sherlockContestCache.items || []).filter(sherlockContestOpen));
+    if (!contest?.id) {
+      job.sherlockResolved = true;
+      job.sherlockRewardResolved = true;
+      changed = true;
+      continue;
+    }
+    sherlockContestReady.push({ job, id: String(contest.id) });
   }
   const sherlockDetails = await mapLimit(sherlockReady, FETCH_WIDTH, (row) => fetchSherlockJson(fetchImpl, SHERLOCK_API + "/" + encodeURIComponent(row.id)));
   for (let index = 0; index < sherlockReady.length; index += 1) {
@@ -1736,6 +1876,20 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     if (result?.payload) applySherlockDetail(job, result.payload);
     job.sherlockResolved = true;
+    job.sherlockRewardResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
+    changed = true;
+  }
+  const sherlockContestDetails = await mapLimit(sherlockContestReady, FETCH_WIDTH, (row) => (
+    fetchSherlockJson(fetchImpl, SHERLOCK_CONTESTS + "/" + encodeURIComponent(row.id))
+  ));
+  for (let index = 0; index < sherlockContestReady.length; index += 1) {
+    const job = sherlockContestReady[index].job;
+    const result = sherlockContestDetails[index];
+    if (result?.retry) continue;
+    if (result?.payload) applySherlockContestDetail(job, result.payload);
+    job.sherlockResolved = true;
+    job.sherlockRewardResolved = true;
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }

@@ -72,6 +72,15 @@ test("the classifier marks repos local and web, SaaS, and testnet targets live",
     title: "Some protocol",
     programUrl: "https://immunefi.com/bug-bounty/someprotocol",
   }), "unknown");
+  assert.equal(classifyTestMode({
+    title: "Live Swap API",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/880",
+  }), "live");
+  assert.equal(classifyTestMode({
+    title: "Osero SDK and Swap API",
+    repo: "https://github.com/osero-io/kit",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/455",
+  }), "local");
   const counted = countLiveJobs([
     { ...LOCAL, open: true },
     { ...LIVE, open: true },

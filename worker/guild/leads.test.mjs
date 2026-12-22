@@ -1992,6 +1992,9 @@ test("refreshLeadRewards stamps sherlockResolved after a clean miss and retries 
         { id: 455, title: "Osero SDK and Swap API", payout: 15000, display_currency: "USDC" },
       ]));
     }
+    if (String(url).includes("/contests?page=")) {
+      return jsonResponse(sherlockListPage([]));
+    }
     return new Response("unexpected " + url, { status: 500 });
   };
   await refreshLeadRewards(miss.env, miss.env.GUILD_FETCH);
@@ -2099,6 +2102,9 @@ test("refreshLeadRewards does not match ambiguous or unrelated Sherlock titles",
         { id: 102, title: "40acres Finance Update June 30th", payout: 50000, display_currency: "USDC" },
       ]));
     }
+    if (String(url).includes("/contests?page=")) {
+      return jsonResponse(sherlockListPage([]));
+    }
     return new Response("unexpected " + url, { status: 500 });
   };
   await refreshLeadRewards(env, env.GUILD_FETCH);
@@ -2108,6 +2114,255 @@ test("refreshLeadRewards does not match ambiguous or unrelated Sherlock titles",
     assert.equal(String(job.programUrl).includes("x.com"), true);
     assert.equal(job.sherlockResolved, true);
   }
+});
+
+const OSERO_REWARD_DESCRIPTION = [
+  "# Osero SDK and Swap API Bug Bounty Program",
+  "Public SDK at https://github.com/osero-io/kit",
+  "## Reward Structure",
+  "### Reward Amounts",
+  "Rewards will be paid in USDC according to the following structure:",
+  "| Severity Level | Reward Range |",
+  "| --- | --- |",
+  "| Critical | 7,500 USD - 15,000 USD |",
+  "| High | 1,500 USD - 3,500 USD |",
+  "| Medium | 500 USD - 1,000 USD |",
+  "| Low | 100 USD - 250 USD |",
+].join("\n");
+
+const USUAL_MAX_DESCRIPTION = [
+  "## Reward Amounts",
+  "### Critical",
+  "- $16,000,000 maximum payout",
+  "- Payout shall not exceed 10% of funds at risk at time of submission",
+  "### High",
+  "- Discretionary - High severity payouts will be determined case-by-case.",
+].join("\n");
+
+test("refreshLeadRewards extracts a stated Sherlock reward floor from description and display_currency", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [sherlockLead({
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/455",
+    sourceUrl: "https://x.com/BugBountyFYI/status/333",
+    reward: "",
+    rewardFloor: null,
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/455") {
+      return jsonResponse(sherlockDetail({
+        description: OSERO_REWARD_DESCRIPTION,
+        payout: 15000,
+        display_currency: "USDC",
+      }));
+    }
+    if (String(url).includes("sherlock.xyz/bug-bounties/455")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.sherlockRewardResolved, true);
+  assert.match(String(stored.reward), /Low/);
+  assert.match(String(stored.reward), /100 USD/);
+  assert.equal(stored.rewardFloor.amount, "100");
+  assert.equal(stored.rewardFloor.currency, "USD");
+  assert.equal(statedRewardFloor(stored).amount, "100");
+});
+
+test("refreshLeadRewards does not fabricate a Sherlock floor from a maximum cap alone", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [sherlockLead({
+    id: "lead-usual-labs",
+    title: "Usual Labs bug bounty",
+    task: "Usual Labs bug bounty",
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/56",
+    sourceUrl: "https://x.com/BugBountyFYI/status/333",
+    payLine: "up to $16,000,000 USDC",
+    amounts: [{ amount: "16000000", currency: "USDC", tier: "" }],
+    reward: "",
+    rewardFloor: null,
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/56") {
+      return jsonResponse(sherlockDetail({
+        id: 56,
+        title: "Usual Labs",
+        payout: 16000000,
+        display_currency: "USDC",
+        description: USUAL_MAX_DESCRIPTION,
+        extra_scope: [{ repo_name: "usual-dao/usual-contracts" }],
+        url_scope: [],
+      }));
+    }
+    if (String(url).includes("sherlock.xyz/bug-bounties/56")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.sherlockResolved, true);
+  assert.match(String(stored.reward), /maximum payout/);
+  assert.equal(stored.rewardFloor, null);
+  assert.equal(statedRewardFloor(stored), null);
+});
+
+test("refreshLeadRewards refreshes an already sherlockResolved lead once when rewardFloor is missing", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [sherlockLead({
+    programUrl: "https://audits.sherlock.xyz/bug-bounties/455",
+    repo: "https://github.com/osero-io/kit",
+    sourceUrl: "https://x.com/BugBountyFYI/status/333",
+    testMode: "local",
+    sherlockResolved: true,
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/455") {
+      return jsonResponse(sherlockDetail({ description: OSERO_REWARD_DESCRIPTION }));
+    }
+    if (String(url).includes("sherlock.xyz/bug-bounties/455")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.sherlockRewardResolved, true);
+  assert.equal(stored.rewardFloor.amount, "100");
+  assert.equal(stored.rewardFloor.currency, "USD");
+  assert.equal(seen.filter((url) => url === "https://mainnet-contest.sherlock.xyz/bug_bounties/455").length, 1);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.rewardFloor.amount, "100");
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards resolves a Sherlock lead from the contests API when bug_bounties has no match", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [sherlockLead({
+    id: "lead-mezzanine",
+    keys: ["url:https://x.com/BugBountyFYI/status/901", "title:mezzanine"],
+    title: "Mezzanine bug bounty",
+    task: "Mezzanine bug bounty",
+    payLine: "up to $250,000 USDC",
+    amounts: [{ amount: "250000", currency: "USDC", tier: "" }],
+    programUrl: "https://x.com/BugBountyFYI/status/901",
+    sourceUrl: "https://x.com/BugBountyFYI/status/901",
+    sourcePostUrl: "https://x.com/BugBountyFYI/status/901",
+    workBrief: "Read https://x.com/BugBountyFYI/status/901.",
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/bug_bounties?page=")) {
+      return jsonResponse(sherlockListPage([
+        { id: 455, title: "Osero SDK and Swap API", payout: 15000, display_currency: "USDC" },
+      ]));
+    }
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/contests?page=1") {
+      return jsonResponse(sherlockListPage([
+        { id: 901, title: "Mezzanine", type_label: "Public Bug Bounty", private: false, rewards: 250000, token: "USDC" },
+      ]));
+    }
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/contests/901") {
+      return jsonResponse({
+        id: 901,
+        title: "Mezzanine",
+        rewards: 250000,
+        token: "USDC",
+        type_label: "Public Bug Bounty",
+        description: [
+          "# Mezzanine contest details",
+          "Code: https://github.com/mezzanine-finance/mezzanine-core",
+          "## Reward Amounts",
+          "| Severity | Reward |",
+          "| --- | --- |",
+          "| Critical | 50,000 USD - 250,000 USD |",
+          "| High | 10,000 USD - 25,000 USD |",
+          "| Medium | 2,000 USD - 5,000 USD |",
+          "| Low | 500 USD - 1,000 USD |",
+        ].join("\n"),
+      });
+    }
+    if (String(url).includes("audits.sherlock.xyz/contests/901")) {
+      return new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/contests/901");
+  assert.equal(stored.repo, "https://github.com/mezzanine-finance/mezzanine-core");
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.testMode, "local");
+  assert.equal(stored.rewardFloor.amount, "500");
+  assert.equal(stored.rewardFloor.currency, "USD");
+  assert.equal(seen.some((url) => url.includes("/bug_bounties?page=")), true);
+  assert.equal(seen.some((url) => url === "https://mainnet-contest.sherlock.xyz/contests?page=1"), true);
+  const overview = await adminOverview(env);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-mezzanine"), false);
+});
+
+test("refreshLeadRewards classifies a live-only Sherlock program without leaking it as a repo-backed job", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [sherlockLead({
+    id: "lead-sherlock-live",
+    keys: ["url:https://x.com/BugBountyFYI/status/902", "title:live swap api"],
+    title: "Live Swap API bug bounty",
+    task: "Live Swap API bug bounty",
+    programUrl: "https://x.com/BugBountyFYI/status/902",
+    sourceUrl: "https://x.com/BugBountyFYI/status/902",
+    sourcePostUrl: "https://x.com/BugBountyFYI/status/902",
+    workBrief: "Read https://x.com/BugBountyFYI/status/902.",
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return jsonResponse({ html: "<blockquote><p>link in bio</p></blockquote>" });
+    }
+    if (String(url).includes("/bug_bounties?page=")) {
+      return jsonResponse(sherlockListPage([
+        { id: 880, title: "Live Swap API", payout: 15000, display_currency: "USDC" },
+      ]));
+    }
+    if (String(url) === "https://mainnet-contest.sherlock.xyz/bug_bounties/880") {
+      return jsonResponse(sherlockDetail({
+        id: 880,
+        title: "Live Swap API",
+        payout: 15000,
+        display_currency: "USDC",
+        description: OSERO_REWARD_DESCRIPTION.replace("Public SDK at https://github.com/osero-io/kit", "Hosted API only."),
+        extra_scope: [],
+        covered_scope: [],
+        url_scope: [{ url: "https://api.example-live.org", name: "Live Swap API" }],
+      }));
+    }
+    if (String(url).includes("audits.sherlock.xyz/bug-bounties/880")) {
+      return new Response("<html><p>No reward table and no repository</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://audits.sherlock.xyz/bug-bounties/880");
+  assert.equal(stored.repo, "");
+  assert.equal(stored.sherlockResolved, true);
+  assert.equal(stored.testMode, "live");
+  assert.equal(stored.rewardFloor.amount, "100");
+  const overview = await adminOverview(env);
+  assert.equal(overview.overview.briefGaps.some((row) => row.id === "lead-sherlock-live"), false);
+  assert.equal(overview.overview.eligibility.paid.reasons.live >= 1, true);
+  assert.equal((overview.overview.nextJobOrder || []).some((row) => row.id === "lead-sherlock-live"), false);
 });
 
 function intigritiLead(overrides = {}) {
