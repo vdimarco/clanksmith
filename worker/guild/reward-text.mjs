@@ -141,6 +141,24 @@ function leadUrl(job) {
   return publicHttps(job?.programUrl || job?.sourceUrl || "");
 }
 
+// Immunefi program pages often omit the in-scope GitHub repo. The /scope/ page lists it.
+// Returns "" for non-Immunefi URLs and for URLs that already point at /scope.
+export function immunefiScopeUrl(value) {
+  const href = publicHttps(value);
+  if (!href) return "";
+  let url;
+  try { url = new URL(href); } catch { return ""; }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "immunefi.com") return "";
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts[0] !== "bug-bounty" || !parts[1]) return "";
+  if (parts[2] === "scope") return "";
+  if (parts.length === 2 || (parts.length === 3 && parts[2] === "information")) {
+    return "https://immunefi.com/bug-bounty/" + parts[1] + "/scope/";
+  }
+  return "";
+}
+
 function isLeadJob(job) {
   return String(job?.id || "").startsWith("lead-");
 }
@@ -153,6 +171,14 @@ function needsRepoCheck(job) {
   return isLeadJob(job)
     && !String(job?.repo || "").trim()
     && !Object.hasOwn(job, "repoChecked");
+}
+
+function needsScopeRepoCheck(job) {
+  return isLeadJob(job)
+    && !String(job?.repo || "").trim()
+    && Object.hasOwn(job, "repoChecked")
+    && !Object.hasOwn(job, "scopeRepoChecked")
+    && Boolean(immunefiScopeUrl(leadUrl(job)));
 }
 
 function xStatusId(url) {
@@ -297,6 +323,13 @@ function applyFetchedReward(job, text) {
 function finishRepoCheck(job) {
   job.repoChecked = true;
   delete job.rewardAttempts;
+  delete job.scopeRepoChecked;
+  delete job.scopeRepoAttempts;
+}
+
+function finishScopeRepoCheck(job) {
+  job.scopeRepoChecked = true;
+  delete job.scopeRepoAttempts;
 }
 
 async function fetchRewardPage(fetchImpl, url) {
@@ -337,6 +370,7 @@ async function mapLimit(items, limit, fn) {
 
 // Fills reward text on leads that do not have it yet. One pass, then the cron stops asking.
 // Existing leads that already stored a reward still get one repo-discovery pass.
+// Immunefi leads with no repo after that pass get one /scope/ page read, including a one-time backfill.
 // An X-only paid lead is resolved once to a program page or GitHub repo when a read token is present.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
@@ -388,8 +422,10 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (pending.length >= FETCH_CAP) continue;
     pending.push({ job, url });
   }
+  const repoCheckedAtStart = new Set(jobs.filter((job) => Object.hasOwn(job, "repoChecked")));
   const pages = await mapLimit(pending, FETCH_WIDTH, (row) => fetchRewardPage(fetchImpl, row.url));
   let filled = 0;
+  const mainPageRead = new Set();
   for (let index = 0; index < pending.length; index += 1) {
     const job = pending[index].job;
     const page = pages[index];
@@ -405,9 +441,45 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     applyFetchedReward(job, page.text);
     adoptProgramRepo(job, page.html);
     finishRepoCheck(job);
+    mainPageRead.add(job);
     if (job.rewardFloor) filled += 1;
     changed = true;
   }
+  const scopePending = [];
+  const scopeBudget = Math.max(0, FETCH_CAP - pending.length);
+  for (const job of jobs) {
+    if (!needsScopeRepoCheck(job)) {
+      if (
+        isLeadJob(job)
+        && Object.hasOwn(job, "repoChecked")
+        && !String(job?.repo || "").trim()
+        && !Object.hasOwn(job, "scopeRepoChecked")
+        && hostOf(leadUrl(job)) === "immunefi.com"
+        && !immunefiScopeUrl(leadUrl(job))
+      ) {
+        finishScopeRepoCheck(job);
+        changed = true;
+      }
+      continue;
+    }
+    if (!repoCheckedAtStart.has(job) && !mainPageRead.has(job)) continue;
+    if (scopePending.length >= scopeBudget) continue;
+    scopePending.push({ job, url: immunefiScopeUrl(leadUrl(job)) });
+  }
+  const scopePages = await mapLimit(scopePending, FETCH_WIDTH, (row) => fetchRewardPage(fetchImpl, row.url));
+  for (let index = 0; index < scopePending.length; index += 1) {
+    const job = scopePending[index].job;
+    const page = scopePages[index];
+    if (page == null) {
+      job.scopeRepoAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.scopeRepoAttempts) || 0) + 1);
+      if (job.scopeRepoAttempts >= FETCH_ATTEMPTS) finishScopeRepoCheck(job);
+      changed = true;
+      continue;
+    }
+    adoptProgramRepo(job, page.html);
+    finishScopeRepoCheck(job);
+    changed = true;
+  }
   if (changed) await writeLeadJobs(kv, jobs);
-  return { checked: pending.length, filled };
+  return { checked: pending.length + scopePending.length, filled };
 }
