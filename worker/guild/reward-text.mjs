@@ -12,8 +12,15 @@ const PAGE_CAP = 500000;
 const FETCH_CAP = 40;
 const FETCH_WIDTH = 5;
 const FETCH_ATTEMPTS = 3;
+const TCO_CAP = 3;
+const TCO_HOPS = 2;
 const SKIP_HOSTS = new Set(["x.com", "twitter.com", "mobile.twitter.com", "t.co"]);
 const X_IGNORE_HOSTS = new Set(["x.com", "twitter.com", "mobile.twitter.com", "t.co", "pic.twitter.com"]);
+const MATCH_STOP = new Set([
+  "bug", "bounty", "bounties", "program", "programs", "the", "and", "for", "with", "from",
+  "paid", "reward", "rewards", "audit", "contest", "competition", "smart", "contract",
+  "contracts", "web", "new", "tier", "immunefi", "hackenproof", "sherlock", "bugcrowd",
+]);
 const X_STATUS = /(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/i;
 const PROGRAM_HOSTS = [
   "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com", "hackerone.com",
@@ -183,14 +190,41 @@ function needsScopeRepoCheck(job) {
 
 function xStatusId(url) {
   const match = String(url || "").match(X_STATUS);
-  return match ? match[1] : "";
+  if (match) return match[1];
+  const bare = String(url || "").match(/(?:x|twitter)\.com\/i\/status\/(\d+)/i);
+  return bare ? bare[1] : "";
+}
+
+function xLeadId(job) {
+  return xStatusId(leadUrl(job))
+    || xStatusId(job?.sourceUrl)
+    || xStatusId(job?.sourcePostUrl)
+    || xStatusId(job?.programUrl);
+}
+
+function hasResolvedProgram(job) {
+  const url = publicHttps(job?.programUrl || "");
+  if (!url) return false;
+  if (xStatusId(url)) return false;
+  const host = hostOf(url);
+  return Boolean(host) && !SKIP_HOSTS.has(host) && !ignoredXHost(host);
+}
+
+function unresolvedXLead(job) {
+  return isLeadJob(job)
+    && !String(job?.repo || "").trim()
+    && !hasResolvedProgram(job)
+    && Boolean(xLeadId(job));
 }
 
 function needsXResolve(job) {
-  return isLeadJob(job)
-    && !String(job?.repo || "").trim()
-    && !Object.hasOwn(job, "xResolved")
-    && Boolean(xStatusId(leadUrl(job)));
+  return unresolvedXLead(job) && !Object.hasOwn(job, "xResolved");
+}
+
+function needsXOembedBackfill(job) {
+  return unresolvedXLead(job)
+    && Object.hasOwn(job, "xResolved")
+    && !Object.hasOwn(job, "xOembedResolved");
 }
 
 function xReadToken(env) {
@@ -270,15 +304,228 @@ function applyXTargets(job, targets) {
     const brief = String(presented?.workBrief || "").trim();
     if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
   }
-  if (targets.programUrl) {
+  if (targets.programUrl && !hasResolvedProgram(job)) {
     job.programUrl = canonicalUrl(targets.programUrl) || targets.programUrl;
     job.testMode = classifyTestMode(job);
   }
 }
 
-function finishXResolve(job) {
+function finishXResolve(job, usedOembed = false) {
   job.xResolved = true;
   delete job.xResolveAttempts;
+  if (usedOembed) finishXOembed(job);
+}
+
+function finishXOembed(job) {
+  job.xOembedResolved = true;
+  delete job.xOembedAttempts;
+}
+
+function headerValue(response, name) {
+  const headers = response?.headers;
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return headers.get(name) || headers.get(String(name || "").toLowerCase()) || "";
+  }
+  return headers[name] || headers[String(name || "").toLowerCase()] || "";
+}
+
+function htmlHrefs(html) {
+  const found = [];
+  const pattern = /href\s*=\s*["']([^"']+)["']/gi;
+  let match;
+  while ((match = pattern.exec(String(html || "")))) found.push(match[1]);
+  return found;
+}
+
+function oembedText(html) {
+  let text = String(html || "");
+  text = text.replace(/<br\s*\/?>/gi, "\n");
+  text = text.replace(/<\/p>/gi, "\n");
+  text = text.replace(/<script[\s\S]*?<\/script>/gi, " ");
+  text = text.replace(/<style[\s\S]*?<\/style>/gi, " ");
+  text = text.replace(/<[^>]+>/g, " ");
+  text = decode(text);
+  return text.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+}
+
+function pushPublicUrl(found, seen, value) {
+  const cleaned = String(value || "").replace(/[),.;:]+$/g, "");
+  const url = publicHttps(cleaned);
+  if (!url || seen.has(url)) return;
+  seen.add(url);
+  found.push(url);
+}
+
+function parseOembedHtml(html) {
+  const text = oembedText(html);
+  const found = [];
+  const seen = new Set();
+  for (const href of htmlHrefs(html)) pushPublicUrl(found, seen, decode(href));
+  for (const match of text.match(/https:\/\/[^\s)>"']+/gi) || []) pushPublicUrl(found, seen, match);
+  return { text, urls: found };
+}
+
+function leadMatchTokens(job) {
+  const raw = [job?.title, job?.payer, job?.payerName, job?.task].filter(Boolean).join(" ");
+  const tokens = [];
+  const seen = new Set();
+  for (const part of raw.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (part.length < 3 || MATCH_STOP.has(part) || seen.has(part)) continue;
+    seen.add(part);
+    tokens.push(part);
+  }
+  return tokens;
+}
+
+function lineHasToken(line, tokens) {
+  const hay = String(line || "").toLowerCase();
+  return tokens.some((token) => hay.includes(token));
+}
+
+function rankTweetUrls(urls, text, job) {
+  const list = Array.isArray(urls) ? urls : [];
+  const tokens = leadMatchTokens(job);
+  if (!tokens.length || list.length < 2) return list;
+  const lines = String(text || "").split(/\n/);
+  const matched = [];
+  const used = new Set();
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lineHasToken(lines[index], tokens)) continue;
+    const window = lines[index] + " " + (lines[index + 1] || "");
+    for (const url of list) {
+      if (used.has(url)) continue;
+      const bare = url.replace(/^https:\/\//i, "");
+      if (window.includes(url) || window.includes(bare)) {
+        matched.push(url);
+        used.add(url);
+      }
+    }
+  }
+  if (!matched.length) return list;
+  return [...matched, ...list.filter((url) => !used.has(url))];
+}
+
+async function fetchRedirectHop(fetchImpl, url) {
+  for (const method of ["HEAD", "GET"]) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        redirect: "manual",
+        headers: { "user-agent": "Clanksmith-Guild" },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      if (method === "GET") return { retry: true, url: "" };
+      continue;
+    }
+    const status = Number(response?.status || 0);
+    if (status === 429 || status >= 500 || status === 0) return { retry: true, url: "" };
+    if (method === "HEAD" && (status === 400 || status === 403 || status === 405 || status === 501)) continue;
+    const location = headerValue(response, "location");
+    if (status >= 300 && status < 400 && location) {
+      try { return { retry: false, url: new URL(location, url).toString() }; }
+      catch { return { retry: false, url: "" }; }
+    }
+    const finalUrl = publicHttps(response?.url || "");
+    if (finalUrl) return { retry: false, url: finalUrl };
+    if (response?.ok) return { retry: false, url: publicHttps(url) };
+    if (method === "HEAD") continue;
+    return { retry: false, url: "" };
+  }
+  return { retry: false, url: "" };
+}
+
+async function expandTco(fetchImpl, url) {
+  let current = url;
+  const seen = new Set();
+  for (let hop = 0; hop <= TCO_HOPS; hop += 1) {
+    if (!current || seen.has(current)) return { retry: false, url: "" };
+    seen.add(current);
+    if (hostOf(current) !== "t.co") return { retry: false, url: publicHttps(current) };
+    const hopResult = await fetchRedirectHop(fetchImpl, current);
+    if (hopResult.retry) return { retry: true, url: "" };
+    current = hopResult.url;
+  }
+  if (current && hostOf(current) !== "t.co") return { retry: false, url: publicHttps(current) };
+  return { retry: false, url: "" };
+}
+
+async function expandTweetUrls(fetchImpl, urls) {
+  const found = [];
+  const seen = new Set();
+  let expanded = 0;
+  let retry = false;
+  for (const url of urls) {
+    if (hostOf(url) !== "t.co") {
+      pushPublicUrl(found, seen, url);
+      continue;
+    }
+    if (expanded >= TCO_CAP) continue;
+    expanded += 1;
+    const result = await expandTco(fetchImpl, url);
+    if (result.retry) {
+      retry = true;
+      continue;
+    }
+    if (result.url) pushPublicUrl(found, seen, result.url);
+  }
+  return { urls: found, retry };
+}
+
+async function fetchOembed(fetchImpl, id) {
+  let response;
+  try {
+    response = await fetchImpl(
+      "https://publish.twitter.com/oembed?omit_script=true&url=" + encodeURIComponent("https://x.com/i/status/" + id),
+      {
+        headers: { "user-agent": "Clanksmith-Guild", accept: "application/json" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (!response?.ok) return { retry: false, tweet: null };
+  try {
+    const payload = await response.json();
+    return { retry: false, tweet: parseOembedHtml(payload?.html || "") };
+  } catch {
+    return { retry: false, tweet: null };
+  }
+}
+
+async function resolveXLead(fetchImpl, job, id, token, oembedOnly = false) {
+  let text = "";
+  let urls = [];
+  let usedOembed = Boolean(oembedOnly) || !token;
+  if (!oembedOnly && token) {
+    const api = await fetchTweet(fetchImpl, id, token);
+    if (api.retry) return { retry: true };
+    if (api.tweet) {
+      text = expandedTweetText(api.tweet);
+      urls = collectTweetUrls(api.tweet);
+    } else {
+      usedOembed = true;
+    }
+  }
+  if (usedOembed) {
+    const oembed = await fetchOembed(fetchImpl, id);
+    if (oembed.retry) return { retry: true };
+    if (oembed.tweet) {
+      text = oembed.tweet.text || text;
+      urls = oembed.tweet.urls || urls;
+    }
+  }
+  const ranked = rankTweetUrls(urls, text, job);
+  const expanded = await expandTweetUrls(fetchImpl, ranked);
+  const targets = pickTweetTargets(expanded.urls);
+  if (expanded.retry && !targets.programUrl && !targets.repo) return { retry: true };
+  return { retry: false, targets, usedOembed };
 }
 
 async function fetchTweet(fetchImpl, id, token) {
@@ -371,7 +618,10 @@ async function mapLimit(items, limit, fn) {
 // Fills reward text on leads that do not have it yet. One pass, then the cron stops asking.
 // Existing leads that already stored a reward still get one repo-discovery pass.
 // Immunefi leads with no repo after that pass get one /scope/ page read, including a one-time backfill.
-// An X-only paid lead is resolved once to a program page or GitHub repo when a read token is present.
+// An X-only paid lead is resolved once to a program page or GitHub repo.
+// The X API is used when a read token is present. Public oEmbed is the fallback
+// when no token is configured or the API returns a non-retryable miss.
+// Already-resolved X leads with no program page and no repo get one oEmbed pass.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -381,29 +631,34 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
   let changed = false;
   const xProgramReady = new Set();
   const token = xReadToken(env);
-  if (token) {
-    const xPending = [];
-    for (const job of jobs) {
-      if (!needsXResolve(job)) continue;
-      if (xPending.length >= FETCH_CAP) continue;
-      xPending.push({ job, id: xStatusId(leadUrl(job)) });
-    }
-    const tweets = await mapLimit(xPending, FETCH_WIDTH, (row) => fetchTweet(fetchImpl, row.id, token));
-    for (let index = 0; index < xPending.length; index += 1) {
-      const job = xPending[index].job;
-      const result = tweets[index];
-      if (result?.retry) {
+  const xPending = [];
+  for (const job of jobs) {
+    const backfill = needsXOembedBackfill(job);
+    if (!needsXResolve(job) && !backfill) continue;
+    if (xPending.length >= FETCH_CAP) continue;
+    xPending.push({ job, id: xLeadId(job), backfill });
+  }
+  const tweets = await mapLimit(xPending, FETCH_WIDTH, (row) => resolveXLead(fetchImpl, row.job, row.id, token, row.backfill));
+  for (let index = 0; index < xPending.length; index += 1) {
+    const job = xPending[index].job;
+    const backfill = xPending[index].backfill;
+    const result = tweets[index];
+    if (result?.retry) {
+      if (backfill) {
+        job.xOembedAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.xOembedAttempts) || 0) + 1);
+        if (job.xOembedAttempts >= FETCH_ATTEMPTS) finishXOembed(job);
+      } else {
         job.xResolveAttempts = Math.min(FETCH_ATTEMPTS, (Number(job.xResolveAttempts) || 0) + 1);
-        if (job.xResolveAttempts >= FETCH_ATTEMPTS) finishXResolve(job);
-        changed = true;
-        continue;
+        if (job.xResolveAttempts >= FETCH_ATTEMPTS) finishXResolve(job, !token);
       }
-      const targets = pickTweetTargets(collectTweetUrls(result?.tweet));
-      applyXTargets(job, targets);
-      finishXResolve(job);
-      if (targets.programUrl) xProgramReady.add(job);
       changed = true;
+      continue;
     }
+    applyXTargets(job, result?.targets || {});
+    if (backfill) finishXOembed(job);
+    else finishXResolve(job, Boolean(result?.usedOembed));
+    if (result?.targets?.programUrl) xProgramReady.add(job);
+    changed = true;
   }
   const pending = [];
   for (const job of jobs) {

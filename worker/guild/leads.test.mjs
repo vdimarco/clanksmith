@@ -534,7 +534,8 @@ test("refresh reads the program page once and the overview ranks the stored floo
   assert.equal(sky.payLine, "up to $10,000,000 USD");
   assert.equal(saved.find((row) => row.id === bare.id).rewardFloor, null);
   assert.equal(saved.find((row) => row.id === tweet.id).reward, "");
-  assert.equal(seen.some((url) => url.includes("x.com")), false);
+  assert.equal(seen.some((url) => url.includes("api.x.com")), false);
+  assert.equal(seen.some((url) => url.includes("/oembed")), true);
 
   const again = seen.length;
   await refreshLeadRewards(env, env.GUILD_FETCH);
@@ -1415,9 +1416,222 @@ test("refreshLeadRewards retries X resolution after retryable 429 and 5xx respon
   assert.equal(calls, 3);
 });
 
-test("refreshLeadRewards leaves xResolved unset and skips the X API when no token is configured", async () => {
+function oembedPayload(html) {
+  return {
+    html,
+    url: "https://x.com/cowswap/status/111",
+    type: "rich",
+  };
+}
+
+function redirectTo(location) {
+  return new Response(null, { status: 301, headers: { Location: location } });
+}
+
+test("refreshLeadRewards falls back to public oEmbed when no X token is configured", async () => {
   const { env, kv } = world();
   await writeLeadJobs(kv, [xOnlyLead()]);
+  const seen = [];
+  env.GUILD_FETCH = async (url, init) => {
+    seen.push(String(url) + " " + String(init?.method || "GET"));
+    if (String(url).includes("/oembed") && String(url).includes("x.com%2Fi%2Fstatus%2F111")) {
+      return new Response(JSON.stringify(oembedPayload(
+        "<blockquote class=\"twitter-tweet\"><p lang=\"en\" dir=\"ltr\">CoW Swap bounty<br>"
+        + "<a href=\"https://t.co/prog\">https://t.co/prog</a></p></blockquote>",
+      )), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url) === "https://t.co/prog") {
+      assert.equal(String(init?.method || "GET").toUpperCase(), "HEAD");
+      return redirectTo("https://immunefi.com/bug-bounty/cowswap/information");
+    }
+    if (String(url).includes("immunefi.com/bug-bounty/cowswap")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.xResolved, true);
+  assert.equal(stored.xOembedResolved, true);
+  assert.equal(seen.some((row) => row.includes("api.x.com")), false);
+  assert.equal(seen.some((row) => row.includes("/oembed")), true);
+});
+
+test("refreshLeadRewards falls back to oEmbed when the X API returns 401 or 403", async () => {
+  for (const status of [401, 403]) {
+    const { env, kv } = world();
+    env.X_BEARER_TOKEN = "x-read-token";
+    await writeLeadJobs(kv, [xOnlyLead()]);
+    const seen = [];
+    env.GUILD_FETCH = async (url) => {
+      seen.push(String(url));
+      if (String(url).includes("api.x.com/2/tweets/111")) {
+        return new Response("nope", { status });
+      }
+      if (String(url).includes("/oembed")) {
+        return new Response(JSON.stringify(oembedPayload(
+          "<blockquote><p>Repo <a href=\"https://t.co/repo\">https://t.co/repo</a></p></blockquote>",
+        )), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (String(url) === "https://t.co/repo") {
+        return redirectTo("https://github.com/cowprotocol/contracts");
+      }
+      return new Response("unexpected " + url, { status: 500 });
+    };
+    await refreshLeadRewards(env, env.GUILD_FETCH);
+    const stored = (await readLeadJobs(kv))[0];
+    assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+    assert.equal(stored.xResolved, true);
+    assert.equal(stored.xOembedResolved, true);
+    assert.equal(seen.some((url) => url.includes("api.x.com/2/tweets/111")), true);
+    assert.equal(seen.some((url) => url.includes("/oembed")), true);
+  }
+});
+
+test("refreshLeadRewards expands t.co links with GET when HEAD is rejected", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const methods = [];
+  env.GUILD_FETCH = async (url, init) => {
+    const method = String(init?.method || "GET").toUpperCase();
+    if (String(url).includes("/oembed")) {
+      return new Response(JSON.stringify(oembedPayload(
+        "<blockquote><p>Program <a href=\"https://t.co/prog\">https://t.co/prog</a></p></blockquote>",
+      )), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url) === "https://t.co/prog") {
+      methods.push(method);
+      if (method === "HEAD") return new Response("nope", { status: 405 });
+      return redirectTo("https://immunefi.com/bug-bounty/cowswap/information");
+    }
+    if (String(url).includes("immunefi.com")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.deepEqual(methods, ["HEAD", "GET"]);
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+});
+
+test("refreshLeadRewards picks the title-matched roundup link instead of the first program", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    title: "Phemex bug bounty",
+    payerName: "Phemex",
+    task: "Phemex bug bounty",
+  })]);
+  env.GUILD_FETCH = async (url) => {
+    if (String(url).includes("/oembed")) {
+      return new Response(JSON.stringify(oembedPayload(
+        "<blockquote><p lang=\"en\" dir=\"ltr\">21 bug bounties<br>"
+        + "Safe Bug Bounty <a href=\"https://t.co/safe\">https://t.co/safe</a><br>"
+        + "Phemex (HackenProof) <a href=\"https://t.co/phemex\">https://t.co/phemex</a></p></blockquote>",
+      )), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url) === "https://t.co/safe") {
+      return redirectTo("https://immunefi.com/bug-bounty/safe/information");
+    }
+    if (String(url) === "https://t.co/phemex") {
+      return redirectTo("https://hackenproof.com/programs/phemex");
+    }
+    if (String(url).includes("hackenproof.com/programs/phemex")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://hackenproof.com/programs/phemex");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.xResolved, true);
+});
+
+test("refreshLeadRewards backfills an xResolved lead that still has no program page or repo", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    xResolved: true,
+    reward: "",
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  const seen = [];
+  env.GUILD_FETCH = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("/oembed")) {
+      return new Response(JSON.stringify(oembedPayload(
+        "<blockquote><p>Program <a href=\"https://t.co/prog\">https://t.co/prog</a></p></blockquote>",
+      )), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url) === "https://t.co/prog") {
+      return redirectTo("https://immunefi.com/bug-bounty/cowswap/information");
+    }
+    if (String(url).includes("immunefi.com")) {
+      return new Response(PROGRAM_HTML_WITH_REPO, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response("unexpected " + url, { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  const stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
+  assert.equal(stored.xResolved, true);
+  assert.equal(stored.xOembedResolved, true);
+  const again = seen.length;
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(seen.length, again);
+});
+
+test("refreshLeadRewards retries oEmbed backfill after transient failures and then stops", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    xResolved: true,
+    reward: "",
+    rewardFloor: null,
+    repoChecked: true,
+  })]);
+  let calls = 0;
+  env.GUILD_FETCH = async (url) => {
+    if (!String(url).includes("/oembed")) {
+      return new Response("unexpected " + url, { status: 500 });
+    }
+    calls += 1;
+    if (calls === 1) return new Response("slow down", { status: 429 });
+    if (calls === 2) return new Response("upstream", { status: 503 });
+    return new Response("still down", { status: 500 });
+  };
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  let stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "xOembedResolved"), false);
+  assert.equal(stored.xOembedAttempts, 1);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(Object.hasOwn(stored, "xOembedResolved"), false);
+  assert.equal(stored.xOembedAttempts, 2);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  stored = (await readLeadJobs(kv))[0];
+  assert.equal(stored.xOembedResolved, true);
+  assert.equal(Object.hasOwn(stored, "xOembedAttempts"), false);
+  assert.equal(stored.programUrl, "https://x.com/cowswap/status/111");
+  assert.equal(calls, 3);
+  await refreshLeadRewards(env, env.GUILD_FETCH);
+  assert.equal(calls, 3);
+});
+
+test("refreshLeadRewards does not overwrite an already stored program URL or repo during oEmbed backfill", async () => {
+  const { env, kv } = world();
+  await writeLeadJobs(kv, [xOnlyLead({
+    programUrl: "https://immunefi.com/bug-bounty/cowswap/information",
+    repo: "https://github.com/cowprotocol/contracts",
+    xResolved: true,
+    reward: "Severity Low Flat: $1,000 High Max: $10,000",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Low Flat: $1,000" },
+    repoChecked: true,
+  })]);
   const seen = [];
   env.GUILD_FETCH = async (url) => {
     seen.push(String(url));
@@ -1425,9 +1639,8 @@ test("refreshLeadRewards leaves xResolved unset and skips the X API when no toke
   };
   await refreshLeadRewards(env, env.GUILD_FETCH);
   const stored = (await readLeadJobs(kv))[0];
-  assert.equal(Object.hasOwn(stored, "xResolved"), false);
-  assert.equal(stored.reward, "");
-  assert.equal(stored.repoChecked, true);
+  assert.equal(stored.programUrl, "https://immunefi.com/bug-bounty/cowswap/information");
+  assert.equal(stored.repo, "https://github.com/cowprotocol/contracts");
   assert.equal(seen.length, 0);
 });
 
