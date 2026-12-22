@@ -2654,19 +2654,23 @@ function toolHoldRows(holds) {
   return rows.slice(0, TOOL_HOLD_LIST_CAP);
 }
 
-// Two quality_failed, model_failed, graded automatic no-deliverable, or
-// abandoned automatic quality-miss outcomes in 24 hours from two workers, or
-// three of those from any workers, hold that job for 24 hours after the later
-// one. Four of those in 7 days from two workers, or five from any workers,
-// escalate the hold to 7 days after the later one. Death cooldown misses these
-// while expiresAt is still ahead. The records already exist. Nothing new is
-// stored, and failure counts stay as they are.
+// Two quality_failed, graded automatic no-deliverable, or abandoned automatic
+// no-evidence outcomes in 24 hours from two workers, or three of those from
+// any workers, hold that job for 24 hours after the later one. Four of those
+// in 7 days from two workers, or five from any workers, escalate the hold to
+// 7 days after the later one. Grader errors (model_failed, model:unspecified)
+// and worker tool mismatches (quality:tool_unavailable) stay in failure
+// telemetry and tool holds, and they do not count toward this job hold.
+// Death cooldown misses these while expiresAt is still ahead. The records
+// already exist. Nothing new is stored, and failure counts stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
+const FAILURE_HOLD_SKIP = new Set(["model_failed", "model:unspecified", "quality:tool_unavailable"]);
 
 function failureHoldReason(reason) {
-  return reason === "quality_failed" || reason === "model_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
+  if (!reason || FAILURE_HOLD_SKIP.has(reason)) return false;
+  return reason === "quality_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
 }
 
 function addFailureEvent(byJob, jobId, stamp, workerId, now, reason) {

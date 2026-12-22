@@ -6263,7 +6263,7 @@ test("two quality_failed outcomes in a day across two workers hold that job", as
   assert.equal(kept.settings.memberBps, 8000);
 });
 
-test("three quality or model failures hold a job, and two from one worker do not", async () => {
+test("three counted quality failures hold a job, and two from one worker do not", async () => {
   const now = Date.parse("2026-12-21T07:00:00Z");
   const day = 24 * 60 * 60 * 1000;
   const job = (id, amount) => ({
@@ -6306,10 +6306,10 @@ test("three quality or model failures hold a job, and two from one worker do not
     failed("same-1", once.id, "worker-a", now + 1, "quality:no_evidence"),
     failed("same-2", once.id, "worker-a", now + 2, "quality:no_evidence"),
     failed("three-1", thrice.id, "worker-a", now + 3, "quality:no_evidence"),
-    failed("three-2", thrice.id, "worker-a", now + 4, "model:unspecified"),
+    failed("three-2", thrice.id, "worker-a", now + 4, "quality:no_evidence"),
     failed("three-3", thrice.id, "worker-a", now + 5, "quality:no_evidence"),
     failed("mix-1", mixed.id, "worker-a", now + 6, "quality:no_evidence"),
-    failed("mix-2", mixed.id, "worker-b", now + 7, "model:unspecified"),
+    failed("mix-2", mixed.id, "worker-b", now + 7, "quality:no_evidence"),
   );
   const view = await desk.adminState({ now: now + 8, jobs: [once, thrice, mixed] });
   assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === once.id), false);
@@ -6328,6 +6328,148 @@ test("three quality or model failures hold a job, and two from one worker do not
   assert.equal(taken.job.id, once.id);
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
+});
+
+test("grader errors and tool mismatches do not put a job on failure hold", async () => {
+  const now = Date.parse("2026-12-22T09:00:00Z");
+  const day = 24 * 60 * 60 * 1000;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Expensify",
+    url: "https://github.com/Expensify/App/issues/1",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const failed = (id, source, workerId, at, failReason) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at - 25 * 60 * 60 * 1000,
+    note: failReason.startsWith("model") || failReason === "model_failed" ? "model_failed" : "quality_failed",
+    failReason,
+    submittedAt: 0,
+  });
+  const submitted = (id, source, workerId, at) => ({
+    id,
+    memberId: "member-" + workerId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "submitted",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    submittedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    workResult: "Proposal only.",
+    grade: { score: 10, source: "model", flags: ["submission failed", "no external work"] },
+  });
+  const modelBare = job("gh-expensify-hold-model-bare", "2400");
+  const modelUnspecified = job("gh-expensify-hold-model-unspecified", "2300");
+  const toolMiss = job("gh-expensify-hold-tool", "2200");
+  const genuinePair = job("gh-expensify-hold-genuine-pair", "2100");
+  const genuineThree = job("gh-expensify-hold-genuine-three", "2000");
+  const genuineGrade = job("gh-expensify-hold-genuine-grade", "1900");
+  const mixedShort = job("gh-expensify-hold-mixed-short", "1800");
+  const mixedHold = job("gh-expensify-hold-mixed-hold", "1700");
+  const jobs = [
+    modelBare, modelUnspecified, toolMiss, genuinePair, genuineThree, genuineGrade, mixedShort, mixedHold,
+  ];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "exclude-hold@example.com", handle: "excludehold", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  desk.state.claims.push(
+    failed("bare-1", modelBare.id, "worker-a", now + 1, "model_failed"),
+    failed("bare-2", modelBare.id, "worker-b", now + 2, "model_failed"),
+    failed("bare-3", modelBare.id, "worker-c", now + 3, "model_failed"),
+    failed("unspec-1", modelUnspecified.id, "worker-a", now + 4, "model:unspecified"),
+    failed("unspec-2", modelUnspecified.id, "worker-b", now + 5, "model:unspecified"),
+    failed("unspec-3", modelUnspecified.id, "worker-a", now + 6, "model:unspecified"),
+    failed("tool-1", toolMiss.id, "worker-a", now + 7, "quality:tool_unavailable"),
+    failed("tool-2", toolMiss.id, "worker-b", now + 8, "quality:tool_unavailable"),
+    failed("tool-3", toolMiss.id, "worker-c", now + 9, "quality:tool_unavailable"),
+    failed("pair-1", genuinePair.id, "worker-a", now + 10, "quality:no_evidence"),
+    failed("pair-2", genuinePair.id, "worker-b", now + 11, "quality_failed"),
+    failed("three-1", genuineThree.id, "worker-a", now + 12, "quality:no_evidence"),
+    failed("three-2", genuineThree.id, "worker-a", now + 13, "quality_failed"),
+    failed("three-3", genuineThree.id, "worker-a", now + 14, "quality:no_evidence"),
+    submitted("grade-1", genuineGrade.id, "worker-a", now + 15),
+    submitted("grade-2", genuineGrade.id, "worker-b", now + 16),
+    failed("short-1", mixedShort.id, "worker-a", now + 17, "quality:no_evidence"),
+    failed("short-2", mixedShort.id, "worker-b", now + 18, "model_failed"),
+    failed("short-3", mixedShort.id, "worker-c", now + 19, "model:unspecified"),
+    failed("short-4", mixedShort.id, "worker-a", now + 20, "quality:tool_unavailable"),
+    failed("mix-1", mixedHold.id, "worker-a", now + 21, "quality:no_evidence"),
+    failed("mix-2", mixedHold.id, "worker-b", now + 22, "model:unspecified"),
+    failed("mix-3", mixedHold.id, "worker-c", now + 23, "quality:tool_unavailable"),
+    failed("mix-4", mixedHold.id, "worker-b", now + 24, "quality_failed"),
+    failed("mix-5", mixedHold.id, "worker-a", now + 25, "model_failed"),
+  );
+  const view = await desk.adminState({ now: now + 26, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === modelBare.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === modelUnspecified.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === toolMiss.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === mixedShort.id), false);
+  const pair = view.overview.failureHolds.find((item) => item.jobId === genuinePair.id);
+  assert.equal(pair.count, 2);
+  assert.equal(pair.workers, 2);
+  assert.equal(pair.holdUntil, now + 11 + day);
+  const three = view.overview.failureHolds.find((item) => item.jobId === genuineThree.id);
+  assert.equal(three.count, 3);
+  assert.equal(three.workers, 1);
+  assert.equal(three.holdUntil, now + 14 + day);
+  const grade = view.overview.failureHolds.find((item) => item.jobId === genuineGrade.id);
+  assert.equal(grade.count, 2);
+  assert.equal(grade.workers, 2);
+  assert.equal(grade.holdUntil, now + 16 + day);
+  const mixed = view.overview.failureHolds.find((item) => item.jobId === mixedHold.id);
+  assert.equal(mixed.count, 2);
+  assert.equal(mixed.workers, 2);
+  assert.equal(mixed.holdUntil, now + 24 + day);
+  assert.deepEqual(mixed.reasons, [
+    { reason: "quality_failed", count: 1 },
+    { reason: "quality:no_evidence", count: 1 },
+  ]);
+  assert.equal(view.overview.eligibility.reasons.failure_hold, 4);
+  assert.equal(view.overview.failureReasons.model_failed, 5);
+  assert.equal(view.overview.failureReasons["model:unspecified"], 5);
+  assert.equal(view.overview.failureReasons["quality:tool_unavailable"], 5);
+  assert.equal(view.overview.toolHolds.find((item) => item.jobId === toolMiss.id).count, 3);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: now + 26, jobs });
+  assert.equal((kept.overview.failureHolds || []).some((item) => item.jobId === modelBare.id), false);
+  assert.equal((kept.overview.failureHolds || []).some((item) => item.jobId === mixedShort.id), false);
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === mixedHold.id).holdUntil, now + 24 + day);
+  assert.equal(kept.overview.eligibility.reasons.failure_hold, 4);
+  assert.equal(kept.overview.failureReasons["model:unspecified"], 5);
+  assert.equal(kept.overview.toolHolds.find((item) => item.jobId === toolMiss.id).count, 3);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
 });
 
 test("graded automatic no-deliverable drafts count toward job failure holds", async () => {
@@ -6888,7 +7030,7 @@ test("abandoned automatic quality-miss drafts count toward paid pauses and job f
       status: "released", releasedAt: now + 4, qualityMiss: "no_evidence",
     }),
     abandoned("qm-hold-b", holdJob.id, "worker-b", {
-      status: "expired", expiresAt: now + 5, qualityMiss: "tool_unavailable",
+      status: "expired", expiresAt: now + 5, qualityMiss: "no_evidence",
     }),
     abandoned("qm-clean-1", cleanJob.id, "worker-a", { status: "released", releasedAt: now + 6 }),
     abandoned("qm-clean-2", cleanJob.id, "worker-b", { status: "expired", expiresAt: now + 7 }),
@@ -8616,14 +8758,14 @@ test("overview.failureHolds ranks held paid jobs by stated reward and keeps job 
   const ledgerBefore = structuredClone(desk.state.ledger);
   desk.state.claims.push(
     failed("high-1", high.id, "worker-a", now + 1, "quality:no_evidence"),
-    failed("high-2", high.id, "worker-b", now + 2, "model:unspecified"),
+    failed("high-2", high.id, "worker-b", now + 2, "quality:no_evidence"),
     failed("cad-1", cad.id, "worker-a", now + 3, "quality:no_evidence"),
     failed("cad-2", cad.id, "worker-b", now + 4, "quality:no_evidence"),
     failed("many-1", tieMany.id, "worker-a", now + 5, "quality:no_evidence"),
-    failed("many-2", tieMany.id, "worker-a", now + 6, "quality:tool_unavailable"),
+    failed("many-2", tieMany.id, "worker-a", now + 6, "quality:no_evidence"),
     failed("many-3", tieMany.id, "worker-b", now + 7, "quality:no_evidence"),
     failed("few-1", tieFew.id, "worker-a", now + 8, "quality:no_evidence"),
-    failed("few-2", tieFew.id, "worker-b", now + 9, "model:unspecified"),
+    failed("few-2", tieFew.id, "worker-b", now + 9, "quality:no_evidence"),
     failed("unpriced-1", unpriced.id, "worker-a", now + 10, "quality:no_evidence"),
     failed("unpriced-2", unpriced.id, "worker-b", now + 11, "quality:no_evidence"),
     failed("open-1", open.id, "worker-a", now + 12, "quality:no_evidence"),
@@ -8651,8 +8793,7 @@ test("overview.failureHolds ranks held paid jobs by stated reward and keeps job 
   assert.equal(byId[high.id].workers, 2);
   assert.equal(byId[high.id].holdUntil, now + 2 + day);
   assert.deepEqual(byId[high.id].reasons, [
-    { reason: "model:unspecified", count: 1 },
-    { reason: "quality:no_evidence", count: 1 },
+    { reason: "quality:no_evidence", count: 2 },
   ]);
   assert.equal(byId[cad.id].currency, "CAD");
   assert.equal(byId[cad.id].amount, "100000");
@@ -8661,8 +8802,7 @@ test("overview.failureHolds ranks held paid jobs by stated reward and keeps job 
   assert.equal(byId[tieMany.id].count, 3);
   assert.equal(byId[tieMany.id].workers, 2);
   assert.deepEqual(byId[tieMany.id].reasons, [
-    { reason: "quality:no_evidence", count: 2 },
-    { reason: "quality:tool_unavailable", count: 1 },
+    { reason: "quality:no_evidence", count: 3 },
   ]);
   assert.equal(byId[tieFew.id].count, 2);
   assert.equal(byId[tieFew.id].currency, "USDC");
