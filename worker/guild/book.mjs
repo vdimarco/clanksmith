@@ -3441,6 +3441,29 @@ function ownerQueueHttpsUrl(value) {
   return httpsUrl(raw);
 }
 
+function briefGapSourceUrl(job) {
+  return ownerQueueHttpsUrl(job?.sourceUrl)
+    || ownerQueueHttpsUrl(job?.sourcePostUrl)
+    || ownerQueueHttpsUrl(job?.programUrl)
+    || ownerQueueHttpsUrl(job?.issueUrl)
+    || ownerQueueHttpsUrl(job?.url)
+    || null;
+}
+
+function briefGapReward(row) {
+  const amount = Number(row?.amount);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function briefGapRewardOrder(a, b) {
+  const left = briefGapReward(a);
+  const right = briefGapReward(b);
+  if (left == null && right == null) return String(a.id).localeCompare(String(b.id));
+  if (left == null) return 1;
+  if (right == null) return -1;
+  return (right - left) || String(a.id).localeCompare(String(b.id));
+}
+
 function ownerQueueBriefUrl(text) {
   const match = String(text || "").match(/\bProgram:\s*(https:\/\/[^\s<>"']+)/i);
   return ownerQueueHttpsUrl(match?.[1]);
@@ -7079,14 +7102,18 @@ export class GuildBook {
       const reason = !String(job?.workBrief || "").trim() ? "no_work_brief" : job?.testMode === "unresolved" ? "unresolved" : "";
       if (!reason) return [];
       const price = quotedBounty(job);
+      const id = String(job.id || "");
       return [{
-        id: String(job.id || ""),
+        id,
+        title: String(job.title || "").trim() || id,
         payer: price.payer || null,
         amount: price.amount || null,
+        currency: price.currency || null,
+        url: briefGapSourceUrl(job),
         reason,
         missing: missingBriefPiece(job),
       }];
-    }).sort((a, b) => a.id.localeCompare(b.id) || a.reason.localeCompare(b.reason));
+    }).sort((a, b) => briefGapRewardOrder(a, b));
     return {
       byMember,
       summary: {

@@ -8422,3 +8422,112 @@ test("no-deliverable drafts on a job id and its draft id share one two-member ca
   const thirdHanded = await split.target.nextWork({ memberId: split.third.id, workerId: "hourly-split-third", now, jobs: [job] });
   assert.notEqual(thirdHanded.state, "assigned");
 });
+
+test("overview.briefGaps ranks missing work briefs by stated reward and keeps source fields", async () => {
+  const now = Date.now();
+  const desk = book();
+  const jobs = [
+    {
+      id: "lead-small",
+      title: "Small X bounty",
+      payerName: "Bugcrowd",
+      amount: "500",
+      currency: "USD",
+      payLine: "$500",
+      workBrief: "Read https://x.com/i/status/1.",
+      sourceUrl: "https://x.com/i/status/1",
+      programUrl: "https://x.com/i/status/1",
+      testMode: "unresolved",
+      validUntil: now + 86400000,
+    },
+    {
+      id: "lead-immunefi",
+      title: "Immunefi max reward",
+      payerName: "Immunefi",
+      amount: "1000000",
+      currency: "USD",
+      payLine: "up to $1,000,000",
+      workBrief: "Read https://x.com/i/status/2.",
+      sourceUrl: "https://x.com/immunefi/status/2",
+      programUrl: "https://x.com/immunefi/status/2",
+      testMode: "unresolved",
+      validUntil: now + 86400000,
+    },
+    {
+      id: "lead-tie-b",
+      title: "",
+      payerName: "Sherlock",
+      amount: "500000",
+      currency: "USDC",
+      payLine: "500000 USDC",
+      workBrief: "Read https://x.com/i/status/3.",
+      sourcePostUrl: "https://twitter.com/sherlock/status/3",
+      testMode: "unresolved",
+      validUntil: now + 86400000,
+    },
+    {
+      id: "lead-tie-a",
+      title: "HackenProof tie",
+      payerName: "HackenProof",
+      amount: "500000",
+      currency: "USD",
+      payLine: "$500,000",
+      workBrief: "Read https://x.com/i/status/4.",
+      sourceUrl: "https://hackenproof.com/programs/example",
+      testMode: "unresolved",
+      validUntil: now + 86400000,
+    },
+    {
+      id: "lead-unpriced",
+      title: "Unpriced live site",
+      payerName: "Live Co",
+      workBrief: "",
+      programUrl: "https://app.example.com",
+      sourceUrl: "http://insecure.example/listing",
+      url: "/jobs/lead-unpriced",
+      validUntil: now + 86400000,
+    },
+    {
+      id: "lead-ready",
+      title: "Ready repo bounty",
+      payerName: "Expensify",
+      amount: "250",
+      currency: "USD",
+      workBrief: "Fix the public repository.",
+      sourceUrl: "https://github.com/Expensify/App/issues/1",
+      testMode: "local",
+      validUntil: now + 86400000,
+    },
+  ];
+  const claimsBefore = structuredClone(desk.state.claims);
+  const ledgerBefore = structuredClone(desk.state.ledger);
+  const view = await desk.adminState({ now, jobs });
+  assert.deepEqual(desk.state.claims, claimsBefore);
+  assert.deepEqual(desk.state.ledger, ledgerBefore);
+  const gaps = view.overview.briefGaps;
+  assert.deepEqual(gaps.map((row) => row.id), [
+    "lead-immunefi",
+    "lead-tie-a",
+    "lead-tie-b",
+    "lead-small",
+    "lead-unpriced",
+  ]);
+  assert.equal(gaps.some((row) => row.id === "lead-ready"), false);
+  const byId = Object.fromEntries(gaps.map((row) => [row.id, row]));
+  assert.equal(byId["lead-immunefi"].title, "Immunefi max reward");
+  assert.equal(byId["lead-immunefi"].currency, "USD");
+  assert.equal(byId["lead-immunefi"].url, "https://x.com/immunefi/status/2");
+  assert.equal(byId["lead-immunefi"].amount, "1000000");
+  assert.equal(byId["lead-immunefi"].payer, "Immunefi");
+  assert.equal(byId["lead-immunefi"].reason, "unresolved");
+  assert.equal(byId["lead-tie-a"].title, "HackenProof tie");
+  assert.equal(byId["lead-tie-b"].title, "lead-tie-b");
+  assert.equal(byId["lead-tie-b"].currency, "USDC");
+  assert.equal(byId["lead-tie-b"].url, "https://twitter.com/sherlock/status/3");
+  assert.equal(byId["lead-small"].url, "https://x.com/i/status/1");
+  assert.equal(byId["lead-unpriced"].amount, null);
+  assert.equal(byId["lead-unpriced"].currency, null);
+  assert.equal(byId["lead-unpriced"].url, "https://app.example.com/");
+  assert.equal(byId["lead-unpriced"].reason, "no_work_brief");
+  assert.match(byId["lead-unpriced"].missing, /live website/);
+});

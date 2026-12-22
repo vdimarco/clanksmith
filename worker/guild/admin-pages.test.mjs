@@ -1181,3 +1181,70 @@ test("the admin review queue shows title, payer, stated reward, and grade", () =
   assert.match(page, /ungraded/);
   assert.doesNotMatch(page, /<a href="\/guild\/admin\/claim\?id=af377368-paid">af377368-paid<\/a>/);
 });
+
+test("the leads page lists blocked paid leads by stated reward and omits the list when empty", () => {
+  const empty = renderAdmin({
+    page: "leads",
+    state: { overview: { counts: { leads: 0 }, briefGaps: [] } },
+  });
+  assert.doesNotMatch(empty, /id="brief-gaps"/);
+  assert.doesNotMatch(empty, /Blocked paid leads \(missing work brief\)/);
+
+  const page = renderAdmin({
+    page: "leads",
+    state: {
+      overview: {
+        counts: { leads: 3 },
+        briefGaps: [
+          {
+            id: "lead-immunefi",
+            title: "Immunefi max reward",
+            payer: "Immunefi",
+            amount: "1000000",
+            currency: "USD",
+            reason: "unresolved",
+            missing: "only an X post is stored; no repository or program page",
+            url: "https://x.com/immunefi/status/2",
+          },
+          {
+            id: "lead-tie-b",
+            title: "",
+            payer: "Sherlock",
+            amount: "500000",
+            currency: "USDC",
+            reason: "unresolved",
+            missing: "only an X post is stored; no repository or program page",
+            url: "https://twitter.com/sherlock/status/3",
+          },
+          {
+            id: "lead-unpriced",
+            title: "Unpriced live site",
+            payer: "Live Co",
+            amount: null,
+            currency: null,
+            reason: "no_work_brief",
+            missing: "stored link is a live website; no public repository is stored",
+            url: "http://insecure.example/listing",
+          },
+        ],
+      },
+    },
+  });
+  assert.match(page, /id="brief-gaps"/);
+  assert.match(page, /Blocked paid leads \(missing work brief\)/);
+  const section = page.split('id="brief-gaps"')[1].split("</section>")[0];
+  const immunefiAt = section.indexOf("Immunefi max reward");
+  const sherlockAt = section.indexOf("lead-tie-b");
+  const unpricedAt = section.indexOf("Unpriced live site");
+  assert.ok(immunefiAt >= 0 && sherlockAt > immunefiAt && unpricedAt > sherlockAt);
+  assert.match(section, /Immunefi/);
+  assert.match(section, /stated \$1000000 USD/);
+  assert.match(section, /unresolved/);
+  assert.match(section, /only an X post is stored/);
+  assert.match(section, /<a href="https:\/\/x.com\/immunefi\/status\/2" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /stated \$500000 USDC/);
+  assert.match(section, /<a href="https:\/\/twitter.com\/sherlock\/status\/3" target="_blank" rel="noopener noreferrer">source<\/a>/);
+  assert.match(section, /no_work_brief/);
+  assert.match(section, /live website/);
+  assert.doesNotMatch(section, /href="http:\/\/insecure.example\/listing"/);
+});
