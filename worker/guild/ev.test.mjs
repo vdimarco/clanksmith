@@ -141,11 +141,11 @@ test("expected value prices a claim, falls back to the program median, and ranks
     count: 7,
     totalEv: 370,
     top: [
-      { id: "priced-high", ev: 200, grade: 80 },
-      { id: "priced-score", ev: 100, grade: 100 },
-      { id: "job-priced", ev: 25, grade: 80 },
-      { id: "median-claim", ev: 25, grade: 50 },
-      { id: "tie-high-grade", ev: 10, grade: 80 },
+      { id: "priced-high", ev: 200, grade: 80, title: "Plain bounty", payer: "Expensify" },
+      { id: "priced-score", ev: 100, grade: 100, title: "Payer score bounty", payer: "Nova" },
+      { id: "job-priced", ev: 25, grade: 80, title: "Job bounty", payer: "Widget" },
+      { id: "median-claim", ev: 25, grade: 50, title: "Median bounty", payer: "Acme" },
+      { id: "tie-high-grade", ev: 10, grade: 80, title: "Tied high grade", payer: "Solo" },
     ],
     closedUpstream: 0,
     noPayableFinding: 0,
@@ -257,10 +257,10 @@ test("a program maximum is a cap, not the expected payout", async () => {
     count: 4,
     totalEv: 56.25,
     top: [
-      { id: "cap-median", ev: 31.25, grade: 100 },
-      { id: "posted-250", ev: 25, grade: 80 },
-      { id: "cap-grade-80", ev: 0, grade: 80 },
-      { id: "cap-grade-25", ev: 0, grade: 25 },
+      { id: "cap-median", ev: 31.25, grade: 100, title: "Proposal draft: Widget cap", payer: "Widget", maxReward: 10000000, currency: "USD" },
+      { id: "posted-250", ev: 25, grade: 80, title: "Proposal draft: Widget posted reward", payer: "Widget" },
+      { id: "cap-grade-25", ev: 0, grade: 25, title: "Proposal draft: Sky bug bounty (Immunefi)", payer: "Sky", maxReward: 10000000, currency: "USD" },
+      { id: "cap-grade-80", ev: 0, grade: 80, title: "Proposal draft: Metric bug bounty", payer: "Metric", maxReward: 500000, currency: "USD" },
     ],
     closedUpstream: 0,
     noPayableFinding: 0,
@@ -1762,4 +1762,56 @@ test("failed, expired, and rejected attempts halve offer p_win so a fresh job ra
     assert.equal(row.ev, 62.5, row.job.id);
     assert.equal(row.p_win, 0.25, row.job.id);
   }
+});
+
+test("the review queue ranks a paid EV tie ahead of a higher-grade unpaid claim and keeps title, payer, and reward", () => {
+  const { top } = reviewQueueSummary([
+    {
+      id: "research-92",
+      ev: 0,
+      title: "Unpaid research plan",
+      grade: { score: 92 },
+    },
+    {
+      id: "bounty-40",
+      ev: 0,
+      title: "Paid program_max bounty draft",
+      payer: "Immunefi",
+      maxReward: 10000,
+      currency: "USD",
+      grade: { score: 40 },
+    },
+  ]);
+  assert.deepEqual(top.map((row) => row.id), ["bounty-40", "research-92"]);
+  assert.deepEqual(top[0], {
+    id: "bounty-40",
+    ev: 0,
+    grade: 40,
+    title: "Paid program_max bounty draft",
+    payer: "Immunefi",
+    maxReward: 10000,
+    currency: "USD",
+  });
+  assert.equal(top[1].title, "Unpaid research plan");
+  assert.equal(top[1].payer, undefined);
+  assert.equal(top[1].maxReward, undefined);
+  assert.equal(top[1].currency, undefined);
+
+  const byPayer = reviewQueueSummary([
+    { id: "internal-80", ev: 0, title: "Internal draft", grade: { score: 80 } },
+    { id: "payer-only", ev: 0, title: "Payer-only bounty", payer: "Scroll", grade: { score: 20 } },
+  ]);
+  assert.deepEqual(byPayer.top.map((row) => row.id), ["payer-only", "internal-80"]);
+
+  const higherEv = reviewQueueSummary([
+    { id: "paid-zero", ev: 0, payer: "Immunefi", maxReward: 5000, currency: "USD", grade: { score: 90 } },
+    { id: "unpaid-priced", ev: 12, grade: { score: 50 } },
+  ]);
+  assert.deepEqual(higherEv.top.map((row) => row.id), ["unpaid-priced", "paid-zero"]);
+
+  const stillByGrade = [
+    { id: "smaller-cap", ev: 0, grade: { score: 80 }, maxReward: 1000 },
+    { id: "larger-cap", ev: 0, grade: { score: 80 }, maxReward: 5000 },
+  ].sort(compareByExpectedValue);
+  assert.deepEqual(stillByGrade.map((claim) => claim.id), ["larger-cap", "smaller-cap"]);
 });
