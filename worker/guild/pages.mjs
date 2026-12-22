@@ -1658,6 +1658,24 @@ function renderMoney(overview) {
 <p class="meta">Unpaid shares are ledger entries with no member payment recorded. Sponsor receipts and forecasts are separate. This page does not move money.</p></section>`;
 }
 
+function briefGapsSection(overview) {
+  const gaps = Array.isArray(overview?.briefGaps) ? overview.briefGaps : [];
+  if (!gaps.length) return "";
+  const rows = gaps.map((row) => {
+    const extras = [];
+    if (row.payer) extras.push(esc(row.payer));
+    if (row.amount) extras.push("stated $" + esc(row.amount) + (row.currency ? " " + esc(row.currency) : ""));
+    if (row.reason) extras.push(esc(row.reason));
+    if (row.missing) extras.push(esc(row.missing));
+    const url = httpsUrl(row.url);
+    if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
+    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>`;
+  }).join("");
+  return `<div id="brief-gaps"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Blocked paid leads (missing work brief)</h3>
+<p class="meta">These paid leads stay off the worker queue until a repository or program page is stored.</p>
+${rows}</div>`;
+}
+
 function renderLeadsPage(state, jobs) {
   const counts = state.overview?.counts || {};
   const catalog = (jobs || []).filter((job) => String(job?.id || "").startsWith("lead-"))
@@ -1669,6 +1687,7 @@ function renderLeadsPage(state, jobs) {
   const live = (state.overview?.liveTargets || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("");
   return `<section class="card" id="leads"><h2 class="d">Leads</h2>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
+${briefGapsSection(state.overview)}
 ${rows || `<p class="meta">No imported leads yet.</p>`}
 ${live ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${live}` : ""}
 </section>`;
