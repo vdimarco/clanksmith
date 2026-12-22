@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { GuildBook } from "./book.mjs";
+import { StateStore } from "../state-store.mjs";
+import { GuildBook, emptyBook } from "./book.mjs";
 import { guildJobs, handleGuild } from "../guild.mjs";
 import {
   LEAD_RULES,
@@ -1041,4 +1043,208 @@ test("refreshLeadRewards retries a repo backfill after a transient fetch failure
   assert.equal(calls, 3);
   await refreshLeadRewards(env, env.GUILD_FETCH);
   assert.equal(calls, 3);
+});
+
+function memoryDisk() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try { fn(); db.exec("COMMIT"); }
+      catch (err) { db.exec("ROLLBACK"); throw err; }
+    },
+  };
+}
+
+async function readyMember(book, email, handle) {
+  const joined = await book.upsertJoin({
+    email, handle, skills: "code", agent: "other", payout: handle + ".near", now: 1,
+  });
+  await book.saveLink({ memberId: joined.member.id, tokenHash: "h-" + joined.member.id, expiresAt: 10_000, now: 1 });
+  const entered = await book.consumeLink({
+    tokenHash: "h-" + joined.member.id,
+    sessionHash: "s-" + joined.member.id,
+    sessionExpires: 50_000,
+    agentTokenHash: "a-" + joined.member.id,
+    agentToken: "gld_" + handle,
+    now: 2,
+  });
+  await book.setWorkLimit({ memberId: entered.member.id, limit: "continuous", now: 3 });
+  return book.member(entered.member.id);
+}
+
+function failedDraft(id, jobId, memberId, workerId, at) {
+  return {
+    id,
+    memberId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + jobId,
+    sourceJobId: jobId,
+    title: "Proposal draft: " + jobId,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at - 25 * 60 * 60 * 1000,
+    note: "quality_failed",
+    failReason: "quality:no_evidence",
+    submittedAt: 0,
+  };
+}
+
+async function holdLead(book, jobId, now) {
+  const first = await readyMember(book, "hold-a@example.com", "holda");
+  const second = await readyMember(book, "hold-b@example.com", "holdb");
+  const third = await readyMember(book, "hold-c@example.com", "holdc");
+  book.state.claims.push(
+    failedDraft("fail-a", jobId, first.id, "worker-a", now + 1),
+    failedDraft("fail-b", jobId, second.id, "worker-b", now + 2),
+  );
+  return { first, second, third };
+}
+
+async function adminCookie(env) {
+  const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
+    method: "POST",
+    headers: { origin: "https://clanksmith.com", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: TOKEN }).toString(),
+  }), env);
+  const match = (login.headers.get("set-cookie") || "").match(/guild_admin=([^;]+)/);
+  assert.ok(match, login.headers.get("set-cookie") || String(login.status));
+  return "guild_admin=" + decodeURIComponent(match[1]);
+}
+
+function repoLead(overrides = {}) {
+  return xOnlyLead({
+    programUrl: "https://github.com/cowprotocol/contracts",
+    repo: "https://github.com/cowprotocol/contracts",
+    sourceUrl: "https://github.com/cowprotocol/contracts",
+    workBrief: "Clone: git clone https://github.com/cowprotocol/contracts.git. Stay on a local checkout.",
+    testMode: "local",
+    ...overrides,
+  });
+}
+
+test("POST /guild/admin/clear-failure-hold requires admin auth and origin, restores eligibility, and survives a restart", async () => {
+  const now = Date.now();
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const book = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const kv = memoryKv();
+  const env = {
+    GUILD: kv,
+    GUILD_BOOK: book,
+    X_REVIEW_TOKEN: TOKEN,
+    ASSETS: { fetch: async () => new Response("ok", { status: 200, headers: { "content-type": "text/html" } }) },
+  };
+  await writeLeadJobs(kv, [repoLead()]);
+  const members = await holdLead(book, "lead-cowswap", now);
+  store.save(book.state);
+
+  const held = await book.adminState({ now: now + 3, jobs: await guildJobs(env) });
+  assert.equal(held.overview.failureHolds.some((row) => row.jobId === "lead-cowswap"), true);
+  assert.equal(held.overview.eligibility.reasons.failure_hold, 1);
+
+  const denied = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-failure-hold", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ jobId: "lead-cowswap" }),
+  }), env);
+  assert.equal(denied.status, 401);
+
+  const cookie = await adminCookie(env);
+  const badOrigin = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-failure-hold", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://evil.example",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ jobId: "lead-cowswap" }).toString(),
+  }), env);
+  assert.equal(badOrigin.status, 403);
+  assert.equal((await book.adminState({ now: now + 3, jobs: await guildJobs(env) })).overview.failureHolds.some((row) => row.jobId === "lead-cowswap"), true);
+
+  const missing = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-failure-hold", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ jobId: "lead-missing" }).toString(),
+  }), env);
+  assert.equal(missing.status, 303);
+  assert.equal(missing.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=hold-missing#failure-holds");
+
+  const cleared = await handleGuild(new Request("https://clanksmith.com/guild/admin/clear-failure-hold", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin: "https://clanksmith.com",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ jobId: "lead-cowswap" }).toString(),
+  }), env);
+  assert.equal(cleared.status, 303);
+  assert.equal(cleared.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=hold-cleared#failure-holds");
+
+  const after = await book.adminState({ now: Date.now(), jobs: await guildJobs(env) });
+  assert.equal((after.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
+  assert.equal(after.overview.eligibility.reasons.failure_hold, undefined);
+  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
+  const assigned = await book.nextWork({
+    memberId: members.third.id, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, "lead-cowswap");
+  assert.equal(book.state.ledger.length, 0);
+
+  store.save(book.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  const kept = await restored.adminState({ now: Date.now(), jobs: await guildJobs(env) });
+  assert.equal((kept.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
+  assert.equal(kept.overview.eligibility.reasons.failure_hold, undefined);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(kept.ledger.length, 0);
+});
+
+test("POST /guild/admin/lead-url clears a failure hold on a stored lead and restores eligibility", async () => {
+  const now = Date.now();
+  const { env, kv, book } = world();
+  env.GUILD_FETCH = async () => new Response("<html><p>No reward table</p></html>", { status: 200, headers: { "content-type": "text/html" } });
+  await writeLeadJobs(kv, [xOnlyLead()]);
+  const members = await holdLead(book, "lead-cowswap", now);
+
+  const held = await book.adminState({ now: now + 3, jobs: await guildJobs(env) });
+  assert.equal(held.overview.failureHolds.some((row) => row.jobId === "lead-cowswap"), true);
+
+  const saved = await handleGuild(new Request("https://clanksmith.com/guild/admin/lead-url", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ id: "lead-cowswap", url: "https://github.com/cowprotocol/contracts" }),
+  }), env);
+  const body = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.repo, "https://github.com/cowprotocol/contracts");
+
+  const after = await book.adminState({ now: Date.now(), jobs: await guildJobs(env) });
+  assert.equal((after.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
+  assert.equal(after.overview.eligibility.reasons.failure_hold, undefined);
+  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
+  const assigned = await book.nextWork({
+    memberId: members.third.id, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, "lead-cowswap");
+  assert.equal(book.state.ledger.length, 0);
 });

@@ -2708,6 +2708,12 @@ function paidDraftFailureEvent(claim) {
   return { reason: "grade:no_deliverable", at };
 }
 
+function failureHoldCleared(claim, stamp) {
+  const clearedAt = Number(claim?.failureHoldClearedAt);
+  const at = Number(stamp);
+  return Number.isFinite(clearedAt) && clearedAt > 0 && Number.isFinite(at) && at <= clearedAt;
+}
+
 function failureEvents(state, now) {
   const byJob = new Map();
   const at = Number(now);
@@ -2715,18 +2721,26 @@ function failureEvents(state, now) {
   for (const claim of state?.claims || []) {
     const reason = draftFailureReason(claim);
     if (failureHoldReason(reason)) {
-      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, draftFailureStamp(claim), claim.workerId, at, reason);
+      const stamp = draftFailureStamp(claim);
+      if (!failureHoldCleared(claim, stamp)) {
+        addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, reason);
+      }
       continue;
     }
     const abandoned = abandonedQualityMissReason(claim);
     if (failureHoldReason(abandoned)) {
-      addFailureEvent(byJob, claim.sourceJobId || claim.jobId, abandonedQualityMissStamp(claim), claim.workerId, at, abandoned);
+      const stamp = abandonedQualityMissStamp(claim);
+      if (!failureHoldCleared(claim, stamp)) {
+        addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, abandoned);
+      }
       continue;
     }
     if (claim?.automatic !== true) continue;
     if (claim.status !== "submitted" && claim.status !== "rejected") continue;
     if (!gradedNoDeliverable(claim)) continue;
-    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, noDeliverablePauseStamp(claim), claim.workerId, at, "grade:no_deliverable");
+    const stamp = noDeliverablePauseStamp(claim);
+    if (failureHoldCleared(claim, stamp)) continue;
+    addFailureEvent(byJob, claim.sourceJobId || claim.jobId, stamp, claim.workerId, at, "grade:no_deliverable");
   }
   return byJob;
 }
@@ -7024,6 +7038,23 @@ export class GuildBook {
       if (!this.state.closedJobs[id]) return { ok: true, replayed: true, id };
       delete this.state.closedJobs[id];
       return { ok: true, reopened: true, id };
+    });
+  }
+
+  // Admin lift of a computed failure hold. Claim failure records stay, so later
+  // failures after this stamp can still hold the job. Paid-draft pauses are unchanged.
+  clearFailureHold({ jobId, now } = {}) {
+    return this.run(() => {
+      const id = bareJobId(String(jobId || "").trim());
+      if (!id) return { ok: false, reason: "missing" };
+      const at = Number(now);
+      const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
+      if (!failureHoldsByJob(this.state, stamp).has(id)) return { ok: false, reason: "missing" };
+      for (const claim of this.state.claims) {
+        if (bareJobId(claim.sourceJobId || claim.jobId) !== id) continue;
+        claim.failureHoldClearedAt = stamp;
+      }
+      return { ok: true, jobId: id };
     });
   }
 
