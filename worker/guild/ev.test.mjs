@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook, emptyBook } from "./book.mjs";
-import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
+import { annotateExpectedValues, claimExpectedValue, compareByExpectedValue, isNoDeliverable, isNoPayableFinding, jobExpectedValues, NO_PAYABLE_FINDING_PHRASES, OPEN_ENDED_DISCOVERY_WEIGHT, orderJobsByExpectedValue, reviewQueueSummary } from "./ev.mjs";
 import { repoAccess, storedTargets } from "./repo-brief.mjs";
 import { rewardFloorOf, statedRewardFloor } from "./reward-floor.mjs";
 import { renderAdmin } from "./pages.mjs";
@@ -1907,15 +1907,17 @@ test("contest prize pools are not reward floors and do not outrank real severity
   assert.notEqual(byId[contestCatalog.id].evBasis, "reward_floor");
   assert.equal(byId[inverse.id].evBasis, "reward_floor");
   assert.equal(byId[inverse.id].rewardFloor.amount, "1000");
-  assert.equal(byId[inverse.id].ev, 500);
+  assert.equal(byId[inverse.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(byId[inverse.id].ev, 25);
   assert.equal(byId[cow.id].evBasis, "reward_floor");
-  assert.equal(byId[cow.id].ev, 500);
+  assert.equal(byId[cow.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(byId[cow.id].ev, 25);
   assert.ok(byId[contestCatalog.id].ev < byId[inverse.id].ev);
 
   const order = orderJobsByExpectedValue([contestCatalog, inverse, cow]);
   assert.equal(order[0].job.id, inverse.id);
   assert.equal(order[0].rewardFloor.amount, "1000");
-  assert.equal(order.some((row) => row.job.id === contestCatalog.id && row.ev >= 500), false);
+  assert.equal(order.some((row) => row.job.id === contestCatalog.id && row.ev >= 25), false);
 
   const claim = annotateExpectedValues([{
     id: "draft-lead-1a05cbddbf287083",
@@ -1950,6 +1952,129 @@ test("contest prize pools are not reward floors and do not outrank real severity
   assert.equal(storedClaim.evBasis, "reward_floor");
   assert.equal(storedClaim.evAmountSource, "job:reward floor Low $1,000");
   assert.equal(storedClaim.ev, 100);
+});
+
+test("fixed-price issue bounties outrank open-ended reward_floor programs in offer ranking", () => {
+  const codeBounty = {
+    id: "lead-ubiquity-stake-8",
+    kind: "code_bounty",
+    title: "Ubiquity stake.ubq.fi #8",
+    payLine: "$300 USD",
+    amount: "300",
+    currency: "USD",
+    programUrl: "https://github.com/ubiquity/stake.ubq.fi/issues/8",
+    sourceUrl: "https://github.com/ubiquity/stake.ubq.fi/issues/8",
+    workBrief: "Code bounty. Clone the repository locally. Program: https://github.com/ubiquity/stake.ubq.fi/issues/8.",
+    repo: "https://github.com/ubiquity/stake.ubq.fi",
+  };
+  const dozer = {
+    id: "lead-dozer-250",
+    kind: "code_bounty",
+    title: "Dozer + LLM $250 issue bounty",
+    payLine: "$250 USD",
+    amount: "250",
+    currency: "USD",
+    programUrl: "https://github.com/getdozer/dozer/issues/8",
+    sourceUrl: "https://github.com/getdozer/dozer/issues/8",
+    workBrief: "Program: https://github.com/getdozer/dozer/issues/8.",
+    repo: "https://github.com/getdozer/dozer",
+  };
+  const expensify = {
+    id: "gh-expensify-102630",
+    title: "[$250] Sort the expense list",
+    payLine: "$250 posted reward",
+    amount: "250",
+    currency: "USD",
+    sourceUrl: "https://github.com/Expensify/App/issues/102630",
+    repo: "https://github.com/Expensify/App",
+  };
+  const openEnded = {
+    id: "lead-cowswap",
+    kind: "bug_bounty",
+    title: "CoW Swap Bug Bounty Program",
+    workBrief: "yes",
+    payLine: "up to $1,000,000",
+    amount: "1000000",
+    currency: "USD",
+    reward: "Medium Max: $10,000 Min: $1,000",
+    rewardFloor: { amount: "1000", currency: "USD", source: "Medium Max: $10,000 Min: $1,000" },
+    repo: "https://github.com/cowprotocol/example",
+  };
+  const programMax = {
+    id: "lead-sky-cap",
+    title: "Sky Immunefi",
+    payLine: "up to $10,000,000",
+    amount: "10000000",
+    currency: "USD",
+    programUrl: "https://immunefi.com/bug-bounty/sky/information",
+    repo: "https://github.com/sky-ecosystem/example",
+  };
+  const research = {
+    id: "math-3sat-6-18-1",
+    title: "3-SAT benchmark",
+    research: true,
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+
+  assert.equal(OPEN_ENDED_DISCOVERY_WEIGHT, 0.05);
+  const offers = Object.fromEntries(jobExpectedValues([
+    codeBounty, dozer, expensify, openEnded, programMax, research,
+  ]).map((row) => [row.id, row]));
+  assert.equal(offers[codeBounty.id].evBasis, "priced");
+  assert.equal(offers[codeBounty.id].p_win, 0.5);
+  assert.equal(offers[codeBounty.id].ev, 150);
+  assert.equal(offers[dozer.id].evBasis, "priced");
+  assert.equal(offers[dozer.id].p_win, 0.5);
+  assert.equal(offers[dozer.id].ev, 125);
+  assert.equal(offers[expensify.id].evBasis, "priced");
+  assert.equal(offers[expensify.id].p_win, 0.5);
+  assert.equal(offers[expensify.id].ev, 125);
+  assert.equal(offers[openEnded.id].evBasis, "reward_floor");
+  assert.equal(offers[openEnded.id].p_win, 0.5 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(offers[openEnded.id].ev, 25);
+  assert.ok(offers[openEnded.id].ev > 0);
+  assert.equal(offers[programMax.id].evBasis, "program_max");
+  assert.equal(offers[programMax.id].ev, 0);
+  assert.equal(offers[research.id].ev, 0);
+
+  const missed = jobExpectedValues([openEnded], {
+    claims: [{ jobId: "draft-" + openEnded.id, sourceJobId: openEnded.id, status: "released" }],
+  })[0];
+  assert.equal(missed.evBasis, "reward_floor");
+  assert.equal(missed.p_win, 0.25 * OPEN_ENDED_DISCOVERY_WEIGHT);
+  assert.equal(missed.ev, 12.5);
+
+  const ranked = orderJobsByExpectedValue([openEnded, programMax, research, expensify, dozer, codeBounty]);
+  // Equal $250 offers keep incoming order, so Expensify stays ahead of Dozer.
+  assert.deepEqual(ranked.map((row) => row.job.id), [
+    codeBounty.id,
+    expensify.id,
+    dozer.id,
+    openEnded.id,
+    programMax.id,
+    research.id,
+  ]);
+  assert.ok(ranked[0].ev > ranked[3].ev);
+  assert.ok(ranked[1].ev > ranked[3].ev);
+  assert.ok(ranked[2].ev > ranked[3].ev);
+  assert.ok(ranked[3].ev > 0);
+  assert.equal(ranked[4].ev, 0);
+  assert.equal(ranked[5].ev, 0);
+
+  const claim = annotateExpectedValues([{
+    id: "cow-claim",
+    status: "submitted",
+    sourceJobId: openEnded.id,
+    payLine: "Private draft for review",
+    amount: null,
+    grade: { score: 80 },
+    payerScore: 1,
+  }], [openEnded])[0];
+  assert.equal(claim.evBasis, "reward_floor");
+  // Claim EV stays on the stated floor. Discovery discount is offer ranking only.
+  assert.equal(claim.ev, 100);
 });
 
 test("fixed single-issue code_bounty leads price as posted rewards", () => {

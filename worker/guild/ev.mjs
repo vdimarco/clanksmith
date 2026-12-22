@@ -59,6 +59,10 @@ const NO_PAYABLE_FINDING = new RegExp(
 );
 // Provisional weights until external outcomes support calibration.
 const UNKNOWN_COMPETITION_WEIGHT = 0.5;
+// Chance that one worker session discovers a valid payable vulnerability in an
+// open-ended bug-bounty program priced by severity-tier floor. Provisional until
+// real payouts calibrate it. Applied only to pre-claim offer ranking.
+export const OPEN_ENDED_DISCOVERY_WEIGHT = 0.05;
 export const STAGE_FACTOR = Object.freeze({ open: 0.2, submitted: 0.5, accepted: 0.8 });
 export const USD_RATE = Object.freeze({
   USD: 1,
@@ -624,6 +628,10 @@ function rankingFloor(job, source) {
 // Grade, payer score, and stage do not exist yet, so they are not applied.
 // Unpaid practice work is 0. This is the offer value used to serve work.
 // A submitted claim reads the same stated floor. The stored claim amount stays put.
+// An open-ended reward_floor offer still needs a novel payable finding, so its
+// p_win is multiplied by OPEN_ENDED_DISCOVERY_WEIGHT. Fixed-price posted rewards,
+// single-issue code_bounty leads, Proximity Prize jobs, and commissioned jobs
+// keep the competition p_win.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const peers = Array.isArray(context.claims) ? context.claims : [];
@@ -648,7 +656,8 @@ export function jobExpectedValues(jobs, context = {}) {
     // a cap, which would otherwise be zero or a sibling program's median.
     const useFloor = priced != null && basis.evBasis !== "priced";
     const amount = useFloor ? priced : basis.amount;
-    const p_win = offerWin(job, peers, source);
+    const offerP = offerWin(job, peers, source);
+    const p_win = useFloor ? roundProb(offerP * OPEN_ENDED_DISCOVERY_WEIGHT) : offerP;
     return {
       id: job?.id,
       ev: roundUsd(amount * p_win),
