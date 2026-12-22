@@ -180,7 +180,7 @@ export async function runGrowth({
   summary.sweep_new = surviving.length;
   if (surviving.length) {
     const imported = await importLeads({
-      leads: surviving.map(toImportLead), token: reviewToken, request, signal, dryRun: false,
+      leads: surviving.map(lead => toImportLead(lead)), token: reviewToken, request, signal, dryRun: false,
     });
     summary.sweep_imported = imported.created;
   }
@@ -200,7 +200,7 @@ export async function runGrowth({
   const xLeads = kept.map(row => row.lead).filter(lead => lead && lead.reward && survivesSweepFilter(lead));
   if (xLeads.length) {
     const imported = await importLeads({
-      leads: xLeads.map(toImportLead), token: reviewToken, request, signal, dryRun: false,
+      leads: xLeads.map(lead => toImportLead(lead)), token: reviewToken, request, signal, dryRun: false,
     });
     summary.x_imported = imported.created;
   }

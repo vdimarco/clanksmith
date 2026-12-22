@@ -34,8 +34,9 @@ export function postProblems(text) {
 }
 
 export function inventedAmount(text, facts) {
-  const allowed = new Set(String(facts || "").match(/\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s*(?:USDC|ETH|NEAR|USD)\b/gi) || []);
-  const found = String(text || "").match(/\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s*(?:USDC|ETH|NEAR|USD)\b/gi) || [];
+  const amountRe = /\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{1,4})?|\$\s?\d+(?:\.\d{1,4})?|\b\d+(?:\.\d{1,4})?\s*(?:USDC|ETH|NEAR|USD)\b/gi;
+  const allowed = new Set(String(facts || "").match(amountRe) || []);
+  const found = String(text || "").match(amountRe) || [];
   return found.some(item => ![...allowed].some(ok => ok.replace(/\s+/g, "") === item.replace(/\s+/g, "")));
 }
 

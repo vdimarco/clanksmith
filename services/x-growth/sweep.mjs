@@ -3,7 +3,7 @@
 import { fetchJson, fetchText, ghHeaders } from "./http.mjs";
 
 const CUR_WORDS = "(USDC|USDT|USD|ETH|NEAR|SOL|DAI|BTC|EUR|GBP|CAD|CAKE|RTC|LINK|OP|ARB|MATIC|XDC|TON)";
-const NOISE_TITLE = /^\s*(dependency dashboard|bounty board|possible fix)\s*$|attribution and claim discussion/i;
+const NOISE_TITLE = /^(?:dependency dashboard|bounty board|possible fix)$|attribution and claim discussion/i;
 const MILLS = [
   [/misakanet/i, "MisakaNet answer-farm issues"],
   [/unsafelabs/i, "UnsafeLabs: symbolic payouts, asks for system prompt"],
@@ -57,23 +57,30 @@ export function usdOf(val, cur) {
   return 0;
 }
 
+const MONEY_NUM = "(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d{1,4}))?";
+
+function moneyValue(whole, frac, kilo) {
+  const val = Number(String(whole).replace(/,/g, "") + (frac ? "." + frac : ""));
+  return val * (kilo ? 1000 : 1);
+}
+
 export function moneyFromText(t) {
   if (!t) return ["", "", 0];
-  let m = t.match(new RegExp("\\$\\s?(\\d[\\d,]*(?:\\.\\d+)?)\\s?([kK])?\\b(?:\\s*(?:in\\s+)?" + CUR_WORDS + "\\b)?"));
+  let m = t.match(new RegExp("\\$\\s?" + MONEY_NUM + "\\s?([kK])?\\b(?:\\s*(?:in\\s+)?" + CUR_WORDS + "\\b)?"));
   if (m) {
-    const val = Number(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
-    const cur = (m[3] || "USD").toUpperCase();
+    const val = moneyValue(m[1], m[2], m[3]);
+    const cur = (m[4] || "USD").toUpperCase();
     return [fmtAmount(val, cur), cur, usdOf(val, cur)];
   }
-  m = t.match(/(\d[\d,]*(?:\.\d+)?)\s?([kK])?\s*\$/);
+  m = t.match(new RegExp(MONEY_NUM + "\\s?([kK])?\\s*\\$"));
   if (m) {
-    const val = Number(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
+    const val = moneyValue(m[1], m[2], m[3]);
     return [fmtAmount(val, "USD"), "USD", val];
   }
-  m = t.match(new RegExp("\\b(\\d[\\d,]*(?:\\.\\d+)?)\\s?([kK])?\\s*" + CUR_WORDS + "\\b"));
+  m = t.match(new RegExp("\\b" + MONEY_NUM + "\\s?([kK])?\\s*" + CUR_WORDS + "\\b"));
   if (m) {
-    const val = Number(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
-    const cur = m[3].toUpperCase();
+    const val = moneyValue(m[1], m[2], m[3]);
+    const cur = m[4].toUpperCase();
     return [fmtAmount(val, cur), cur, usdOf(val, cur)];
   }
   return ["", "", 0];
@@ -104,7 +111,7 @@ export function payerForGithub(repoFull, labels, title, body) {
 }
 
 export function makeLead({ url, title, reward, currency, kind, platform, deadline, payerScore, payerNote, usd = 0, source }) {
-  title = unescapeHtml(String(title || "").replace(/\s+/g, " ").trim());
+  title = unescapeHtml(collapseSpace(title));
   if (reward === "$0" || reward === "0" || reward === "$0.00") reward = "";
   reward = reward || "reward not stated";
   const note = payerNote || "";
@@ -115,8 +122,18 @@ export function makeLead({ url, title, reward, currency, kind, platform, deadlin
   };
 }
 
+function stripTrailingSlashes(value) {
+  let text = String(value || "");
+  while (text.endsWith("/")) text = text.slice(0, -1);
+  return text;
+}
+
+function collapseSpace(value) {
+  return String(value || "").split(/\s+/).filter(Boolean).join(" ");
+}
+
 export function normUrl(url) {
-  return String(url || "").trim().split("#")[0].replace(/\/+$/, "").replace(/^https?:\/\/(www\.)?/i, "").toLowerCase();
+  return stripTrailingSlashes(String(url || "").trim().split("#")[0]).replace(/^https?:\/\/(?:www\.)?/i, "").toLowerCase();
 }
 
 export function isKycLead(lead) {
@@ -154,7 +171,7 @@ export function toImportLead(lead) {
 }
 
 function decodeNextF(body) {
-  const chunks = [...String(body).matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/gs)];
+  const chunks = [...String(body).matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.){0,200000}")\]\)/gs)];
   return chunks.map(m => JSON.parse(m[1])).join("");
 }
 
@@ -210,7 +227,7 @@ async function srcGithubLabels(ctx) {
       seen.add(i.html_url);
       const labels = (i.labels || []).map(l => l.name);
       if (labels.some(l => /rewarded/i.test(l))) continue;
-      if (NOISE_TITLE.test(i.title || "")) continue;
+      if (NOISE_TITLE.test(String(i.title || "").trim())) continue;
       const repo = i.html_url.split("/").slice(3, 5).join("/");
       let [rew, cur, usd] = moneyFromText(labels.join(" ") + " " + (i.title || ""));
       if (!rew) [rew, cur, usd] = moneyFromText(String(i.body || "").slice(0, 3000));
@@ -270,7 +287,7 @@ async function srcGithubCompany(ctx) {
       if (i.pull_request) continue;
       const labels = (i.labels || []).map(l => l.name);
       const title = i.title || "";
-      if (!(labels.some(l => /bounty/i.test(l)) || /bounty|\[\s?\$\s?\d/i.test(title)) || NOISE_TITLE.test(title)) continue;
+      if (!(labels.some(l => /bounty/i.test(l)) || /bounty|\[\s?\$\s?\d/i.test(title)) || NOISE_TITLE.test(title.trim())) continue;
       if (labels.some(l => /awaiting payment|paid|rewarded|completed/i.test(l))) continue;
       if (/due for payment|partial payment/i.test(title)) continue;
       let [rew, cur, usd] = moneyFromText(labels.join(" ") + " " + title);
@@ -295,7 +312,7 @@ async function srcOpire(ctx) {
     const org = x.organization?.login || "";
     const title = x.title || "";
     let ps = 2, pn = org ? "Opire reward, escrowed (" + org + ")" : "Opire reward, escrowed";
-    if (/^example:|agent402/i.test(title + " " + (x.url || ""))) {
+    if (/(?:^example:|agent402)/i.test(title + " " + (x.url || ""))) {
       ps = 0; pn = "example/demo issue on Opire";
     }
     const mill = payerForGithub(x.url || "", [], title, "");
@@ -387,10 +404,10 @@ async function srcHackenproof(ctx) {
   for (const p of t.split(/(?=<a href="\/programs\/)/).slice(1)) {
     const m = p.match(/^<a href="(\/programs\/[^"]+)"/);
     if (!m) continue;
-    const s = unescapeHtml(p.replace(/<[^>]+>/g, " | ").replace(/\s+/g, " ").replace(/(\s*\|\s*)+/g, " | "));
-    const nm = s.match(/\|\s*([^|]+?)\s*\|\s*Up to:\s*\|\s*([^|]+?)\s*\|/);
-    const name = nm ? nm[1] : m[1].split("/").pop();
-    const rew = nm ? nm[2] : "";
+    const parts = unescapeHtml(p.replace(/<[^>]{0,200}>/g, "|")).split("|").map(part => collapseSpace(part)).filter(Boolean);
+    const up = parts.findIndex(part => /^up to:?$/i.test(part));
+    const name = up > 0 ? parts[up - 1] : m[1].split("/").pop();
+    const rew = up >= 0 ? (parts[up + 1] || "") : "";
     const [, cur, usd] = moneyFromText(rew);
     out.push(makeLead({
       url: "https://hackenproof.com" + m[1], title: name + " bug bounty",

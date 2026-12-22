@@ -8,7 +8,7 @@ export const WINDOW_MS = 24 * 60 * 60 * 1000;
 export function postTime(row) {
   const raw = row?.ts || row?.at || row?.posted_at;
   const ms = typeof raw === "number" ? raw : Date.parse(raw);
-  return Number.isFinite(ms) ? ms : NaN;
+  return Number.isFinite(ms) ? ms : Number.NaN;
 }
 
 export function postsInWindow(rows, now) {

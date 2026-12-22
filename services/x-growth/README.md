@@ -1,6 +1,6 @@
 # Hourly bounty sweep and X loops
 
-Run one Railway cron replica with this directory’s Dockerfile from the repository root. Pin the service to a tested commit. Use UTC minute 23 each hour (`23 * * * *`), no restart on failure, no public domain. Attach a persistent volume at `/data` with `RAILWAY_VOLUME_MOUNT_PATH=/data`. The process exits after one pass.
+Run one Railway cron replica with this directory’s Dockerfile from the repository root. Pin the service to a tested commit. Use UTC minute 23 each hour (`23 * * * *`), no restart on failure, no public domain. Attach a persistent volume at `/data` with `RAILWAY_VOLUME_MOUNT_PATH=/data`. The process runs as `node` and exits after one pass. The volume must be writable by that user.
 
 Each run does three jobs:
 

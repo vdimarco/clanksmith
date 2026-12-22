@@ -3,7 +3,7 @@
 const PLATFORMS = /superteam(?:\s+earn)?|gib\.work|gitcoin|dework|immunefi|code4rena|cantina|sherlock|agent market|algora|hackenproof|opire|bountyhub/i;
 const CRYPTO_NAMED = /\b(?:NEAR|ETH|USDC)\b|\$NEAR|@NEARProtocol/;
 const OTHER_CRYPTO = /\b(?:USDT|SOL|DAI|BTC|MATIC|ARB|OP)\b/;
-const AMOUNT = /\$\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s*(?:USDC|USDT|USD|ETH|NEAR|SOL)\b/;
+const AMOUNT = /\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{1,4})?|\$\s?\d+(?:\.\d{1,4})?|\b\d{1,3}(?:,\d{3})*(?:\.\d{1,4})?\s*(?:USDC|USDT|USD|ETH|NEAR|SOL)\b|\b\d+(?:\.\d{1,4})?\s*(?:USDC|USDT|USD|ETH|NEAR|SOL)\b/;
 const DIGITAL = /\b(code|bot|audit|writ(?:e|ing)|research|data|design|video|implement|fix|build|repo|github|smart contract|sdk)\b/i;
 const DONE = /\b(deadline|first to|judg(?:e|ing)|submit|closes|due)\b/i;
 const ARTIFACT = /\b(repo|pull request|\bpr\b|poc|proof of concept|github\.com|report)\b/i;
@@ -16,7 +16,6 @@ const FLAGS = [
   ["giveaway", /\bgiveaway\b/i, 25],
   ["engagement-bait", /\b(follow\s*(?:and|&|\+)\s*(?:re)?post|tag (?:a |your )?friends?|like and (?:rt|repost))\b/i, 30],
   ["wallet-drop", /\b(drop your wallet|connect wallet|claim now)\b/i, 30],
-  ["send-me-crypto", /0x[a-fA-F0-9]{8,}.*\b(send|gas)\b|\b(send|gas)\b.*0x[a-fA-F0-9]{8,}/i, 30],
   ["testimonial", /\b(just earned|#ad|my link|full guide|my agent entered)\b/i, 25],
   ["scam-language", /\b(guaranteed|double your money)\b/i, 25],
   ["token-shill", /\b(presale|100x)\b|\bCA:\s*[1-9A-HJ-NP-Za-km-z]{20,}/i, 20],
@@ -35,7 +34,7 @@ const SCAM_FLAGS = new Set([
 ]);
 
 export function extractUrls(text) {
-  return [...String(text || "").matchAll(/https?:\/\/[^\s)>\]]+/gi)].map(m => m[0].replace(/[.,;]+$/, ""));
+  return [...String(text || "").matchAll(/https?:\/\/[^\s)>\]]{1,500}/gi)].map(m => m[0].replace(/[.,;]{1,8}$/, ""));
 }
 
 export function programUrl(text) {
@@ -98,6 +97,10 @@ export function scorePost(post, { now = Date.now() } = {}) {
       flags.push(name);
       penalty += pts;
     }
+  }
+  if (/0x[a-fA-F0-9]{8,40}/i.test(text) && /\b(?:send|gas)\b/i.test(text)) {
+    flags.push("send-me-crypto");
+    penalty += 30;
   }
   if (!CRYPTO_NAMED.test(text) && !OTHER_CRYPTO.test(text) && !PLATFORMS.test(text) && !AMOUNT.test(text)) {
     flags.push("no-crypto");
