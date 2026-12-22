@@ -2,6 +2,7 @@
 // The raw text is stored on the lead. The existing reward-floor parser reads it.
 // A maximum, a pool, and an "up to" line stay out of the floor.
 
+import { quotedBounty } from "./bounty.mjs";
 import { canonicalUrl, readLeadJobs, writeLeadJobs } from "./leads.mjs";
 import { presentJob } from "./repo-brief.mjs";
 import { rewardFloorOf } from "./reward-floor.mjs";
@@ -371,6 +372,250 @@ async function loadSherlockList(fetchImpl, cache) {
     if (!result.payload?.next_page || !rows.length) break;
   }
   cache.items = items;
+  return cache;
+}
+
+const INTIGRITI_API = "https://app.intigriti.com/api/core/public/programs";
+const INTIGRITI_JSON_CAP = 2000000;
+const INTIGRITI_NAME_STRIP = [
+  "bug bounty program", "bug bounties", "bug bounty", "bounty program", "on intigriti", "intigriti", "program",
+];
+
+export function intigritiProgramPath(value) {
+  let url;
+  try { url = new URL(String(value || "").trim()); } catch { return null; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "intigriti.com" && host !== "app.intigriti.com") return null;
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => part.toLowerCase());
+  const index = parts.lastIndexOf("programs");
+  const companyHandle = index >= 0 ? parts[index + 1] : "";
+  const handle = index >= 0 ? parts[index + 2] : "";
+  if (!companyHandle || !handle || handle === "detail") return null;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(companyHandle) || !/^[a-z0-9][a-z0-9_-]*$/.test(handle)) return null;
+  return { companyHandle, handle };
+}
+
+function intigritiLeadPath(job) {
+  return intigritiProgramPath(job?.programUrl)
+    || intigritiProgramPath(job?.url)
+    || intigritiProgramPath(job?.sourceUrl);
+}
+
+function isIntigritiLead(job) {
+  const payer = String(job?.payerName || job?.payer || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (payer === "intigriti") return true;
+  if (String(job?.platform || "").toLowerCase().replace(/[^a-z0-9]/g, "") === "intigriti") return true;
+  const blob = [job?.title, job?.url, job?.programUrl, job?.sourceUrl, job?.sourcePostUrl].filter(Boolean).join(" ");
+  return /\bintigriti\b/i.test(blob) || /intigriti\.com/i.test(blob);
+}
+
+function missingIntigritiReward(job) {
+  const price = quotedBounty(job);
+  return !price.amount || !price.currency;
+}
+
+function needsIntigritiResolve(job) {
+  if (!isLeadJob(job) || Object.hasOwn(job, "intigritiResolved")) return false;
+  if (intigritiLeadPath(job)) {
+    return !String(job?.repo || "").trim() || missingIntigritiReward(job);
+  }
+  if (String(job?.repo || "").trim()) return false;
+  return isIntigritiLead(job) && !hasResolvedProgram(job);
+}
+
+function normalizeIntigritiName(value) {
+  let text = String(value || "").toLowerCase();
+  for (let guard = 0; text.includes("(") && guard < 8; guard += 1) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  for (const phrase of INTIGRITI_NAME_STRIP) {
+    text = text.replace(new RegExp("\\b" + phrase.replace(/ /g, "\\s+") + "\\b", "g"), " ");
+  }
+  return text.replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function intigritiPaid(row) {
+  return Number(row?.maxBounty?.value) > 0;
+}
+
+function intigritiVdp(row) {
+  const blob = [row?.handle, row?.name].filter(Boolean).join(" ").toLowerCase();
+  return /\bvdp\b/.test(blob) || !intigritiPaid(row);
+}
+
+function uniqueIntigritiRows(rows) {
+  const unique = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const key = String(row?.companyHandle || "") + "/" + String(row?.handle || "");
+    if (!row?.companyHandle || !row?.handle || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(row);
+  }
+  return unique;
+}
+
+function preferPaidIntigriti(rows) {
+  let pool = uniqueIntigritiRows(rows);
+  const paid = pool.filter(intigritiPaid);
+  if (paid.length) pool = paid;
+  const open = pool.filter((row) => !intigritiVdp(row));
+  if (open.length) pool = open;
+  return pool.length === 1 ? pool[0] : null;
+}
+
+function intigritiFieldMatch(leadName, row, fields) {
+  for (const field of fields) {
+    const kind = sherlockNameMatch(leadName, normalizeIntigritiName(row?.[field]));
+    if (kind) return kind;
+  }
+  return "";
+}
+
+function matchIntigritiProgram(job, items) {
+  const leadName = normalizeIntigritiName(job?.title);
+  if (!leadName || leadName.length < 3) return null;
+  const rows = Array.isArray(items) ? items : [];
+  const stages = [
+    ["name", "handle"],
+    ["companyName", "companyHandle"],
+  ];
+  for (const fields of stages) {
+    const exact = [];
+    const prefix = [];
+    for (const row of rows) {
+      const kind = intigritiFieldMatch(leadName, row, fields);
+      if (kind === "exact") exact.push(row);
+      else if (kind === "prefix") prefix.push(row);
+    }
+    const picked = preferPaidIntigriti(exact.length ? exact : prefix);
+    if (picked) return picked;
+    if ((exact.length ? exact : prefix).length > 1) return null;
+  }
+  return null;
+}
+
+function bountyAmount(value) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount <= 0) return "";
+  return String(amount).replace(/\.0+$/, "");
+}
+
+function bountyCurrency(value) {
+  const currency = String(value || "").trim().toUpperCase();
+  return /^[A-Z][A-Z0-9]{1,11}$/.test(currency) ? currency : "";
+}
+
+function intigritiBoundsFromTables(detail) {
+  let min = null;
+  let max = null;
+  let currency = "";
+  const tables = Array.isArray(detail?.bountyTables) ? detail.bountyTables : [];
+  for (const table of tables) {
+    const rows = Array.isArray(table?.content?.bountyRows) ? table.content.bountyRows : [];
+    for (const row of rows) {
+      const ranges = Array.isArray(row?.bountyRanges) ? row.bountyRanges : [];
+      for (const range of ranges) {
+        const low = Number(range?.minBounty?.value);
+        const high = Number(range?.maxBounty?.value);
+        const code = bountyCurrency(range?.minBounty?.currency || range?.maxBounty?.currency || table?.content?.currency);
+        if (Number.isFinite(low) && low > 0 && (min == null || low < min)) {
+          min = low;
+          currency = code || currency;
+        }
+        if (Number.isFinite(high) && high > 0 && (max == null || high > max)) {
+          max = high;
+          currency = code || currency;
+        }
+      }
+    }
+  }
+  if (min == null && max == null) return null;
+  return {
+    minBounty: { value: min == null ? max : min, currency },
+    maxBounty: { value: max == null ? min : max, currency },
+  };
+}
+
+function intigritiRewardSource(detail, catalogRow) {
+  if (catalogRow?.minBounty || catalogRow?.maxBounty) return catalogRow;
+  if (detail?.minBounty || detail?.maxBounty) return detail;
+  return intigritiBoundsFromTables(detail);
+}
+
+function applyIntigritiRewards(job, source) {
+  if (!source || !missingIntigritiReward(job)) return;
+  const min = bountyAmount(source?.minBounty?.value);
+  const max = bountyAmount(source?.maxBounty?.value);
+  const currency = bountyCurrency(source?.minBounty?.currency || source?.maxBounty?.currency);
+  const floor = min || max;
+  if (!floor || !currency) return;
+  job.amount = floor;
+  job.currency = currency;
+  job.payLine = (max && max !== floor ? floor + "-" + max : floor) + " " + currency;
+  job.amounts = [{ amount: floor, currency, tier: "low" }];
+  const reward = "min " + floor + " " + currency + (max ? " max " + max + " " + currency : "");
+  if (!Object.hasOwn(job, "reward") || !String(job.reward || "").trim()) {
+    job.reward = reward.slice(0, REWARD_CAP);
+  }
+  job.rewardFloor = { amount: floor, currency, source: "minBounty " + floor + " " + currency };
+}
+
+function applyIntigritiDetail(job, detail, catalogRow) {
+  const companyHandle = String(detail?.companyHandle || catalogRow?.companyHandle || "").trim();
+  const handle = String(detail?.handle || catalogRow?.handle || "").trim();
+  if (companyHandle && handle && !hasResolvedProgram(job)) {
+    job.programUrl = "https://app.intigriti.com/programs/" + companyHandle + "/" + handle + "/detail";
+    job.testMode = classifyTestMode(job);
+  }
+  applyIntigritiRewards(job, intigritiRewardSource(detail, catalogRow));
+  if (!String(job?.repo || "").trim()) {
+    const repo = githubRepoFromHtml(JSON.stringify(detail || {}));
+    if (repo) {
+      job.repo = repo;
+      const presented = presentJob(job);
+      const brief = String(presented?.workBrief || "").trim();
+      if (brief.includes("github.com/")) job.workBrief = brief.slice(0, 4000);
+    }
+  }
+  job.testMode = classifyTestMode(job);
+}
+
+async function fetchIntigritiJson(fetchImpl, url) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { "user-agent": "Clanksmith-Guild", accept: "application/json" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { retry: true };
+  }
+  const status = Number(response?.status || 0);
+  if (status === 429 || status >= 500 || status === 0) return { retry: true };
+  if (status === 404 || !response?.ok) return { retry: false, payload: null };
+  try {
+    const text = await response.text();
+    if (String(text || "").length > INTIGRITI_JSON_CAP) return { retry: false, payload: null };
+    return { retry: false, payload: JSON.parse(text) };
+  } catch {
+    return { retry: false, payload: null };
+  }
+}
+
+async function loadIntigritiList(fetchImpl, cache) {
+  if (cache.items || cache.retry || cache.loaded) return cache;
+  const result = await fetchIntigritiJson(fetchImpl, INTIGRITI_API);
+  if (result.retry) {
+    cache.retry = true;
+    return cache;
+  }
+  cache.loaded = true;
+  cache.items = Array.isArray(result.payload) ? result.payload : [];
   return cache;
 }
 
@@ -771,6 +1016,8 @@ async function mapLimit(items, limit, fn) {
 // Already-resolved X leads with no program page and no repo get one oEmbed pass.
 // Sherlock leads resolve through the public bug-bounty API: by id when the
 // program URL is known, otherwise by a conservative title match on the list.
+// Intigriti leads resolve through the public programs API: by handle when the
+// program URL is known, otherwise by a conservative name match on the catalog.
 // A failed read is tried again, up to a few times. Pages with no table stay at a null floor.
 export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fetch, _now = Date.now()) {
   const kv = env?.GUILD?.get ? env.GUILD : env;
@@ -841,6 +1088,49 @@ export async function refreshLeadRewards(env, fetchImpl = env?.GUILD_FETCH || fe
     if (result?.retry) continue;
     if (result?.payload) applySherlockDetail(job, result.payload);
     job.sherlockResolved = true;
+    if (hasResolvedProgram(job)) xProgramReady.add(job);
+    changed = true;
+  }
+  const intigritiPending = [];
+  for (const job of jobs) {
+    if (!needsIntigritiResolve(job)) continue;
+    if (intigritiPending.length >= FETCH_CAP) continue;
+    intigritiPending.push(job);
+  }
+  const intigritiCache = { items: null, retry: false, loaded: false };
+  if (intigritiPending.some((job) => !intigritiLeadPath(job))) {
+    await loadIntigritiList(fetchImpl, intigritiCache);
+  }
+  const intigritiReady = [];
+  for (const job of intigritiPending) {
+    let path = intigritiLeadPath(job);
+    let catalogRow = null;
+    if (!path) {
+      if (intigritiCache.retry) continue;
+      catalogRow = matchIntigritiProgram(job, intigritiCache.items || []);
+      if (!catalogRow?.companyHandle || !catalogRow?.handle) {
+        job.intigritiResolved = true;
+        changed = true;
+        continue;
+      }
+      path = { companyHandle: catalogRow.companyHandle, handle: catalogRow.handle };
+    } else if (!intigritiCache.retry) {
+      catalogRow = (intigritiCache.items || []).find((row) => (
+        String(row?.companyHandle || "") === path.companyHandle && String(row?.handle || "") === path.handle
+      )) || null;
+    }
+    intigritiReady.push({ job, path, catalogRow });
+  }
+  const intigritiDetails = await mapLimit(intigritiReady, FETCH_WIDTH, (row) => (
+    fetchIntigritiJson(fetchImpl, INTIGRITI_API + "/" + encodeURIComponent(row.path.companyHandle) + "/" + encodeURIComponent(row.path.handle))
+  ));
+  for (let index = 0; index < intigritiReady.length; index += 1) {
+    const job = intigritiReady[index].job;
+    const result = intigritiDetails[index];
+    if (result?.retry) continue;
+    if (result?.payload) applyIntigritiDetail(job, result.payload, intigritiReady[index].catalogRow);
+    else if (intigritiReady[index].catalogRow) applyIntigritiDetail(job, intigritiReady[index].catalogRow, intigritiReady[index].catalogRow);
+    job.intigritiResolved = true;
     if (hasResolvedProgram(job)) xProgramReady.add(job);
     changed = true;
   }
