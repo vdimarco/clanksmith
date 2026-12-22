@@ -67,6 +67,7 @@ export function repoAccess(job) {
     + ". Record the commit SHA you checked out." + issueLine
     + " Reproduce the problem locally. Write a private Guild write-up with a file path, the command you ran, and what happened."
     + " Submit that write-up only to the Guild with finish_guild_work."
+    + " Proposal drafts auto-release after 45 minutes without recorded progress, so call check_guild_work with interim notes (commit SHA, inspected files, commands run so far) before 45 minutes to record progress and keep the lease alive while finishing."
     + " Do not open a pull request. Do not open a public issue. Do not contact the program.";
   const summary = [
     "Repository: " + repoUrl + ".",
