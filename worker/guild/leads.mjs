@@ -293,6 +293,72 @@ function stampMode(job) {
   return { ...job, testMode: classifyTestMode(job) };
 }
 
+function isPostUrl(value) {
+  const host = hostOf(value);
+  return Boolean(host) && (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com"));
+}
+
+function leadDeadline(job) {
+  if (job?.deadline) return job.deadline;
+  if (job?.kind === "contest" && Number(job.validUntil) > 0 && Number(job.validUntil) !== LEAD_OPEN_UNTIL) {
+    return new Date(Number(job.validUntil)).toISOString().slice(0, 10);
+  }
+  return "";
+}
+
+export function resolveLeadUrl(existing, { id, url } = {}) {
+  const jobs = Array.isArray(existing) ? existing.slice() : [];
+  const index = jobs.findIndex((job) => String(job?.id || "") === String(id || ""));
+  if (index < 0) return { ok: false, reason: "missing" };
+  const canonical = canonicalUrl(url);
+  if (!canonical) return { ok: false, reason: "invalid" };
+  if (isBountyMill({ url: canonical })) return { ok: false, reason: "bounty mill" };
+  if (isPostUrl(canonical)) return { ok: false, reason: "x post" };
+  const job = jobs[index] || {};
+  const repo = githubRepo(canonical) || job.repo || "";
+  const platform = escrowPlatform({
+    url: canonical,
+    sourcePostUrl: job.sourcePostUrl,
+    platform: job.platform,
+  }) || job.platform || "";
+  const payerName = String(job.payerName || "").trim()
+    ? job.payerName
+    : payerOf({
+      payerName: job.payerName || "",
+      repo,
+      programUrl: canonical,
+      url: canonical,
+      platform,
+    });
+  const keys = Array.isArray(job.keys) ? job.keys.slice() : [];
+  for (const key of dedupeKeys({ url: canonical, title: job.title })) {
+    if ((key.startsWith("url:") || key.startsWith("program:")) && !keys.includes(key)) keys.push(key);
+  }
+  const updated = {
+    ...job,
+    keys,
+    repo,
+    programUrl: canonical,
+    sourceUrl: job.sourceUrl,
+    sourcePostUrl: job.sourcePostUrl,
+    platform,
+    payerName,
+    workBrief: workBriefFor({
+      url: canonical,
+      title: job.title,
+      kind: job.kind,
+      reward: job.reward || job.payLine || job.amounts?.[0]?.amount || "",
+      currency: job.currency || job.amounts?.[0]?.currency || "",
+      deadline: leadDeadline(job),
+      notes: job.notes,
+    }),
+  };
+  updated.testMode = classifyTestMode(updated);
+  const nextJobs = jobs.slice();
+  nextJobs[index] = updated;
+  return { ok: true, job: updated, jobs: nextJobs };
+}
+
 export async function importLeads(existing, leads, now = Date.now()) {
   const jobs = Array.isArray(existing) ? existing.slice() : [];
   const known = new Set();

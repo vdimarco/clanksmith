@@ -1669,7 +1669,10 @@ function briefGapsSection(overview) {
     if (row.missing) extras.push(esc(row.missing));
     const url = httpsUrl(row.url);
     if (url) extras.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source</a>`);
-    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>`;
+    const form = String(row.id || "").startsWith("lead-")
+      ? `<form method="post" action="/guild/admin/lead-url"><input type="hidden" name="id" value="${esc(row.id)}"><input name="url" type="url" required placeholder="https://github.com/org/repo or program URL"><button class="btn" type="submit">Save URL</button></form>`
+      : "";
+    return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
   }).join("");
   return `<div id="brief-gaps"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Blocked paid leads (missing work brief)</h3>
 <p class="meta">These paid leads stay off the worker queue until a repository or program page is stored.</p>
@@ -1855,6 +1858,9 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "paid" ? "Payment recorded."
     : notice === "payment-reference" ? "Payment reference saved."
     : notice === "split" ? "The cut is saved for the next acceptance."
+    : notice === "lead-updated" ? "Lead URL saved."
+    : notice === "lead-invalid" ? "That URL cannot resolve this lead. Use a repository or program page."
+    : notice === "lead-missing" ? "That lead was not found."
     : noticeText(notice);
   if (page === "attribution") {
     const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
