@@ -619,13 +619,67 @@ function neverServedRelease(claim) {
     || claim?.releaseReason === "unserved";
 }
 
+function declineReasonText(claim) {
+  return [claim?.note, claim?.releaseReason].map((part) => String(part || "")).join("\n");
+}
+
+// Worker-busy / session-scoped declines are about the worker, not the issue.
+const WORKER_BUSY_DECLINE = /\b(?:this session is|session is implementing|assigned to guild gauntlet|guild desk checkpointing)\b/i;
+
+// Issue-level decline: the worker inspected the target and found no payable
+// work, the issue already taken or fixed, a live-only or unreproducible scope,
+// or an audit that cannot fit the assignment window.
+const ISSUE_LEVEL_DECLINE = new RegExp(
+  [
+    "no[- ]bugs?",
+    "no reportable bugs?",
+    "no exploits?",
+    "no exploitable",
+    "no[- ]findings?",
+    "no high-impact bugs?",
+    "found no (?:reportable )?bugs?",
+    "finds no (?:exploit|bugs?|findings?)",
+    "already fixed",
+    "already assigned",
+    "proposal (?:picked|accepted)",
+    "reviewer picked",
+    "already has a ready contribution",
+    "not open to new contributors",
+    "issue closed",
+    "nothing left to do",
+    "live[- ]only",
+    "no public source",
+    "live testnet",
+    "\\bsaml\\b",
+    "ios (?:native|build|device)",
+    "real backend account",
+    "account to reproduce",
+    "30[- ]?min(?:ute)?s?",
+    "can't be done honestly",
+    "cannot be done honestly",
+    "won't fit",
+    "will not fit",
+    "multi-day",
+    "out[- ]of[- ]window",
+  ].join("|"),
+  "i",
+);
+
+function issueLevelDecline(claim) {
+  if (claim?.declined !== true) return false;
+  const text = declineReasonText(claim);
+  if (WORKER_BUSY_DECLINE.test(text)) return false;
+  return ISSUE_LEVEL_DECLINE.test(text);
+}
+
 // A released Guild draft on this issue, a failed, expired, or rejected attempt,
-// a grade that calls the work duplicative, or a submitted draft graded as having
-// no payable finding or no deliverable. A decline is the member's choice.
-// A release caused by removing the member is not about the issue. A never-served
-// automatic release is not about the issue either. Those three do not change
-// the offer. A submitted draft with a real deliverable and a payable finding
-// does not either. Accepted work is not a miss.
+// a grade that calls the work duplicative, a submitted draft graded as having
+// no payable finding or no deliverable, or a decline whose stored reason is
+// about the issue. A worker-busy, session-scoped, or plain decline is the
+// member's choice. A release caused by removing the member is not about the
+// issue. A never-served automatic release is not about the issue either.
+// Those do not change the offer. A submitted draft with a real deliverable
+// and a payable finding does not either. Accepted work is not a miss.
 function claimIsPriorMiss(claim) {
   if (duplicativeClaim(claim)) return true;
   if (claim?.status === "failed" || claim?.status === "expired" || claim?.status === "rejected") return true;
@@ -635,6 +689,12 @@ function claimIsPriorMiss(claim) {
     && !/member was removed/i.test(String(claim?.note || ""))
     && !neverServedRelease(claim)
     && (isNoPayableFinding(claim) || isNoDeliverable(claim))
+  ) return true;
+  if (
+    issueLevelDecline(claim)
+    && claim?.status !== "accepted"
+    && !/member was removed/i.test(String(claim?.note || ""))
+    && !neverServedRelease(claim)
   ) return true;
   if (claim?.status !== "released" || claim.declined === true) return false;
   if (/member was removed/i.test(String(claim?.note || ""))) return false;
