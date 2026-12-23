@@ -2084,7 +2084,8 @@ function workerOnDraftCooldown(member, workerId, now) {
 const DEATH_ALL_MS = 24 * 60 * 60 * 1000;
 const DEATH_MINE_MS = 6 * 60 * 60 * 1000;
 // Same worker, same lead, same stored failure reason. Other workers are not skipped.
-// Grader errors (model_failed, model:*) do not start this wait.
+// Grader errors (model_failed, model:*) and infrastructure failures
+// (quality:tool_unavailable, submission-tool-unavailable) do not start this wait.
 const REPEAT_FAIL_MS = 24 * HOUR_MS;
 // A member who released a job with no progress, or declined it, does not see that
 // job again until this window ends or the reward, review, or brief changes.
@@ -2442,6 +2443,7 @@ function repeatLeadFailure(claims, workerId, job, now) {
   if (!id) return false;
   for (const claim of claims || []) {
     if (String(claim?.workerId || "") !== id || !sameSource(claim, job?.id)) continue;
+    if (infrastructureFailure(claim)) continue;
     const reason = shownFailReason(claim);
     if (!reason) continue;
     if (reason === "model_failed" || reason.startsWith("model:")) continue;
