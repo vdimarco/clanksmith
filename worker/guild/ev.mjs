@@ -681,8 +681,17 @@ function issueLevelDecline(claim) {
 // issue misses. book.mjs already keeps model_failed, model:*, and
 // quality:tool_unavailable out of job failure holds and paid-draft pauses.
 // An automatic draft that already missed for a missing tool, then was released
-// or expired, is the same mismatch. book.mjs uses this for death cooldown.
+// or expired, is the same mismatch. A released claim whose note says the
+// submission tool was unavailable is the same mismatch, whether the claim is
+// automatic or manual and whether qualityMiss is stored. book.mjs uses this
+// for death cooldown.
+const SUBMISSION_TOOL_UNAVAILABLE = /submission tool was unavailable/i;
+
 export function infrastructureFailure(claim) {
+  if (
+    claim?.status === "released"
+    && SUBMISSION_TOOL_UNAVAILABLE.test(String(claim.note || ""))
+  ) return true;
   if (
     claim?.automatic === true
     && (claim.status === "released" || claim.status === "expired")
@@ -703,7 +712,8 @@ export function infrastructureFailure(claim) {
 // about the issue. A worker-busy, session-scoped, or plain decline is the
 // member's choice. A release caused by removing the member is not about the
 // issue. A never-served automatic release is not about the issue either.
-// A grader error or worker tool mismatch is not about the issue either.
+// A grader error, worker tool mismatch, or submission-tool-unavailable
+// release is not about the issue either.
 // Those do not change the offer. A submitted draft with a real deliverable
 // and a payable finding does not either. Accepted work is not a miss.
 function claimIsPriorMiss(claim) {

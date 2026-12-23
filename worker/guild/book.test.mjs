@@ -9947,6 +9947,93 @@ test("infrastructure failures and never-served releases stay startable, while re
   assert.equal(restored.state.ledger.length, 0);
 });
 
+test("a submission-tool-unavailable release stays startable, while an ordinary release still cools down", async () => {
+  const now = Date.parse("2026-12-23T02:00:00Z");
+  const hour = 3_600_000;
+  const note = "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.";
+  const offer = (id, reward) => ({
+    id, title: id, amount: reward, currency: "USD", payerName: "Immunefi",
+    payLine: reward + " USD posted reward",
+    workBrief: "Read the public scope on a local checkout.",
+    url: "https://immunefi.com/bounty/" + id, validUntil: now + 14 * 24 * hour,
+    testMode: "local", draftCompatible: true,
+  });
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || "worker-a", submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt, expiresAt: extra.expiresAt, ...extra,
+  });
+  const jobs = {
+    staleManual: offer("death-stale-unavailable-manual", "2400"),
+    staleAuto: offer("death-stale-unavailable-auto", "2300"),
+    ordinary: offer("death-ordinary-release", "1500"),
+    evidence: offer("death-stale-no-evidence", "1400"),
+    declined: offer("death-stale-declined", "1300"),
+    plain: offer("death-stale-plain", "1000"),
+  };
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "stale-death@example.com", handle: "staledeath", skills: "" });
+  const other = await activeMember(desk, { email: "stale-next@example.com", handle: "stalenext", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now });
+  desk.state.claims.push(
+    claim("ce4421c0", jobs.staleManual, member.id, {
+      automatic: false, status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour, note,
+    }),
+    claim("f84f5beb", jobs.staleAuto, member.id, {
+      automatic: true, status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "tool_unavailable", note,
+    }),
+    claim("ordinary-1", jobs.ordinary, member.id, {
+      automatic: true, status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }),
+    claim("evidence-1", jobs.evidence, member.id, {
+      automatic: true, status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "no_evidence", note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }),
+    claim("declined-1", jobs.declined, member.id, {
+      automatic: true, status: "released", declined: true, claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      note: "Released. The worker declined: Live-only target, no public source.",
+    }),
+  );
+
+  const todays = desk.state.claims.filter((row) => row.memberId === member.id);
+  assert.equal(desk.startBlock(jobs.staleManual.id, now, todays, member.id), "");
+  assert.equal(desk.startBlock(jobs.staleAuto.id, now, todays, member.id), "");
+  assert.equal(desk.startBlock(jobs.staleManual.id, now, [], ""), "");
+  assert.equal(desk.startBlock(jobs.staleAuto.id, now, [], other.id), "");
+  assert.equal(desk.startBlock(jobs.ordinary.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.evidence.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.declined.id, now, todays, member.id), "death_cooldown");
+
+  const retry = await desk.nextWork({
+    memberId: other.id, workerId: "worker-retry", now, draftOnly: true, jobs: [jobs.staleManual, jobs.plain],
+  });
+  assert.equal(retry.state, "assigned");
+  assert.equal(retry.job.id, jobs.staleManual.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: other.id, workerId: "worker-retry", claimId: retry.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+  const blocked = await desk.nextWork({
+    memberId: member.id, workerId: "worker-ordinary", now: now + 2, draftOnly: true, jobs: [jobs.ordinary, jobs.plain],
+  });
+  assert.equal(blocked.job.id, jobs.plain.id);
+
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(restored.startBlock(jobs.staleManual.id, now, [], member.id), "");
+  assert.equal(restored.startBlock(jobs.staleAuto.id, now, [], other.id), "");
+  assert.equal(restored.startBlock(jobs.ordinary.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.evidence.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.state.ledger.length, 0);
+});
+
 test("model grader errors do not block the same worker from retrying a lead for 24 hours", async () => {
   const now = Date.parse("2026-12-23T01:00:00Z");
   const hour = 60 * 60 * 1000;
