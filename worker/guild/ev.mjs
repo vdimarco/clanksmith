@@ -680,7 +680,14 @@ function issueLevelDecline(claim) {
 // Grader errors and worker tool mismatches are infrastructure failures, not
 // issue misses. book.mjs already keeps model_failed, model:*, and
 // quality:tool_unavailable out of job failure holds and paid-draft pauses.
-function infrastructureFailure(claim) {
+// An automatic draft that already missed for a missing tool, then was released
+// or expired, is the same mismatch. book.mjs uses this for death cooldown.
+export function infrastructureFailure(claim) {
+  if (
+    claim?.automatic === true
+    && (claim.status === "released" || claim.status === "expired")
+    && claim.qualityMiss === "tool_unavailable"
+  ) return true;
   if (claim?.status !== "failed") return false;
   const failReason = String(claim.failReason || "");
   const note = String(claim.note || "");

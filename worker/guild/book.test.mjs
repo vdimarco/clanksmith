@@ -9808,6 +9808,10 @@ test("infrastructure failures and never-served releases stay startable, while re
     modelNote: offer("death-model-note", "2300"),
     modelStar: offer("death-model-star", "2200"),
     toolMiss: offer("death-tool", "2100"),
+    toolReleased: offer("death-tool-released", "2050", "anvil"),
+    toolExpired: offer("death-tool-expired", "2025", "anvil"),
+    evidenceReleased: offer("death-evidence-released", "1750"),
+    evidenceExpired: offer("death-evidence-expired", "1725"),
     unservedNote: offer("death-unserved-note", "2000"),
     unservedReason: offer("death-unserved-reason", "1900"),
     sameDayInfra: offer("death-same-day-infra", "1800"),
@@ -9839,6 +9843,10 @@ test("infrastructure failures and never-served releases stay startable, while re
     claim("star-1", jobs.modelStar, member.id, { status: "failed", claimedAt: now - 2 * hour, failedAt: now - 2 * hour, expiresAt: now - hour, note: "model_failed", failReason: "model:unspecified" }),
     claim("star-2", jobs.modelStar, other.id, { status: "failed", workerId: "worker-b", claimedAt: now - 90 * 60 * 1000, failedAt: now - 90 * 60 * 1000, expiresAt: now - hour, note: "model_failed", failReason: "model:timeout" }),
     claim("tool-1", jobs.toolMiss, member.id, { status: "failed", claimedAt: now - 2 * hour, failedAt: now - 2 * hour, expiresAt: now - hour, note: "quality_failed", failReason: "quality:tool_unavailable" }),
+    claim("tool-rel", jobs.toolReleased, member.id, { workerId: "worker-tool", status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour, qualityMiss: "tool_unavailable", note: "Released back to the queue. No draft progress, so nobody has to act." }),
+    claim("tool-exp", jobs.toolExpired, member.id, { workerId: "worker-tool", status: "expired", claimedAt: now - 2 * hour, expiresAt: now - hour, qualityMiss: "tool_unavailable" }),
+    claim("evidence-rel", jobs.evidenceReleased, member.id, { workerId: "worker-evidence", status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour, qualityMiss: "no_evidence", note: "Released back to the queue. No draft progress, so nobody has to act." }),
+    claim("evidence-exp", jobs.evidenceExpired, member.id, { workerId: "worker-evidence", status: "expired", claimedAt: now - 2 * hour, expiresAt: now - hour, qualityMiss: "no_evidence" }),
     claim("unserved-note", jobs.unservedNote, member.id, { status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour, note: "Released. This automatic claim was never served." }),
     claim("unserved-reason", jobs.unservedReason, member.id, { status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour, note: "", releaseReason: "unserved" }),
     claim("same-day-infra", jobs.sameDayInfra, member.id, { status: "failed", claimedAt: now - 1000, failedAt: now - 500, expiresAt: now + 30 * 60 * 1000, note: "model_failed", failReason: "model:unspecified" }),
@@ -9853,13 +9861,17 @@ test("infrastructure failures and never-served releases stay startable, while re
   );
 
   const todays = desk.state.claims.filter((row) => row.memberId === member.id);
-  for (const job of [jobs.modelBare, jobs.modelNote, jobs.modelStar, jobs.toolMiss, jobs.unservedNote, jobs.unservedReason, jobs.sameDayInfra]) {
+  for (const job of [jobs.modelBare, jobs.modelNote, jobs.modelStar, jobs.toolMiss, jobs.toolReleased, jobs.toolExpired, jobs.unservedNote, jobs.unservedReason, jobs.sameDayInfra]) {
     assert.equal(desk.startBlock(job.id, now, todays, member.id), "", job.id);
     assert.equal(desk.startBlock(job.id, now, [], ""), "", job.id);
   }
+  assert.equal(desk.startBlock(jobs.toolReleased.id, now, [], other.id), "");
+  assert.equal(desk.startBlock(jobs.toolExpired.id, now, [], other.id), "");
   assert.equal(desk.startBlock(jobs.quality.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.expired.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.abandoned.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.evidenceReleased.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.evidenceExpired.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.sameDayQuality.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.sameDayQuality.id, now, [], other.id), "");
   assert.equal(desk.startBlock(jobs.pairQuality.id, now, [], member.id), "death_cooldown");
@@ -9869,25 +9881,34 @@ test("infrastructure failures and never-served releases stay startable, while re
 
   const view = await desk.adminState({ now, jobs: Object.values(jobs) });
   const person = view.overview.people.find((row) => row.id === member.id);
-  assert.equal(person.eligibility.reasons.death_cooldown, 5);
+  assert.equal(person.eligibility.reasons.death_cooldown, 7);
   assert.equal(person.eligibility.reasons.already_claimed, undefined);
 
-  const retry = await desk.nextWork({ memberId: other.id, workerId: "worker-retry", now, draftOnly: true, jobs: [jobs.modelStar] });
+  const toolRetry = await desk.nextWork({
+    memberId: other.id, workerId: "worker-anvil", now, draftOnly: true,
+    jobs: [jobs.toolReleased, jobs.plain], tools: ["anvil", "git"],
+  });
+  assert.equal(toolRetry.job.id, jobs.toolReleased.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: other.id, workerId: "worker-anvil", claimId: toolRetry.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+  const retry = await desk.nextWork({ memberId: other.id, workerId: "worker-retry", now: now + 2, draftOnly: true, jobs: [jobs.modelStar] });
   assert.equal(retry.state, "assigned");
   assert.equal(retry.job.id, jobs.modelStar.id);
-  const unservedRetry = await desk.nextWork({ memberId: member.id, workerId: "worker-a", now: now + 1, draftOnly: true, jobs: [jobs.unservedNote] });
+  const unservedRetry = await desk.nextWork({ memberId: member.id, workerId: "worker-a", now: now + 3, draftOnly: true, jobs: [jobs.unservedNote] });
   assert.equal(unservedRetry.job.id, jobs.unservedNote.id);
   assert.equal((await desk.updateWorkerDraft({
     action: "failed", memberId: member.id, workerId: "worker-a", claimId: unservedRetry.claimId,
-    reason: "interrupted", detail: "", now: now + 2,
+    reason: "interrupted", detail: "", now: now + 4,
   })).ok, true);
-  const sameDayRetry = await desk.nextWork({ memberId: member.id, workerId: "worker-retry", now: now + 3, draftOnly: true, jobs: [jobs.sameDayInfra] });
+  const sameDayRetry = await desk.nextWork({ memberId: member.id, workerId: "worker-retry", now: now + 5, draftOnly: true, jobs: [jobs.sameDayInfra] });
   assert.equal(sameDayRetry.job.id, jobs.sameDayInfra.id);
   assert.equal((await desk.updateWorkerDraft({
     action: "failed", memberId: member.id, workerId: "worker-retry", claimId: sameDayRetry.claimId,
-    reason: "interrupted", detail: "", now: now + 4,
+    reason: "interrupted", detail: "", now: now + 6,
   })).ok, true);
-  const blocked = await desk.nextWork({ memberId: member.id, workerId: "worker-quality", now: now + 5, draftOnly: true, jobs: [jobs.quality, jobs.plain] });
+  const blocked = await desk.nextWork({ memberId: member.id, workerId: "worker-quality", now: now + 7, draftOnly: true, jobs: [jobs.quality, jobs.plain] });
   assert.equal(blocked.job.id, jobs.plain.id);
 
   const tools = book();
@@ -9917,7 +9938,10 @@ test("infrastructure failures and never-served releases stay startable, while re
   const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
   assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
   assert.equal(restored.startBlock(jobs.modelBare.id, now, [], member.id), "");
+  assert.equal(restored.startBlock(jobs.toolReleased.id, now, [], member.id), "");
+  assert.equal(restored.startBlock(jobs.toolExpired.id, now, [], other.id), "");
   assert.equal(restored.startBlock(jobs.quality.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.evidenceReleased.id, now, [], member.id), "death_cooldown");
   assert.equal(restored.startBlock(jobs.sameDayQuality.id, now, [], member.id), "death_cooldown");
   assert.equal(restored.startBlock(jobs.pairQuality.id, now, [], ""), "death_cooldown");
   assert.equal(restored.state.ledger.length, 0);
