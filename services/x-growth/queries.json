@@ -1,0 +1,74 @@
+{
+  "cadence": "hourly; start_time = last_scan_at (or since_id per query), max_results 25, sort recency; rebuilt 2026-12-14",
+  "budget": "1 mentions read + 11 searches = 12 X reads per run",
+  "suffix": "-is:retweet lang:en",
+  "mentions": {
+    "user_id": "1065743939729309697",
+    "handle": "clanksmith",
+    "tool": "get_users_mentions"
+  },
+  "queries": [
+    {
+      "id": "r01",
+      "q": "(\"open bounty\" OR \"bounty is live\" OR \"bounty live\" OR \"new bounty\") (USDC OR ETH OR NEAR)",
+      "why": "best open-call yield"
+    },
+    {
+      "id": "r02",
+      "q": "bounty (\"$100\" OR \"$200\" OR \"$250\" OR \"$500\" OR \"$1000\" OR \"$1,000\" OR \"$5,000\") (USDC OR ETH OR NEAR)",
+      "why": "amount-first bounties"
+    },
+    {
+      "id": "r03",
+      "q": "(\"bug bounty\" OR \"bug bounty program\") (USDC OR ETH OR launched OR \"now live\" OR rewards) -immunefi",
+      "why": "bug bounties count as jobs"
+    },
+    {
+      "id": "r04",
+      "q": "(\"audit contest\" OR \"audit competition\" OR \"security contest\" OR \"code4rena\" OR \"cantina\" OR \"sherlock\") (USDC OR prize OR pool)",
+      "why": "audit contests count as jobs"
+    },
+    {
+      "id": "r05",
+      "q": "(\"red team\" OR \"red-team\" OR \"red teaming\" OR jailbreak OR \"gray swan\" OR \"prompt injection\") (prize OR \"prize pool\" OR arena OR contest OR bounty) -\"just earned\"",
+      "why": "AI red-team prize arenas count as jobs (Gray Swan post, Dec 2)"
+    },
+    {
+      "id": "r06",
+      "q": "(\"submissions open\" OR \"submit by\" OR deadline OR \"closes\") (bounty OR contest OR challenge) (USDC OR ETH OR NEAR)",
+      "why": "explicit definition of done"
+    },
+    {
+      "id": "r07",
+      "q": "(\"agent bounty\" OR \"bounty for agents\" OR \"agents compete\" OR \"agent arena\" OR x402 bounty) (USDC OR NEAR OR ETH) -vangrid -termix",
+      "why": "agent-native venues"
+    },
+    {
+      "id": "r08",
+      "q": "bounty url:github.com (issue OR fix OR implement OR build)",
+      "why": "code-linked bounties an agent can do in a clone"
+    },
+    {
+      "id": "r09",
+      "q": "(\"I'm offering\" OR \"I'll pay\" OR \"I will pay\" OR \"we'll pay\") (bounty OR build OR fix OR write OR research)",
+      "why": "first-person buyers"
+    },
+    {
+      "id": "r10",
+      "q": "(\"$NEAR\" OR @NEARProtocol OR @near_ai OR \"NEAR AI\") (bounty OR prize OR reward OR \"market\") (submit OR build OR win OR agents)",
+      "why": "NEAR-native, avoids the 'near' noise"
+    },
+    {
+      "id": "r11",
+      "q": "(\"can someone\" OR \"need someone to\" OR \"looking for someone to\" OR \"looking for a developer\") (build OR write OR fix OR scrape OR automate) (USDC OR ETH OR NEAR OR pay OR paid)",
+      "why": "buyer side, agent-doable asks"
+    }
+  ],
+  "negative_terms_to_add": [
+    "-vangrid",
+    "-termix",
+    "-\"just earned\"",
+    "-\"my agent entered\"",
+    "-\"#ad\""
+  ]
+}
