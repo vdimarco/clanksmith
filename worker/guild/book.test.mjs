@@ -10390,3 +10390,139 @@ test("infrastructure failures and unserved releases do not record a member give-
   assert.notEqual(restoredOrdinary.job?.id, jobs.ordinary.id);
   assert.equal(restored.state.ledger.length, 0);
 });
+
+test("infrastructure failures and unserved releases are not active declined sources", async () => {
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const now = Date.parse("2026-12-23T04:00:00Z");
+  const workerId = "a15c7f99-680a-4723-b138-d074f780d9e6";
+  const offer = (id, reward) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: reward + " USD posted reward",
+    amount: reward,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const math = {
+    id: "math-3sat-6-18-declined-source",
+    title: "3-SAT benchmark",
+    research: true,
+    experiment: { variables: 6, clauses: 18, seed: 1 },
+    workBrief: "Run the repository trial and submit the receipt.",
+    payLine: "Unpaid P versus NP research",
+    amount: "",
+    currency: "",
+  };
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || workerId, automatic: extra.automatic !== false, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt, expiresAt: extra.expiresAt, ...extra,
+  });
+
+  const cases = [
+    ["stale", offer("declined-source-stale", "2400"), {
+      status: "released", declined: true, claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      note: "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.",
+    }],
+    ["tool-rel", offer("declined-source-tool-rel", "2300"), {
+      status: "released", declined: true, claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "tool_unavailable",
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }],
+    ["tool-exp", offer("declined-source-tool-exp", "2200"), {
+      status: "expired", declined: true, claimedAt: now - 2 * hour, expiresAt: now - hour,
+      qualityMiss: "tool_unavailable",
+    }],
+    ["unserved", offer("declined-source-unserved", "2100"), {
+      status: "released", declined: true, claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      note: "Released. This automatic claim was never served.",
+      releaseReason: "unserved",
+    }],
+  ];
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "declined-source@example.com", handle: "declinedsource", skills: "code" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+
+  for (const [id, job, extra] of cases) {
+    const caseDesk = book();
+    const caseMember = await activeMember(caseDesk, { email: id + "@example.com", handle: id.replace(/-/g, ""), skills: "code" });
+    await caseDesk.setWorkLimit({ memberId: caseMember.id, limit: "continuous", research: true, now });
+    caseDesk.state.claims.push(claim(id, job, caseMember.id, extra));
+    const view = await caseDesk.adminState({ now, jobs: [job] });
+    const person = view.overview.people.find((row) => row.id === caseMember.id);
+    assert.equal(person.eligibility.reasons.declined, undefined, job.id);
+    assert.ok(person.eligibility.eligible >= 1, job.id);
+    caseDesk.member(caseMember.id).draftCooldown = { [workerId]: { until: now + 60_000 } };
+    const priced = jobExpectedValues([job, math], { claims: caseDesk.state.claims, jobs: [job, math] });
+    assert.ok(priced.find((row) => row.id === job.id).ev > 0, job.id);
+    assert.equal(priced.find((row) => row.id === math.id).ev, 0);
+    const held = await caseDesk.nextWork({
+      memberId: caseMember.id, workerId, now, jobs: [math, job],
+    });
+    assert.equal(held.state, "waiting", job.id);
+    assert.equal(held.reason, "draft_cooldown", job.id);
+    assert.equal(caseDesk.state.claims.some((row) => String(row.sourceJobId || "").startsWith("math-")), false, job.id);
+    const cooledView = await caseDesk.adminState({ now, jobs: [job] });
+    const cooledPerson = cooledView.overview.people.find((row) => row.id === caseMember.id);
+    assert.equal(cooledPerson.eligibility.reasons.declined, undefined, job.id);
+    desk.state.claims.push(claim("persist-" + id, job, member.id, extra));
+  }
+
+  const ordinary = offer("declined-source-ordinary", "1500");
+  const ordinaryDesk = book();
+  const ordinaryMember = await activeMember(ordinaryDesk, { email: "ordinary-decline@example.com", handle: "ordinarydecline", skills: "code" });
+  await ordinaryDesk.setWorkLimit({ memberId: ordinaryMember.id, limit: "continuous", research: true, now });
+  ordinaryDesk.state.claims.push(claim("ordinary-decline", ordinary, ordinaryMember.id, {
+    status: "released", declined: true, claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+    note: "Released. The worker declined: Live-only target, no public source.",
+  }));
+  const ordinaryView = await ordinaryDesk.adminState({ now, jobs: [ordinary] });
+  const ordinaryPerson = ordinaryView.overview.people.find((row) => row.id === ordinaryMember.id);
+  assert.equal(ordinaryPerson.eligibility.reasons.declined, 1);
+  ordinaryDesk.member(ordinaryMember.id).draftCooldown = { [workerId]: { until: now + 60_000 } };
+  const ordinaryPractice = await ordinaryDesk.nextWork({
+    memberId: ordinaryMember.id, workerId, now, jobs: [math, ordinary],
+  });
+  assert.equal(ordinaryPractice.state, "assigned");
+  assert.equal(ordinaryPractice.job.id, math.id);
+  const stillDeclined = await ordinaryDesk.adminState({ now: now - hour + day - 1, jobs: [ordinary] });
+  const stillDeclinedPerson = stillDeclined.overview.people.find((row) => row.id === ordinaryMember.id);
+  assert.equal(stillDeclinedPerson.eligibility.reasons.declined, 1);
+  const ordinaryLaterView = await ordinaryDesk.adminState({ now: now - hour + day, jobs: [ordinary] });
+  const ordinaryLaterPerson = ordinaryLaterView.overview.people.find((row) => row.id === ordinaryMember.id);
+  assert.equal(ordinaryLaterPerson.eligibility.reasons.declined, undefined);
+
+  const persistView = await desk.adminState({ now, jobs: cases.map((row) => row[1]) });
+  const persistPerson = persistView.overview.people.find((row) => row.id === member.id);
+  assert.equal(persistPerson.eligibility.reasons.declined, undefined);
+  assert.ok(persistPerson.eligibility.eligible >= cases.length);
+  desk.member(member.id).draftCooldown = { [workerId]: { until: now + 60_000 } };
+  const heldAll = await desk.nextWork({
+    memberId: member.id, workerId, now, jobs: [math, ...cases.map((row) => row[1])],
+  });
+  assert.equal(heldAll.state, "waiting");
+  assert.equal(heldAll.reason, "draft_cooldown");
+  assert.equal(desk.state.claims.some((row) => String(row.sourceJobId || "").startsWith("math-")), false);
+
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const restoredHeld = await restored.nextWork({
+    memberId: member.id, workerId, now: now + 1, jobs: [math, cases[0][1]],
+  });
+  assert.equal(restoredHeld.state, "waiting");
+  assert.equal(restoredHeld.reason, "draft_cooldown");
+  const restoredView = await restored.adminState({ now: now + 1, jobs: cases.map((row) => row[1]) });
+  const restoredPerson = restoredView.overview.people.find((row) => row.id === member.id);
+  assert.equal(restoredPerson.eligibility.reasons.declined, undefined);
+  assert.equal(restored.state.ledger.length, 0);
+});
