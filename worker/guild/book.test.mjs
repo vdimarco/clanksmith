@@ -10665,3 +10665,178 @@ test("infrastructure failures do not block the same worker from retrying a payin
   assert.equal(restored.state.ledger.length, 0);
   assert.equal(restored.state.settings.memberBps, 8000);
 });
+
+test("tool_unavailable tracked draft expiry and idle release skip draft strikes, while ordinary misses still cool down", async () => {
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const now = Date.parse("2026-12-23T05:00:00Z");
+  const workerId = "worker-infra-draft-miss";
+  const offer = (id, reward) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: reward + " USD posted reward",
+    amount: reward,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const paying = offer("infra-draft-miss-pay", "4000");
+  const unavailable = "The submission tool was unavailable, so this draft could not be finished.";
+
+  const markToolMiss = async (desk, member, claim, at) => {
+    const checked = await desk.checkWork({
+      memberId: member.id, claimId: claim.id, workerId, result: unavailable, now: at,
+    });
+    assert.equal(checked.pass, false);
+    assert.equal(claim.qualityMiss, "tool_unavailable");
+  };
+
+  const idleDesk = book();
+  const idleMember = await activeMember(idleDesk, { email: "infra-idle-miss@example.com", handle: "infraidlemiss", skills: "" });
+  await idleDesk.setWorkLimit({ memberId: idleMember.id, limit: "continuous", now });
+  for (let i = 0; i < 3; i += 1) {
+    const job = offer("infra-idle-miss-" + i, "2100");
+    const at = now + i;
+    const assigned = await idleDesk.nextWork({
+      memberId: idleMember.id, workerId, now: at, draftOnly: true, jobs: [job],
+    });
+    assert.equal(assigned.state, "assigned");
+    const claim = idleDesk.state.claims.find((row) => row.id === assigned.claimId);
+    await markToolMiss(idleDesk, idleMember, claim, at + 1);
+    const releasedAt = at + 2;
+    const idleAt = releasedAt - DRAFT_IDLE_MS - 1;
+    claim.claimedAt = idleAt;
+    claim.progressAt = idleAt;
+    claim.servedAt = idleAt;
+    claim.expiresAt = releasedAt + 4 * hour;
+    await idleDesk.nextWork({
+      memberId: idleMember.id, workerId, now: releasedAt, draftOnly: true, jobs: [],
+    });
+    assert.equal(claim.status, "released");
+    assert.equal(claim.qualityMiss, "tool_unavailable");
+    assert.equal(claim.draftMissed, undefined);
+  }
+  assert.equal(idleDesk.member(idleMember.id).draftStrikes?.[workerId]?.count || 0, 0);
+  assert.equal(idleDesk.member(idleMember.id).draftCooldown, undefined);
+  const idleNext = await idleDesk.nextWork({
+    memberId: idleMember.id, workerId, now: now + 10, draftOnly: true, jobs: [paying],
+  });
+  assert.equal(idleNext.state, "assigned");
+  assert.equal(idleNext.job.id, paying.id);
+
+  const expireDesk = book();
+  const expireMember = await activeMember(expireDesk, { email: "infra-expire-miss@example.com", handle: "infraexpiremiss", skills: "" });
+  await expireDesk.setWorkLimit({ memberId: expireMember.id, limit: "continuous", now });
+  for (let i = 0; i < 3; i += 1) {
+    const job = offer("infra-expire-miss-" + i, "2200");
+    const at = now + 20 + i;
+    const assigned = await expireDesk.nextWork({
+      memberId: expireMember.id, workerId, now: at, draftOnly: true, jobs: [job],
+    });
+    assert.equal(assigned.state, "assigned");
+    const claim = expireDesk.state.claims.find((row) => row.id === assigned.claimId);
+    await markToolMiss(expireDesk, expireMember, claim, at + 1);
+    claim.expiresAt = at + 2;
+    await expireDesk.adminState({ now: at + 2 });
+    assert.equal(claim.status, "expired");
+    assert.equal(claim.qualityMiss, "tool_unavailable");
+    assert.equal(claim.draftMissed, undefined);
+  }
+  assert.equal(expireDesk.member(expireMember.id).draftStrikes?.[workerId]?.count || 0, 0);
+  assert.equal(expireDesk.member(expireMember.id).draftCooldown, undefined);
+  const expireNext = await expireDesk.nextWork({
+    memberId: expireMember.id, workerId, now: now + 30, draftOnly: true, jobs: [paying],
+  });
+  assert.equal(expireNext.state, "assigned");
+  assert.equal(expireNext.job.id, paying.id);
+
+  const ordinaryIdle = book();
+  const ordinaryIdleMember = await activeMember(ordinaryIdle, { email: "ordinary-idle-miss@example.com", handle: "ordinaryidlemiss", skills: "" });
+  await ordinaryIdle.setWorkLimit({ memberId: ordinaryIdleMember.id, limit: "continuous", now });
+  let ordinaryIdleAt = now + 40;
+  for (let i = 0; i < 3; i += 1) {
+    const assigned = await ordinaryIdle.nextWork({
+      memberId: ordinaryIdleMember.id, workerId, now: ordinaryIdleAt, draftOnly: true,
+      jobs: [offer("ordinary-idle-miss-" + i, "1800")],
+    });
+    assert.equal(assigned.state, "assigned");
+    ordinaryIdleAt += DRAFT_IDLE_MS;
+  }
+  const ordinaryIdleCooled = await ordinaryIdle.nextWork({
+    memberId: ordinaryIdleMember.id, workerId, now: ordinaryIdleAt, draftOnly: true, jobs: [paying],
+  });
+  assert.equal(ordinaryIdleCooled.state, "waiting");
+  assert.equal(ordinaryIdleCooled.reason, "draft_cooldown");
+  assert.ok(ordinaryIdle.member(ordinaryIdleMember.id).draftCooldown[workerId].until > ordinaryIdleAt);
+  assert.equal(ordinaryIdle.state.claims.filter((row) => row.memberId === ordinaryIdleMember.id && row.draftMissed).length, 3);
+
+  const ordinaryExpire = book();
+  const ordinaryExpireMember = await activeMember(ordinaryExpire, { email: "ordinary-expire-miss@example.com", handle: "ordinaryexpiremiss", skills: "" });
+  await ordinaryExpire.setWorkLimit({ memberId: ordinaryExpireMember.id, limit: "continuous", now });
+  for (let i = 0; i < 3; i += 1) {
+    const job = offer("ordinary-expire-miss-" + i, "1900");
+    const at = now + 50 + i * 3;
+    const assigned = await ordinaryExpire.nextWork({
+      memberId: ordinaryExpireMember.id, workerId, now: at, draftOnly: true, jobs: [job],
+    });
+    assert.equal(assigned.state, "assigned");
+    const claim = ordinaryExpire.state.claims.find((row) => row.id === assigned.claimId);
+    claim.expiresAt = at + 1;
+    await ordinaryExpire.adminState({ now: at + 1 });
+    assert.equal(claim.status, "expired");
+    assert.equal(claim.draftMissed, true);
+    assert.equal(ordinaryExpire.member(ordinaryExpireMember.id).draftStrikes[workerId].count, i === 2 ? 0 : i + 1);
+  }
+  const ordinaryExpireCooled = await ordinaryExpire.nextWork({
+    memberId: ordinaryExpireMember.id, workerId, now: now + 60, draftOnly: true, jobs: [paying],
+  });
+  assert.equal(ordinaryExpireCooled.state, "waiting");
+  assert.equal(ordinaryExpireCooled.reason, "draft_cooldown");
+  assert.ok(ordinaryExpire.member(ordinaryExpireMember.id).draftCooldown[workerId].until > now + 60);
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "infra-miss-restart@example.com", handle: "inframissrestart", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const restartJob = offer("infra-miss-restart", "2300");
+  const opened = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 70, draftOnly: true, jobs: [restartJob],
+  });
+  assert.equal(opened.state, "assigned");
+  const restartClaim = desk.state.claims.find((row) => row.id === opened.claimId);
+  await markToolMiss(desk, member, restartClaim, now + 71);
+  const restartReleased = now + 72;
+  const restartIdleAt = restartReleased - DRAFT_IDLE_MS - 1;
+  restartClaim.claimedAt = restartIdleAt;
+  restartClaim.progressAt = restartIdleAt;
+  restartClaim.servedAt = restartIdleAt;
+  restartClaim.expiresAt = restartReleased + 4 * hour;
+  await desk.nextWork({
+    memberId: member.id, workerId, now: restartReleased, draftOnly: true, jobs: [],
+  });
+  assert.equal(restartClaim.status, "released");
+  assert.equal(restartClaim.draftMissed, undefined);
+  assert.equal(desk.member(member.id).draftStrikes?.[workerId]?.count || 0, 0);
+  assert.equal(desk.member(member.id).draftCooldown, undefined);
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = restored.state.claims.find((row) => row.id === restartClaim.id);
+  assert.equal(kept.qualityMiss, "tool_unavailable");
+  assert.equal(kept.draftMissed, undefined);
+  assert.equal(restored.member(member.id).draftStrikes?.[workerId]?.count || 0, 0);
+  assert.equal(restored.member(member.id).draftCooldown, undefined);
+  const restoredNext = await restored.nextWork({
+    memberId: member.id, workerId, now: restartReleased + 1, draftOnly: true, jobs: [paying],
+  });
+  assert.equal(restoredNext.state, "assigned");
+  assert.equal(restoredNext.job.id, paying.id);
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+});
