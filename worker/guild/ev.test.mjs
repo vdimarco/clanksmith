@@ -2014,6 +2014,78 @@ test("released and expired automatic tool_unavailable drafts do not count as off
   ], "tool_unavailable abandon plus no_evidence");
 });
 
+test("a submission-tool-unavailable released claim keeps offer p_win and EV", () => {
+  const job = postedOfferJob("gh-expensify-stale-unavailable");
+  const note = "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.";
+  const infraReleases = [
+    ["manual released without qualityMiss", offerClaimOn(job, {
+      id: "stale-manual",
+      automatic: false,
+      status: "released",
+      note,
+    })],
+    ["automatic released without qualityMiss", offerClaimOn(job, {
+      id: "stale-auto",
+      automatic: true,
+      status: "released",
+      note,
+    })],
+    ["manual released with qualityMiss", offerClaimOn(job, {
+      id: "stale-manual-miss",
+      automatic: false,
+      status: "released",
+      qualityMiss: "tool_unavailable",
+      note,
+    })],
+    ["automatic released with qualityMiss", offerClaimOn(job, {
+      id: "stale-auto-miss",
+      automatic: true,
+      status: "released",
+      qualityMiss: "no_evidence",
+      note,
+    })],
+  ];
+  for (const [label, claim] of infraReleases) {
+    assertOfferKeepsFreshWin(job, [claim], label);
+  }
+
+  const recovered = postedOfferJob("gh-expensify-fresh-stale-unavailable");
+  const ranked = orderJobsByExpectedValue([job, recovered], {
+    claims: [offerClaimOn(job, {
+      id: "rank-stale-unavailable",
+      automatic: false,
+      status: "released",
+      note,
+    })],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [job.id, recovered.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.5);
+  assert.equal(ranked[1].ev, 125);
+
+  assertOfferHalvesOnce(job, [
+    offerClaimOn(job, { id: "ordinary-released", automatic: true, status: "released" }),
+  ], "ordinary released");
+  assertOfferHalvesOnce(job, [
+    offerClaimOn(job, {
+      id: "ordinary-released-note",
+      automatic: false,
+      status: "released",
+      note: "Released. The worker made no progress.",
+    }),
+  ], "ordinary released no-progress");
+  assertOfferHalvesOnce(job, [
+    offerClaimOn(job, {
+      id: "stale-plus-ordinary",
+      automatic: false,
+      status: "released",
+      note,
+    }),
+    offerClaimOn(job, { id: "ordinary-after-stale", automatic: true, status: "released" }),
+  ], "unavailable release plus ordinary release");
+});
+
 test("an issue-level worker decline counts as a prior miss and decays offer p_win and EV", () => {
   const declinedOffer = (id, note, extra = {}) => {
     const job = postedOfferJob(id);
