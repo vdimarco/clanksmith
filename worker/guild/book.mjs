@@ -3109,6 +3109,7 @@ function paidDraftPauses(claims, jobs, now, serving, clears) {
 }
 
 function declinedSourceActive(claim, now, workerId) {
+  if (infrastructureFailure(claim) || neverServedRelease(claim)) return false;
   if (!claim?.declined || !claim.sourceJobId) return false;
   if (isWorkerBusyDecline(claim)) return workerBusyBlocksWorker(claim, workerId, now);
   const at = Number(claim.giveUp?.at) || Number(claim.releasedAt) || 0;
