@@ -5413,30 +5413,35 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   const third = await pull(now + 4);
   assert.equal(third.job.id, mid.id);
   await fail(third, "quality_failed", "no_evidence", now + 5);
+  const afterTimeout = await desk.adminState({ now: now + 6, jobs });
+  assert.equal(afterTimeout.overview.paidDraftPauses.length, 0);
+  assert.equal(afterTimeout.overview.failureReasons["model:timeout"], 1);
+  const fourth = await pull(now + 7);
+  assert.equal(fourth.job.id, fork.id);
+  await fail(fourth, "quality_failed", "no_evidence", now + 8);
 
-  const pausedAt = now + 6;
+  const pausedAt = now + 9;
   const other = await activeMember(desk, { email: "next@example.com", handle: "next", skills: "" });
   await desk.setWorkLimit({ memberId: other.id, limit: "continuous", research: true, now: pausedAt });
   const view = await desk.adminState({ now: pausedAt, jobs });
   assert.equal(view.ledger.length, 0);
   assert.equal(view.settings.memberBps, 8000);
   assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
-  assert.equal(view.overview.failureReasons["quality:no_evidence"], 2);
+  assert.equal(view.overview.failureReasons["quality:no_evidence"], 3);
   assert.equal(view.overview.failureReasons["model:timeout"], 1);
   assert.deepEqual(view.overview.paidDraftPauses, [{
     workerId,
-    until: now + 5 + 6 * hour,
+    until: now + 8 + 6 * hour,
     failures: 3,
     reasons: [
-      { reason: "model:timeout", count: 1 },
-      { reason: "quality:no_evidence", count: 2 },
+      { reason: "quality:no_evidence", count: 3 },
     ],
     skipped: 0,
   }]);
   assert.equal(view.overview.nextJobOrder.some((row) => row.id === high.id), true);
   const page = renderAdmin({ state: view, notice: "", view: "", page: "claims", now: pausedAt });
   assert.match(page, new RegExp("Paid drafts paused: " + workerId));
-  assert.match(page, /quality:no_evidence 2/);
+  assert.match(page, /quality:no_evidence 3/);
 
   const otherKind = await pull(pausedAt);
   assert.equal(otherKind.state, "assigned");
@@ -5451,10 +5456,10 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   assert.equal(handed.state, "assigned");
   assert.equal(handed.job.id, github.id);
 
-  const later = now + 5 + 6 * hour;
+  const later = now + 8 + 6 * hour;
   const expired = await pull(later);
   assert.equal(expired.state, "assigned");
-  assert.equal(expired.job.id, fork.id);
+  assert.equal(expired.job.id, nextPaid.id);
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
 
@@ -5464,8 +5469,8 @@ test("three failed drafts pause paid listings for that worker and keep other wor
   assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
   const kept = await restored.adminState({ now: pausedAt, jobs });
   assert.equal(kept.overview.paidDraftPauses[0].workerId, workerId);
-  assert.equal(kept.overview.paidDraftPauses[0].until, now + 5 + 6 * hour);
-  assert.equal(kept.overview.paidDraftPauses[0].reasons.find((row) => row.reason === "quality:no_evidence").count, 2);
+  assert.equal(kept.overview.paidDraftPauses[0].until, now + 8 + 6 * hour);
+  assert.equal(kept.overview.paidDraftPauses[0].reasons.find((row) => row.reason === "quality:no_evidence").count, 3);
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
 });
@@ -5767,7 +5772,7 @@ test("Fair Game paid work remains withheld during a worker quality pause", async
     const picked = await target.nextWork({ ...poll, fairGameJobs: [], now: now + i * 2,
       jobs: [{ ...job, id: "failed-" + i, programUrl: "", sourceUrl: "", workBrief: "Export data" }] });
     assert.equal((await target.updateWorkerDraft({ memberId, workerId, claimId: picked.claimId, action: "failed",
-      reason: "model_failed", detail: "timeout", now: now + i * 2 + 1 })).ok, true);
+      reason: "quality_failed", detail: "no_evidence", now: now + i * 2 + 1 })).ok, true);
   }
   assert.equal((await target.nextWork({ ...poll, now: now + 6 })).state, "waiting");
   assert.equal(target.state.claims.length, 3);
@@ -5801,7 +5806,7 @@ async function pausedPrivateRework() {
     assert.equal(picked.state, "assigned");
     assert.equal((await target.updateWorkerDraft({
       action: "failed", memberId, workerId, claimId: picked.claimId, attemptId: picked.attemptId,
-      requireIdentity: true, reason: "model_failed", detail: "timeout", now: at + 1,
+      requireIdentity: true, reason: "quality_failed", detail: "no_evidence", now: at + 1,
     })).ok, true);
   }
   const returned = await target.returnToRework({ claimId, submissionRevision: 1, note: "Name the expected first row.", now: now + 8 });
@@ -7528,6 +7533,121 @@ test("grader errors and tool mismatches do not trigger or extend a paid-draft pa
   const kept = await restored.adminState({ now: realPausedAt + 4, jobs });
   assert.equal(kept.overview.paidDraftPauses.length, 0);
   assert.equal(kept.overview.failureReasons["quality:tool_unavailable"], 1);
+  assert.equal(kept.ledger.length, 0);
+  assert.equal(kept.settings.memberBps, 8000);
+});
+
+test("specific model:* grader errors do not trigger job failure holds or paid-draft pauses", async () => {
+  const now = Date.parse("2026-12-23T00:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const job = (id, amount) => ({
+    id,
+    title: id,
+    workBrief: "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: amount + " USD posted reward",
+    amount,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const failed = (id, source, workerId, memberId, at, failReason) => ({
+    id,
+    memberId,
+    workerId,
+    automatic: true,
+    draftCompatible: true,
+    status: "failed",
+    jobId: "draft-" + source,
+    sourceJobId: source,
+    title: "Proposal draft: " + source,
+    claimedAt: at - 1000,
+    failedAt: at,
+    expiresAt: at + 30 * 60 * 1000,
+    note: String(failReason).startsWith("model") || failReason === "model_failed" ? "model_failed" : "quality_failed",
+    failReason,
+    submittedAt: 0,
+  });
+  const timeoutJob = job("hold-model-timeout", "2400");
+  const rateJob = job("hold-model-rate-limit", "2300");
+  const qualityJob = job("hold-quality-real", "2200");
+  const openJob = job("hold-model-open", "2100");
+  const jobs = [timeoutJob, rateJob, qualityJob, openJob];
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "model-star@example.com", handle: "modelstar", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  const workerId = "8836d75b-model-star";
+  desk.state.claims.push(
+    failed("timeout-1", timeoutJob.id, "worker-a", "member-a", now + 1, "model:timeout"),
+    failed("timeout-2", timeoutJob.id, "worker-b", "member-b", now + 2, "model:timeout"),
+    failed("timeout-3", timeoutJob.id, "worker-c", "member-c", now + 3, "model:timeout"),
+    failed("rate-1", rateJob.id, "worker-a", "member-a", now + 4, "model:rate_limit"),
+    failed("rate-2", rateJob.id, "worker-b", "member-b", now + 5, "model:rate_limit"),
+    failed("rate-3", rateJob.id, "worker-a", "member-a", now + 6, "model:rate_limit"),
+    failed("quality-1", qualityJob.id, "worker-a", "member-a", now + 7, "quality:no_evidence"),
+    failed("quality-2", qualityJob.id, "worker-b", "member-b", now + 8, "quality_failed"),
+    failed("pause-timeout-1", jobs[0].id, workerId, member.id, now + 9, "model:timeout"),
+    failed("pause-rate-2", jobs[1].id, workerId, member.id, now + 10, "model:rate_limit"),
+    failed("pause-timeout-3", jobs[0].id, workerId, member.id, now + 11, "model:timeout"),
+  );
+  const view = await desk.adminState({ now: now + 12, jobs });
+  assert.equal(Object.hasOwn(emptyBook(), "failureHolds"), false);
+  assert.equal(Object.hasOwn(emptyBook(), "paidDraftPauses"), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === timeoutJob.id), false);
+  assert.equal((view.overview.failureHolds || []).some((item) => item.jobId === rateJob.id), false);
+  const qualityHold = view.overview.failureHolds.find((item) => item.jobId === qualityJob.id);
+  assert.equal(qualityHold.count, 2);
+  assert.equal(qualityHold.workers, 2);
+  assert.equal(qualityHold.holdUntil, now + 8 + day);
+  assert.equal(view.overview.paidDraftPauses.length, 0);
+  assert.equal(view.overview.failureReasons["model:timeout"], 5);
+  assert.equal(view.overview.failureReasons["model:rate_limit"], 4);
+  assert.equal(view.overview.failureReasons["quality:no_evidence"], 1);
+  assert.equal(view.overview.failureReasons.quality_failed, 1);
+  const offered = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 12, draftOnly: true, jobs: [timeoutJob, rateJob, openJob],
+  });
+  assert.equal(offered.state, "assigned");
+  assert.equal(offered.job.id, openJob.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: offered.claimId,
+    reason: "interrupted", detail: "", now: now + 13,
+  })).ok, true);
+
+  desk.state.claims.push(
+    failed("pause-quality-1", timeoutJob.id, workerId, member.id, now + 14, "quality:no_evidence"),
+    failed("pause-quality-2", rateJob.id, workerId, member.id, now + 15, "quality_failed"),
+    failed("pause-quality-3", openJob.id, workerId, member.id, now + 16, "quality:no_evidence"),
+  );
+  const paused = await desk.adminState({ now: now + 17, jobs });
+  assert.equal(paused.overview.paidDraftPauses.length, 1);
+  assert.equal(paused.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(paused.overview.paidDraftPauses[0].failures, 3);
+  assert.equal(paused.overview.paidDraftPauses[0].until, now + 16 + PAID_DRAFT_PAUSE_MS);
+  assert.deepEqual(paused.overview.paidDraftPauses[0].reasons, [
+    { reason: "quality_failed", count: 1 },
+    { reason: "quality:no_evidence", count: 2 },
+  ]);
+  assert.equal(desk.state.ledger.length, 0);
+  assert.equal(desk.state.settings.memberBps, 8000);
+  assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
+
+  store.save(desk.state);
+  const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
+  const restored = new GuildBook(restart.state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const kept = await restored.adminState({ now: now + 17, jobs });
+  assert.equal((kept.overview.failureHolds || []).some((item) => item.jobId === timeoutJob.id), false);
+  assert.equal((kept.overview.failureHolds || []).some((item) => item.jobId === rateJob.id), false);
+  assert.equal(kept.overview.failureHolds.find((item) => item.jobId === qualityJob.id).holdUntil, now + 8 + day);
+  assert.equal(kept.overview.paidDraftPauses[0].workerId, workerId);
+  assert.equal(kept.overview.failureReasons["model:timeout"], 5);
+  assert.equal(kept.overview.failureReasons["model:rate_limit"], 4);
   assert.equal(kept.ledger.length, 0);
   assert.equal(kept.settings.memberBps, 8000);
 });

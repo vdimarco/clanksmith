@@ -72,7 +72,7 @@ export const DRAFT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 // automatic drafts that already missed the quality gate in a day withhold
 // those listings for 6 hours after the latest failure. Six of those in 7 days
 // withhold them for 24 hours after the latest failure. Grader errors
-// (model_failed, model:unspecified) and worker tool mismatches
+// (model_failed, model:*) and worker tool mismatches
 // (quality:tool_unavailable) stay in failure telemetry and tool holds, and
 // they do not count toward this worker pause. The count is read from claims.
 // It is not a new stored section.
@@ -2731,7 +2731,7 @@ function toolHoldRows(holds) {
 // no-evidence outcomes in 24 hours from two workers, or three of those from
 // any workers, hold that job for 24 hours after the later one. Four of those
 // in 7 days from two workers, or five from any workers, escalate the hold to
-// 7 days after the later one. Grader errors (model_failed, model:unspecified)
+// 7 days after the later one. Grader errors (model_failed, model:*)
 // and worker tool mismatches (quality:tool_unavailable) stay in failure
 // telemetry and tool holds, and they do not count toward this job hold.
 // Death cooldown misses these while expiresAt is still ahead. The records
@@ -2739,11 +2739,17 @@ function toolHoldRows(holds) {
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
-const FAILURE_HOLD_SKIP = new Set(["model_failed", "model:unspecified", "quality:tool_unavailable"]);
+const FAILURE_HOLD_SKIP = new Set(["model_failed", "quality:tool_unavailable"]);
+
+function failureHoldSkipped(reason) {
+  const text = String(reason || "");
+  if (!text) return true;
+  return FAILURE_HOLD_SKIP.has(text) || text.startsWith("model:");
+}
 
 function failureHoldReason(reason) {
-  if (!reason || FAILURE_HOLD_SKIP.has(reason)) return false;
-  return reason === "quality_failed" || reason.startsWith("quality:") || reason.startsWith("model:");
+  if (failureHoldSkipped(reason)) return false;
+  return reason === "quality_failed" || reason.startsWith("quality:");
 }
 
 function addFailureEvent(byJob, jobId, stamp, workerId, now, reason) {
@@ -2795,16 +2801,16 @@ function gradedNoDeliverable(claim) {
 // automatic drafts that already missed the quality gate count next. Automatic
 // submitted or rejected no-deliverable drafts count the same way, including
 // unpaid research drafts, matching the existing pause and failure-hold counts.
-// Grader errors and tool mismatches in FAILURE_HOLD_SKIP stay out of this count.
+// Grader errors (model_failed, model:*) and tool mismatches stay out of this count.
 function paidDraftFailureEvent(claim) {
   const reason = draftFailureReason(claim);
   if (reason) {
-    if (FAILURE_HOLD_SKIP.has(reason)) return null;
+    if (failureHoldSkipped(reason)) return null;
     return { reason, at: draftFailureStamp(claim) };
   }
   const abandoned = abandonedQualityMissReason(claim);
   if (abandoned) {
-    if (FAILURE_HOLD_SKIP.has(abandoned)) return null;
+    if (failureHoldSkipped(abandoned)) return null;
     const at = abandonedQualityMissStamp(claim);
     if (!(at > 0)) return null;
     return { reason: abandoned, at };

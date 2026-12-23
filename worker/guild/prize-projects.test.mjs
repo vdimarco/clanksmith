@@ -151,7 +151,7 @@ test("the normal work limit, capacity, research cap, quality holds and paying jo
   desk.state.claims.length = 0;
   for (let n = 0; n < 3; n++) {
     desk.state.claims.push({ id: crypto.randomUUID(), memberId: "ada", workerId, automatic: true, claimedAt: now - 1,
-      sourceJobId: "lead-retry-" + n, status: "failed", failReason: "model:timeout", failedAt: now - 1 });
+      sourceJobId: "lead-retry-" + n, status: "failed", failReason: "quality:no_evidence", failedAt: now - 1 });
   }
   assert.notEqual((await poll()).state, "assigned");
   desk.state.claims.length = 0;
