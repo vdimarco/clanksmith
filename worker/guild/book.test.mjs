@@ -10840,3 +10840,149 @@ test("tool_unavailable tracked draft expiry and idle release skip draft strikes,
   assert.equal(restored.state.ledger.length, 0);
   assert.equal(Object.keys(desk.state).sort().join(), Object.keys(emptyBook()).sort().join());
 });
+
+test("infrastructure failures and never-served releases do not burn a numeric daily workLimit", async () => {
+  const now = Date.parse("2026-12-23T12:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const offer = (id, reward) => ({
+    id,
+    title: id,
+    workBrief: "Read the public issue on a local checkout.",
+    payLine: reward + " USD posted reward",
+    amount: reward,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bounty/" + id,
+    validUntil: now + 14 * day,
+    testMode: "local",
+    draftCompatible: true,
+  });
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || "worker-a", automatic: true, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt ?? (now - hour), expiresAt: extra.expiresAt ?? (now + hour),
+    ...extra,
+  });
+  const prior = offer("limit-prior", "2100");
+  const nextJob = offer("limit-next", "1800");
+
+  const deskFor = async (email, handle) => {
+    const desk = book();
+    const member = await activeMember(desk, { email, handle, skills: "" });
+    await desk.setWorkLimit({ memberId: member.id, limit: 1, now });
+    return { desk, member };
+  };
+  const surfaces = async (desk, member) => {
+    const dash = await desk.dashboard({ memberId: member.id, jobs: [nextJob], now });
+    const view = await desk.adminState({ now, jobs: [nextJob] });
+    const person = view.overview.people.find((row) => row.id === member.id);
+    const doctor = await desk.doctorStatus({ memberId: member.id, jobs: [nextJob], now });
+    return { dash, hold: person.eligibility.hold, doctorHold: doctor.work.hold };
+  };
+
+  const freeCases = [
+    ["model-star", {
+      status: "failed", failedAt: now - hour, note: "model_failed", failReason: "model:timeout",
+    }],
+    ["tool-fail", {
+      status: "failed", failedAt: now - hour, note: "quality_failed", failReason: "quality:tool_unavailable",
+    }],
+    ["tool-abandoned", {
+      status: "released", releasedAt: now - hour, qualityMiss: "tool_unavailable",
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }],
+    ["tool-expired-draft", {
+      status: "expired", qualityMiss: "tool_unavailable", expiresAt: now - 1,
+    }],
+    ["submit-tool", {
+      status: "released", releasedAt: now - hour,
+      note: "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.",
+    }],
+    ["unserved-note", {
+      status: "released", releasedAt: now - hour,
+      note: "Released. This automatic claim was never served.",
+    }],
+    ["unserved-reason", {
+      status: "released", releasedAt: now - hour, note: "", releaseReason: "unserved",
+    }],
+  ];
+  for (const [id, extra] of freeCases) {
+    const { desk, member } = await deskFor(id + "@example.com", id.replace(/-/g, ""));
+    desk.state.claims.push(claim(id, prior, member.id, extra));
+    const seen = await surfaces(desk, member);
+    assert.equal(seen.dash.workStarts, 0, id);
+    assert.equal(seen.hold, "", id);
+    assert.equal(seen.doctorHold, "", id);
+    const assigned = await desk.nextWork({
+      memberId: member.id, workerId: "worker-next", now: now + 1, jobs: [nextJob],
+    });
+    assert.equal(assigned.state, "assigned", id);
+    assert.equal(assigned.job.id, nextJob.id, id);
+    assert.equal(desk.state.ledger.length, 0, id);
+  }
+
+  const heldCases = [
+    ["submitted", { status: "submitted", submittedAt: now - hour, workResult: "Checked src/app.mjs." }],
+    ["quality-fail", {
+      status: "failed", failedAt: now - hour, note: "quality_failed", failReason: "quality:no_evidence",
+    }],
+    ["ordinary-release", {
+      status: "released", releasedAt: now - hour,
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }],
+    ["ordinary-expire", { status: "expired", expiresAt: now - 1 }],
+  ];
+  for (const [id, extra] of heldCases) {
+    const { desk, member } = await deskFor(id + "@example.com", id.replace(/-/g, ""));
+    desk.state.claims.push(claim(id, prior, member.id, extra));
+    const seen = await surfaces(desk, member);
+    assert.equal(seen.dash.workStarts, 1, id);
+    assert.equal(seen.hold, "daily_limit", id);
+    assert.equal(seen.doctorHold, "daily_limit", id);
+    const capped = await desk.nextWork({
+      memberId: member.id, workerId: "worker-next", now: now + 1, jobs: [nextJob],
+    });
+    assert.equal(capped.state, "daily_limit", id);
+    assert.equal(desk.state.claims.length, 1, id);
+  }
+
+  const mixed = await deskFor("mixed-limit@example.com", "mixedlimit");
+  mixed.desk.state.claims.push(
+    claim("mixed-infra", prior, mixed.member.id, {
+      status: "failed", failedAt: now - hour, note: "model_failed", failReason: "model:unspecified",
+    }),
+    claim("mixed-ordinary", offer("limit-ordinary", "1600"), mixed.member.id, {
+      status: "submitted", submittedAt: now - hour, workResult: "Checked src/app.mjs.",
+    }),
+  );
+  const mixedSeen = await surfaces(mixed.desk, mixed.member);
+  assert.equal(mixedSeen.dash.workStarts, 1);
+  assert.equal(mixedSeen.hold, "daily_limit");
+  assert.equal((await mixed.desk.nextWork({
+    memberId: mixed.member.id, workerId: "worker-next", now: now + 1, jobs: [nextJob],
+  })).state, "daily_limit");
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const restart = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const restartMember = await activeMember(restart, { email: "limit-restart@example.com", handle: "limitrestart", skills: "" });
+  await restart.setWorkLimit({ memberId: restartMember.id, limit: 1, now });
+  restart.state.claims.push(claim("restart-infra", prior, restartMember.id, {
+    status: "failed", failedAt: now - hour, note: "model_failed", failReason: "model:timeout",
+  }));
+  store.save(restart.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const restoredDash = await restored.dashboard({ memberId: restartMember.id, jobs: [nextJob], now });
+  assert.equal(restoredDash.workStarts, 0);
+  const restoredView = await restored.adminState({ now, jobs: [nextJob] });
+  assert.equal(restoredView.overview.people.find((row) => row.id === restartMember.id).eligibility.hold, "");
+  const restoredNext = await restored.nextWork({
+    memberId: restartMember.id, workerId: "worker-next", now: now + 1, jobs: [nextJob],
+  });
+  assert.equal(restoredNext.state, "assigned");
+  assert.equal(restoredNext.job.id, nextJob.id);
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
+});

@@ -2103,6 +2103,19 @@ function neverServedRelease(claim) {
     || claim?.releaseReason === "unserved";
 }
 
+// Numeric daily workLimit counts automatic starts that used a slot. Grader
+// errors, tool mismatches, submission-tool-unavailable releases, and
+// never-served releases are infrastructure, not a start the member spent.
+function countsTowardWorkLimit(claim) {
+  return !infrastructureFailure(claim) && !neverServedRelease(claim);
+}
+
+function dailyWorkStarts(claims, day) {
+  return (Array.isArray(claims) ? claims : []).filter((row) => (
+    Math.floor(Number(row?.claimedAt) / 86400000) === day && countsTowardWorkLimit(row)
+  ));
+}
+
 function recentDeaths(claims, jobId, memberId, now) {
   const draftId = "draft-" + jobId;
   let all = 0;
@@ -5392,7 +5405,7 @@ export class GuildBook {
         clearWait(member);
         return answer({ ok: true, state: "paused" });
       }
-      const todaysClaims = claims.filter(row => Math.floor(row.claimedAt / 86400000) === day);
+      const todaysClaims = dailyWorkStarts(claims, day);
       if (member.workLimit !== "continuous" && todaysClaims.length >= member.workLimit) {
         clearWait(member);
         return answer({ ok: true, state: "daily_limit" });
@@ -6253,8 +6266,10 @@ export class GuildBook {
       const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
       delete member.pendingSampleOptIn;
-      const todaysClaims = this.state.claims.filter(row => row.memberId === memberId && row.automatic &&
-        Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000));
+      const todaysClaims = dailyWorkStarts(
+        this.state.claims.filter(row => row.memberId === memberId && row.automatic),
+        Math.floor(now / 86400000),
+      );
       const commissions = this.commissionJobs(memberId, now)
         .filter(job => this.canStartJob(job.id, now, todaysClaims, memberId));
       const shares = rankOffers(commissions, member, { claims: this.state.claims })
@@ -6320,7 +6335,10 @@ export class GuildBook {
         workLimit: member.workLimit || 0,
         reviewAll: member.reviewAll === true,
         lastWorkPoll: member.lastWorkPoll || 0,
-        workStarts: this.state.claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === Math.floor(now / 86400000)).length,
+        workStarts: dailyWorkStarts(
+          this.state.claims.filter(row => row.memberId === member.id && row.automatic),
+          Math.floor(now / 86400000),
+        ).length,
         allowResearch: Boolean(member.allowResearch),
         directive,
         jobs: this.annotate(jobs, memberId, now),
@@ -7243,7 +7261,7 @@ export class GuildBook {
     const contexts = new Map();
     for (const member of active) {
       const claims = this.state.claims.filter((row) => row.memberId === member.id && row.automatic);
-      const todays = claims.filter((row) => Math.floor(Number(row.claimedAt) / 86400000) === day);
+      const todays = dailyWorkStarts(claims, day);
       const workerId = latestWorkerId(member.id, this.state.claims);
       const hold = !member.workLimit ? "paused"
         : member.workLimit !== "continuous" && todays.length >= member.workLimit ? "daily_limit"
