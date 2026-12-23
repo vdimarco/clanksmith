@@ -10154,13 +10154,13 @@ test("model grader errors do not block the same worker from retrying a lead for 
     reason: "interrupted", detail: "", now: now + 3,
   })).ok, true);
 
-  const blockedTool = await qualityDesk.nextWork({
+  const retryTool = await qualityDesk.nextWork({
     memberId: qualityMember.id, workerId, now: now + 4, draftOnly: true, jobs: [jobs.qualityTool, jobs.fallbackTool],
   });
-  assert.equal(blockedTool.state, "assigned");
-  assert.equal(blockedTool.job.id, jobs.fallbackTool.id);
+  assert.equal(retryTool.state, "assigned");
+  assert.equal(retryTool.job.id, jobs.qualityTool.id);
   assert.equal((await qualityDesk.updateWorkerDraft({
-    action: "failed", memberId: qualityMember.id, workerId, claimId: blockedTool.claimId,
+    action: "failed", memberId: qualityMember.id, workerId, claimId: retryTool.claimId,
     reason: "interrupted", detail: "", now: now + 5,
   })).ok, true);
 
@@ -10191,16 +10191,16 @@ test("model grader errors do not block the same worker from retrying a lead for 
     action: "failed", memberId: member.id, workerId, claimId: restoredRetry.claimId,
     reason: "interrupted", detail: "", now: now + 1,
   })).ok, true);
-  const restoredBlocked = await restored.nextWork({
-    memberId: member.id, workerId: workerId + "-other", now: now + 2, draftOnly: true, jobs: [jobs.qualityTool],
+  const restoredRetryTool = await restored.nextWork({
+    memberId: member.id, workerId, now: now + 2, draftOnly: true, jobs: [jobs.qualityTool],
   });
-  assert.equal(restoredBlocked.state, "assigned");
-  assert.equal(restoredBlocked.job.id, jobs.qualityTool.id);
-  const sameWorkerBlocked = await qualityDesk.nextWork({
-    memberId: qualityMember.id, workerId, now: now + 7, draftOnly: true, jobs: [jobs.qualityTool],
+  assert.equal(restoredRetryTool.state, "assigned");
+  assert.equal(restoredRetryTool.job.id, jobs.qualityTool.id);
+  const stillBlocked = await qualityDesk.nextWork({
+    memberId: qualityMember.id, workerId, now: now + 7, draftOnly: true, jobs: [jobs.qualityBare],
   });
-  assert.equal(sameWorkerBlocked.state, "waiting");
-  assert.equal(sameWorkerBlocked.reason, "no_eligible_work");
+  assert.equal(stillBlocked.state, "waiting");
+  assert.equal(stillBlocked.reason, "no_eligible_work");
   assert.equal(restored.state.ledger.length, 0);
 });
 
@@ -10525,4 +10525,143 @@ test("infrastructure failures and unserved releases are not active declined sour
   const restoredPerson = restoredView.overview.people.find((row) => row.id === member.id);
   assert.equal(restoredPerson.eligibility.reasons.declined, undefined);
   assert.equal(restored.state.ledger.length, 0);
+});
+
+test("infrastructure failures do not block the same worker from retrying a paying lead for 24 hours", async () => {
+  const now = Date.parse("2026-12-23T04:00:00Z");
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const workerId = "8836d75b-repeat-infra";
+  const prior = now - 7 * hour;
+  const offer = (id, reward, extra = {}) => ({
+    id, title: id, amount: reward, currency: "USD", payerName: "Immunefi",
+    payLine: reward + " USD posted reward",
+    workBrief: (extra.requiredTool ? "Use " + extra.requiredTool + ". " : "") + "Read the public scope on a local checkout.",
+    url: "https://immunefi.com/bounty/" + id, validUntil: now + 14 * day,
+    testMode: "local", draftCompatible: true, ...extra,
+  });
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || workerId, automatic: true, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt, expiresAt: extra.expiresAt, ...extra,
+  });
+  const failed = (id, job, memberId, failReason, extra = {}) => claim(id, job, memberId, {
+    status: "failed",
+    claimedAt: extra.claimedAt ?? (now - 2 * hour),
+    failedAt: extra.failedAt ?? (now - 2 * hour),
+    expiresAt: extra.expiresAt ?? (now - hour),
+    note: extra.note || (String(failReason).startsWith("model") || failReason === "model_failed" ? "model_failed" : "quality_failed"),
+    failReason,
+    ...extra,
+  });
+  const jobs = {
+    toolLead: offer("lead-repeat-infra-tool", "5000", { requiredTool: "anvil" }),
+    evidenceLead: offer("lead-repeat-infra-evidence", "2400"),
+    bareLead: offer("lead-repeat-infra-bare", "2300"),
+    fallbackMissing: offer("lead-repeat-infra-fallback-missing", "120"),
+    fallbackReported: offer("lead-repeat-infra-fallback-reported", "110"),
+    fallbackEvidence: offer("lead-repeat-infra-fallback-evidence", "100"),
+    fallbackBare: offer("lead-repeat-infra-fallback-bare", "90"),
+  };
+
+  const desk = book();
+  const member = await activeMember(desk, { email: "repeat-infra@example.com", handle: "repeatinfra", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  desk.state.claims.push(
+    failed("infra-tool", jobs.toolLead, member.id, "quality:tool_unavailable"),
+    failed("infra-evidence", jobs.evidenceLead, member.id, "quality:no_evidence", {
+      claimedAt: prior, failedAt: prior, expiresAt: prior,
+    }),
+    failed("infra-bare", jobs.bareLead, member.id, "quality_failed", {
+      claimedAt: prior, failedAt: prior, expiresAt: prior,
+    }),
+  );
+  assert.equal(desk.startBlock(jobs.toolLead.id, now, [], member.id), "");
+  assert.equal(desk.startBlock(jobs.evidenceLead.id, now, [], member.id), "");
+  assert.equal(desk.startBlock(jobs.bareLead.id, now, [], member.id), "");
+
+  const missingTool = await desk.nextWork({
+    memberId: member.id, workerId, now, draftOnly: true,
+    jobs: [jobs.toolLead, jobs.fallbackMissing], tools: ["git"],
+  });
+  assert.equal(missingTool.state, "assigned");
+  assert.equal(missingTool.job.id, jobs.fallbackMissing.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: missingTool.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+
+  const reported = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 2, draftOnly: true,
+    jobs: [jobs.toolLead, jobs.fallbackReported], tools: ["anvil", "git"],
+  });
+  assert.equal(reported.state, "assigned");
+  assert.equal(reported.job.id, jobs.toolLead.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: reported.claimId,
+    reason: "interrupted", detail: "", now: now + 3,
+  })).ok, true);
+
+  const blockedEvidence = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 4, draftOnly: true,
+    jobs: [jobs.evidenceLead, jobs.fallbackEvidence], tools: ["anvil", "git"],
+  });
+  assert.equal(blockedEvidence.state, "assigned");
+  assert.equal(blockedEvidence.job.id, jobs.fallbackEvidence.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: blockedEvidence.claimId,
+    reason: "interrupted", detail: "", now: now + 5,
+  })).ok, true);
+
+  const blockedBare = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 6, draftOnly: true,
+    jobs: [jobs.bareLead, jobs.fallbackBare], tools: ["anvil", "git"],
+  });
+  assert.equal(blockedBare.state, "assigned");
+  assert.equal(blockedBare.job.id, jobs.fallbackBare.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId, claimId: blockedBare.claimId,
+    reason: "interrupted", detail: "", now: now + 7,
+  })).ok, true);
+
+  const onlyEvidence = await desk.nextWork({
+    memberId: member.id, workerId, now: now + 8, draftOnly: true,
+    jobs: [jobs.evidenceLead], tools: ["anvil", "git"],
+  });
+  assert.equal(onlyEvidence.state, "waiting");
+  assert.equal(onlyEvidence.reason, "no_eligible_work");
+
+  const restartDisk = memoryDisk();
+  const restartStore = new StateStore(restartDisk, emptyBook, emptyBook);
+  const restartDesk = new GuildBook(restartStore.state, { persist: (state) => restartStore.save(state) });
+  const restartMember = await activeMember(restartDesk, { email: "repeat-infra-restart@example.com", handle: "repeatinfrarestart", skills: "" });
+  await restartDesk.setWorkLimit({ memberId: restartMember.id, limit: "continuous", now });
+  restartDesk.state.members.find((row) => row.id === restartMember.id).tools = ["anvil", "git"];
+  restartDesk.state.claims.push(
+    failed("infra-tool", jobs.toolLead, restartMember.id, "quality:tool_unavailable"),
+    failed("infra-bare", jobs.bareLead, restartMember.id, "quality_failed", {
+      claimedAt: prior, failedAt: prior, expiresAt: prior,
+    }),
+  );
+  restartStore.save(restartDesk.state);
+  const restored = new GuildBook(new StateStore(restartDisk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const restoredRetry = await restored.nextWork({
+    memberId: restartMember.id, workerId, now: now + 9, draftOnly: true,
+    jobs: [jobs.toolLead], tools: ["anvil", "git"],
+  });
+  assert.equal(restoredRetry.state, "assigned");
+  assert.equal(restoredRetry.job.id, jobs.toolLead.id);
+  assert.equal((await restored.updateWorkerDraft({
+    action: "failed", memberId: restartMember.id, workerId, claimId: restoredRetry.claimId,
+    reason: "interrupted", detail: "", now: now + 10,
+  })).ok, true);
+  const restoredBlocked = await restored.nextWork({
+    memberId: restartMember.id, workerId, now: now + 11, draftOnly: true,
+    jobs: [jobs.bareLead], tools: ["anvil", "git"],
+  });
+  assert.equal(restoredBlocked.state, "waiting");
+  assert.equal(restoredBlocked.reason, "no_eligible_work");
+  assert.equal(restored.state.ledger.length, 0);
+  assert.equal(restored.state.settings.memberBps, 8000);
 });
