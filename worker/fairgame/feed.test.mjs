@@ -303,8 +303,8 @@ test("one owner-requested compact delivery retains the original claim, brief, de
   await call(path, "admin", requestPlan);
   assert.equal((await poll()).state, "waiting");
   assert.equal(claim.compactRequestedAt, undefined);
-  for (let i = 0; i < 2; i++) book.state.claims.push({ id: crypto.randomUUID(), memberId, workerId: id,
-    jobId: "draft-fixture-" + i, status: "failed", automatic: true, failedAt: stamp - 5000, failReason: "model:empty" });
+  for (let i = 0; i < 3; i++) book.state.claims.push({ id: crypto.randomUUID(), memberId, workerId: id,
+    jobId: "draft-fixture-" + i, status: "failed", automatic: true, failedAt: stamp - 5000, failReason: "quality:no_evidence" });
   const hold = async () => (await (await call(path, "admin")).json()).plan.paidPauseUntil;
   const before = await hold();
   assert.ok(before > stamp);
@@ -334,7 +334,7 @@ test("one owner-requested compact delivery retains the original claim, brief, de
   assert.equal(await hold(), before);
   assert.equal(claim.failedAt, stamp);
   assert.equal(claim.status, "submitted");
-  assert.equal(book.state.claims.length, 3);
+  assert.equal(book.state.claims.length, 4);
   assert.equal(book.state.ledger.length, 0);
   assert.equal((await poll()).state, "waiting");
 });
