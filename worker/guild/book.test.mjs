@@ -6430,11 +6430,11 @@ test("two quality_failed outcomes in a day across two workers hold that job", as
   assert.equal((expired.overview.failureHolds || []).some((item) => item.jobId === held.id), false);
   assert.equal(expired.overview.eligibility.reasons.failure_hold, undefined);
 
-  // Death cooldown counts these failures from expiresAt, which is later than failedAt.
-  // After that existing window also ends, the job can be served again.
+  // Death cooldown counts these failures from failedAt.
+  // After that window also ends, the job can be served again.
   const deathUntil = Math.max(...desk.state.claims
     .filter((claim) => claim.sourceJobId === held.id)
-    .map((claim) => Number(claim.expiresAt))) + day;
+    .map((claim) => Number(claim.failedAt))) + day;
   const later = await pull(third, "worker-c", Math.max(row.holdUntil, deathUntil) + 1, [held]);
   assert.equal(later.state, "assigned");
   assert.equal(later.job.id, held.id);
@@ -6511,11 +6511,14 @@ test("three counted quality failures hold a job, and two from one worker do not"
   assert.equal(pair.count, 2);
   assert.equal(pair.workers, 2);
   assert.equal(view.overview.eligibility.reasons.failure_hold, 2);
+  // Two quality failures from one worker still skip failure hold, and they
+  // start the pool-wide death cooldown from failedAt while expiresAt is ahead.
+  assert.equal(desk.startBlock(once.id, now + 9, [], member.id), "death_cooldown");
   const taken = await desk.nextWork({
     memberId: member.id, workerId: "worker-c", now: now + 9, draftOnly: true, jobs: [once, thrice, mixed],
   });
-  assert.equal(taken.state, "assigned");
-  assert.equal(taken.job.id, once.id);
+  assert.equal(taken.state, "waiting");
+  assert.notEqual(taken.job?.id, once.id);
   assert.equal(desk.state.ledger.length, 0);
   assert.equal(desk.state.settings.memberBps, 8000);
 });
@@ -9848,12 +9851,12 @@ test("infrastructure failures and never-served releases stay startable, while re
   assert.equal(desk.startBlock(jobs.quality.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.expired.id, now, todays, member.id), "death_cooldown");
   assert.equal(desk.startBlock(jobs.abandoned.id, now, todays, member.id), "death_cooldown");
-  assert.equal(desk.startBlock(jobs.sameDayQuality.id, now, todays, member.id), "already_claimed");
+  assert.equal(desk.startBlock(jobs.sameDayQuality.id, now, todays, member.id), "death_cooldown");
 
   const view = await desk.adminState({ now, jobs: Object.values(jobs) });
   const person = view.overview.people.find((row) => row.id === member.id);
-  assert.equal(person.eligibility.reasons.death_cooldown, 3);
-  assert.equal(person.eligibility.reasons.already_claimed, 1);
+  assert.equal(person.eligibility.reasons.death_cooldown, 4);
+  assert.equal(person.eligibility.reasons.already_claimed, undefined);
 
   const retry = await desk.nextWork({ memberId: other.id, workerId: "worker-retry", now, draftOnly: true, jobs: [jobs.modelStar] });
   assert.equal(retry.state, "assigned");
@@ -9901,6 +9904,7 @@ test("infrastructure failures and never-served releases stay startable, while re
   assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
   assert.equal(restored.startBlock(jobs.modelBare.id, now, [], member.id), "");
   assert.equal(restored.startBlock(jobs.quality.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.sameDayQuality.id, now, [], member.id), "death_cooldown");
   assert.equal(restored.state.ledger.length, 0);
 });
 
@@ -10071,5 +10075,103 @@ test("model grader errors do not block the same worker from retrying a lead for 
   });
   assert.equal(sameWorkerBlocked.state, "waiting");
   assert.equal(sameWorkerBlocked.reason, "no_eligible_work");
+  assert.equal(restored.state.ledger.length, 0);
+});
+
+test("a fresh quality failure starts death cooldown from failedAt", async () => {
+  const now = Date.parse("2026-12-23T02:00:00Z");
+  const hour = 3_600_000;
+  const window = 30 * 60 * 1000;
+  const offer = (id, reward) => ({
+    id, title: id, amount: reward, currency: "USD", payerName: "Immunefi",
+    payLine: reward + " USD posted reward",
+    workBrief: "Read the public scope on a local checkout.",
+    url: "https://immunefi.com/bounty/" + id, validUntil: now + 14 * 24 * hour,
+    testMode: "local", draftCompatible: true,
+  });
+  const failed = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || "worker-a", automatic: true, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title, status: "failed",
+    claimedAt: extra.claimedAt ?? (now - 1000), expiresAt: extra.expiresAt ?? (now + window),
+    ...extra,
+  });
+  const jobs = {
+    mine: offer("death-failedat-mine", "1800"),
+    pair: offer("death-failedat-pair", "1700"),
+    fallbackExpiry: offer("death-fallback-expiry", "1600"),
+    fallbackRelease: offer("death-fallback-release", "1500"),
+    modelBare: offer("death-failedat-model-bare", "1400"),
+    modelStar: offer("death-failedat-model-star", "1300"),
+    toolMiss: offer("death-failedat-tool", "1200"),
+    plain: offer("death-failedat-plain", "1000"),
+  };
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "failedat-death@example.com", handle: "failedatdeath", skills: "" });
+  const other = await activeMember(desk, { email: "failedat-next@example.com", handle: "failedatnext", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now });
+  desk.state.claims.push(
+    failed("mine-1", jobs.mine, member.id, {
+      failedAt: now - 500, note: "quality_failed", failReason: "quality:no_evidence",
+    }),
+    failed("pair-1", jobs.pair, member.id, {
+      failedAt: now - 800, note: "quality_failed", failReason: "quality:placeholder",
+    }),
+    failed("pair-2", jobs.pair, other.id, {
+      workerId: "worker-b", failedAt: now - 400, note: "quality_failed", failReason: "quality:too_short",
+    }),
+    failed("fallback-expiry", jobs.fallbackExpiry, member.id, {
+      expiresAt: now - hour, note: "quality_failed", failReason: "quality:no_evidence",
+    }),
+    failed("fallback-release", jobs.fallbackRelease, member.id, {
+      releasedAt: now - hour, expiresAt: now + window, note: "quality_failed", failReason: "quality:no_evidence",
+    }),
+    failed("infra-bare", jobs.modelBare, member.id, {
+      failedAt: now - 500, note: "model_failed", failReason: "model_failed",
+    }),
+    failed("infra-star", jobs.modelStar, member.id, {
+      failedAt: now - 500, note: "model_failed", failReason: "model:timeout",
+    }),
+    failed("infra-tool", jobs.toolMiss, member.id, {
+      failedAt: now - 500, note: "quality_failed", failReason: "quality:tool_unavailable",
+    }),
+  );
+
+  const todays = desk.state.claims.filter((row) => row.memberId === member.id);
+  assert.equal(desk.startBlock(jobs.mine.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.mine.id, now, [], other.id), "");
+  assert.equal(desk.startBlock(jobs.pair.id, now, [], other.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.pair.id, now, [], ""), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.fallbackExpiry.id, now, todays, member.id), "death_cooldown");
+  assert.equal(desk.startBlock(jobs.fallbackRelease.id, now, todays, member.id), "death_cooldown");
+  for (const job of [jobs.modelBare, jobs.modelStar, jobs.toolMiss]) {
+    assert.equal(desk.startBlock(job.id, now, todays, member.id), "", job.id);
+    assert.equal(desk.startBlock(job.id, now, [], other.id), "", job.id);
+  }
+
+  const skipped = await desk.nextWork({
+    memberId: member.id, workerId: "worker-quality", now, draftOnly: true, jobs: [jobs.mine, jobs.plain],
+  });
+  assert.equal(skipped.state, "assigned");
+  assert.equal(skipped.job.id, jobs.plain.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId: "worker-quality", claimId: skipped.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+  const infraRetry = await desk.nextWork({
+    memberId: member.id, workerId: "worker-infra", now: now + 2, draftOnly: true, jobs: [jobs.modelStar],
+  });
+  assert.equal(infraRetry.state, "assigned");
+  assert.equal(infraRetry.job.id, jobs.modelStar.id);
+
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(restored.startBlock(jobs.mine.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.pair.id, now, [], ""), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.modelBare.id, now, [], other.id), "");
   assert.equal(restored.state.ledger.length, 0);
 });

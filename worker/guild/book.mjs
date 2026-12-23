@@ -2126,7 +2126,9 @@ function recentDeaths(claims, jobId, memberId, now) {
     if (isWorkerBusyDecline(claim)) continue;
     if (neverServedRelease(claim)) continue;
     if (infrastructureFailure(claim)) continue;
-    const at = Number(claim.releasedAt || claim.expiresAt);
+    // A quality failure stores failedAt and leaves expiresAt ~25–30 minutes ahead.
+    // Count the death from the failure, then fall back for older claims.
+    const at = Number((claim.status === "failed" ? claim.failedAt : 0) || claim.releasedAt || claim.expiresAt);
     if (!Number.isFinite(at)) continue;
     const age = now - at;
     if (age < 0 || age > DEATH_ALL_MS) continue;
@@ -2737,8 +2739,9 @@ function toolHoldRows(holds) {
 // 7 days after the later one. Grader errors (model_failed, model:*)
 // and worker tool mismatches (quality:tool_unavailable) stay in failure
 // telemetry and tool holds, and they do not count toward this job hold.
-// Death cooldown misses these while expiresAt is still ahead. The records
-// already exist. Nothing new is stored, and failure counts stay as they are.
+// Death cooldown counts these from failedAt, including while expiresAt is still
+// ahead. The records already exist. Nothing new is stored, and failure counts
+// stay as they are.
 const FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const FAILURE_HOLD_LONG_MS = 7 * FAILURE_HOLD_MS;
 const FAILURE_HOLD_LIST_CAP = 20;
