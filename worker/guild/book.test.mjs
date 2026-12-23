@@ -10203,3 +10203,190 @@ test("model grader errors do not block the same worker from retrying a lead for 
   assert.equal(sameWorkerBlocked.reason, "no_eligible_work");
   assert.equal(restored.state.ledger.length, 0);
 });
+
+test("infrastructure failures and unserved releases do not record a member give-up skip", async () => {
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const now = Date.parse("2026-12-23T03:00:00Z");
+  const offer = (id, reward, extra = {}) => ({
+    id,
+    title: id,
+    workBrief: (extra.requiredTool ? "Use " + extra.requiredTool + ". " : "") + "Draft a private proposal for " + id + ". Stay on a local checkout.",
+    payLine: reward + " USD posted reward",
+    amount: reward,
+    currency: "USD",
+    payerName: "Immunefi",
+    url: "https://immunefi.com/bug-bounty/" + id + "/information",
+    validUntil: now + 30 * day,
+    testMode: "local",
+    draftCompatible: true,
+    ...extra,
+  });
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || "worker-a", automatic: extra.automatic !== false, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt, expiresAt: extra.expiresAt, ...extra,
+  });
+  const giveUp = (at) => ({ at, until: at + day, mark: "keep" });
+
+  const jobs = {
+    toolIdle: offer("giveup-tool-idle", "2400"),
+    toolGiveUp: offer("giveup-tool-stamp", "2300"),
+    staleGiveUp: offer("giveup-stale-stamp", "2200"),
+    unservedGiveUp: offer("giveup-unserved-stamp", "2100"),
+    ordinary: offer("giveup-ordinary", "1500"),
+    evidence: offer("giveup-no-evidence", "1400"),
+    anvil: offer("giveup-anvil", "5000", { requiredTool: "anvil" }),
+    plain: offer("giveup-plain", "1000"),
+  };
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "giveup-infra@example.com", handle: "giveupinfra", skills: "" });
+  const other = await activeMember(desk, { email: "giveup-other@example.com", handle: "giveupother", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now });
+
+  const opened = await desk.nextWork({
+    memberId: member.id, workerId: "worker-a", now, draftOnly: true, jobs: [jobs.toolIdle],
+  });
+  assert.equal(opened.job.id, jobs.toolIdle.id);
+  const idleClaim = desk.state.claims.find((row) => row.id === opened.claimId);
+  const checked = await desk.checkWork({
+    memberId: member.id,
+    claimId: opened.claimId,
+    result: "The submission tool was unavailable, so this draft could not be finished.",
+    now: now + 1,
+  });
+  assert.equal(checked.pass, false);
+  assert.equal(idleClaim.qualityMiss, "tool_unavailable");
+  const releasedAt = now + 2;
+  const idleAt = releasedAt - DRAFT_IDLE_MS - 1;
+  idleClaim.claimedAt = idleAt;
+  idleClaim.progressAt = idleAt;
+  idleClaim.servedAt = idleAt;
+  idleClaim.expiresAt = releasedAt + 4 * hour;
+  await desk.nextWork({
+    memberId: member.id, workerId: "worker-a", now: releasedAt, draftOnly: true, jobs: [],
+  });
+  assert.equal(idleClaim.status, "released");
+  assert.equal(idleClaim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.equal(idleClaim.qualityMiss, "tool_unavailable");
+  assert.equal(idleClaim.giveUp, undefined);
+
+  const retry = await desk.nextWork({
+    memberId: member.id, workerId: "worker-a", now: releasedAt + 1, draftOnly: true, jobs: [jobs.toolIdle],
+  });
+  assert.equal(retry.state, "assigned");
+  assert.equal(retry.job.id, jobs.toolIdle.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: member.id, workerId: "worker-a", claimId: retry.claimId,
+    reason: "interrupted", detail: "", now: releasedAt + 2,
+  })).ok, true);
+
+  const stampAt = releasedAt + 3;
+  const stampCases = [
+    ["tool-stamp", jobs.toolGiveUp, {
+      status: "released", claimedAt: stampAt - 2 * hour, releasedAt: stampAt, expiresAt: stampAt + hour,
+      qualityMiss: "tool_unavailable",
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+      giveUp: giveUp(stampAt),
+    }],
+    ["stale-stamp", jobs.staleGiveUp, {
+      automatic: false, status: "released", claimedAt: stampAt - 2 * hour, releasedAt: stampAt, expiresAt: stampAt + hour,
+      note: "Released. The saved write-up said the submission tool was unavailable, so this claim is not repeated.",
+      giveUp: giveUp(stampAt),
+    }],
+    ["unserved-stamp", jobs.unservedGiveUp, {
+      status: "released", claimedAt: stampAt - 2 * hour, releasedAt: stampAt, expiresAt: stampAt + hour,
+      note: "Released. This automatic claim was never served.",
+      releaseReason: "unserved",
+      giveUp: giveUp(stampAt),
+    }],
+  ];
+  for (const [id, job, extra] of stampCases) {
+    const stampDesk = book();
+    const stampMember = await activeMember(stampDesk, { email: id + "@example.com", handle: id.replace(/-/g, ""), skills: "" });
+    await stampDesk.setWorkLimit({ memberId: stampMember.id, limit: "continuous", now: stampAt });
+    stampDesk.state.claims.push(claim(id, job, stampMember.id, extra));
+    const taken = await stampDesk.nextWork({
+      memberId: stampMember.id, workerId: "worker-other", now: stampAt + 1, draftOnly: true, jobs: [job],
+    });
+    assert.equal(taken.state, "assigned", job.id);
+    assert.equal(taken.job.id, job.id);
+  }
+
+  const ordinaryAt = stampAt + 2;
+  const ordinaryOpen = await desk.nextWork({
+    memberId: member.id, workerId: "worker-ordinary", now: ordinaryAt, draftOnly: true, jobs: [jobs.ordinary],
+  });
+  assert.equal(ordinaryOpen.job.id, jobs.ordinary.id);
+  const ordinaryClaim = desk.state.claims.find((row) => row.id === ordinaryOpen.claimId);
+  ordinaryClaim.expiresAt = ordinaryAt + 4 * hour;
+  const ordinaryReleased = ordinaryAt + DRAFT_IDLE_MS;
+  await desk.nextWork({
+    memberId: member.id, workerId: "worker-ordinary", now: ordinaryReleased, draftOnly: true, jobs: [],
+  });
+  assert.equal(ordinaryClaim.status, "released");
+  assert.equal(ordinaryClaim.note, "Released back to the queue. No draft progress, so nobody has to act.");
+  assert.ok(ordinaryClaim.giveUp && ordinaryClaim.giveUp.until > ordinaryReleased && ordinaryClaim.giveUp.until <= ordinaryReleased + day);
+  const ordinaryLater = ordinaryReleased + 7 * hour;
+  const ordinaryAgain = await desk.nextWork({
+    memberId: member.id, workerId: "worker-ordinary", now: ordinaryLater, draftOnly: true, jobs: [jobs.ordinary],
+  });
+  assert.notEqual(ordinaryAgain.job?.id, jobs.ordinary.id);
+  const ordinarySibling = await desk.nextWork({
+    memberId: member.id, workerId: "worker-ordinary-b", now: ordinaryLater + 1, draftOnly: true, jobs: [jobs.ordinary],
+  });
+  assert.notEqual(ordinarySibling.job?.id, jobs.ordinary.id);
+
+  const evidenceOpen = await desk.nextWork({
+    memberId: member.id, workerId: "worker-evidence", now: ordinaryLater + 2, draftOnly: true, jobs: [jobs.evidence],
+  });
+  assert.equal(evidenceOpen.job.id, jobs.evidence.id);
+  const evidenceClaim = desk.state.claims.find((row) => row.id === evidenceOpen.claimId);
+  evidenceClaim.qualityMiss = "no_evidence";
+  const evidenceReleased = ordinaryLater + 4;
+  const evidenceIdleAt = evidenceReleased - DRAFT_IDLE_MS - 1;
+  evidenceClaim.claimedAt = evidenceIdleAt;
+  evidenceClaim.progressAt = evidenceIdleAt;
+  evidenceClaim.servedAt = evidenceIdleAt;
+  evidenceClaim.expiresAt = evidenceReleased + 4 * hour;
+  await desk.nextWork({
+    memberId: member.id, workerId: "worker-evidence", now: evidenceReleased, draftOnly: true, jobs: [],
+  });
+  assert.equal(evidenceClaim.status, "released");
+  assert.equal(evidenceClaim.qualityMiss, "no_evidence");
+  assert.ok(evidenceClaim.giveUp && evidenceClaim.giveUp.until > evidenceReleased);
+  const evidenceLater = evidenceReleased + 7 * hour;
+  const evidenceAgain = await desk.nextWork({
+    memberId: member.id, workerId: "worker-evidence", now: evidenceLater, draftOnly: true, jobs: [jobs.evidence],
+  });
+  assert.notEqual(evidenceAgain.job?.id, jobs.evidence.id);
+
+  const outsider = await desk.nextWork({
+    memberId: other.id, workerId: "outsider", now: ordinaryLater + 3, draftOnly: true, jobs: [jobs.ordinary],
+  });
+  assert.equal(outsider.state, "assigned");
+  assert.equal(outsider.job.id, jobs.ordinary.id);
+
+  const tools = book();
+  const limited = await activeMember(tools, { email: "giveup-tool@example.com", handle: "giveuptool", skills: "" });
+  await tools.setWorkLimit({ memberId: limited.id, limit: "continuous", now });
+  const skippedTool = await tools.nextWork({
+    memberId: limited.id, workerId: "tool-gate", now, draftOnly: true, jobs: [jobs.anvil], tools: ["git"],
+  });
+  assert.notEqual(skippedTool.job?.id, jobs.anvil.id);
+
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  const keptIdle = restored.state.claims.find((row) => row.id === idleClaim.id);
+  assert.equal(keptIdle.giveUp, undefined);
+  const restoredOrdinary = await restored.nextWork({
+    memberId: member.id, workerId: "worker-ordinary", now: ordinaryLater + 4, draftOnly: true, jobs: [jobs.ordinary],
+  });
+  assert.notEqual(restoredOrdinary.job?.id, jobs.ordinary.id);
+  assert.equal(restored.state.ledger.length, 0);
+});
