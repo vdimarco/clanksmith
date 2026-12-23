@@ -2052,6 +2052,7 @@ function shouldExtend(claim, member, now) {
 
 function noteDraftMiss(state, claim, now) {
   if (isMarketDraft(claim) || !isTrackedClaim(claim) || claim.draftMissed || claim.submittedAt) return;
+  if (infrastructureFailure(claim)) return;
   // A rework hold clears submittedAt, so its timeout looks like a fresh draft that was
   // abandoned. The Guild asked for that revision. It does not count toward draft cooldown.
   if (currentReworkAt(claim) || claim.reworkPrior) return;
