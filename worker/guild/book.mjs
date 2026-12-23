@@ -2370,6 +2370,7 @@ function offerMark(job, claim) {
 }
 
 function gaveUpRelease(claim) {
+  if (infrastructureFailure(claim) || neverServedRelease(claim)) return false;
   if (claim?.declined === true) return true;
   const note = String(claim?.note || "");
   if (note.startsWith(DECLINE_NOTE_PREFIX)) return true;
@@ -2410,6 +2411,7 @@ function workerBusyBlocksWorker(claim, workerId, now) {
 
 // True while this claim should keep its job from the member who gave it up.
 function claimBlocksJob(claim, job, now, workerId) {
+  if (infrastructureFailure(claim) || neverServedRelease(claim)) return false;
   if (isWorkerBusyDecline(claim)) {
     if (!workerBusyBlocksWorker(claim, workerId, now)) return false;
     return !offerChanged(claim, job);
