@@ -28,7 +28,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, infrastructureFailure, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -2099,26 +2099,6 @@ const WORKER_BUSY_COOLDOWN_MS = 15 * 60 * 1000;
 function neverServedRelease(claim) {
   return /never served/i.test(String(claim?.note || ""))
     || claim?.releaseReason === "unserved";
-}
-
-// Grader errors and worker tool mismatches are infrastructure failures, not
-// issue deaths. Matches the offer prior-miss, failure-hold, and paid-draft
-// pause exclusions for model_failed, model:*, and quality:tool_unavailable.
-// An automatic draft that already missed for a missing tool, then was released
-// or expired, is the same mismatch.
-function infrastructureFailure(claim) {
-  if (
-    claim?.automatic === true
-    && (claim.status === "released" || claim.status === "expired")
-    && claim.qualityMiss === "tool_unavailable"
-  ) return true;
-  if (claim?.status !== "failed") return false;
-  const failReason = String(claim.failReason || "");
-  const note = String(claim.note || "");
-  if (failReason === "quality:tool_unavailable") return true;
-  if (failReason === "model_failed" || failReason.startsWith("model:")) return true;
-  if (failReason) return false;
-  return note === "model_failed" || note.startsWith("model:");
 }
 
 function recentDeaths(claims, jobId, memberId, now) {

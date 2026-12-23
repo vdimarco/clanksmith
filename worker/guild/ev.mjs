@@ -681,8 +681,8 @@ function issueLevelDecline(claim) {
 // issue misses. book.mjs already keeps model_failed, model:*, and
 // quality:tool_unavailable out of job failure holds and paid-draft pauses.
 // An automatic draft that already missed for a missing tool, then was released
-// or expired, is the same mismatch.
-function infrastructureFailure(claim) {
+// or expired, is the same mismatch. book.mjs uses this for death cooldown.
+export function infrastructureFailure(claim) {
   if (
     claim?.automatic === true
     && (claim.status === "released" || claim.status === "expired")
