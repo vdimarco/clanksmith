@@ -10092,3 +10092,115 @@ test("model grader errors do not block the same worker from retrying a lead for 
   assert.equal(sameWorkerBlocked.reason, "no_eligible_work");
   assert.equal(restored.state.ledger.length, 0);
 });
+
+test("released and expired automatic tool_unavailable drafts do not start death cooldown", async () => {
+  const now = Date.parse("2026-12-23T02:00:00Z");
+  const hour = 3_600_000;
+  const offer = (id, reward, tool = "") => ({
+    id, title: id, amount: reward, currency: "USD", payerName: "Immunefi",
+    payLine: reward + " USD posted reward",
+    workBrief: (tool ? "Use " + tool + ". " : "") + "Read the public scope on a local checkout.",
+    url: "https://immunefi.com/bounty/" + id, validUntil: now + 14 * 24 * hour,
+    testMode: "local", draftCompatible: true, ...(tool ? { requiredTool: tool } : {}),
+  });
+  const claim = (id, job, memberId, extra) => ({
+    id, memberId, workerId: extra.workerId || "worker-a", automatic: extra.automatic !== false, submittedAt: 0,
+    jobId: "draft-" + job.id, sourceJobId: job.id, title: job.title,
+    claimedAt: extra.claimedAt, expiresAt: extra.expiresAt, ...extra,
+  });
+  const jobs = {
+    toolReleased: offer("death-tool-released", "2400", "anvil"),
+    toolExpired: offer("death-tool-expired", "2300", "anvil"),
+    evidenceReleased: offer("death-evidence-released", "1800"),
+    evidenceExpired: offer("death-evidence-expired", "1700"),
+    ordinaryReleased: offer("death-ordinary-released", "1600"),
+    ordinaryExpired: offer("death-ordinary-expired", "1500"),
+    manualReleased: offer("death-manual-tool-released", "1400"),
+    plain: offer("death-tool-plain", "1000"),
+  };
+
+  const disk = memoryDisk();
+  const store = new StateStore(disk, emptyBook, emptyBook);
+  const desk = new GuildBook(store.state, { persist: (state) => store.save(state) });
+  const member = await activeMember(desk, { email: "tool-abandon@example.com", handle: "toolabandon", skills: "" });
+  const other = await activeMember(desk, { email: "tool-next@example.com", handle: "toolnext", skills: "" });
+  await desk.setWorkLimit({ memberId: member.id, limit: "continuous", now });
+  await desk.setWorkLimit({ memberId: other.id, limit: "continuous", now });
+  desk.state.claims.push(
+    claim("tool-rel", jobs.toolReleased, member.id, {
+      status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "tool_unavailable", note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }),
+    claim("tool-exp", jobs.toolExpired, member.id, {
+      status: "expired", claimedAt: now - 2 * hour, expiresAt: now - hour, qualityMiss: "tool_unavailable",
+    }),
+    claim("evidence-rel", jobs.evidenceReleased, member.id, {
+      status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "no_evidence", note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }),
+    claim("evidence-exp", jobs.evidenceExpired, member.id, {
+      status: "expired", claimedAt: now - 2 * hour, expiresAt: now - hour, qualityMiss: "no_evidence",
+    }),
+    claim("ordinary-rel", jobs.ordinaryReleased, member.id, {
+      status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      note: "Released back to the queue. No draft progress, so nobody has to act.",
+    }),
+    claim("ordinary-exp", jobs.ordinaryExpired, member.id, {
+      status: "expired", claimedAt: now - 2 * hour, expiresAt: now - hour,
+    }),
+    claim("manual-rel", jobs.manualReleased, member.id, {
+      automatic: false, status: "released", claimedAt: now - 2 * hour, releasedAt: now - hour, expiresAt: now + hour,
+      qualityMiss: "tool_unavailable",
+    }),
+  );
+
+  const todays = desk.state.claims.filter((row) => row.memberId === member.id);
+  for (const job of [jobs.toolReleased, jobs.toolExpired]) {
+    assert.equal(desk.startBlock(job.id, now, todays, member.id), "", job.id);
+    assert.equal(desk.startBlock(job.id, now, [], other.id), "", job.id);
+    assert.equal(desk.startBlock(job.id, now, [], ""), "", job.id);
+  }
+  for (const job of [jobs.evidenceReleased, jobs.evidenceExpired, jobs.ordinaryReleased, jobs.ordinaryExpired, jobs.manualReleased]) {
+    assert.equal(desk.startBlock(job.id, now, todays, member.id), "death_cooldown", job.id);
+  }
+
+  const view = await desk.adminState({ now, jobs: Object.values(jobs) });
+  const person = view.overview.people.find((row) => row.id === member.id);
+  assert.equal(person.eligibility.reasons.death_cooldown, 5);
+  assert.equal((view.overview.failureHolds || []).length, 0);
+  assert.equal((view.overview.paidDraftPauses || []).length, 0);
+
+  const retryReleased = await desk.nextWork({
+    memberId: other.id, workerId: "worker-anvil", now, draftOnly: true,
+    jobs: [jobs.toolReleased, jobs.plain], tools: ["anvil", "git"],
+  });
+  assert.equal(retryReleased.state, "assigned");
+  assert.equal(retryReleased.job.id, jobs.toolReleased.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: other.id, workerId: "worker-anvil", claimId: retryReleased.claimId,
+    reason: "interrupted", detail: "", now: now + 1,
+  })).ok, true);
+  const retryExpired = await desk.nextWork({
+    memberId: other.id, workerId: "worker-anvil", now: now + 2, draftOnly: true,
+    jobs: [jobs.toolExpired, jobs.plain], tools: ["anvil", "git"],
+  });
+  assert.equal(retryExpired.job.id, jobs.toolExpired.id);
+  assert.equal((await desk.updateWorkerDraft({
+    action: "failed", memberId: other.id, workerId: "worker-anvil", claimId: retryExpired.claimId,
+    reason: "interrupted", detail: "", now: now + 3,
+  })).ok, true);
+  const blocked = await desk.nextWork({
+    memberId: member.id, workerId: "worker-evidence", now: now + 4, draftOnly: true,
+    jobs: [jobs.evidenceReleased, jobs.plain],
+  });
+  assert.equal(blocked.job.id, jobs.plain.id);
+
+  store.save(desk.state);
+  const restored = new GuildBook(new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); }).state);
+  assert.equal(Object.keys(restored.state).sort().join(), Object.keys(emptyBook()).sort().join());
+  assert.equal(restored.startBlock(jobs.toolReleased.id, now, [], member.id), "");
+  assert.equal(restored.startBlock(jobs.toolExpired.id, now, [], other.id), "");
+  assert.equal(restored.startBlock(jobs.evidenceReleased.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.startBlock(jobs.ordinaryExpired.id, now, [], member.id), "death_cooldown");
+  assert.equal(restored.state.ledger.length, 0);
+});

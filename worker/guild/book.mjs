@@ -2104,7 +2104,14 @@ function neverServedRelease(claim) {
 // Grader errors and worker tool mismatches are infrastructure failures, not
 // issue deaths. Matches the offer prior-miss, failure-hold, and paid-draft
 // pause exclusions for model_failed, model:*, and quality:tool_unavailable.
+// An automatic draft that already missed for a missing tool, then was released
+// or expired, is the same mismatch.
 function infrastructureFailure(claim) {
+  if (
+    claim?.automatic === true
+    && (claim.status === "released" || claim.status === "expired")
+    && claim.qualityMiss === "tool_unavailable"
+  ) return true;
   if (claim?.status !== "failed") return false;
   const failReason = String(claim.failReason || "");
   const note = String(claim.note || "");

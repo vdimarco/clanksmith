@@ -1944,6 +1944,76 @@ test("quality, expiry, and rejection failures still count as offer prior misses"
   assert.equal(ranked[1].ev, 62.5);
 });
 
+test("released and expired automatic tool_unavailable drafts do not count as offer prior misses", () => {
+  const job = postedOfferJob("gh-expensify-tool-abandon");
+  const infraAbandons = [
+    ["released tool_unavailable", offerClaimOn(job, {
+      id: "tool-released",
+      automatic: true,
+      status: "released",
+      qualityMiss: "tool_unavailable",
+    })],
+    ["expired tool_unavailable", offerClaimOn(job, {
+      id: "tool-expired",
+      automatic: true,
+      status: "expired",
+      qualityMiss: "tool_unavailable",
+    })],
+  ];
+  for (const [label, claim] of infraAbandons) {
+    assertOfferKeepsFreshWin(job, [claim], label);
+  }
+
+  assertOfferKeepsFreshWin(job, [
+    offerClaimOn(job, { id: "tool-rel-a", automatic: true, status: "released", qualityMiss: "tool_unavailable" }),
+    offerClaimOn(job, { id: "tool-exp-b", automatic: true, status: "expired", qualityMiss: "tool_unavailable" }),
+  ], "released and expired tool_unavailable");
+
+  const recovered = postedOfferJob("gh-expensify-fresh-tool-abandon");
+  const ranked = orderJobsByExpectedValue([job, recovered], {
+    claims: [
+      offerClaimOn(job, { id: "rank-tool-rel", automatic: true, status: "released", qualityMiss: "tool_unavailable" }),
+      offerClaimOn(job, { id: "rank-tool-exp", automatic: true, status: "expired", qualityMiss: "tool_unavailable" }),
+    ],
+  });
+  assert.deepEqual(ranked.map((row) => row.job.id), [job.id, recovered.id]);
+  assert.equal(ranked[0].p_win, 0.5);
+  assert.equal(ranked[0].ev, 125);
+  assert.equal(ranked[1].p_win, 0.5);
+  assert.equal(ranked[1].ev, 125);
+
+  const realMisses = [
+    ["released no_evidence", offerClaimOn(job, {
+      id: "evidence-released",
+      automatic: true,
+      status: "released",
+      qualityMiss: "no_evidence",
+    })],
+    ["expired no_evidence", offerClaimOn(job, {
+      id: "evidence-expired",
+      automatic: true,
+      status: "expired",
+      qualityMiss: "no_evidence",
+    })],
+    ["ordinary released", offerClaimOn(job, { id: "ordinary-released", automatic: true, status: "released" })],
+    ["ordinary expired", offerClaimOn(job, { id: "ordinary-expired", automatic: true, status: "expired" })],
+    ["manual released tool_unavailable", offerClaimOn(job, {
+      id: "manual-tool-released",
+      automatic: false,
+      status: "released",
+      qualityMiss: "tool_unavailable",
+    })],
+  ];
+  for (const [label, claim] of realMisses) {
+    assertOfferHalvesOnce(job, [claim], label);
+  }
+
+  assertOfferHalvesOnce(job, [
+    offerClaimOn(job, { id: "infra-tool-abandon", automatic: true, status: "released", qualityMiss: "tool_unavailable" }),
+    offerClaimOn(job, { id: "real-evidence", automatic: true, status: "expired", qualityMiss: "no_evidence" }),
+  ], "tool_unavailable abandon plus no_evidence");
+});
+
 test("an issue-level worker decline counts as a prior miss and decays offer p_win and EV", () => {
   const declinedOffer = (id, note, extra = {}) => {
     const job = postedOfferJob(id);
