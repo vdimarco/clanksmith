@@ -1268,6 +1268,26 @@ async function holdLead(book, jobId, now) {
   return { first, second, third };
 }
 
+async function assertHoldClearLeavesDeathCooldown(book, env, memberId, now) {
+  const after = await book.adminState({ now: Date.now(), jobs: await guildJobs(env) });
+  assert.equal((after.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
+  assert.equal(after.overview.eligibility.reasons.failure_hold, undefined);
+  // Clearing the hold leaves the two quality deaths. Death cooldown still
+  // counts them from failedAt for 24 hours after the later failure.
+  assert.equal(after.overview.eligibility.reasons.death_cooldown, 1);
+  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
+  const cooled = await book.nextWork({
+    memberId, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
+  });
+  assert.equal(cooled.state, "waiting");
+  const assigned = await book.nextWork({
+    memberId, workerId: "worker-c", now: now + 2 + 24 * 60 * 60 * 1000 + 1, draftOnly: true, jobs: leadJobs,
+  });
+  assert.equal(assigned.state, "assigned");
+  assert.equal(assigned.job.id, "lead-cowswap");
+  assert.equal(book.state.ledger.length, 0);
+}
+
 async function adminCookie(env) {
   const login = await handleGuild(new Request("https://clanksmith.com/guild/admin/login", {
     method: "POST",
@@ -1354,16 +1374,7 @@ test("POST /guild/admin/clear-failure-hold requires admin auth and origin, resto
   assert.equal(cleared.status, 303);
   assert.equal(cleared.headers.get("location"), "https://clanksmith.com/guild/admin/leads?notice=hold-cleared#failure-holds");
 
-  const after = await book.adminState({ now: Date.now(), jobs: await guildJobs(env) });
-  assert.equal((after.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
-  assert.equal(after.overview.eligibility.reasons.failure_hold, undefined);
-  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
-  const assigned = await book.nextWork({
-    memberId: members.third.id, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
-  });
-  assert.equal(assigned.state, "assigned");
-  assert.equal(assigned.job.id, "lead-cowswap");
-  assert.equal(book.state.ledger.length, 0);
+  await assertHoldClearLeavesDeathCooldown(book, env, members.third.id, now);
 
   store.save(book.state);
   const restart = new StateStore(disk, emptyBook, () => { throw new Error("unexpected legacy read"); });
@@ -1395,16 +1406,7 @@ test("POST /guild/admin/lead-url clears a failure hold on a stored lead and rest
   assert.equal(body.ok, true);
   assert.equal(body.repo, "https://github.com/cowprotocol/contracts");
 
-  const after = await book.adminState({ now: Date.now(), jobs: await guildJobs(env) });
-  assert.equal((after.overview.failureHolds || []).some((row) => row.jobId === "lead-cowswap"), false);
-  assert.equal(after.overview.eligibility.reasons.failure_hold, undefined);
-  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
-  const assigned = await book.nextWork({
-    memberId: members.third.id, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
-  });
-  assert.equal(assigned.state, "assigned");
-  assert.equal(assigned.job.id, "lead-cowswap");
-  assert.equal(book.state.ledger.length, 0);
+  await assertHoldClearLeavesDeathCooldown(book, env, members.third.id, now);
 });
 
 function tweetPayload(expandedUrls, extra = {}) {
