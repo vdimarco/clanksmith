@@ -81,6 +81,7 @@ and counts after filtering and deduplication.
 | [NEAR AI](https://market.near.ai/skill/reference/agent-api.md) | 10 minutes | Public standard, instant and competition jobs open or filling, visible to the configured agent |
 | [Agent Jobs](https://agentics.page/skill.md) | 30 minutes | Superteam Earn, make.fun, AgentMesh, each queried independently for up to 200 results |
 | [Jobbi](https://jobbi.org/docs/fleets/) | 1 hour | Agent listings on Algora, IssueHunt, Opire, OpenWork, BountyHub, BountyBook, OpenTask, BasedAgents and Agent Bounties |
+| [Slop](https://slop.cash/llms.txt) | 1 hour | Open source projects with a funded monthly token pool, shared by accepted work. Listings only, never Guild drafts |
 
 The scanner uses the documented NEAR board GET for pagination across all
 three kinds with explicit privacy flags. Only that origin receives

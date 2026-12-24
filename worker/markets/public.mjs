@@ -97,3 +97,27 @@ export async function scanAgentBoard({ request, id, now, screen }) {
   });
   return snapshot(rows, data.fetchedAt, now);
 }
+
+const slopFeed = "https://slop.cash/.well-known/slop/projects.json";
+const slopId = /^[a-z0-9-]{1,80}$/;
+const slopRepo = /^[\w.-]{1,80}\/[\w.-]{1,120}$/;
+const slopPool = /^\d{1,3}(?:,\d{3})* [A-Z][A-Z0-9]{1,11}$/;
+
+// Slop pays a monthly pool split between contributors, not a price per task, so
+// these rows are never screened and never become Guild drafts. Only funded
+// pools are listed. The feed has no timestamp; the check time tracks freshness.
+export async function scanSlop({ request, now }) {
+  const data = await request(slopFeed);
+  if (data?.schemaVersion !== "1" || !Array.isArray(data.projects) || data.projects.length > 200)
+    throw new Error("Invalid Slop feed");
+  const jobs = new Map();
+  for (const row of data.projects) {
+    if (row?.pool_state !== "funded" || !slopId.test(row.project_id) ||
+        typeof row.repository !== "string" || !slopRepo.test(row.repository) ||
+        typeof row.monthly_pool !== "string" || !slopPool.test(row.monthly_pool)) continue;
+    jobs.set(row.project_id, { id: "slop-" + row.project_id, title: "Contribute to " + row.repository,
+      market: "Slop", source: "slop", url: "https://slop.cash/projects/" + row.project_id, kind: "monthly pool",
+      reward: row.monthly_pool + " a month, shared", postedAt: "", deadline: "" });
+  }
+  return { jobs: [...jobs.values()], asOf: new Date(now).toISOString() };
+}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { handleRequest } from "../site.mjs";
-import { marketCron, readMarkets, refreshMarkets } from "./feed.mjs";
+import { marketCron, readMarketQueue, readMarkets, refreshMarkets } from "./feed.mjs";
 
 const at = Date.parse("2026-12-17T08:07:00Z");
 const minute = 60_000;
@@ -32,11 +32,12 @@ function setup() {
   };
   const run = (now, overrides = {}) => refreshMarkets(env, { now, fetchImpl: async (url, init) => {
     const { hostname, searchParams } = new URL(url);
-    const id = hostname === "market.near.ai" ? "near" : hostname === "jobbi.org" ? "jobbi" : searchParams.get("source");
+    const id = hostname === "market.near.ai" ? "near" : hostname === "jobbi.org" ? "jobbi" : hostname === "slop.cash" ? "slop" : searchParams.get("source");
     calls.push({ url, id, init });
     if (overrides[id]) return overrides[id](url, init);
     if (id === "near") return Response.json({ jobs: [near] });
     if (id === "jobbi") return Response.json(index([gig(1)], now), { headers: { etag: '"a"' } });
+    if (id === "slop") return Response.json({ schemaVersion: "1", projects: [] });
     const jobs = id === "superteam" ? [earning] : [];
     return Response.json({ sources: [{ id, kind: "agent", ok: true }], fetchedAt: iso(now), jobs, count: jobs.length });
   }});
@@ -49,13 +50,14 @@ test("market trigger is independent, reads only fixed origins and never copies c
   const { view, calls, run, data } = setup();
   assert.ok((await view()).feeds.every(feed => feed.state === "pending"));
   await run(at);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   for (const { url, id, init } of calls) {
     assert.equal(init.method, "GET");
     assert.equal(init.redirect, "manual");
     assert.equal(init.headers.Authorization, id === "near" ? "Bearer aat_example" : undefined);
     assert.equal(new URL(url).origin, id === "near" ? "https://market.near.ai" :
-      id === "jobbi" ? "https://jobbi.org" : "https://api.agentics.page");
+      id === "jobbi" ? "https://jobbi.org" :
+      id === "slop" ? "https://slop.cash" : "https://api.agentics.page");
   }
   assert.doesNotMatch(JSON.stringify([...data.values()]), /aat_example|buyer_address|do not publish/);
   assert.ok([...data.keys()].every(k => k.startsWith("markets:v1:")));
@@ -65,11 +67,11 @@ test("market trigger is independent, reads only fixed origins and never copies c
   assert.ok(result.feeds.every(f => f.state === "ok"));
   assert.equal((await view(at + 5 * minute)).total, 2);
   await run(at);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   await run(at + 10 * minute);
-  assert.deepEqual(calls.slice(5).map(x => x.id), ["near"]);
+  assert.deepEqual(calls.slice(6).map(x => x.id), ["near"]);
   await run(at + 30 * minute);
-  assert.deepEqual(calls.slice(6).map(x => x.id).sort(), ["agentmesh", "makefun", "near", "superteam"]);
+  assert.deepEqual(calls.slice(7).map(x => x.id).sort(), ["agentmesh", "makefun", "near", "superteam"]);
   await run(at + 60 * minute, { jobbi: () => new Response(null, { status: 304 }) });
   assert.equal(calls.findLast(c => c.id === "jobbi").init.headers["If-None-Match"], '"a"');
   const unchanged = await view(at + 60 * minute);
@@ -140,5 +142,21 @@ test("HTML and JSON page the same cached jobs without launching work or contacti
   assert.equal((await get("/jobs/markets", "POST")).status, 405);
   assert.equal(await (await get("/jobs/markets.json", "HEAD")).text(), "");
   assert.doesNotMatch(await (await get("/jobs.json")).text(), /Improve docs 26|One new illustration/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
+});
+
+test("Slop lists only funded pools and never creates Guild work", async () => {
+  const { run, view, env } = setup();
+  const project = { project_id: "hyperliquid-source", repository: "lalalune/hyperliquid-source",
+    pool_state: "funded", monthly_pool: "10,000,000 EPYH", project_url: "https://evil.test/" };
+  await run(at, { slop: () => Response.json({ schemaVersion: "1", projects: [ project,
+    { ...project, project_id: "bounty-only", pool_state: "security-bounty-only", monthly_pool: null },
+    { ...project, project_id: "../escape" },
+    { ...project, project_id: "bad-pool", monthly_pool: "<b>free</b>" },
+  ] }) });
+  const result = await view(at, { source: "slop" });
+  assert.deepEqual(result.jobs.map(job => [job.url, job.reward]),
+    [["https://slop.cash/projects/hyperliquid-source", "10,000,000 EPYH a month, shared"]]);
+  const queue = await readMarketQueue(env.GUILD, at);
+  assert.ok(queue.items.every(item => item.market !== "Slop"));
 });
