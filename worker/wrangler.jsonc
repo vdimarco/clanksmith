@@ -5,6 +5,7 @@
   // POST /x/post uses the existing X_REVIEW_TOKEN bearer. It does not add a secret.
   // Market writes stay off unless CLANKSMITH_LIVE_WRITES is true and AGENT_MARKET_DRY_RUN is false.
   // AGENT_MARKET_AGENT_TOKEN and AGENT_MARKET_BUYER_KEY are secrets. Set them with `wrangler secret put`. They are not in this file.
+  // SKUNKWORKS_API_KEY is an optional secret. It turns on the read-only Skunkworks challenge feed on /jobs/markets.
   // X replies stay off until X_REPLY_MODE is set with `wrangler secret put`. It is not a plain var here, because a deploy would reset it.
   // Allowed values are off, dry-run, and live. Do not set live in this file.
   // X_MARKET_LISTINGS is also a secret (off, dry-run, or live). Do not set it here. live does not send until the market can list an external bounty without debiting the buyer.

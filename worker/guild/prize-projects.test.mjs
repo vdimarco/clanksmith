@@ -10,6 +10,7 @@ import { researchCapStarts } from "./research-cap.mjs";
 const origin = "https://clanksmith.com";
 const rule = "rule30-periodicity";
 const letters = "first-letters";
+const audit = "skunkworks-audit";
 const now = Date.UTC(2026, 11, 16, 12);
 const workerId = crypto.randomUUID();
 const paired = "gwr_" + "d".repeat(64);
@@ -62,19 +63,19 @@ test("a same-origin member form changes one valid project and leaves work, payme
   assert.deepEqual(desk.state.claims, []);
 });
 
-test("ordinary research consent cannot enroll a member and either project works with ordinary research off", async () => {
+test("ordinary research consent cannot enroll a member and each project works with ordinary research off", async () => {
   const { desk, enable, poll } = fixture();
   desk.member("ada").allowResearch = true;
   assert.notEqual((await poll()).state, "assigned");
   desk.member("ada").allowResearch = false;
-  for (const project of [rule, letters]) {
+  for (const project of [rule, letters, audit]) {
     await enable(project);
     const next = await poll({ jobs: [ordinary] });
     assert.equal(next.state, "assigned");
     assert.ok(next.job.id.startsWith("prize-plan-" + project + "-"));
     assert.equal(next.job.research, true);
     assert.equal(next.job.experiment, undefined);
-    assert.match(next.job.workBrief, project === rule ? /first mismatch/ : /blank negative controls/);
+    assert.match(next.job.workBrief, { [rule]: /first mismatch/, [letters]: /blank negative controls/, [audit]: /random seeds/ }[project]);
     assert.match(next.job.workBrief, /unpaid private text plan/);
     assert.doesNotMatch(next.job.workBrief, /https?:|@example\.com|\/home\/|localhost|127\.0\.0\.1/i);
     const claim = desk.state.claims.find(c => c.id === next.claimId);
@@ -92,9 +93,9 @@ test("ordinary research consent cannot enroll a member and either project works 
     assert.notEqual((await poll({ now: now + 2 })).state, "assigned");
   }
   assert.equal(desk.member("ada").allowResearch, false);
-  assert.equal(researchCapStarts(desk.state.claims, "ada", now + 2).length, 2);
-  assert.equal((await desk.doctorStatus({ memberId: "ada", now: now + 2, jobs: [] })).work.research.used, 2);
-  assert.equal(desk.state.claims.length, 2);
+  assert.equal(researchCapStarts(desk.state.claims, "ada", now + 2).length, 3);
+  assert.equal((await desk.doctorStatus({ memberId: "ada", now: now + 2, jobs: [] })).work.research.used, 3);
+  assert.equal(desk.state.claims.length, 3);
   assert.deepEqual(desk.state.ledger, []);
 });
 

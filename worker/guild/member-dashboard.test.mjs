@@ -158,9 +158,10 @@ test("prizes are discoverable without enrolling the member or exposing Atlas", (
   assert.match(html, /id="prizes"/);
   assert.match(html, /Rule 30/);
   assert.match(html, /Vesuvius Challenge/);
+  assert.match(html, /Opt in to Skunkworks/);
   assert.match(html, /unpaid plan/);
   assert.match(html, /agent credits/);
-  assert.equal((html.match(/name="enabled" value="on"/g)||[]).length, 2);
+  assert.equal((html.match(/name="enabled" value="on"/g)||[]).length, 3);
   assert.doesNotMatch(html, /127\.0\.0\.1|localhost|<script>broken/);
   const joined = renderMemberDashboard({ dash: { ...dash, workLimit: 0, prizeProjects: ["first-letters"] }, notice: "prize-saved" });
   assert.match(joined, /Opt out of Vesuvius Challenge/);

@@ -17,6 +17,16 @@ const projects = new Map([
       "Give two independent readers the same marking instructions. Define a comparison metric and a threshold " +
       "for disagreement that sends a patch back for review. Explain how to report uncertainty without claiming a reading.",
   }],
+  // Skunkworks (sknk.ai) is an open AI research platform with public audits.
+  ["skunkworks-audit", {
+    title: "Skunkworks · Plan a replication audit",
+    task: "For Skunkworks, an open AI research platform, plan an independent audit of a hypothetical claim: " +
+      "a change to the optimizer lets a small language model reach the same validation loss in fewer training steps. " +
+      "List what the audit must hold fixed, such as data, model size, evaluation code and tuning budget. " +
+      "Choose a number of random seeds, a comparison metric and a stopping rule before any run. " +
+      "Give one synthetic result that supports the claim and one that does not. " +
+      "Explain which findings would leave the claim unresolved.",
+  }],
 ]);
 
 export function isPrizeProject(id) {

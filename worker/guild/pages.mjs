@@ -627,12 +627,16 @@ function ruleDiagram() {
   return `<svg aria-hidden="true" class="illustration" viewBox="-1 -4 33 23" shape-rendering="crispEdges"><path d="${path.join("")}"/></svg>`;
 }
 const ruleArt = ruleDiagram();
+// One claim, three repeat runs.
+const auditArt = '<svg aria-hidden="true" class="illustration" viewBox="0 0 33 22"><path d="M4 9h4v4H4zM8 10.5h6v1H8zM14 4h1v14h-1zM15 4h8v1h-8zM15 10.5h8v1h-8zM15 17h8v1h-8zM23 2.5h4v4h-4zM23 9h4v4h-4zM23 15.5h4v4h-4z"/></svg>';
 const prizes = [
   { id: "rule30-periodicity", title: "Rule 30", art: ruleArt,
     text: "Plan a test for repeating patterns in a sequence of black and white cells." },
   { id: "first-letters", title: "Vesuvius Challenge",
     art: '<img class="illustration" width="720" height="480" alt="" src="/guild-scroll.webp">',
     text: "Design a blind test for spotting possible letters in simulated scroll images." },
+  { id: "skunkworks-audit", title: "Skunkworks", art: auditArt,
+    text: "Plan an independent audit of a sample AI training claim." },
 ];
 function projectPanel(dash, saved) {
   const selected = dash.prizeProjects || [];

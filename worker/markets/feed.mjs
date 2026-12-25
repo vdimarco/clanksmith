@@ -1,5 +1,6 @@
 import { marketTicket, screenMarket } from "./triage.mjs";
 import { scanNear } from "./near.mjs";
+import { scanSkunkworks } from "./skunkworks.mjs";
 import { agentBoards, scanAgentBoard, scanJobbi, scanSlop } from "./public.mjs";
 
 // A separate trigger prevents market polling from changing review, mail, or
@@ -8,10 +9,13 @@ export const marketCron = "7,17,27,37,47,57 * * * *";
 const minute = 60_000;
 const feeds = [
   { id: "near", name: "NEAR AI", minutes: 10, scan: scanNear },
+  { id: "skunkworks", name: "Skunkworks", minutes: 60, scan: scanSkunkworks },
   { id: "jobbi", name: "Jobbi", minutes: 60, scan: scanJobbi },
   { id: "slop", name: "Slop", minutes: 60, scan: scanSlop },
   ...Array.from(agentBoards, ([id, [name]]) => ({ id, name, minutes: 30, scan: scanAgentBoard })),
 ];
+// These two read with an agent credential. They return rows without an index time.
+const secrets = { near: "AGENT_MARKET_AGENT_TOKEN", skunkworks: "SKUNKWORKS_API_KEY" };
 const key = id => "markets:v1:" + id;
 const sizeLimit = 4 * 1024 * 1024;
 const maxAge = 6 * 60 * minute;
@@ -22,6 +26,18 @@ async function load(kv, id) {
   const saved = JSON.parse(raw);
   if (!Array.isArray(saved.jobs) || !Number.isFinite(saved.checked)) throw new Error("Invalid snapshot");
   return saved;
+}
+
+// A hosted MCP server can answer one call as JSON or as a short event stream.
+export function parseBody(body, type) {
+  if (!/^text\/event-stream\b/i.test(type || "")) return JSON.parse(body);
+  for (const event of body.split(/\r?\n\r?\n/)) {
+    const data = event.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).join("\n");
+    if (!data) continue;
+    const message = JSON.parse(data);
+    if (message?.id === 1) return message;
+  }
+  throw new Error("No reply in event stream");
 }
 
 async function readBody(response) {
@@ -39,7 +55,7 @@ async function readBody(response) {
     }
     body += decoder.decode(value, { stream: true });
   }
-  return JSON.parse(body + decoder.decode());
+  return parseBody(body + decoder.decode(), response.headers.get("content-type"));
 }
 
 async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
@@ -49,7 +65,7 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
   let etag = "";
   async function request(url, init = {}) {
     const response = await fetchImpl(url, {
-      ...init, method: "GET", redirect: "manual", signal: AbortSignal.timeout(12000),
+      ...init, method: id === "skunkworks" ? "POST" : "GET", redirect: "manual", signal: AbortSignal.timeout(12000),
       headers: { Accept: "application/json", "User-Agent": "Clanksmith/1.0 (+https://clanksmith.com/jobs/markets)", ...init.headers },
     });
     if (response.status !== 200) throw Object.assign(new Error("Feed not available"), { status: response.status });
@@ -66,16 +82,16 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
     // atomically with the exact rows accepted after full pagination.
     const decisions = new Map();
     const screen = (job, detail, priced) => decisions.set(job, screenMarket(job, detail, now, priced));
-    const result = await scan({ id, now, request, screen, etag: old?.screens ? old.etag : undefined, token: id === "near" ? token : undefined });
-    const jobs = id === "near" ? result : result.jobs;
-    const updated = id === "near" ? now : Date.parse(result.asOf);
+    const result = await scan({ id, now, request, screen, etag: old?.screens ? old.etag : undefined, token });
+    const jobs = secrets[id] ? result : result.jobs;
+    const updated = secrets[id] ? now : Date.parse(result.asOf);
     // Keep the decision at its own row index even if a provider reuses an ID.
     const screens = jobs.map(job => decisions.get(job) || "incomplete");
     next = { checked: now, updated, state: "ok", jobs, etag, screens };
   } catch (error) {
     // No upstream errors, response bodies, tokens, or headers go into public
     // views or logs. Remove data on revoked access. Never publish partial pages.
-    if (id === "near" && [401, 403].includes(error?.status)) {
+    if (secrets[id] && [401, 403].includes(error?.status)) {
       next = { checked: now, updated: 0, state: "connect", jobs: [] };
     } else if (old?.updated && now - old.updated < maxAge) {
       const unchanged = id === "jobbi" && old.etag && error?.status === 304 && now - old.updated < 90 * minute;
@@ -90,7 +106,7 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
 
 export async function refreshMarkets(env, { now = Date.now(), fetchImpl = fetch } = {}) {
   const results = await Promise.all(feeds.map(feed =>
-    refreshOne(env.GUILD, feed, now, env.AGENT_MARKET_AGENT_TOKEN, fetchImpl)
+    refreshOne(env.GUILD, feed, now, secrets[feed.id] && env[secrets[feed.id]], fetchImpl)
       .catch(() => ({ id: feed.id, state: "storage_error" }))));
   return results;
 }

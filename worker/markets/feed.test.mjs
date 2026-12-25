@@ -64,7 +64,7 @@ test("market trigger is independent, reads only fixed origins and never copies c
   const result = await view();
   assert.equal(result.total, 3);
   assert.equal(result.jobs[0].source, "near");
-  assert.ok(result.feeds.every(f => f.state === "ok"));
+  assert.ok(result.feeds.every(f => f.state === (f.id === "skunkworks" ? "connect" : "ok")));
   assert.equal((await view(at + 5 * minute)).total, 2);
   await run(at);
   assert.equal(calls.length, 6);
