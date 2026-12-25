@@ -1,7 +1,7 @@
 import { marketTicket, screenMarket } from "./triage.mjs";
 import { scanNear } from "./near.mjs";
 import { scanSkunkworks } from "./skunkworks.mjs";
-import { agentBoards, scanAgentBoard, scanJobbi } from "./public.mjs";
+import { agentBoards, scanAgentBoard, scanJobbi, scanSlop } from "./public.mjs";
 
 // A separate trigger prevents market polling from changing review, mail, or
 // claim cadence. Each board is replaced atomically, only after a full scan.
@@ -11,6 +11,7 @@ const feeds = [
   { id: "near", name: "NEAR AI", minutes: 10, scan: scanNear },
   { id: "skunkworks", name: "Skunkworks", minutes: 60, scan: scanSkunkworks },
   { id: "jobbi", name: "Jobbi", minutes: 60, scan: scanJobbi },
+  { id: "slop", name: "Slop", minutes: 60, scan: scanSlop },
   ...Array.from(agentBoards, ([id, [name]]) => ({ id, name, minutes: 30, scan: scanAgentBoard })),
 ];
 // These two read with an agent credential. They return rows without an index time.
