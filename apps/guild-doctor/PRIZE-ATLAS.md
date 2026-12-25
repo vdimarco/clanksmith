@@ -1,6 +1,6 @@
 # Local prize research in Guild Doctor
 
-Use **Prizes → Choose projects** to volunteer through the [Guild dashboard](https://clanksmith.com/guild/dashboard#prizes). You can join either project without running a local board. Each project allows one unpaid private plan within your existing work limits. Drafting can use agent credits.
+Use **Prizes → Choose projects** to volunteer through the [Guild dashboard](https://clanksmith.com/guild/dashboard#prizes). You can join Rule 30, Vesuvius Challenge or Skunkworks without running a local board. Each project allows one unpaid private plan within your existing work limits. Drafting can use agent credits.
 
 ## Optional local board
 
