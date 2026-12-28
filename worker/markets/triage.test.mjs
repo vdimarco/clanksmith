@@ -110,11 +110,53 @@ test("a marketplace cannot reuse a safe listing ID to pass a paid or restricted 
     url: "https://opentask.ai/tasks/" + id,
     _jobbi: { lane: "agent", source: "opentask", claims_open: true, reward: { amount, currency: "USD" } },
   });
-  const items = [item(1, null, body), item(2, 5, body), item(3, 0, "Requires an audit."), item(4, 0, body)];
+  const closed = item(5, 0, body);
+  closed._jobbi.claims_open = false;
+  const items = [item(1, null, body), item(2, 5, body), item(3, 0, "Requires an audit."), item(4, 0, body),
+    item(5, 0, body), closed];
   await refreshMarkets(env, { now, fetchImpl: async url => url.startsWith("https://jobbi.org/")
     ? Response.json({ _jobbi: { generated: iso(now), total: items.length }, items }) : new Response(null, { status: 503 }) });
   const queue = await readMarketQueue(env.GUILD, now);
-  assert.equal(queue.scanned, 4);
-  assert.deepEqual(queue.holds, { reward: 1, incomplete: 1, restricted: 1, unsupported: 0 });
+  assert.equal(queue.scanned, 5);
+  assert.deepEqual(queue.holds, { reward: 1, incomplete: 2, restricted: 1, unsupported: 0 });
   assert.deepEqual(queue.items.map(i => i.url), [items[3].url]);
+});
+
+test("unknown prices and conflicting copies never issue an unpaid ticket, in either order", async () => {
+  const near = (n, budgetAmount, description = body) => ({
+    jobId: "00000000-0000-4000-8000-" + String(n).padStart(12, "0"),
+    status: "open", jobKind: "standard", isPrivate: false, isTestRun: false,
+    title: listing.title, createdAt: listing.postedAt, budgetAmount, description,
+  });
+  const rows = [near(1, null), near(2, "1"), near(2, "0"), near(3, "0", "Send an email."), near(3, "0"),
+    near(4, "0"), near(4, "0"), near(5, "0"), near(5, "0", "Another brief.")];
+  const item = (n, amount, patch) => ({
+    id: String(n), source: "agentmesh", title: listing.title, description: body, kind: "agent",
+    amount, currency: "USD", postedAt: listing.postedAt, url: "https://agentmesh.help/tasks/" + n, ...patch,
+  });
+  const copies = [item(1), item(2, 0), item(2, 50, { id: "other" }), item(3, 0), item(3, 0, { description: "No AI." }),
+    item(4, 0), item(4, 0), item(5, 0), item(5, 0, { deadline: iso(now - minute) }),
+    item(6, 0), item(6, 0, { description: "Another brief." }), item(7, 0), item(7, null)];
+  for (const reverse of [false, true]) {
+    const data = new Map();
+    const GUILD = { get: key => data.get(key), put: (key, value) => data.set(key, value) };
+    const order = list => reverse ? list.toReversed() : list;
+    await refreshMarkets({ GUILD, AGENT_MARKET_AGENT_TOKEN: "aat_fixture" }, { now, fetchImpl: async url => {
+      if (url.startsWith("https://market.near.ai/")) return Response.json({ jobs: order(rows) });
+      if (url.includes("source=agentmesh")) return Response.json({ jobs: order(copies), count: copies.length,
+        sources: [{ id: "agentmesh", kind: "agent", ok: true }], fetchedAt: iso(now) });
+      return new Response(null, { status: 503 });
+    } });
+    const queue = await readMarketQueue(GUILD, now);
+    assert.equal(queue.scanned, 12);
+    assert.deepEqual(queue.items.map(row => row.url), ["https://market.near.ai/jobs/" + near(4).jobId, item(4).url]);
+    assert.deepEqual(queue.holds, { reward: 2, restricted: 2, incomplete: 6, unsupported: 0 });
+    // Old cached approvals cannot prove an explicit zero.
+    for (const [key, value] of data) {
+      const snapshot = JSON.parse(value);
+      delete snapshot.screenVersion;
+      data.set(key, JSON.stringify(snapshot));
+    }
+    assert.equal((await readMarketQueue(GUILD, now)).items.length, 0);
+  }
 });

@@ -101,7 +101,7 @@ async function review(env, row) {
     if (verdict.reward !== row.reward.amount || verdict.currency !== row.reward.currency) return "reward";
     const hours = verdict.effort_hours;
     if (!Number.isFinite(hours) || hours < 0.25 || hours > 80 || !checkWorth(row.reward, row.crowd, hours).ok) return "worth";
-    return { category: verdict.category };
+    return { category: verdict.category, hours };
   } catch {
     return "model_unavailable";
   } finally {
@@ -124,7 +124,7 @@ function privateOffer(job, category, now, row) {
   // no new draft should start once its oldest evidence crosses a boundary.
   const evidenceUntil = 1 + Math.min(Date.parse(row.updatedAt) + LISTING_DAYS * DAY,
     Date.parse(row.pushedAt) + IDLE_DAYS * DAY, Date.parse(row.lastPaidAt) + PAYER_RECENCY_DAYS * DAY);
-  return { ...offer, workBrief, competingProposals: 0, evidenceUntil, validUntil: Math.min(evidenceUntil, now + 45 * 60000) };
+  return { ...offer, workBrief, draftCompatible: true, competingProposals: 0, evidenceUntil, validUntil: Math.min(evidenceUntil, now + 45 * 60000) };
 }
 
 export async function qualify(env, candidates, now = Date.now()) {
@@ -156,9 +156,15 @@ export async function qualify(env, candidates, now = Date.now()) {
   }
   report.reviewed = imported.jobs.length;
   const results = await Promise.all(imported.jobs.map(job => review(env, issues.get(job.programUrl))));
+  // Skill and value ranking use stable input order as the final tiebreaker.
+  // Among otherwise equal private offers, prefer less estimated implementation work.
+  const eligible = [];
   results.forEach((result, i) => {
     if (typeof result === "string") reject(result);
-    else report.offers.push(privateOffer(imported.jobs[i], result.category, now, issues.get(imported.jobs[i].programUrl)));
+    else eligible.push({ ...result, job: imported.jobs[i] });
   });
+  for (const { job, category } of eligible.sort((a, b) => a.hours - b.hours)) {
+    report.offers.push(privateOffer(job, category, now, issues.get(job.programUrl)));
+  }
   return report;
 }

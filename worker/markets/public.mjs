@@ -52,6 +52,18 @@ function normalize(row, source, spec, kind, amount, currency, posted, expires, n
   return { id: source + "-" + row.id, title, market, source, url, kind, reward, postedAt: iso(posted), deadline };
 }
 
+// Only an explicit zero on an open, complete listing supports an unpaid draft.
+// Retain a veto for a second copy with closed claims or invalid metadata.
+function screenListing(screen, row, item, source, spec, amount, detail) {
+  if (!screen) return;
+  if (!row) {
+    const url = listingUrl(item.url, source, spec[1], spec[2]);
+    if (url) screen({ url, source, kind: "job", reward: "" }, null, false);
+    return;
+  }
+  screen(row, amount == null ? null : detail, amount != null && amount !== 0);
+}
+
 function snapshot(jobs, timestamp, now) {
   const asOf = iso(timestamp);
   if (!asOf || Date.parse(asOf) > now + 300000 || Date.parse(asOf) < now - 3 * 3600000)
@@ -69,13 +81,11 @@ export async function scanJobbi({ request, now, etag, screen }) {
     const meta = item?._jobbi;
     if (!meta || typeof meta.source !== "string") throw new Error("Invalid Jobbi format");
     const spec = jobbi.get(meta.source);
-    if (!spec || meta.lane !== "agent" || meta.claims_open !== true) return null;
-    const row = normalize(item, meta.source, spec, "bounty", meta.reward?.amount, meta.reward?.currency,
-      item.date_published, meta.expires, now);
-    // Bounty indexes may omit the actual price. Only an explicit zero
-    // supports an unpaid draft on a direct task listing.
-    if (row) screen?.(row, meta.reward?.amount == null ? null : item.content_text,
-      meta.reward?.amount != null && meta.reward.amount !== 0);
+    if (!spec) return null;
+    const row = meta.lane === "agent" && meta.claims_open === true
+      ? normalize(item, meta.source, spec, "bounty", meta.reward?.amount, meta.reward?.currency,
+        item.date_published, meta.expires, now) : null;
+    screenListing(screen, row, item, meta.source, spec, meta.reward?.amount, item.content_text);
     return row;
   });
   return snapshot(rows, data._jobbi.generated, now);
@@ -92,7 +102,7 @@ export async function scanAgentBoard({ request, id, now, screen }) {
     if (item?.source !== id || item.kind !== "agent") throw new Error("Unexpected Agent Jobs source");
     const row = normalize(item, id, spec, item.payModel === "contest" ? "contest" : "job",
       item.amount, item.currency, item.postedAt, item.deadline, now);
-    if (row) screen?.(row, item.description, item.amount != null && item.amount !== 0);
+    screenListing(screen, row, item, id, spec, item.amount, item.description);
     return row;
   });
   return snapshot(rows, data.fetchedAt, now);

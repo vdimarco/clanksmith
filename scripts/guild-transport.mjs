@@ -9,6 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const endpoint = "https://clanksmith.com/guild/work/";
 const leaseCodes = new Set(["lease_closed", "lease_owned", "obsolete_attempt"]);
 const actions = new Set(["next", "finish", "finish-revision", "failed"]);
+const qualityChecks = new Set(["not_text", "over_length", "too_short", "tool_unavailable", "elsewhere",
+  "placeholder", "no_evidence", "plan_evidence", "execution_required", "other"]);
 
 export class WorkerError extends Error {
   constructor(message, retryMs = 0) {
@@ -44,7 +46,11 @@ export function createClient({ token, pairing = false, signal, request = fetch, 
           throw new WorkerError(operation + " " + result.code);
         if (action === "failed" && result?.error === "Unknown worker assignment.")
           throw new WorkerError(operation + " unknown assignment", 120000);
-        if (result?.code === "quality_gate" && action !== "failed") return result;
+        if (result?.code === "quality_gate" && action !== "failed") {
+          // Rejections include private context. Only a known category belongs in hosting logs.
+          if (qualityChecks.has(result.check)) log("Guild quality check: " + result.check);
+          return result;
+        }
       }
       if ([401, 403].includes(response.status)) throw new WorkerError(operation + ". Check worker pairing.", 300000);
       const retryAfter = response.headers.get("retry-after");

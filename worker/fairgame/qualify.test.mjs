@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { qualify } from "./qualify.mjs";
 import { behaviorNotes } from "./brief.mjs";
+import { parseReward } from "./checks.mjs";
+import { explicitReward } from "./guards.mjs";
 
 const now = Date.UTC(2026, 11, 16);
 const ago = days => new Date(now - days * 86400000).toISOString();
@@ -27,6 +29,19 @@ async function dropped(row, code) {
   assert.equal(calls, 0);
   assert.deepEqual(result, { reviewed: 0, offers: [], rejected: { [code]: 1 } });
 }
+
+test("regional dollars and pay rates cannot become fixed USD offers", async () => {
+  assert.deepEqual(parseReward({ title: "CA$125" }), { amount: 125, currency: "CAD" });
+  assert.deepEqual(parseReward({ title: "US$125" }), { amount: 125, currency: "USD" });
+  for (const price of ["C$125", "CA$125", "CAD $125", "A$125", "HK$125", "R$125", "$125 AUD",
+    "$125 nzd", "$125 (SGD)", "$125 / hour", "$125 /hr", "$125 per day", "$125 an hour",
+    "125 USD / week", "125 USD hourly", "Hourly rate: $125"]) {
+    const row = issue({ title: "Fix UI", body: "Bounty: $125", labels: ["bounty", price] });
+    assert.equal(explicitReward(row), null, price);
+    await dropped(row, "reward");
+  }
+  assert.deepEqual(explicitReward(issue({ title: "US$125 UI fix" })), { amount: 125, currency: "USD" });
+});
 
 test("only the classifier receives issue text and only native, short-lived private offers leave qualification", async t => {
   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected network call"); });
@@ -220,4 +235,13 @@ test("a stalled model times out once and yields no offer", async t => {
   t.mock.timers.tick(15000);
   assert.deepEqual(await result, { reviewed: 1, offers: [], rejected: { model_unavailable: 1 } });
   assert.equal(calls, 1);
+});
+
+test("equally priced private offers break ties using the validated effort estimate", async () => {
+  const rows = [issue(), issue({ number: 13, title: "Fix editor focus" })];
+  const env = ai(async (_, input) => ({ response: JSON.stringify({ ...yes,
+    effort_hours: JSON.parse(input.messages[1].content).number === 13 ? 1 : 6 }) }));
+  const { offers } = await qualify(env, rows, now);
+  assert.deepEqual(offers.map(o => o.title), ["Fix editor focus", "Fix tab ordering"]);
+  assert.equal(offers.some(o => "hours" in o), false);
 });

@@ -364,10 +364,15 @@ const DOCTOR_DOWNLOADS = {
   linux: "/guild/doctor/download/linux",
 };
 
+function ledgerNotice(dash) {
+  if (!dash.testLedger) return "";
+  return `<p class="notice" role="status"><strong>Test membership</strong> · Guild excludes this account from production reports. Its ledger may include simulated payments.</p>`;
+}
+
 function evFigure(job) {
   const value = Number(job?.ev);
   if (!Number.isFinite(value)) return "";
-  return `<span class="ev">EV ${esc(value)} USD</span>`;
+  return `<span class="ev">Gross EV ${esc(value)} USD</span>`;
 }
 
 function jobArticle(job, { form = true } = {}) {
@@ -473,6 +478,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     main: `
 ${dueSoonSection(dash.dueSoon)}
 ${success}
+${ledgerNotice(dash)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
 ${doctorDesk(dash.spareCapacity)}
@@ -555,6 +561,7 @@ ${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
 <h2 class="d">Browse and claim manually</h2>
+<p class="meta">Gross EV estimates the listing’s value before costs or your share. The worker also considers payer reliability and whether it can complete the assignment. Payment depends on sponsor approval.</p>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 <p class="meta"><a href="/jobs/markets">Browse external markets</a> to find work you can apply for directly on other sites.</p>
@@ -996,6 +1003,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
     title: "Your Guild dashboard", current: "home", account: dash.member.handle,
     main: `${dashboardPace(dash)}
 ${ownerOverview(dash, visible)}
+${ledgerNotice(dash)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="totals">
 <div><span>Starts today</span><strong>${esc(dash.workStarts || 0)}</strong></div>

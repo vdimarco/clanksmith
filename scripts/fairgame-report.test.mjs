@@ -49,7 +49,7 @@ test("offline accepted preview uses the real offer and counts only open PRs as c
   assert.match(workBrief, /Export the timesheet/);
   assert.deepEqual(row, {
     url: lead.url, title: lead.title, payerScore: 2, platform: "algora", reward: lead.reward,
-    outcome: "accepted", reason: "", attempts: 39, openPrs: 47, ev: 5.2, draftCompatible: true, rewardConflict: true,
+    outcome: "accepted", reason: "", attempts: 39, openPrs: 47, ev: 5.2, draftCompatible: false, rewardConflict: true,
   });
 });
 
@@ -115,7 +115,7 @@ test("overlapping snapshots do not attribute the wrong date or totals to an enti
   assert.deepEqual(report.rows.map(row => row.openPrs), [4, null]);
 });
 
-test("the preview matches the assignment a paired draft worker receives in an isolated Guild", async t => {
+test("the import preview flags execution-only work and the paired worker skips it", async t => {
   t.mock.method(globalThis, "fetch", () => assert.fail("No remote calls"));
   const { GuildBook } = await import("../worker/guild/book.mjs");
   const { importLeads, leadOffer } = await import("../worker/guild/leads.mjs");
@@ -131,9 +131,15 @@ test("the preview matches the assignment a paired draft worker receives in an is
   assert.equal(desk.state.claims.length, 0);
   const { jobs } = await importLeads([], payload.leads, now);
   assert.equal(jobs.length, 1);
-  const assigned = await desk.nextWork({ memberId, now, workerId: crypto.randomUUID(),
-    draftOnly: true, pairedWorker: true, jobs: jobs.map(leadOffer) });
+  const offers = jobs.map(leadOffer);
+  assert.equal(report.rows[0].draftCompatible, false);
+  const idle = await desk.nextWork({ memberId, now, workerId: crypto.randomUUID(),
+    draftOnly: true, pairedWorker: true, jobs: offers });
+  assert.equal(idle.state, "waiting");
+  assert.equal(desk.state.claims.length, 0);
+  const assigned = await desk.nextWork({ memberId, now: now + 1, workerId: "mcp", jobs: offers });
   assert.equal(assigned.state, "assigned");
-  assert.equal(assigned.job.workBrief, report.rows[0].workBrief);
+  assert.equal(offers[0].workBrief, report.rows[0].workBrief);
+  assert.ok(assigned.job.workBrief.includes(report.rows[0].workBrief));
   assert.equal(report.rows[1].outcome, "rejected");
 });

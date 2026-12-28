@@ -340,12 +340,29 @@ test("the shared runner handles a rejected SAT receipt without a text provider",
   assert.equal(calls[2].body.reason, "quality_failed");
 });
 
-test("standalone workers honor the Guild's explicit draft cooldown", async t => {
-  const { restart, next, calls } = await setup(t);
-  Object.assign(next, { state: "waiting", reason: "draft_cooldown", cooldownUntil: Date.now() + 3600000 });
-  const delay = await restart()();
-  assert.ok(delay > 3500000 && delay <= 3600000);
-  assert.equal(calls.length, 1);
+test("standalone workers wait only until the Guild's draft deadline, including short remaining holds", async t => {
+  const now = 1_700_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { restart, next, calls, drafts } = await setup(t);
+  const tick = restart();
+  for (const reason of ["draft_cooldown", "paid_draft_pause"]) {
+    for (const delay of [21600000, 900]) {
+      Object.assign(next, { state: "waiting", reason, cooldownUntil: now + delay });
+      assert.equal(await tick(), delay);
+    }
+    next.cooldownUntil = now;
+    assert.equal(await tick(), 5000);
+    next.cooldownUntil = String(now + 21600000);
+    assert.equal(await tick(), 120000);
+    delete next.cooldownUntil;
+    assert.equal(await tick(), 120000);
+  }
+  Object.assign(next, { state: "waiting", reason: "no_eligible_work", cooldownUntil: now + 21600000 });
+  assert.equal(await tick(), 120000);
+  Object.assign(next, { state: "paused", reason: "paid_draft_pause" });
+  assert.equal(await tick(), 120000);
+  assert.ok(calls.every(call => call.action === "next"));
+  assert.deepEqual(drafts, []);
 });
 
 test("revisions require a receipt for the matching review request and round", async t => {
@@ -383,4 +400,12 @@ test("a worker at its usage limit retries once, releases the job and then waits 
   assert.deepEqual(calls.map(c => c.action), ["next", "next", "failed"]);
   assert.equal(calls[2].body.reason, "model_failed");
   assert.match(logs.join(" "), /usage limit reached\. Next job in an hour/);
+});
+
+test("quality diagnostics never echo unrecognized server values", async t => {
+  const { config, restart, logs } = await setup(t);
+  config.response = action => action === "failed" ? Response.json({ ok: true })
+    : Response.json({ code: "quality_gate", check: "private detail", reason: "private message" }, { status: 400 });
+  await restart()();
+  assert.doesNotMatch(logs.join(" "), /private|Guild quality check/);
 });

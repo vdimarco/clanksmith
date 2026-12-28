@@ -5,6 +5,7 @@ import { costReport, readAiUsage } from "./ai-usage.mjs";
 import { nexusPage } from "./guild/nexus-page.mjs";
 import { adminWorkersPage, renderFairGameStatus } from "./guild/pages.mjs";
 import { acceptSnapshot, authorizedScout, backupCoolingDown, matchesWorkerRoute, privateFeed, recordPoll, feedStatus, retryExpiredFeed } from "./fairgame/feed.mjs";
+import { due as feedDue } from "./fairgame/coordination.mjs";
 import { probeBackupScout } from "./fairgame/probe.mjs";
 import { cohortDates } from "./guild/ad-economics.mjs";
 import { validGuildWorkerId } from "./guild/delivery.mjs";
@@ -626,7 +627,7 @@ function withRepoBrief(job) {
     ...job,
     repo: canonicalGithubRepo(job.repo) || repo,
     workBrief,
-    draftCompatible: true,
+    draftCompatible: false,
     validUntil: Number(job.validUntil) > 0 ? Number(job.validUntil) : LEAD_OPEN_UNTIL,
   };
 }
@@ -1453,6 +1454,20 @@ async function afterStoredReview(env, claimId, ctx) {
   else await task;
 }
 
+// These waits leave a slot for a private paid brief. Holds, occupied slots,
+// unavailable catalogs and daily work limits must not request a refresh.
+const idleForFeed = new Set(["no_eligible_work", "no_compatible_work", "no_jobs", "no_work_brief",
+  "all_claimed", "research_opt_out", "research_daily_cap"]);
+
+async function refreshIdleFeed(env, feed, now) {
+  if (!feedDue({ at: feed.at, stats: { fallback: feed.fallback } }, now, true)) return;
+  // A pause only appears as the wait reason if it blocked an actual offer.
+  // Check the matched pair's restrictions even when the catalog is empty.
+  const plan = await deskCall(env, "feedPlan", { route: env.FAIRGAME_ROUTE, now });
+  if (!plan || plan.paidPauseUntil > now || plan.cooldownUntil > now) return;
+  await retryExpiredFeed(env, feed, { request: env.FAIRGAME_FETCH || fetch });
+}
+
 async function capacityRequest(request, env, action, ctx) {
   const token = bearer(request);
   const pairedWorker = /^gwr_[0-9a-f]{64}$/.test(token);
@@ -1531,9 +1546,9 @@ async function capacityRequest(request, env, action, ctx) {
         ctx.waitUntil(recordPoll(env, feed, result, member.workLimit, now).catch(() => {}));
         // Never delay this poll or change its assignment. A successful recovery
         // becomes eligible on a later poll through the normal private feed.
-        if (result.state === "waiting" && result.reason === "no_eligible_work" &&
+        if (result.state === "waiting" && idleForFeed.has(result.reason) &&
             (member.workLimit === "continuous" || member.workLimit > 0)) {
-          ctx.waitUntil(retryExpiredFeed(env, feed, { request: env.FAIRGAME_FETCH || fetch }).catch(() => {
+          ctx.waitUntil(refreshIdleFeed(env, feed, now).catch(() => {
             console.log(JSON.stringify({ event: "guild.fairgame_retry", result: "unavailable" }));
           }));
         }

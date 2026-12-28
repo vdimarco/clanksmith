@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parse, type TomlTable } from "smol-toml";
@@ -51,7 +52,9 @@ function appData(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform
   return "";
 }
 
-export function configTargets(home: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): ConfigTarget[] {
+// An alternate home must never inherit the signed-in user's config roots.
+// Callers that intentionally relocate config can still pass an explicit env.
+export function configTargets(home: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = home === homedir() ? process.env : {}): ConfigTarget[] {
   const roaming = appData(home, env, platform);
   const claudeDesktop = platform === "darwin"
     ? join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")

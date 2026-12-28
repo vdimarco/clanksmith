@@ -24,7 +24,7 @@ const crossReference = (state, merged_at) => ({
 });
 
 function run({ items = [issue()], second = [], detail, history, repo, comments = [], timeline = [],
-  response, calls = [], incomplete = false } = {}) {
+  response, calls = [], incomplete = false, onPayerCounts } = {}) {
   const request = async (url, options) => {
     const { origin, pathname, searchParams } = new URL(url);
     calls.push({ origin, pathname, searchParams, options });
@@ -43,7 +43,7 @@ function run({ items = [issue()], second = [], detail, history, repo, comments =
     if (tail === "timeline") return Response.json(timeline);
     return Response.json(detail || [...items, ...second].find(i => i.number === Number(number)));
   };
-  return scout({ request, token: "fixture", now });
+  return scout({ request, token: "fixture", now, onPayerCounts });
 }
 
 test("public reads yield a bounded, deduplicated candidate with no raw discussion or API URLs", async () => {
@@ -252,4 +252,19 @@ test("short search pages pass, but an empty first page or an overfull page is in
   assert.equal((await scan(page => page === 1 ? 25 : 0)).scanned, 25);
   await assert.rejects(scan(page => page === 1 ? 0 : 25), /Incomplete GitHub search/);
   await assert.rejects(scan(() => 26), /Incomplete GitHub search/);
+});
+
+test("payer drops distinguish missing, stale and inconsistent evidence without listing data", async () => {
+  for (const [key, opts] of [
+    ["repository", { repo: { archived: true } }], ["no_paid_history", { history: [] }],
+    ["invalid_history", { history: [paid("Other/Repo")] }], ["already_paid", { history: [paid("Acme/Editor", 12)] }],
+    ["stale_history", { history: [{ ...paid("Acme/Editor"), closed_at: ago(600) }] }],
+  ]) {
+    let counts;
+    const scan = await run({ ...opts, onPayerCounts: summary => { counts = summary; } });
+    assert.equal(scan.dropped.payer, 1);
+    assert.deepEqual(counts, { repository: 0, no_paid_history: 0, invalid_history: 0, already_paid: 0, stale_history: 0, [key]: 1 });
+    assert.equal(scan.candidates.length, 0);
+    assert.equal(scan.payerCounts, undefined);
+  }
 });

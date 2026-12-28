@@ -1,5 +1,5 @@
 // Run identical cheap checks in the scout and again before model review.
-import { parseReward, USD_RATE } from "./checks.mjs";
+import { dollarCurrency, parseReward, USD_RATE } from "./checks.mjs";
 
 export function excluded(value) {
   const s = value.normalize("NFKC").replace(/\s+/g, " ");
@@ -24,6 +24,11 @@ export function explicitReward(issue) {
           || !/^(?:\$\s?)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:k|\s*(?:usd[ct]?|dai))?$/i.test(amount)) return null;
       const before = field.slice(0, match.index);
       const after = field.slice(match.index + match[0].length);
+      if (amount.startsWith("$") && dollarCurrency(before, after) !== "USD") return null;
+      // A rate is not a fixed bounty, even if the slash is spaced or the
+      // unit is given in words. Check every mention, including comments.
+      if (/^\s*(?:\/|(?:per|each|hourly|daily|weekly|monthly)\b|an?\s+(?:h(?:ou)?r|day|week|month|year)\b)/i.test(after)
+          || /\b(?:hourly|daily|weekly|monthly|rate)[\s:*=-]*$/i.test(before)) return null;
       if (/[−-]\s*$/.test(before) || /^[\w/]|^\s*(?:-|–|to)\s*\$?\d/.test(after)) return null;
       if (field !== issue.body || /\b(?:bounty|reward|payout)[\s:*=-]*$/i.test(before)
           || /^[\s:*=-]*(?:bounty|reward|payout)\b/i.test(after)) stated = true;

@@ -15,6 +15,13 @@ const proposals = {
   91935: "Draft a test matrix for default versus user-selected sort order in an expense list. Cover first visit, explicit sort and a return visit."
 };
 
+const tooltipPlan = "Draft a visual regression matrix for a tooltip overlapping a fixed toolbar. Specify viewport, scroll offset, placement and expected visibility. Include keyboard and pointer cases.";
+const reviewedPlans = new Set([...Object.values(proposals), tooltipPlan]);
+
+export function isReviewedPlan(brief) {
+  return reviewedPlans.has(brief);
+}
+
 function reviewedBrief(issue, title) {
   const reviewedTitles = { 103802: /edit split when confirming delete expense/i, 106264: /unable to generate pdf to download a report/i,
     108867: /unlinked domain feed is shown as ready to assign/i, 107818: /modal contains 2 blue lines/i, 106265: /message does not match when copied/i,
@@ -22,7 +29,7 @@ function reviewedBrief(issue, title) {
   if (reviewedTitles[issue.number]?.test(title)) return proposals[issue.number];
   // New listings matching a narrow display problem can reuse its reviewed task.
   if (/tooltip.*overlaps.*toolbar/i.test(title))
-    return "Draft a visual regression matrix for a tooltip overlapping a fixed toolbar. Specify viewport, scroll offset, placement and expected visibility. Include keyboard and pointer cases.";
+    return tooltipPlan;
   if (/back button.*scroll position/i.test(title)) return proposals[70080];
   return "";
 }
