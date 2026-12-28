@@ -37,13 +37,13 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.7.2
+## Desktop app 0.7.3
 
 Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. CLI 0.3.1 checks the last paired worker poll separately from MCP activity. An unrelated agent request cannot make a stopped worker look current.
 
 ### Check activity and workload
 
-- **Overview** shows the latest check and worker status. For a separate paired worker, Doctor shows when the Guild last heard from it. The start and stop controls apply only to the worker running inside Doctor.
+- **Overview** shows the latest check and worker status. For a separate paired worker, Doctor shows when the Guild last heard from it. When the Guild returns a draft pause deadline, Doctor shows the next poll time. Earlier worker versions may poll more often. The start and stop controls apply only to the worker running inside Doctor.
 - **Workload** shows active jobs, open slots, weekly hours and the daily limit. Select **Edit capacity** to change concurrent jobs and weekly hours. Use **Work settings** on the Guild desk to change your daily limit.
 - **Recent activity** keeps up to 40 events for this session, excluding draft text and credentials. A 3-SAT benchmark produces a receipt, which appears separately from a submitted draft.
 - **Health** shows the results of each check and suggested fixes. Use **Choose agents** when offered to connect or repair the agents you select.
