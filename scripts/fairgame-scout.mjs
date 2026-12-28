@@ -4,11 +4,12 @@ import {
   BOUNTY_LABEL, PAID_LABEL, PAYER_RECENCY_DAYS, IDLE_DAYS,
   checkRepo, checkIssue, parseReward, countCrowd, checkCrowd, checkWorth,
 } from "../worker/fairgame/checks.mjs";
-import { excluded, explicitReward } from "../worker/fairgame/guards.mjs";
+import { excluded, explicitReward, proposalRestriction } from "../worker/fairgame/guards.mjs";
 
 const api = "https://api.github.com";
 const day = 86400000;
 const bounty = name => [BOUNTY_LABEL.toLowerCase(), "bounty"].includes(name.toLowerCase());
+const rewarded = name => name.toLowerCase() === PAID_LABEL.toLowerCase();
 const slug = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
 const validNumber = n => Number.isSafeInteger(n) && n > 0;
 const text = s => typeof s === "string" && s.trim().length > 0;
@@ -80,7 +81,7 @@ function qualify(issue, repo, now) {
   const body = stripHints(issue.body);
   const labels = labelsOf(issue);
   if (!body || body.length > 3000 || !labels.some(bounty) || labels.length > 20
-      || labels.some(l => l.toLowerCase() === PAID_LABEL.toLowerCase()) || excluded([repo, ...labels, issue.title, body].join(" "))) return null;
+      || labels.some(rewarded) || excluded([repo, ...labels, issue.title, body].join(" "))) return null;
   const reward = explicitReward({ labels, title: issue.title, body });
   if (!reward) return null;
   return { repo, number: issue.number, title: issue.title, body, labels, updatedAt: issue.updated_at, reward };
@@ -98,7 +99,7 @@ async function payer(get, name, now) {
   let lastPaidAt = "";
   for (const issue of history) {
     if (issue?.pull_request || issue?.state_reason === "not_planned") continue;
-    if (repository(issue) !== name || issue.state !== "closed" || !labelsOf(issue).includes(PAID_LABEL)
+    if (repository(issue) !== name || issue.state !== "closed" || !labelsOf(issue).some(rewarded)
         || !fresh(issue.closed_at, now) || paid.has(issue.number)) return "invalid_history";
     paid.add(issue.number);
     if (!lastPaidAt || Date.parse(issue.closed_at) > Date.parse(lastPaidAt)) lastPaidAt = issue.closed_at;
@@ -185,7 +186,9 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
   const candidates = [];
   let detailed = 0;
   for (const hit of hits.values()) {
-    if (!hit) { dropped.listing++; continue; }
+    // Resolve conflicts across searches first. Ineligible topics and titles
+    // must not use a payer check, a discussion read or a candidate slot.
+    if (!hit || proposalRestriction(hit)) { dropped.listing++; continue; }
     if (candidates.length >= 4 || detailed >= maxDetails) { dropped.budget++; continue; }
     const { repo, number } = hit;
     if (!repos.has(repo)) {

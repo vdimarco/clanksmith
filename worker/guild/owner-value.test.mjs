@@ -110,3 +110,39 @@ test("both member pages identify a test ledger while retaining its original reco
     }
   }
 });
+
+test("a qualified private proposal can serve its exact checkout-only twin once on the paired poll", async () => {
+  const { importLeads, leadOffer } = await import("./leads.mjs");
+  const { qualify } = await import("../fairgame/qualify.mjs");
+  const lead = { url: issue, title: "Restore tab order", kind: "code_bounty", payer: "example/editor",
+    payerScore: 2, reward: "800 USD posted reward", currency: "USD" };
+  const [original] = (await importLeads([], [lead], now)).jobs.map(leadOffer);
+  assert.equal(original.draftCompatible, false);
+  const date = new Date(now - 86400000).toISOString();
+  const row = { repo: "example/editor", number: 123, title: lead.title, labels: ["ui", "💎 Bounty"],
+    body: "Bounty: $800. Add a test for two open tabs.", pushedAt: date, updatedAt: date, lastPaidAt: date, paidCount: 2,
+    crowd: { attempts: 0, claims: 0, openPrs: 0, mergedPrs: 0, recent: { attempts: 0, claims: 0, openPrs: 0 } },
+    reward: { amount: 800, currency: "USD" } };
+  const verdict = { payer_real: "yes", still_open: "yes", agent_can_do: "yes", proposal_allowed: "yes",
+    reward: 800, currency: "USD", effort_hours: 4, category: "ui" };
+  const { offers } = await qualify({ AI: { run: async () => ({ response: JSON.stringify(verdict) }) } }, [row], now);
+  assert.equal(offers[0].id, original.id);
+  const poll = { now, memberId, workerId, pairedWorker: true, railwayWorker: true,
+    draftOnly: true, jobs: [original], fairGameJobs: offers };
+  const book = fixture();
+  const next = await book.nextWork(poll);
+  assert.equal(next.fairGame, true);
+  assert.equal(next.job.workBrief, offers[0].workBrief);
+  assert.equal((await book.nextWork({ ...poll, now: now + 1 })).claimId, next.claimId);
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(original.draftCompatible, false);
+  for (const conflict of [{ amount: "700" }, { testMode: "live" }, { validUntil: now - 1 }, { id: "another" }]) {
+    const held = await fixture().nextWork({ ...poll, jobs: [{ ...original, ...conflict }] });
+    assert.equal(held.state, "waiting");
+  }
+  for (const key of ["closedJobs", "liveTargets"]) {
+    const stopped = fixture();
+    stopped.state[key] = { [original.id]: { at: now } };
+    assert.equal((await stopped.nextWork(poll)).state, "waiting");
+  }
+});

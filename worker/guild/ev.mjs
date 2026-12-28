@@ -143,9 +143,16 @@ function hasGithubIssueUrl(record, companion) {
   return GITHUB_ISSUE_URL.test(githubIssueText(record)) || GITHUB_ISSUE_URL.test(githubIssueText(companion));
 }
 
+// The common parser reads "100 CAD". Normalize a leading currency on
+// both fixed prices and caps before comparing them with structured fields.
+function normalizedPayLine(value) {
+  return String(value ?? "").trim().replace(
+    /^((?:up\s+to|max(?:imum)?)?[\s:]*)(USD|CAD|USDC|USDT|DAI|ETH|SOL|NEAR|BTC)\s*(?:\$\s*)?(\d[\d,]*(?:\.\d+)?[km]?)\b/i, "$1$3 $2");
+}
+
 function statedPayText(record, companion) {
   return [record?.payLine, record?.reward, companion?.payLine, companion?.reward]
-    .map((part) => String(part || "").trim())
+    .map(normalizedPayLine)
     .filter(Boolean)
     .join("\n");
 }
@@ -193,29 +200,37 @@ function priceCompanion(record, job) {
   };
 }
 
-function listingPrice(record) {
-  const line = String(record.payLine || "").trim();
-  const prefix = line.match(/^(USD|CAD|USDC|USDT|DAI)\s+((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)$/i);
-  return quotedBounty(prefix && !record.amount ? { ...record, payLine: prefix[2] + " " + prefix[1] } : record);
+function listingPrice(record, payLine = normalizedPayLine(record.payLine)) {
+  return quotedBounty(payLine === record.payLine ? record : { ...record, payLine });
 }
 
 function rewardReading(record, companion) {
   if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
-  const price = listingPrice(record);
+  const line = normalizedPayLine(record.payLine);
+  const price = listingPrice(record, line);
   const amount = Number(price?.amount);
   const currency = price?.currency ? String(price.currency).toUpperCase() : null;
   const finite = Number.isFinite(amount) && amount > 0;
-  const line = String(record.payLine || "");
   // An explicit zero, unpaid task or unsupported currency cannot borrow
   // another listing's USD price.
   const numeric = /\d/.test(line);
-  const rateOnly = /\b(?:per (?:hour|day|week|month|year)|hourly|daily|weekly|monthly)\b|\/\s*(?:hr?|hour|day|week|month|year)\b/i.test(line);
-  if (saysUnpaid(record) || rateOnly || (currency && !Object.hasOwn(USD_RATE, currency)) ||
+  const rawAmount = String(record.amount ?? "").trim();
+  const zero = (rawAmount && Number(rawAmount) === 0) ||
+    /^0+(?:\.0+)?$|\$\s*0+(?:\.0+)?(?!\d|[.,]\d)|(?<![\w.,])0+(?:\.0+)?\s+(?:USD|CAD|USDC|USDT|DAI|ETH|SOL|NEAR|BTC)\b/i.test(line);
+  const rateOnly = /\b(?:hourly|daily|weekly|monthly)\b|(?:\bper\s+|\/\s*)(?:h|hrs?|hours?|days?|weeks?|months?|years?)\b/i.test(line);
+  const stated = numeric ? payAmounts(line) : [];
+  // A bare $ can describe a CAD or stablecoin quote. Named units cannot.
+  const conflict = stated.some(row => row.currency !== currency &&
+    (row.currency !== "USD" || /USD\b|US\$/i.test(line.slice(row.index, row.end))));
+  if (saysUnpaid(record) || zero || conflict || rateOnly || (currency && !Object.hasOwn(USD_RATE, currency)) ||
       (numeric && /[€£¥]|\b(?:EUR|GBP|AUD|NZD|JPY|INR|CNY|HKD)\b/i.test(line)) ||
-      (!finite && (numeric || String(record.amount ?? "").trim())) || (finite && !currency)) {
+      (!finite && (numeric || rawAmount)) || (finite && !currency)) {
     return { postedUsd: null, maxReward: null, currency: null, excluded: true };
   }
-  if (finite && CAP_PHRASE.test(line)) return { postedUsd: null, maxReward: amount, currency };
+  if (finite && CAP_PHRASE.test(line)) {
+    const cap = stated.length === 1 ? Math.min(amount, Number(stated[0].amount)) : amount;
+    return { postedUsd: null, maxReward: cap, currency };
+  }
   const rate = USD_RATE[currency || ""];
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
   if (isLeadRecord(record) && !isPostedRewardLine(record)) {

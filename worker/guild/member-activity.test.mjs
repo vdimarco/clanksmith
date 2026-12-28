@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { handleGuild } from "../guild.mjs";
 import { GuildBook, emptyBook } from "./book.mjs";
 import { sha256Hex } from "./proof.mjs";
@@ -109,6 +111,55 @@ test("only the last paired poll supplies the waiting status, including for a leg
   assert.equal((await worker()).railwayWorker, false);
   member.lastPairedWorkPoll++;
   assert.equal((await worker()).railwayWorker, false);
+});
+
+test("a scheduled Guild wait reaches the correct dashboards and expires without a new poll", async () => {
+  const { book, get } = fixture();
+  const worker = book.member("two");
+  const at = now - 3600000;
+  const until = now + 600000;
+  worker.lastPairedWorkPoll = at;
+  worker.lastWorkPoll = now;
+  worker.pairedActivity = { at, state: "waiting", railway: true, reason: "paid_draft_pause", cooldownUntil: until };
+  const owner = { authorization: "Bearer owner", cookie: "guild_session=one" };
+  const member = { cookie: "guild_session=two" };
+  const page = async (headers, path = "dashboard") => (await get(path, headers)).text();
+  const admin = await page(owner, "admin/workers");
+  assert.match(admin, /data-monitor="waiting">Waiting/);
+  for (const html of [admin, await page(owner), await page(member)]) {
+    assert.match(html, /Paid drafts paused until [^<]+ ET/);
+    assert.ok(html.includes('data-poll="' + at + '"'));
+    assert.ok(html.includes('data-draft-wait="' + until + '"'));
+  }
+  assert.doesNotMatch(await page({ cookie: "guild_session=one" }), /data-draft-wait|Paid drafts paused/);
+  const dash = time => book.dashboard({ memberId: "two", jobs: [], now: time });
+  const before = await dash(now);
+  const after = await dash(until);
+  assert.notEqual(before.activitySnapshot, after.activitySnapshot);
+  assert.equal(after.pairedCooldownUntil, undefined);
+  worker.pairedActivity.reason = "draft_cooldown";
+  assert.match(await page(member), /New drafts on hold until/);
+  worker.workLimit = 0;
+  assert.doesNotMatch(await page(member), /data-draft-wait/);
+  assert.doesNotMatch(await page(owner, "admin/workers"), /data-draft-wait|data-monitor="waiting"/);
+});
+
+test("the dashboard clock keeps a scheduled wait distinct from a recent poll until the deadline", () => {
+  const script = readFileSync(new URL("../../site/guild-dashboard.js", import.meta.url), "utf8");
+  const update = script.slice(script.indexOf("function updateTimes()"), script.indexOf("const route ="));
+  const badge = { dataset: { monitor: "waiting" }, textContent: "Waiting" };
+  const hold = { dataset: { draftWait: String(now + 1000) }, removeAttribute() { delete this.dataset.draftWait; } };
+  const monitor = { querySelector: key => key === "[data-monitor]" ? badge : hold.dataset.draftWait && hold };
+  const time = { dataset: { poll: String(now - 3600000) }, closest: key => key === ".worker-monitor" ? monitor : null };
+  const total = {};
+  const document = { querySelectorAll: key => key === "[data-draft-wait]" ? [hold] : [time], getElementById: () => total };
+  const render = at => runInNewContext(update + "\nupdateTimes()", { document, Date: { now: () => at } });
+  render(now);
+  assert.equal(total.textContent, 0);
+  assert.equal(badge.textContent, "Waiting");
+  render(now + 1000);
+  assert.equal(badge.dataset.monitor, "idle");
+  assert.match(hold.textContent, /pause ended/);
 });
 
 test("Doctor separates paired activity from MCP and ignores a stale worker route", async () => {

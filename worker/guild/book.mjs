@@ -1110,9 +1110,16 @@ function claimActivity(c, member, now) {
   ];
 }
 
-function pairedPoll(member) {
-  return member.workerKey && member.lastPairedWorkPoll && member.pairedActivity?.at === member.lastPairedWorkPoll
-    ? member.pairedActivity : null;
+function pairedPoll(member, now) {
+  const poll = member.pairedActivity;
+  if (!member.workerKey || !member.lastPairedWorkPoll || poll?.at !== member.lastPairedWorkPoll) return null;
+  if (poll.cooldownUntil === undefined) return poll;
+  // Keep the last poll as history, but a past or unrelated deadline must
+  // never make a stopped worker look like it is waiting on the Guild.
+  const { cooldownUntil, ...history } = poll;
+  return member.workLimit && member.workLimit !== "0" && poll.state === "waiting" &&
+    ["paid_draft_pause", "draft_cooldown"].includes(poll.reason) && poll.at > 0 && poll.at <= now &&
+    Number.isSafeInteger(cooldownUntil) && cooldownUntil > now && cooldownUntil - poll.at <= 86400000 ? poll : history;
 }
 
 function activitySnapshot(state, member, now) {
@@ -1121,7 +1128,7 @@ function activitySnapshot(state, member, now) {
   return sha256Hex(JSON.stringify([
     member.id, member.handle, member.workLimit, member.prizeProjects, member.nudgeOptIn, member.workerKey?.slice(-8),
     member.workerKey ? member.lastPairedWorkPoll : member.lastWorkPoll, member.onboardingPractice?.status,
-    member.onboardingPractice?.claimId, Math.floor(now / 86400000), activity, payments,
+    member.onboardingPractice?.claimId, pairedPoll(member, now)?.cooldownUntil, Math.floor(now / 86400000), activity, payments,
   ]));
 }
 
@@ -2173,7 +2180,21 @@ function alreadyDraftedByFairGame(claims) {
   return job => used.size > 0 && (used.has(bareJobId(job.id)) || used.has(issueFor(job)));
 }
 
-function addFairGameJobs(list, offers, state) {
+// Online qualification can produce a text-only version of the same public
+// checkout task. Only swap a single exact twin inside this paired poll.
+function matchingPrivateBrief(original, candidate, issue, now) {
+  if (original.id !== candidate.id || original.kind !== "code_bounty" ||
+      githubIssue(original.programUrl) !== issue || githubIssue(original.sourceUrl) !== issue ||
+      original.commissioned || original.research || original.open === false ||
+      original.testMode !== "local" || candidate.testMode !== "local" ||
+      !(original.validUntil > now && candidate.validUntil > now) ||
+      !needsWorkspace(original.workBrief) || candidate.draftCompatible !== true ||
+      !candidate.workBrief?.startsWith("Write a private text proposal for Guild review using only this brief.")) return false;
+  const a = fixedListingQuote(original), b = fixedListingQuote(candidate);
+  return a && b && a.amount === b.amount && a.currency === b.currency;
+}
+
+function addFairGameJobs(list, offers, state, now) {
   const added = new Set();
   if (!Array.isArray(offers) || !offers.length) return added;
   const known = new Set();
@@ -2181,7 +2202,6 @@ function addFairGameJobs(list, offers, state) {
     known.add(bareJobId(row.sourceJobId || row.jobId || row.id));
     known.add(issueFor(row));
   };
-  for (const job of list) remember(job);
   for (const claim of state.claims) remember(claim);
   for (const id of [...Object.keys(state.liveTargets || {}), ...Object.keys(state.closedJobs || {})]) remember({ id });
   for (const job of offers) {
@@ -2189,7 +2209,13 @@ function addFairGameJobs(list, offers, state) {
     if (!issue || issue !== githubIssue(job.sourceUrl) || !/^lead-[a-f0-9]{16}$/.test(job.id)
         || job.kind !== "code_bounty" || job.commissioned || job.research || job.experiment
         || job.testMode === "unresolved" || job.open === false || known.has(job.id) || known.has(issue)) continue;
-    list.push(ensureTestMode(job));
+    const matches = list.filter(row => bareJobId(row.sourceJobId || row.jobId || row.id) === job.id || issueFor(row) === issue);
+    if (matches.length) {
+      if (matches.length !== 1 || !matchingPrivateBrief(matches[0], job, issue, now)) continue;
+      list[list.indexOf(matches[0])] = job;
+    } else {
+      list.push(ensureTestMode(job));
+    }
     added.add(job.id);
     known.add(job.id);
     known.add(issue);
@@ -4083,7 +4109,7 @@ export class GuildBook {
       for (const m of members.values()) {
         if (!ids.has(m.id) && !(m.status === "active" && (m.lastWorkPoll || m.lastPairedWorkPoll || m.workerKey))) continue;
         const at = m.workerKey ? m.lastPairedWorkPoll || 0 : 0;
-        let pairedActivity = pairedPoll(m);
+        let pairedActivity = pairedPoll(m, now);
         // Older polls predate pairedActivity. Use only the matching paired
         // event, never another agent's wait or the author's model name.
         if (at && !pairedActivity) {
@@ -4108,6 +4134,7 @@ export class GuildBook {
         // draft, claim ID, contact, practice, or payout is part of this view.
         const worker = workers.filter(w => w.railwayWorker).sort((a,b) => b.lastPairedWorkPoll - a.lastPairedWorkPoll)[0];
         const railway = worker ? { handle: worker.handle, drafts: 0, review: 0, active: 0,
+          ...(worker.pairedActivity?.cooldownUntil ? { cooldownUntil: worker.pairedActivity.cooldownUntil } : {}),
           lastPoll: worker.lastPairedWorkPoll, state: worker.pairedActivity?.state || "", reason: worker.pairedActivity?.reason || "" } : null;
         const summary = { drafts: 0, review: 0, active: 0, railway };
         const count = (totals, row) => {
@@ -4165,7 +4192,7 @@ export class GuildBook {
       }));
       const staleCapacityWait = member.lastWait?.reason === "capacity_full" && row.hold !== "capacity_full";
       const waitReason = staleCapacityWait ? "" : member.lastWait?.reason || "";
-      const poll = pairedPoll(member);
+      const poll = pairedPoll(member, at);
       const code = value => typeof value === "string" && /^[a-z_]{1,55}$/.test(value) ? value : "";
       return {
         ok: true,
@@ -4181,8 +4208,7 @@ export class GuildBook {
           railwayWorker: poll?.railway === true,
           pairedReason: code(poll?.reason),
           pairedState: code(poll?.state),
-          ...(poll?.state === "waiting" && ["paid_draft_pause", "draft_cooldown"].includes(poll.reason)
-            && finiteUntil(poll.cooldownUntil) > at ? { pairedCooldownUntil: poll.cooldownUntil } : {}),
+          ...(poll?.cooldownUntil ? { pairedCooldownUntil: poll.cooldownUntil } : {}),
         },
         work: {
           workLimit: member.workLimit ?? 0,
@@ -5214,7 +5240,7 @@ export class GuildBook {
         && (!isMaintenance(claim) || (routed && claim.workerId === workerId))
         && (!claim.prizeProject || acceptsPlan(claim.prizeProject));
       const useFeed = pairedDraft && catalogAvailable && currentFeed(this.state.settings.feedGate, feedScan, now);
-      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state);
+      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state, now);
       const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
@@ -6264,7 +6290,7 @@ export class GuildBook {
       if (!member) return null;
       const reveal = revealAgent ? member.revealToken || "" : "";
       if (revealAgent) member.revealToken = "";
-      const paired = pairedPoll(member);
+      const paired = pairedPoll(member, now);
       const waitReason = paired ? paired.reason || "" : member.lastWait?.reason || "";
       const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
@@ -6283,6 +6309,7 @@ export class GuildBook {
         activitySnapshot: activitySnapshot(this.state, member, now),
         lastPairedWorkPoll: member.workerKey ? member.lastPairedWorkPoll || 0 : 0,
         pairedState: paired?.state || "",
+        ...(paired?.cooldownUntil ? { pairedCooldownUntil: paired.cooldownUntil } : {}),
         railwayWorker: paired?.railway === true,
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),

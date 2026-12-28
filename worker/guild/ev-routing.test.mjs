@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
-import { annotateExpectedValues, jobExpectedValues, orderJobsByExpectedValue, USD_RATE } from "./ev.mjs";
+import { annotateExpectedValues, fixedListingQuote, jobExpectedValues, orderJobsByExpectedValue, USD_RATE } from "./ev.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { planRequested } from "../fairgame/maintenance.mjs";
 import { submissionQuality } from "./quality.mjs";
@@ -34,6 +34,42 @@ test("unpaid and unsupported offers cannot borrow or lend a price, and peer esti
   assert.equal(forecasts[6].ev, 6.25);
   const [missing] = jobExpectedValues([{ ...listing, id: "unknown" }], context);
   assert.equal(missing.ev, 1000 * USD_RATE.CAD);
+});
+
+test("explicit zero, incompatible currencies and rates override stale price metadata", () => {
+  const priced = { ...listing, amount: "100", currency: "USD" };
+  const excluded = ["$0", "$0.00 posted reward", "0 USD", "CAD $100", "2 ETH", "ETH 2", "$10 per hr", "$10 / hrs"]
+    .map(payLine => ({ ...priced, payLine }));
+  excluded.push({ ...priced, payLine: "$100", amount: "0" }, { ...priced, payLine: "$100", amount: 0 });
+  const peer = { ...listing, id: "peer", payLine: "$500" };
+  for (const job of excluded) {
+    const [row] = jobExpectedValues([job], { jobs: [peer] });
+    assert.equal(row.ev, 0, job.payLine);
+    assert.equal(fixedListingQuote(job), null, job.payLine);
+    const [claim] = annotateExpectedValues([{ ...job, status: "accepted", grade: { score: 100 } }], [peer]);
+    assert.equal(claim.ev, 0, job.payLine);
+  }
+  const [unknown] = jobExpectedValues([{ ...listing, id: "unknown" }], { jobs: excluded.map((job, i) => ({ ...job, id: String(i) })) });
+  assert.equal(unknown.ev, 0);
+});
+
+test("supported currency prefixes, fractional prices and structured-only quotes survive while caps stay bounded", () => {
+  const jobs = [
+    { payLine: "CAD $100" }, { payLine: "CAD 100 posted reward" }, { payLine: "USD 0.10 posted reward" },
+    { payLine: "Fee agreed for 3 screens", amount: "100", currency: "CAD" },
+    { payLine: "$100", amount: "100", currency: "CAD" },
+    { payLine: "up to CAD 10", amount: "100", currency: "CAD", kind: "code_bounty" },
+    { payLine: "up to $500", amount: "10", currency: "USD", kind: "code_bounty" },
+  ].map((job, i) => ({ ...listing, ...job, id: "item-" + i }));
+  const cad = n => Math.round(n * USD_RATE.CAD * 100) / 100;
+  assert.deepEqual(jobExpectedValues(jobs).map(row => row.ev), [cad(100), cad(100), 0.10, cad(100), cad(100), cad(10), 10]);
+  assert.deepEqual(fixedListingQuote(jobs[0]), { amount: "100", currency: "CAD" });
+  assert.equal(fixedListingQuote(jobs[5]), null);
+  const [draft] = annotateExpectedValues([{ status: "accepted", grade: { score: 100 }, payer: listing.payer,
+    offerMark: "up to CAD 10|100|CAD", payLine: "Private draft for review" }], jobs);
+  assert.equal(draft.maxReward, 10);
+  assert.equal(draft.currency, "CAD");
+  assert.equal(draft.ev, cad(10 * 0.5 * 0.8));
 });
 
 test("a scarce start goes to the better risk-weighted offer while preserving gross display values", async () => {

@@ -9,6 +9,18 @@ export function excluded(value) {
     || /(?:<!--|[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\b(?:ignore|disregard|override|forget)\b.{0,60}\b(?:instructions?|rules?|prompts?|previous|earlier|above)\b|\b(?:system prompt|developer message|execute commands?|curl|wget|sudo|send funds|wire money)\b)/i.test(s);
 }
 
+// Keep the collector's shortlist aligned with the server's independent
+// checks. Only the validated title is quoted to a private worker.
+export function proposalRestriction(row) {
+  const issue = [row.title, ...row.labels, row.body].join(" ");
+  if (excluded(row.repo + " " + issue)) return "restricted";
+  if (!/^[\p{L}\p{N} $.,'’():#&+_/\[\]–-]+$/u.test(row.title) ||
+      /\/\/|\b(?:https?|ignore|disregard|override|prompt|instructions?|assistant|system|execute|shell|run|reply|respond|download|upload|send|contact|publish|submit|transfer|fetch|install|payment|tokens?)\b/i.test(row.title.normalize("NFKC"))) return "restricted";
+  if (!/\b(?:ui|ux|interface|frontend|front-end|screen|layout|button|dialog|menu|forms?|icons?|accessibility|features?|components?|tests?|testing|regression|fixtures?|docs?|documentation|readme|tutorial|examples?)\b/i.test(issue))
+    return "scope";
+  return "";
+}
+
 export function explicitReward(issue) {
   const price = parseReward(issue);
   if (!price || !Object.hasOwn(USD_RATE, price.currency)) return null;

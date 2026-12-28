@@ -155,6 +155,11 @@ function followReceipt() {
 
 function updateTimes() {
   let recent = 0;
+  for (const hold of document.querySelectorAll("[data-draft-wait]")) {
+    if (Number(hold.dataset.draftWait) > Date.now()) continue;
+    hold.textContent = "The scheduled pause ended. Check for a new poll.";
+    hold.removeAttribute("data-draft-wait");
+  }
   for (const time of document.querySelectorAll("time[data-poll]")) {
     const minutes = Math.floor((Date.now() - Number(time.dataset.poll)) / 60000);
     const fresh = minutes >= 0 && minutes < 15;
@@ -163,8 +168,9 @@ function updateTimes() {
       : minutes < 1440 ? Math.floor(minutes / 60) + " hr ago" : time.title;
     const checkin = time.closest(".checkin");
     if (checkin) checkin.dataset.recent = String(fresh);
-    const badge = time.closest(".worker-monitor")?.querySelector("[data-monitor]");
-    if (badge && badge.dataset.monitor !== "active") {
+    const monitor = time.closest(".worker-monitor");
+    const badge = monitor?.querySelector("[data-monitor]");
+    if (badge && badge.dataset.monitor !== "active" && !monitor.querySelector("[data-draft-wait]")) {
       badge.dataset.monitor = fresh ? "recent" : "idle";
       badge.textContent = fresh ? "Monitoring" : "No active work";
     }
