@@ -249,8 +249,8 @@ function assignable(job) {
   return mode !== "live" && mode !== "unresolved";
 }
 
-// Paid work whose only gap is a brief. The text is the same private draft
-// withRepoBrief and leadOffer already write. Nothing is fetched.
+// Fill source gaps for interactive agents. These generated instructions
+// require opening a source or checking out a repository.
 export function withStoredBrief(job) {
   if (!job || typeof job !== "object" || !payerOf(job)) return job;
   const targets = storedTargets(job);
@@ -261,7 +261,7 @@ export function withStoredBrief(job) {
     if (!generated.includes("github.com/")) return job;
     const title = String(job.title || "").replace(/\s+/g, " ").trim().slice(0, 160);
     const workBrief = (title && !generated.includes(title) ? title + ". " + generated : generated).slice(0, 4000);
-    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: true, validUntil: openUntil(job) };
+    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: false, validUntil: openUntil(job) };
     return assignable(next) ? next : job;
   }
   if (!hasBrief && targets.program) {
@@ -279,7 +279,7 @@ export function withStoredBrief(job) {
       ...job,
       programUrl: keptProgram(job, targets.program),
       workBrief,
-      draftCompatible: true,
+      draftCompatible: false,
       validUntil: openUntil(job),
     };
     return assignable(next) ? next : job;
@@ -289,7 +289,7 @@ export function withStoredBrief(job) {
     const summary = String(presented?.workBrief || "").trim();
     if (!summary.includes("github.com/")) return job;
     const workBrief = (summary + " " + String(job.workBrief).trim()).slice(0, 4000);
-    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: true, validUntil: openUntil(job) };
+    const next = { ...job, repo: targets.repo, workBrief, draftCompatible: false, validUntil: openUntil(job) };
     return assignable(next) ? next : job;
   }
   if (hasBrief && classifyTestMode(job) === "unresolved" && targets.program) {
@@ -300,7 +300,7 @@ export function withStoredBrief(job) {
       ...job,
       programUrl: keptProgram(job, program),
       workBrief,
-      draftCompatible: true,
+      draftCompatible: false,
       validUntil: openUntil(job),
     };
     return assignable(next) ? next : job;

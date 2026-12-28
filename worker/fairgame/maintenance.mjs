@@ -1,3 +1,5 @@
+import { isReviewedPlan } from "../guild/pipeline.mjs";
+
 // A real internal deliverable, separate from the GitHub catalog, collector
 // and payout ledger. Only the owner can request it, once per brief version.
 const id = "internal-fairgame-backup-coordination-v1";
@@ -26,6 +28,8 @@ export function canCheckSaved(claim, now) {
 // Only offers with a platform-authored proposal brief can use the test-plan
 // evidence rubric. A client cannot opt a different assignment into it.
 export function planRequested(claim) {
+  if (claim?.automatic && (claim.commissioned || /^gh-expensify-\d+$/.test(claim.sourceJobId))
+      && isReviewedPlan(claim.reviewBrief)) return true;
   return isMaintenance(claim) || Boolean(claim?.automatic && /^lead-[a-f0-9]{16}$/.test(claim.sourceJobId) &&
     claim.reviewBrief?.startsWith("Write a private text proposal for Guild review using only this brief."));
 }

@@ -15,6 +15,19 @@ function labelNames(issue) {
 // Returns { amount, currency } or null. Never guesses a figure.
 // Amounts above MAX_REWARD are treated as not stated: they are typos, jokes or machine-made.
 export const MAX_REWARD = 100_000;
+
+// A dollar sign alone is the USD convention here. A regional prefix or
+// explicit foreign denomination overrides that convention.
+const foreignCurrency = /^(?:AUD|NZD|HKD|SGD|TWD|MXN|BRL|ARS|BBD|BMD|BSD|BZD|FJD|GYD|JMD|KYD|LRD|NAD|SBD|SRD|TTD|XCD|ZWL|EUR|GBP|CHF|INR|JPY|CNY|ETH|BTC)$/i;
+export function dollarCurrency(before, after) {
+  const left = before.trimEnd().match(/\b[a-z]{1,3}$/i)?.[0] || "";
+  const right = after.trimStart().match(/^[([]?([a-z]{3})\b/i)?.[1] || "";
+  if (foreignCurrency.test(left) || foreignCurrency.test(right)) return null;
+  if (/^(?:C|CA|CAD)$/i.test(left) || /^CAD$/i.test(right)) return "CAD";
+  if (/[a-z]$/i.test(before) && !/^USD?$/i.test(left)) return null;
+  return "USD";
+}
+
 export function parseReward(issue) {
   const texts = [...labelNames(issue), issue?.title || "", String(issue?.body || "").slice(0, 4000)];
   for (const text of texts) {
@@ -22,7 +35,8 @@ export function parseReward(issue) {
     if (usd) {
       let amount = Number(usd[1].replace(/,/g, "") + (usd[2] ? "." + usd[2] : ""));
       if (usd[3]) amount *= 1000;
-      if (amount > 0 && amount <= MAX_REWARD) return { amount, currency: "USD" };
+      const currency = dollarCurrency(text.slice(0, usd.index), text.slice(usd.index + usd[0].length));
+      if (currency && amount > 0 && amount <= MAX_REWARD) return { amount, currency };
     }
     const coded = text.match(/\b(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(USDC|USDT|USD|DAI|EUR|CAD)\b/i);
     if (coded) {

@@ -3,6 +3,14 @@ import { waitingNotice } from "./guild-status.mjs";
 import { satTrial } from "../lib/sat-trial.mjs";
 import { join } from "node:path";
 
+// Only a Guild draft hold can postpone the normal poll. Keep the existing
+// one-day ceiling and use the server's absolute deadline on both workers.
+export function draftRetryAt(next, now = Date.now()) {
+  if (next.state !== "waiting" || !["draft_cooldown", "paid_draft_pause"].includes(next.reason) ||
+      !Number.isSafeInteger(next.cooldownUntil) || next.cooldownUntil <= 0) return 0;
+  return Math.min(now + 86400000, next.cooldownUntil);
+}
+
 // Share the assignment and delivery lifecycle between the standalone worker
 // and the desktop worker. Practice uses its own single-assignment route.
 export function createTick({ api, workerId, stateDir, draft, agent, revisions = false, log = console.log }) {
@@ -15,8 +23,9 @@ export function createTick({ api, workerId, stateDir, draft, agent, revisions = 
     if (notice.line) log(notice.line);
     const revision = next.state === "revision";
     if (!revision && next.state !== "assigned") {
-      if (next.reason === "draft_cooldown" && Number.isSafeInteger(next.cooldownUntil))
-        return Math.min(86400000, Math.max(5000, next.cooldownUntil - Date.now()));
+      const now = Date.now();
+      const retryAt = draftRetryAt(next, now);
+      if (retryAt) return retryAt > now ? retryAt - now : 5000;
       if (next.state === "busy" && Number.isFinite(next.retryAt)) return Math.max(5000, Math.min(120000, next.retryAt - Date.now()));
       return 120000;
     }

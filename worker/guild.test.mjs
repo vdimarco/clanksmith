@@ -977,16 +977,16 @@ test("a public repo without a reviewed brief gets one, and a listing with no sto
   assert.match(missing.workBrief, /Navigating via link causes app to freeze/);
   assert.match(missing.workBrief, /github\.com\/Expensify\/App/);
   assert.match(missing.workBrief, /finish_guild_work/);
-  assert.equal(missing.draftCompatible, true);
+  assert.equal(missing.draftCompatible, false);
   assert.ok(missing.validUntil > now);
   assert.doesNotMatch(missing.workBrief, /send the program/i);
   assert.equal(missing.workBrief.includes("\u2014") || missing.workBrief.includes("\u2013"), false);
   assert.match(repoBoard.workBrief, /github\.com\/aktionariat\/contracts/);
   assert.match(repoBoard.workBrief, /anvil --fork-url/);
-  assert.equal(repoBoard.draftCompatible, true);
+  assert.equal(repoBoard.draftCompatible, false);
   assert.ok(repoBoard.validUntil > now);
   assert.match(thin.workBrief, /immunefi\.com\/bug-bounty\/lido-lend/);
-  assert.equal(thin.draftCompatible, true);
+  assert.equal(thin.draftCompatible, false);
 
   const live = {
     id: "job-live", title: "Live site", workBrief: "Read the live website only.",
@@ -1001,10 +1001,10 @@ test("a public repo without a reviewed brief gets one, and a listing with no sto
   book.state.members.push({ id: "m-brief", status: "active", email: "brief@example.com", handle: "brief", workLimit: "continuous", allowResearch: false });
   const assigned = await book.nextWork({
     memberId: "m-brief", workerId: "hourly", now, draftOnly: true,
-    jobs: [live, unresolved, blank, missing],
+    jobs: [live, unresolved, blank, missing, reviewed],
   });
   assert.equal(assigned.state, "assigned");
-  assert.equal(assigned.job.id, missing.id);
+  assert.equal(assigned.job.id, reviewed.id);
   const gates = { liveIds: new Set(["job-live"]), now, allowResearch: true, isClosed: () => false };
   assert.equal(eligibilityReason(live, gates), "live");
   assert.equal(eligibilityReason(unresolved, gates), "unresolved");
@@ -1013,7 +1013,7 @@ test("a public repo without a reviewed brief gets one, and a listing with no sto
   assert.equal(eligibilityReason(missing, gates), "");
 });
 
-test("paid listings with a stored program or repository get a private brief and stay in the existing order", async () => {
+test("stored links restore interactive briefs without authorizing text-only execution", async () => {
   const now = Date.now();
   const { env, book } = world();
   await env.GUILD.put("guild:leads:v1", JSON.stringify({
@@ -1067,15 +1067,15 @@ test("paid listings with a stored program or repository get a private brief and 
   assert.match(lido.workBrief, /immunefi\.com\/bug-bounty\/lido-lend/);
   assert.match(lido.workBrief, /finish_guild_work/);
   assert.match(lido.workBrief, /Do not email the program/);
-  assert.equal(lido.draftCompatible, true);
+  assert.equal(lido.draftCompatible, false);
   assert.equal(lido.testMode, "unknown");
   assert.equal(lido.workBrief.includes("\u2014") || lido.workBrief.includes("\u2013"), false);
   assert.equal(String(huntr.workBrief || "").trim(), "");
   assert.match(dirty.workBrief, /github\.com\/Expensify\/App/);
-  assert.equal(dirty.draftCompatible, true);
+  assert.equal(dirty.draftCompatible, false);
   assert.equal(dirty.testMode, "local");
   assert.match(hidden.workBrief, /immunefi\.com\/bug-bounty\/sky/);
-  assert.equal(hidden.draftCompatible, true);
+  assert.equal(hidden.draftCompatible, false);
   assert.notEqual(hidden.testMode, "unresolved");
   assert.equal(xonly.testMode, "unresolved");
 
@@ -1109,8 +1109,9 @@ test("paid listings with a stored program or repository get a private brief and 
     memberId: "m-gap", workerId: "hourly", now, draftOnly: true,
     jobs: [lido, huntr, xonly, hidden],
   });
-  assert.equal(served.state, "assigned");
-  assert.equal(served.job.id, lido.id);
+  assert.equal(served.state, "waiting");
+  assert.equal(served.reason, "no_compatible_work");
+  assert.equal(book.state.claims.length, 0);
 });
 
 test("a pipeline 403 or network error keeps the last snapshot", async () => {

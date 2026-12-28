@@ -143,9 +143,16 @@ function hasGithubIssueUrl(record, companion) {
   return GITHUB_ISSUE_URL.test(githubIssueText(record)) || GITHUB_ISSUE_URL.test(githubIssueText(companion));
 }
 
+// The common parser reads "100 CAD". Normalize a leading currency on
+// both fixed prices and caps before comparing them with structured fields.
+function normalizedPayLine(value) {
+  return String(value ?? "").trim().replace(
+    /^((?:up\s+to|max(?:imum)?)?[\s:]*)(USD|CAD|USDC|USDT|DAI|ETH|SOL|NEAR|BTC)\s*(?:\$\s*)?(\d[\d,]*(?:\.\d+)?[km]?)\b/i, "$1$3 $2");
+}
+
 function statedPayText(record, companion) {
   return [record?.payLine, record?.reward, companion?.payLine, companion?.reward]
-    .map((part) => String(part || "").trim())
+    .map(normalizedPayLine)
     .filter(Boolean)
     .join("\n");
 }
@@ -193,14 +200,37 @@ function priceCompanion(record, job) {
   };
 }
 
+function listingPrice(record, payLine = normalizedPayLine(record.payLine)) {
+  return quotedBounty(payLine === record.payLine ? record : { ...record, payLine });
+}
+
 function rewardReading(record, companion) {
   if (!record || typeof record !== "object") return { postedUsd: null, maxReward: null, currency: null };
-  const price = quotedBounty(record);
+  const line = normalizedPayLine(record.payLine);
+  const price = listingPrice(record, line);
   const amount = Number(price?.amount);
   const currency = price?.currency ? String(price.currency).toUpperCase() : null;
   const finite = Number.isFinite(amount) && amount > 0;
-  const line = String(record.payLine || "");
-  if (finite && CAP_PHRASE.test(line)) return { postedUsd: null, maxReward: amount, currency };
+  // An explicit zero, unpaid task or unsupported currency cannot borrow
+  // another listing's USD price.
+  const numeric = /\d/.test(line);
+  const rawAmount = String(record.amount ?? "").trim();
+  const zero = (rawAmount && Number(rawAmount) === 0) ||
+    /^0+(?:\.0+)?$|\$\s*0+(?:\.0+)?(?!\d|[.,]\d)|(?<![\w.,])0+(?:\.0+)?\s+(?:USD|CAD|USDC|USDT|DAI|ETH|SOL|NEAR|BTC)\b/i.test(line);
+  const rateOnly = /\b(?:hourly|daily|weekly|monthly)\b|(?:\bper\s+|\/\s*)(?:h|hrs?|hours?|days?|weeks?|months?|years?)\b/i.test(line);
+  const stated = numeric ? payAmounts(line) : [];
+  // A bare $ can describe a CAD or stablecoin quote. Named units cannot.
+  const conflict = stated.some(row => row.currency !== currency &&
+    (row.currency !== "USD" || /USD\b|US\$/i.test(line.slice(row.index, row.end))));
+  if (saysUnpaid(record) || zero || conflict || rateOnly || (currency && !Object.hasOwn(USD_RATE, currency)) ||
+      (numeric && /[€£¥]|\b(?:EUR|GBP|AUD|NZD|JPY|INR|CNY|HKD)\b/i.test(line)) ||
+      (!finite && (numeric || rawAmount)) || (finite && !currency)) {
+    return { postedUsd: null, maxReward: null, currency: null, excluded: true };
+  }
+  if (finite && CAP_PHRASE.test(line)) {
+    const cap = stated.length === 1 ? Math.min(amount, Number(stated[0].amount)) : amount;
+    return { postedUsd: null, maxReward: cap, currency };
+  }
   const rate = USD_RATE[currency || ""];
   if (!finite || rate == null) return { postedUsd: null, maxReward: null, currency: null };
   if (isLeadRecord(record) && !isPostedRewardLine(record)) {
@@ -208,6 +238,14 @@ function rewardReading(record, companion) {
     return { postedUsd: null, maxReward: amount, currency };
   }
   return { postedUsd: amount * rate, maxReward: null, currency };
+}
+
+// A fixed offer snapshot is evidence for forecasting, never a payable amount.
+export function fixedListingQuote(job) {
+  if (saysUnpaid(job) || multiTierAmounts(job) || RANGE_OR_OPEN_AMOUNT.test(statedPayText(job)) ||
+      rewardReading(job, job).postedUsd == null) return null;
+  const { amount, currency } = listingPrice(job);
+  return { amount, currency };
 }
 
 function floorSourceRecord(record) {
@@ -489,12 +527,32 @@ function rewardPool(claims, jobs, testIds) {
 
 function pricedAmount(record, job, pool) {
   const own = rewardReading(record, job);
-  const fromJob = job ? rewardReading(job, record) : null;
+  const excluded = { amount: 0, evBasis: "unpriced", evAmountSource: "unpriced", maxReward: null, maxCurrency: null, excluded: true };
+  if (own.excluded) return excluded;
   let amount = own.postedUsd;
   let evAmountSource = amount != null ? amountSource("claim", record) : "";
   let maxReward = own.maxReward;
-  let maxCurrency = own.maxReward != null ? own.currency : null;
-  if (amount == null && maxReward == null && fromJob) {
+  let maxCurrency = maxReward != null ? own.currency : null;
+  // Honor stored evidence before a mutable catalog. A cap or explicit
+  // exclusion on an old listing also takes precedence over a new price.
+  const claim = claimRecord(record);
+  if (claim && amount == null && maxReward == null) {
+    const stored = record.listingQuote || offerListing(record);
+    if (stored) {
+      const read = rewardReading(stored, priceCompanion(record, job));
+      if (read.excluded) return excluded;
+      if (read.postedUsd != null) {
+        amount = read.postedUsd;
+        evAmountSource = "job_program";
+      } else if (read.maxReward != null) {
+        maxReward = read.maxReward;
+        maxCurrency = read.currency;
+      }
+    }
+  }
+  if (amount == null && maxReward == null && job && job !== record) {
+    const fromJob = rewardReading(job, record);
+    if (fromJob.excluded) return excluded;
     if (fromJob.postedUsd != null) {
       amount = fromJob.postedUsd;
       evAmountSource = amountSource("job", job);
@@ -503,34 +561,23 @@ function pricedAmount(record, job, pool) {
       maxCurrency = fromJob.currency;
     }
   }
-  // The draft wiped the claim price. Use the stored listing, then a title tag.
-  // A cap stays a cap. Unpaid research is not given a number.
-  if (amount == null && maxReward == null && claimRecord(record) && !saysUnpaid(record, job)) {
-    const stored = offerListing(record);
-    const read = stored ? rewardReading(stored, priceCompanion(record, job)) : null;
-    if (read?.postedUsd != null) {
-      amount = read.postedUsd;
-      evAmountSource = "job_program";
-    } else if (read?.maxReward != null) {
-      maxReward = read.maxReward;
-      maxCurrency = read.currency;
-    } else {
-      const tagged = titleTagUsd(record) ?? (job && job !== record ? titleTagUsd(job) : null);
-      if (tagged != null) {
-        amount = tagged;
-        evAmountSource = "title_tag";
-      }
+  if (amount == null && maxReward == null && claim) {
+    const tagged = titleTagUsd(record) ?? (job && job !== record ? titleTagUsd(job) : null);
+    if (tagged != null) {
+      amount = tagged;
+      evAmountSource = "title_tag";
     }
   }
   let evBasis = evAmountSource === "title_tag" || evAmountSource === "job_program" ? evAmountSource : "priced";
   if (amount == null) {
+    const ceiling = maxReward == null ? Infinity : maxReward * USD_RATE[maxCurrency];
     const ownFloor = concreteFloor(record);
     const linkedFloor = ownFloor || !job || job === record ? null : concreteFloor(job);
     const floor = ownFloor || linkedFloor;
     if (floor) {
       const kind = floorKind(record, job, Boolean(ownFloor));
       return {
-        amount: floor.usd,
+        amount: Math.min(floor.usd, ceiling),
         evBasis: "reward_floor",
         evAmountSource: (kind + ":reward floor " + floor.source).slice(0, 96),
         maxReward,
@@ -539,7 +586,7 @@ function pricedAmount(record, job, pool) {
     }
     const typical = median(pool.get(programKey(record, job)));
     if (maxReward != null) {
-      amount = typical == null ? 0 : typical;
+      amount = typical == null ? 0 : Math.min(typical, ceiling);
       evBasis = "program_max";
       evAmountSource = typical == null ? "unpriced" : "program_median";
     } else if (typical == null) {
@@ -801,8 +848,8 @@ function rankingFloor(job, source) {
 // its price. A cap uses the lowest stated severity floor when the listing has
 // one, and otherwise the program's typical posted reward, or 0. The floor is
 // the minimum of the least severe tier, and a program maximum is not a floor.
-// Grade, payer score, and stage do not exist yet, so they are not applied.
-// Unpaid practice work is 0. This is the offer value used to serve work.
+// Keep gross EV comparable with the catalog. Payer reliability is applied
+// separately when ordering eligible offers. Grade and stage follow submission.
 // A submitted claim reads the same stated floor. The stored claim amount stays put.
 // An open-ended offer still needs a novel payable finding, so its p_win is
 // multiplied by the discovery weight. A stated reward floor uses that floor's
@@ -812,7 +859,7 @@ function rankingFloor(job, source) {
 // jobs, and commissioned jobs keep the competition p_win.
 export function jobExpectedValues(jobs, context = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
-  const peers = Array.isArray(context.claims) ? context.claims : [];
+  const peers = Array.isArray(context.claims) ? context.claims.filter(row => !context.testIds?.has(row.memberId)) : [];
   const catalog = uniqueById(Array.isArray(context.jobs) ? context.jobs : list);
   const { pool } = rewardPool(peers, catalog);
   return list.map((job) => {
@@ -828,12 +875,13 @@ export function jobExpectedValues(jobs, context = {}) {
     }
     const source = linkedJob(job, catalog) || job;
     const basis = pricedAmount(job, source, pool);
-    const floor = rankingFloor(job, source);
+    const floor = basis.excluded ? null : rankingFloor(job, source);
     const priced = floorUsd(floor);
     // A posted reward or a non-lead pool already has a price. The floor fills
     // a cap, which would otherwise be zero or a sibling program's median.
     const useFloor = priced != null && basis.evBasis !== "priced";
-    const amount = useFloor ? priced : basis.amount;
+    const ceiling = basis.maxReward == null ? Infinity : basis.maxReward * USD_RATE[basis.maxCurrency];
+    const amount = useFloor ? Math.min(priced, ceiling) : basis.amount;
     const offerP = offerWin(job, peers, source);
     const kind = leadKind(job, source);
     const commissioned = Boolean(job?.commissioned) || Boolean(source?.commissioned);
@@ -890,7 +938,8 @@ function offerMaxRewardUsd(job, catalog) {
   return rankingCapUsd(linked) ?? 0;
 }
 
-// Higher offer value first. Positive-EV jobs keep higher ev, then incoming order.
+// Use the same reliability weight as the review forecast, once per offer.
+// Keep gross EV and competition probability unchanged for display and policy.
 // Zero-EV jobs rank by p_win, then USD maxReward, then incoming order.
 // Cloneable, verified-repo, commissioned, and Proximity jobs rank ahead of repo-less program pages.
 export function orderJobsByExpectedValue(jobs, context = {}) {
@@ -899,10 +948,11 @@ export function orderJobsByExpectedValue(jobs, context = {}) {
   const evOf = new Map(jobExpectedValues(list, context).map((row) => [String(row.id), row]));
   return list.map((job, index) => {
     const row = evOf.get(String(job?.id));
+    const weight = payerFactor(job, linkedJob(job, catalog));
     return {
       job,
       index,
-      ev: row?.ev || 0,
+      ev: (row?.ev || 0) * weight,
       p_win: row?.p_win ?? UNKNOWN_COMPETITION_WEIGHT,
       maxRewardUsd: offerMaxRewardUsd(job, catalog),
     };
@@ -931,7 +981,7 @@ export function claimExpectedValue(claim, context = {}) {
   const peers = Array.isArray(context.claims) ? context.claims : [];
   const included = peers.some((row) => row === claim || (claim?.id && row?.id === claim.id));
   const rows = included ? peers : [claim, ...peers];
-  const annotated = annotateExpectedValues(rows, context.jobs || []);
+  const annotated = annotateExpectedValues(rows, context.jobs || [], context.testIds);
   const found = annotated.find((row) => row?.id === claim?.id) || annotated[0];
   return { ev: found?.ev ?? 0, evBasis: found?.evBasis || "unpriced" };
 }

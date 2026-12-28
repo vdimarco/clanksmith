@@ -53,7 +53,7 @@ async function world(t, { ordinary = false, titles = [title] } = {}) {
   };
   const listings = titles.map((name, i) => ({
     jobId: i ? crypto.randomUUID() : publicId, title: name, jobKind: "standard", status: "open",
-    isTestRun: false, isPrivate: false, currentMaxSlots: 1, budgetAmount: null, createdAt: today,
+    isTestRun: false, isPrivate: false, currentMaxSlots: 1, budgetAmount: "0", createdAt: today,
   }));
   async function refresh(detail) {
     const methods = [];

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parse } from "smol-toml";
-import { agentConnections, applyLocalFixes, assessLocal, removeLocalEntry } from "../src/local.ts";
+import { agentConnections, applyLocalFixes, assessLocal, configTargets, removeLocalEntry } from "../src/local.ts";
 
 const token = "gld_" + "a".repeat(43);
 const endpoint = "https://clanksmith.com/guild/mcp";
@@ -138,6 +138,34 @@ function optInHome(t: TestContext) {
   }
   return { home, token, platform: "linux" as const, env: {} };
 }
+
+test("alternate homes cannot read, repair or remove the host's agent entries", (t) => {
+  const host = optInHome(t);
+  const isolated = optInHome(t);
+  const selected = ["opencode", "muse"];
+  applyLocalFixes({ ...host, selected });
+  const old = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, APPDATA: process.env.APPDATA };
+  const hostConfig = join(host.home, ".config");
+  try {
+    process.env.XDG_CONFIG_HOME = hostConfig;
+    process.env.APPDATA = hostConfig;
+    const options = { ...isolated, env: undefined };
+    assert.deepEqual(assessLocal(options).correct, []);
+    assert.ok(configTargets(options.home, "win32").every(item => item.path.startsWith(options.home)));
+    assert.ok(agentConnections({ ...options, env: { XDG_CONFIG_HOME: hostConfig } })
+      .filter(row => selected.includes(row.id)).every(row => row.state === "correct"));
+    const fixes = applyLocalFixes({ ...options, selected, token: "fixture-only" });
+    assert.equal(fixes.length, 2);
+    assert.ok(fixes.every(fix => fix.path.startsWith(options.home)));
+    for (const id of selected) assert.ok(removeLocalEntry({ home: options.home, id }).path.startsWith(options.home));
+    assert.deepEqual(assessLocal(host).correct, ["OpenCode", "Muse Code"]);
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
+      if (value == null) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 
 test("new agents are never changed or reported until the member selects them", (t) => {
   const options = optInHome(t);

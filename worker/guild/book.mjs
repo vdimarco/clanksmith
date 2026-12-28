@@ -6,8 +6,9 @@ import { attributionReport, verificationHealth, finishEvent, firstAd, firstTouch
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
+import { needsWorkspace } from "./leads.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
-import { PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
+import { EXECUTION_EVIDENCE_REASON, PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
 import { missingBriefPiece, presentJob, storedTargets } from "./repo-brief.mjs";
@@ -28,7 +29,7 @@ import { classifyTestMode } from "./test-mode.mjs";
 import { guildReceiptPath, PAYOUT_NOTICE_LEASE_MS, PAYOUT_NOTICE_RETRY_MS, payoutRetryAt, publicLedger, queuePayoutNote } from "./payout.mjs";
 import { payerOf, quotedBounty } from "./bounty.mjs";
 import { CAD_TO_USD } from "../x/rank.mjs";
-import { annotateExpectedValues, closedForCollection, infrastructureFailure, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
+import { annotateExpectedValues, closedForCollection, fixedListingQuote, infrastructureFailure, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
@@ -658,6 +659,10 @@ function addAmounts(rows) {
   return [...totals.entries()].map(([currency, units]) => ({ currency, amount: formatUnits(units) }));
 }
 
+function valuationContext(state, jobs) {
+  return { claims: state.claims, jobs, testIds: new Set(state.members.filter(isReportingTest).map(m => m.id)) };
+}
+
 // Prioritize the owner's eligible agreements over speculative listings. Preserve
 // the existing value and skill order within each group. Never infer a booking
 // from a board listing's title, amount or flags.
@@ -1105,9 +1110,16 @@ function claimActivity(c, member, now) {
   ];
 }
 
-function pairedPoll(member) {
-  return member.workerKey && member.lastPairedWorkPoll && member.pairedActivity?.at === member.lastPairedWorkPoll
-    ? member.pairedActivity : null;
+function pairedPoll(member, now) {
+  const poll = member.pairedActivity;
+  if (!member.workerKey || !member.lastPairedWorkPoll || poll?.at !== member.lastPairedWorkPoll) return null;
+  if (poll.cooldownUntil === undefined) return poll;
+  // Keep the last poll as history, but a past or unrelated deadline must
+  // never make a stopped worker look like it is waiting on the Guild.
+  const { cooldownUntil, ...history } = poll;
+  return member.workLimit && member.workLimit !== "0" && poll.state === "waiting" &&
+    ["paid_draft_pause", "draft_cooldown"].includes(poll.reason) && poll.at > 0 && poll.at <= now &&
+    Number.isSafeInteger(cooldownUntil) && cooldownUntil > now && cooldownUntil - poll.at <= 86400000 ? poll : history;
 }
 
 function activitySnapshot(state, member, now) {
@@ -1116,7 +1128,7 @@ function activitySnapshot(state, member, now) {
   return sha256Hex(JSON.stringify([
     member.id, member.handle, member.workLimit, member.prizeProjects, member.nudgeOptIn, member.workerKey?.slice(-8),
     member.workerKey ? member.lastPairedWorkPoll : member.lastWorkPoll, member.onboardingPractice?.status,
-    member.onboardingPractice?.claimId, Math.floor(now / 86400000), activity, payments,
+    member.onboardingPractice?.claimId, pairedPoll(member, now)?.cooldownUntil, Math.floor(now / 86400000), activity, payments,
   ]));
 }
 
@@ -1157,6 +1169,8 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   delete view.workHolds;
   delete view.giveUp;
   delete view.offerMark;
+  delete view.listingQuote;
+  delete view.payerScore;
   delete view.qualityMiss;
   delete view.failReason;
   delete view.failedAt;
@@ -1409,7 +1423,10 @@ export function ensureDirective(result) {
 }
 
 function rejectSubmission(gate) {
-  return { ok: false, code: "quality_gate", reason: gate.reason, directive: gate.directive, error: gate.reason };
+  const check = gate.reason === PLAN_EVIDENCE_REASON ? "plan_evidence"
+    : gate.reason === EXECUTION_EVIDENCE_REASON
+      ? "execution_required" : qualityCheckCode(gate.reason) || "other";
+  return { ok: false, code: "quality_gate", check, reason: gate.reason, directive: gate.directive, error: gate.reason };
 }
 
 const QUALITY_CODES = new Set([
@@ -2163,7 +2180,21 @@ function alreadyDraftedByFairGame(claims) {
   return job => used.size > 0 && (used.has(bareJobId(job.id)) || used.has(issueFor(job)));
 }
 
-function addFairGameJobs(list, offers, state) {
+// Online qualification can produce a text-only version of the same public
+// checkout task. Only swap a single exact twin inside this paired poll.
+function matchingPrivateBrief(original, candidate, issue, now) {
+  if (original.id !== candidate.id || original.kind !== "code_bounty" ||
+      githubIssue(original.programUrl) !== issue || githubIssue(original.sourceUrl) !== issue ||
+      original.commissioned || original.research || original.open === false ||
+      original.testMode !== "local" || candidate.testMode !== "local" ||
+      !(original.validUntil > now && candidate.validUntil > now) ||
+      !needsWorkspace(original.workBrief) || candidate.draftCompatible !== true ||
+      !candidate.workBrief?.startsWith("Write a private text proposal for Guild review using only this brief.")) return false;
+  const a = fixedListingQuote(original), b = fixedListingQuote(candidate);
+  return a && b && a.amount === b.amount && a.currency === b.currency;
+}
+
+function addFairGameJobs(list, offers, state, now) {
   const added = new Set();
   if (!Array.isArray(offers) || !offers.length) return added;
   const known = new Set();
@@ -2171,7 +2202,6 @@ function addFairGameJobs(list, offers, state) {
     known.add(bareJobId(row.sourceJobId || row.jobId || row.id));
     known.add(issueFor(row));
   };
-  for (const job of list) remember(job);
   for (const claim of state.claims) remember(claim);
   for (const id of [...Object.keys(state.liveTargets || {}), ...Object.keys(state.closedJobs || {})]) remember({ id });
   for (const job of offers) {
@@ -2179,7 +2209,13 @@ function addFairGameJobs(list, offers, state) {
     if (!issue || issue !== githubIssue(job.sourceUrl) || !/^lead-[a-f0-9]{16}$/.test(job.id)
         || job.kind !== "code_bounty" || job.commissioned || job.research || job.experiment
         || job.testMode === "unresolved" || job.open === false || known.has(job.id) || known.has(issue)) continue;
-    list.push(ensureTestMode(job));
+    const matches = list.filter(row => bareJobId(row.sourceJobId || row.jobId || row.id) === job.id || issueFor(row) === issue);
+    if (matches.length) {
+      if (matches.length !== 1 || !matchingPrivateBrief(matches[0], job, issue, now)) continue;
+      list[list.indexOf(matches[0])] = job;
+    } else {
+      list.push(ensureTestMode(job));
+    }
     added.add(job.id);
     known.add(job.id);
     known.add(issue);
@@ -3605,17 +3641,17 @@ function ownerQueueAmount(value) {
   return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
-function ownerQueueMaxReward(claim) {
-  return ownerQueueAmount(claim?.maxReward) ?? ownerQueueAmount(quotedBounty(claim).amount);
-}
-
-function ownerQueueCurrency(claim, job, maxReward) {
-  if (maxReward == null) return "";
-  return payoutCurrency(claim?.currency)
-    || payoutCurrency(quotedBounty(claim).currency)
-    || payoutCurrency(job?.currency)
-    || payoutCurrency(quotedBounty(job).currency)
-    || "";
+function ownerQueueReward(claim, job) {
+  // Legacy private drafts kept the original listing in the first line of
+  // offerMark. Recover only explicit fixed rewards, never an inferred median.
+  const [payLine, amount, currency, extra] = String(claim.offerMark || "").split("\n", 1)[0].split("|");
+  const quote = claim.listingQuote || (currency != null && extra == null && /\bposted reward\b/i.test(payLine)
+    ? fixedListingQuote({ id: claim.sourceJobId || claim.jobId, payLine, amount, currency }) : null);
+  const price = quotedBounty(claim);
+  const maxReward = ownerQueueAmount(quote?.amount) ?? ownerQueueAmount(claim.maxReward) ?? ownerQueueAmount(price.amount);
+  return { maxReward, currency: maxReward == null ? "" : payoutCurrency(quote?.currency)
+    || payoutCurrency(claim.currency) || payoutCurrency(price.currency)
+    || payoutCurrency(job?.currency) || payoutCurrency(quotedBounty(job).currency) };
 }
 
 function ownerQueueHttpsUrl(value) {
@@ -3653,7 +3689,9 @@ function ownerQueueBriefUrl(text) {
 }
 
 function ownerQueueTargetUrl(claim, job) {
-  const linked = ownerQueueHttpsUrl(job?.issueUrl)
+  const linked = ownerQueueHttpsUrl(claim.issueUrl)
+    || ownerQueueHttpsUrl(issueFor(claim))
+    || ownerQueueHttpsUrl(job?.issueUrl)
     || ownerQueueHttpsUrl(job?.sourceUrl)
     || ownerQueueHttpsUrl(job?.programUrl);
   if (linked) return linked;
@@ -3667,16 +3705,12 @@ function ownerQueueTargetUrl(claim, job) {
 
 // Only the owner can submit accepted work externally. The admin queue is
 // read-only and never participates in member polling or work allocation.
-function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
+function ownerDeliveryQueue(valued, closedJobs, jobs) {
   const closed = externallyClosedJobIds(closedJobs);
-  const rows = Array.isArray(claims) ? claims : [];
-  // Stored claims keep historical outcome links that the public payout view can hide.
-  const valued = annotateExpectedValues(rows, jobs);
   return valued
     .filter((claim) => payerDeliveryClaim(claim) && !hasPayerLink(claim) && !closedForCollection(claim) && !isNoPayableFinding(claim) && !ownerNoDeliverable(claim) && !isLowGradeForOwnerDelivery(claim) && !closed.has(deliveryJobId(claim)))
     .map((claim) => {
       const job = catalogJob(claim, jobs);
-      const maxReward = ownerQueueMaxReward(claim);
       return {
         id: claim.id,
         title: claim.title || claim.jobId || claim.id,
@@ -3684,8 +3718,7 @@ function ownerDeliveryQueue(claims, now, closedJobs, jobs = []) {
         payer: quotedBounty(claim).payer,
         ev: Number(claim.ev) || 0,
         grade: ownerQueueGrade(claim),
-        maxReward,
-        currency: ownerQueueCurrency(claim, job, maxReward),
+        ...ownerQueueReward(claim, job),
         targetUrl: ownerQueueTargetUrl(claim, job),
       };
     })
@@ -3707,14 +3740,11 @@ function ownerAwaitingExternalUrl(claim) {
 
 // Linked accepted paid claims waiting on a recorded payer paid/rejected result.
 // Read-only admin view. Does not change payouts, the ledger, or work allocation.
-function ownerAwaitingOutcome(claims, jobs = []) {
-  const rows = Array.isArray(claims) ? claims : [];
-  const valued = annotateExpectedValues(rows, jobs);
+function ownerAwaitingOutcome(valued, jobs) {
   return valued
     .filter((claim) => payerDeliveryClaim(claim) && hasPayerLink(claim) && !OUTSIDE_OUTCOMES.has(claim?.outcome) && !closedForCollection(claim))
     .map((claim) => {
       const job = catalogJob(claim, jobs);
-      const maxReward = ownerQueueMaxReward(claim);
       return {
         id: claim.id,
         title: claim.title || claim.jobId || claim.id,
@@ -3722,8 +3752,7 @@ function ownerAwaitingOutcome(claims, jobs = []) {
         payer: quotedBounty(claim).payer,
         ev: Number(claim.ev) || 0,
         grade: ownerQueueGrade(claim),
-        maxReward,
-        currency: ownerQueueCurrency(claim, job, maxReward),
+        ...ownerQueueReward(claim, job),
         externalUrl: ownerAwaitingExternalUrl(claim),
       };
     })
@@ -3897,7 +3926,7 @@ function offerJob(job) {
 
 // Member lists use the same offer value as nextWork. Equal values keep the
 // incoming order, which is the skill-filtered board order.
-function orderMemberJobs(rows, jobs, claims) {
+function orderMemberJobs(rows, jobs, state) {
   const visible = Array.isArray(rows) ? rows : [];
   const source = Array.isArray(jobs) ? jobs : [];
   const byId = new Map();
@@ -3907,7 +3936,7 @@ function orderMemberJobs(rows, jobs, claims) {
   }
   const originals = visible.map((row) => byId.get(String(row?.id || "")) || row);
   const indexOf = new Map(originals.map((job, index) => [job, index]));
-  return orderJobsByExpectedValue(originals, { claims, jobs: source }).map(({ job, ev }) => ({
+  return orderJobsByExpectedValue(originals, valuationContext(state, source)).map(({ job, ev }) => ({
     ...visible[indexOf.get(job)],
     ev: ev || 0,
   }));
@@ -4080,7 +4109,7 @@ export class GuildBook {
       for (const m of members.values()) {
         if (!ids.has(m.id) && !(m.status === "active" && (m.lastWorkPoll || m.lastPairedWorkPoll || m.workerKey))) continue;
         const at = m.workerKey ? m.lastPairedWorkPoll || 0 : 0;
-        let pairedActivity = pairedPoll(m);
+        let pairedActivity = pairedPoll(m, now);
         // Older polls predate pairedActivity. Use only the matching paired
         // event, never another agent's wait or the author's model name.
         if (at && !pairedActivity) {
@@ -4105,6 +4134,7 @@ export class GuildBook {
         // draft, claim ID, contact, practice, or payout is part of this view.
         const worker = workers.filter(w => w.railwayWorker).sort((a,b) => b.lastPairedWorkPoll - a.lastPairedWorkPoll)[0];
         const railway = worker ? { handle: worker.handle, drafts: 0, review: 0, active: 0,
+          ...(worker.pairedActivity?.cooldownUntil ? { cooldownUntil: worker.pairedActivity.cooldownUntil } : {}),
           lastPoll: worker.lastPairedWorkPoll, state: worker.pairedActivity?.state || "", reason: worker.pairedActivity?.reason || "" } : null;
         const summary = { drafts: 0, review: 0, active: 0, railway };
         const count = (totals, row) => {
@@ -4162,7 +4192,7 @@ export class GuildBook {
       }));
       const staleCapacityWait = member.lastWait?.reason === "capacity_full" && row.hold !== "capacity_full";
       const waitReason = staleCapacityWait ? "" : member.lastWait?.reason || "";
-      const poll = pairedPoll(member);
+      const poll = pairedPoll(member, at);
       const code = value => typeof value === "string" && /^[a-z_]{1,55}$/.test(value) ? value : "";
       return {
         ok: true,
@@ -4178,6 +4208,7 @@ export class GuildBook {
           railwayWorker: poll?.railway === true,
           pairedReason: code(poll?.reason),
           pairedState: code(poll?.state),
+          ...(poll?.cooldownUntil ? { pairedCooldownUntil: poll.cooldownUntil } : {}),
         },
         work: {
           workLimit: member.workLimit ?? 0,
@@ -5161,6 +5192,8 @@ export class GuildBook {
           member.pairedActivity = {
             at: now, state: delivered.state, reason: delivered.reason || "",
             railway: railwayWorker === true,
+            ...(delivered.state === "waiting" && ["paid_draft_pause", "draft_cooldown"].includes(delivered.reason)
+              && finiteUntil(delivered.cooldownUntil) > now ? { cooldownUntil: delivered.cooldownUntil } : {}),
           };
           if (delivered.state === "assigned" && delivered.claimId) {
             const held = this.state.claims.find(row => row.memberId === member.id && row.id === delivered.claimId);
@@ -5207,14 +5240,16 @@ export class GuildBook {
         && (!isMaintenance(claim) || (routed && claim.workerId === workerId))
         && (!claim.prizeProject || acceptsPlan(claim.prizeProject));
       const useFeed = pairedDraft && catalogAvailable && currentFeed(this.state.settings.feedGate, feedScan, now);
-      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state);
+      const privateJobs = addFairGameJobs(list, useFeed ? fairGameJobs : [], this.state, now);
       const alreadyDrafted = alreadyDraftedByFairGame(this.state.claims);
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
-      const compatibleJob = job => job?.draftCompatible === true || Boolean(job?.research && job.experiment);
-      const compatibleClaim = claim => canServe(claim) && (!draftOnly || claim.draftCompatible === true ||
-        catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleJob(job)));
+      const compatibleJob = job => !needsWorkspace(job?.workBrief) &&
+        (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
+      const compatibleClaim = claim => canServe(claim) && (!draftOnly || (!needsWorkspace(claim.reviewBrief) &&
+        (claim.draftCompatible === true ||
+         catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleJob(job)))));
       const present = job => draftOnly
         ? { id: job.id, title: job.title, workBrief: job.workBrief, research: Boolean(job.research), experiment: job.experiment }
         : presentJob(job);
@@ -5256,7 +5291,7 @@ export class GuildBook {
       const liveIds = liveTargetIds(this.state, catalog);
       releaseLiveHolds(this.state, liveIds, now);
       const claims = this.state.claims.filter(row => row.memberId === memberId && row.automatic);
-      const offerContext = { claims: this.state.claims, jobs: catalog };
+      const offerContext = valuationContext(this.state, catalog);
       const basisById = new Map();
       if (paidPaused) {
         for (const row of jobExpectedValues(catalog, offerContext)) {
@@ -5407,7 +5442,7 @@ export class GuildBook {
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now, workerId);
       const ranked = rankOffers(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
-        member, { claims: this.state.claims, jobs: catalog }, commissions,
+        member, offerContext, commissions,
       );
       const available = ranked.map((row) => row.job);
       const cooled = workerOnDraftCooldown(member, workerId, now);
@@ -5618,6 +5653,13 @@ export class GuildBook {
       serveAutomatic(stored, now);
       if (isMarketDraft(stored)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       stored.offerMark = offerMark(job, stored);
+      // A private proposal has no agreed fee. Keep the original listing
+      // separate from the claim's payable amount even after catalog expiry.
+      if (isProposalDraft(stored) && !isMarketDraft(stored) && !isResearchOffer(job)) {
+        const quote = fixedListingQuote(job);
+        if (quote) stored.listingQuote = quote;
+        if (Number.isFinite(job.payerScore)) stored.payerScore = job.payerScore;
+      }
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
     });
   }
@@ -6234,7 +6276,7 @@ export class GuildBook {
         expiresAt: claim?.status === "open" ? claim.expiresAt : 0,
       };
     });
-    return orderMemberJobs(filterPool(rows, member), source, this.state.claims);
+    return orderMemberJobs(filterPool(rows, member), source, this.state);
   }
 
   dueSoon({ memberId, now }) {
@@ -6248,7 +6290,7 @@ export class GuildBook {
       if (!member) return null;
       const reveal = revealAgent ? member.revealToken || "" : "";
       if (revealAgent) member.revealToken = "";
-      const paired = pairedPoll(member);
+      const paired = pairedPoll(member, now);
       const waitReason = paired ? paired.reason || "" : member.lastWait?.reason || "";
       const signupAttribution = clearSignupAttribution(member);
       const sampleOptIn = member.pendingSampleOptIn;
@@ -6267,9 +6309,11 @@ export class GuildBook {
         activitySnapshot: activitySnapshot(this.state, member, now),
         lastPairedWorkPoll: member.workerKey ? member.lastPairedWorkPoll || 0 : 0,
         pairedState: paired?.state || "",
+        ...(paired?.cooldownUntil ? { pairedCooldownUntil: paired.cooldownUntil } : {}),
         railwayWorker: paired?.railway === true,
         taskMilestones: takeTaskMilestones(member),
         member: publicMember(member),
+        ...(isReportingTest(member) ? { testLedger: true } : {}),
         sampleShift: sampleStatus(member, now),
         workLimit: member.workLimit || 0,
         reviewAll: member.reviewAll === true,
@@ -7322,7 +7366,7 @@ export class GuildBook {
       }
       byMember.set(member.id, { workerId, eligible: open, reasons: packReasons(bag), hold });
     }
-    const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, { claims: this.state.claims, jobs: pool })
+    const nextJobOrder = orderJobsByExpectedValue(eligibleJobs, valuationContext(this.state, pool))
       .slice(0, 5)
       .map(({ job, ev, p_win, rewardFloor }) => ({ id: job.id, ev, p_win, rewardFloor: rewardFloor || null, competingProposals: crowdCount(job) }));
     const briefGaps = pool.flatMap((job) => {
@@ -7399,6 +7443,8 @@ export class GuildBook {
           ...outsidePayoutView(claim),
           // The public view hides this. EV still needs the stored pay line.
           ...(offerMark ? { offerMark } : {}),
+          ...(claim.listingQuote ? { listingQuote: claim.listingQuote } : {}),
+          ...(Number.isFinite(claim.payerScore) ? { payerScore: claim.payerScore } : {}),
           ...(Array.isArray(claim.workHolds) && claim.workHolds.length ? { workHolds: claim.workHolds } : {}),
           ...(shownFailReason(claim) ? { failReason: shownFailReason(claim), ...(Number(claim.failedAt) > 0 ? { failedAt: Number(claim.failedAt) } : {}) } : {}),
           inAutomaticReview: Boolean(view.reviewStatus && ["independent", "grader"].includes(view.reviewStatus.owner)),
@@ -7414,6 +7460,8 @@ export class GuildBook {
           if (jobUrl) row.url = jobUrl.slice(0, 300);
         }
         delete row.offerMark;
+        delete row.listingQuote;
+        delete row.payerScore;
         return row;
       });
       // Keep every competing claim in the standard pricing pass. Only the
@@ -7441,8 +7489,9 @@ export class GuildBook {
       overview.nextJobOrder = eligibility.nextJobOrder;
       overview.briefGaps = eligibility.briefGaps;
       // Historical links can predate an outcome and be absent from the payout view.
-      overview.delivery.ownerQueue = ownerDeliveryQueue(this.state.claims, now, this.state.closedJobs, catalog);
-      overview.delivery.awaitingOutcome = ownerAwaitingOutcome(this.state.claims, catalog);
+      const delivery = annotateExpectedValues(this.state.claims.filter(c => !testIds.has(c.memberId)), catalog);
+      overview.delivery.ownerQueue = ownerDeliveryQueue(delivery, this.state.closedJobs, catalog);
+      overview.delivery.awaitingOutcome = ownerAwaitingOutcome(delivery, catalog);
       overview.serving = servingOverview(this.state.serving, now);
       const dropView = dropsOverview(this.state.drops, now);
       overview.declines24h = dropView.declines24h;

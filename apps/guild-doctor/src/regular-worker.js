@@ -68,6 +68,7 @@ const waitingMessages = new Map([
   ["worker_incompatible", "The current assignment requires a different worker."],
   ["research_daily_cap", "Research limit reached. New starts reset at midnight UTC."],
   ["draft_cooldown", "The Guild has put new drafts on hold. Checking again after the cooldown."],
+  ["paid_draft_pause", "Paid drafts are paused after repeated draft failures."],
 ]);
 const paused = "New jobs are paused. Choose a daily limit on the Guild desk to begin.";
 
@@ -78,14 +79,13 @@ export async function launchRegularWorker(options) {
   if (!worker || !resolved || !approvedOrigin(origin)) throw new Error("Check your paired agent.");
   const controller = new AbortController();
   const { signal } = controller;
-  const [{ draft }, { createTick }] = await Promise.all([
+  const [{ draft }, { createTick, draftRetryAt }] = await Promise.all([
     import(scriptsUrl("guild-draft.mjs")), import(scriptsUrl("guild-runner.mjs")),
   ]);
   let workLimit = options.workLimit;
   let lastPollAt = 0;
   let submitted = 0;
   let lastSubmission;
-  let cooldownUntil = 0;
   let limited = false;
   const limitMessage = (agent === "codex" ? "Codex" : "Claude Code") + " has reached its usage limit. Doctor will try again automatically.";
   function checkAccount() {
@@ -103,7 +103,6 @@ export async function launchRegularWorker(options) {
       if (!["assigned", "waiting", "busy", "paused", "daily_limit"].includes(data.state))
         throw new Error("Unknown worker state.");
       lastPollAt = Date.now();
-      cooldownUntil = data.reason === "draft_cooldown" && Number.isSafeInteger(data.cooldownUntil) ? data.cooldownUntil : 0;
       if (data.state === "assigned") {
         if (!(data.job?.research && data.job.experiment) && !(
           typeof data.job?.workBrief === "string" && data.job.workBrief.trim()
@@ -115,7 +114,8 @@ export async function launchRegularWorker(options) {
         report("paused", paused);
       } else {
         const reason = data.state === "waiting" ? data.reason : data.state;
-        report("waiting", waitingMessages.get(reason) || "Waiting for a compatible assignment.", cooldownUntil);
+        const retryAt = draftRetryAt(data, lastPollAt);
+        report("waiting", waitingMessages.get(reason) || "Waiting for a compatible assignment.", retryAt > lastPollAt ? retryAt : 0);
       }
     } else if (data.code === "quality_gate") {
       if (input.author === "sat-trial") report("benchmark", "Checking the 3-SAT result…");
@@ -196,7 +196,6 @@ export async function launchRegularWorker(options) {
         } else {
           report("polling", "Checking for work…");
           delay = await tick();
-          if (cooldownUntil > Date.now()) delay = Math.min(86400000, Math.max(delay, cooldownUntil - Date.now()));
           // The second attempt failed too and the assignment was released.
           if (limited) {
             limited = false;

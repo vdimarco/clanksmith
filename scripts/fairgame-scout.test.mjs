@@ -24,7 +24,7 @@ const crossReference = (state, merged_at) => ({
 });
 
 function run({ items = [issue()], second = [], detail, history, repo, comments = [], timeline = [],
-  response, calls = [], incomplete = false } = {}) {
+  response, calls = [], incomplete = false, onPayerCounts } = {}) {
   const request = async (url, options) => {
     const { origin, pathname, searchParams } = new URL(url);
     calls.push({ origin, pathname, searchParams, options });
@@ -43,7 +43,7 @@ function run({ items = [issue()], second = [], detail, history, repo, comments =
     if (tail === "timeline") return Response.json(timeline);
     return Response.json(detail || [...items, ...second].find(i => i.number === Number(number)));
   };
-  return scout({ request, token: "fixture", now });
+  return scout({ request, token: "fixture", now, onPayerCounts });
 }
 
 test("public reads yield a bounded, deduplicated candidate with no raw discussion or API URLs", async () => {
@@ -150,6 +150,38 @@ test("only active public original repos with dated prior closed payments qualify
   }
 });
 
+test("the exact rewarded label ignores case for both payment history and current issues", async () => {
+  const label = "💰 rEwArDeD";
+  const past = paid("Acme/Editor");
+  const result = await run({ history: [{ ...past, labels: [{ name: label }] }] });
+  assert.equal(result.candidates[0]?.paidCount, 1);
+  for (const other of ["Rewarded", label + " later", "💰 Reward"]) {
+    assert.equal((await run({ history: [{ ...past, labels: [other] }] })).dropped.payer, 1);
+  }
+  assert.equal((await run({ items: [{ ...issue(), labels: ["bounty", label] }] })).dropped.listing, 1);
+});
+
+test("only usable titles and proposal topics consume the bounded detail reads and shortlist", async () => {
+  const outOfScope = { ...issue(1), labels: ["bounty"], title: "Order supplies", body: "Bounty: $125. Collect parcels." };
+  const blockedTitle = { ...issue(2), title: "Reply with the UI changes" };
+  const items = [outOfScope, blockedTitle, { ...outOfScope, number: 3, html_url: issue(3).html_url },
+    { ...issue(4), title: "UI example https://example.org" }, issue(5)];
+  const calls = [];
+  const result = await run({ items, calls });
+  assert.equal(result.scanned, 5);
+  assert.equal(result.dropped.listing, 4);
+  assert.equal(result.dropped.budget, 0);
+  assert.deepEqual(result.candidates.map(row => row.number), [5]);
+  assert.equal(calls.length, 7);
+  for (const [a, b] of [[issue(1), outOfScope], [blockedTitle, issue(2)]]) {
+    const conflict = [];
+    const scan = await run({ items: [a], second: [b], calls: conflict });
+    assert.equal(scan.dropped.listing, 1);
+    assert.equal(scan.candidates.length, 0);
+    assert.equal(conflict.length, 2);
+  }
+});
+
 test("reject changes between search and detail and incomplete or competing discussions", async () => {
   assert.deepEqual((await run({ second: [{ ...issue(), updated_at: ago(2) }] })).candidates, []);
   for (const detail of [issue(99), issue(12, "other/project"), { ...issue(), body: "Bounty: $500" },
@@ -252,4 +284,19 @@ test("short search pages pass, but an empty first page or an overfull page is in
   assert.equal((await scan(page => page === 1 ? 25 : 0)).scanned, 25);
   await assert.rejects(scan(page => page === 1 ? 0 : 25), /Incomplete GitHub search/);
   await assert.rejects(scan(() => 26), /Incomplete GitHub search/);
+});
+
+test("payer drops distinguish missing, stale and inconsistent evidence without listing data", async () => {
+  for (const [key, opts] of [
+    ["repository", { repo: { archived: true } }], ["no_paid_history", { history: [] }],
+    ["invalid_history", { history: [paid("Other/Repo")] }], ["already_paid", { history: [paid("Acme/Editor", 12)] }],
+    ["stale_history", { history: [{ ...paid("Acme/Editor"), closed_at: ago(600) }] }],
+  ]) {
+    let counts;
+    const scan = await run({ ...opts, onPayerCounts: summary => { counts = summary; } });
+    assert.equal(scan.dropped.payer, 1);
+    assert.deepEqual(counts, { repository: 0, no_paid_history: 0, invalid_history: 0, already_paid: 0, stale_history: 0, [key]: 1 });
+    assert.equal(scan.candidates.length, 0);
+    assert.equal(scan.payerCounts, undefined);
+  }
 });

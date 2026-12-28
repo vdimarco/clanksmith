@@ -364,10 +364,15 @@ const DOCTOR_DOWNLOADS = {
   linux: "/guild/doctor/download/linux",
 };
 
+function ledgerNotice(dash) {
+  if (!dash.testLedger) return "";
+  return `<p class="notice" role="status"><strong>Test membership</strong> · Guild excludes this account from production reports. Its ledger may include simulated payments.</p>`;
+}
+
 function evFigure(job) {
   const value = Number(job?.ev);
   if (!Number.isFinite(value)) return "";
-  return `<span class="ev">EV ${esc(value)} USD</span>`;
+  return `<span class="ev">Gross EV ${esc(value)} USD</span>`;
 }
 
 function jobArticle(job, { form = true } = {}) {
@@ -473,6 +478,7 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
     main: `
 ${dueSoonSection(dash.dueSoon)}
 ${success}
+${ledgerNotice(dash)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
 ${doctorDesk(dash.spareCapacity)}
@@ -555,6 +561,7 @@ ${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
 <h2 class="d">Browse and claim manually</h2>
+<p class="meta">Gross EV estimates the listing’s value before costs or your share. The worker also considers payer reliability and whether it can complete the assignment. Payment depends on sponsor approval.</p>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
 <p class="meta"><a href="/jobs/markets">Browse external markets</a> to find work you can apply for directly on other sites.</p>
@@ -908,6 +915,14 @@ function timeSince(at, now = Date.now()) {
   if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
   return when(at);
 }
+function draftWait(reason, until, now = Date.now()) {
+  if (reason !== "paid_draft_pause" && reason !== "draft_cooldown") return "";
+  const paid = reason === "paid_draft_pause";
+  if (!Number.isSafeInteger(until) || until <= now || until - now > 86400000)
+    return paid ? "The last poll reported a pause on paid drafts." : "The last poll reported a draft cooldown.";
+  return `<span data-draft-wait="${until}">${paid ? "Paid drafts paused" : "New drafts on hold"} until ${esc(when(until))}.</span>`;
+}
+
 function ownerOverview(dash, visible) {
   if (dash.ownerAccess !== true) return "";
   const member = esc(dash.member.handle);
@@ -923,7 +938,7 @@ function ownerOverview(dash, visible) {
   const poll = railway?.lastPoll;
   const sameWorker = dash.railwayWorker === true && railway?.handle === dash.member.handle && poll > 0 && poll === dash.lastPairedWorkPoll;
   const wait = railway?.reason === "no_eligible_work" ? "No eligible work at the last poll."
-    : railway?.state === "waiting" ? "Waiting for matching work."
+    : railway?.state === "waiting" ? draftWait(railway.reason, railway.cooldownUntil) || "Waiting for matching work."
     : railway?.state === "daily_limit" ? "Daily limit reached."
     : railway?.state === "paused" ? "New work paused." : "";
   return `<aside class="owner-shortcut owner-summary" aria-label="Owner view">
@@ -958,12 +973,13 @@ function dashboardPace(dash) {
   const reason = dash.waitReason === "no_eligible_work" ? "No eligible work at the last poll."
     : String(dash.waitMessage || ELIGIBILITY_TEXT[dash.waitReason] || "").split(" Call next_guild_work")[0];
   const waiting = running && (!dash.workerPaired || dash.pairedState) && (dash.pairedState === "assigned" ? wait.assigned : reason || wait[dash.pairedState]);
+  const hold = running && dash.workerPaired && poll && dash.pairedState === "waiting" && draftWait(dash.waitReason, dash.pairedCooldownUntil);
   const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + (dash.workLimit === 1 ? " start per day" : " starts per day");
   return `<section id="pace" data-activity="${esc(dash.activitySnapshot)}" data-view="${dash.member.id ? sha256Hex("member-dashboard:" + dash.member.id).slice(0, 20) : ""}">
 <div><h1>Dashboard</h1>
 <p class="member-line">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a> <a href="/guild/switch">Switch account</a></p>
 <p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}${poll ? pollTime(poll, Date.now()) : ""}</span><span>${esc(pace)}</span></p>
-${waiting ? `<p class="wait-reason">${esc(waiting)}</p>` : ""}
+${hold || waiting ? `<p class="wait-reason">${hold || esc(waiting)}</p>` : ""}
 <div role="status"><a href="/guild/dashboard" id="refresh-activity" hidden>New activity · Refresh</a></div></div>
 <div class="pace-actions">
 ${running || resume ? `<form method="post" action="/guild/work-limit">
@@ -996,6 +1012,7 @@ export function renderMemberDashboard({ dash, notice, wallet = null }) {
     title: "Your Guild dashboard", current: "home", account: dash.member.handle,
     main: `${dashboardPace(dash)}
 ${ownerOverview(dash, visible)}
+${ledgerNotice(dash)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <div class="totals">
 <div><span>Starts today</span><strong>${esc(dash.workStarts || 0)}</strong></div>
@@ -1044,15 +1061,17 @@ function workerMonitor(worker, now) {
   const kind = railway ? "Railway" : paired || (!poll && worker.workerPaired) ? "Paired worker" : poll ? "Agent" : "";
   const limit = worker.workLimit ?? worker.workerLimit;
   const pace = limit === "continuous" ? "Continuous" : limit === 0 ? "New work paused" : limit ? limit + " per day" : "";
-  const label = active ? active + " active" : recent ? "Monitoring" : "No active work";
+  const hold = limit && activity?.state === "waiting" && draftWait(activity.reason, activity.cooldownUntil, now);
+  const waiting = hold && activity.cooldownUntil > now;
+  const label = active ? active + " active" : waiting ? "Waiting" : recent ? "Monitoring" : "No active work";
   const status = [kind, poll ? pollTime(poll, now) : "No poll recorded", esc(pace)].filter(Boolean).join(" · ");
   const wait = activity?.reason === "no_eligible_work" ? "No eligible work at the last poll."
     : activity?.state === "waiting" ? (ELIGIBILITY_TEXT[activity.reason] || "Waiting for matching work.").split(" Call next_guild_work")[0]
     : activity?.state === "daily_limit" ? "Daily limit reached. New starts reset at midnight UTC." : "";
   return `<article class="worker-monitor">
-<div><h3>${esc(worker.label || handle)}</h3><span data-monitor="${active ? "active" : recent ? "recent" : "idle"}">${label}</span></div>
+<div><h3>${esc(worker.label || handle)}</h3><span data-monitor="${active ? "active" : waiting ? "waiting" : recent ? "recent" : "idle"}">${label}</span></div>
 <p>${status}</p>
-${wait ? `<p>${esc(wait)}</p>` : ""}
+${limit !== 0 && (hold || wait) ? `<p>${hold || esc(wait)}</p>` : ""}
 <div class="monitor-counts"><span>${drafts} ${drafts === 1 ? "draft" : "drafts"} · ${review} in review</span>
 <button type="button" data-pick-worker="${worker.filterKey}" aria-label="Show work for ${esc(worker.label)}" hidden>View work ${glyph("more")}</button></div>
 </article>`;

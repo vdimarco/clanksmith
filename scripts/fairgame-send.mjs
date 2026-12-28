@@ -3,10 +3,10 @@
 import { pathToFileURL } from "node:url";
 import { scout } from "./fairgame-scout.mjs";
 
-export async function refresh({ source, token, request = fetch, collect = scout }) {
+export async function refresh({ source, token, request = fetch, collect = scout, onPayerCounts }) {
   if (!/^fg_[0-9a-f]{64}$/.test(source || "") || !token) throw new Error("Fair Game configuration missing.");
   const at = Date.now();
-  const { scanned, candidates, dropped } = await collect({ token, now: at });
+  const { scanned, candidates, dropped } = await collect({ token, now: at, onPayerCounts });
   const response = await request("https://clanksmith.com/guild/fairgame/scan", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(45000),
     headers: { authorization: "Bearer " + source, "content-type": "application/json" },
@@ -55,7 +55,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_EVENT_NAME, FAIRGAME_SOURCE, GH_TOKEN } = process.env;
   if (GITHUB_ACTIONS !== "true" || GITHUB_REPOSITORY !== "vdimarco/clanksmith" || GITHUB_REF !== "refs/heads/main"
       || !["schedule", "workflow_dispatch"].includes(GITHUB_EVENT_NAME)) throw new Error("Production workflow only.");
-  const status = await refresh({ source: FAIRGAME_SOURCE, token: GH_TOKEN });
+  const status = await refresh({ source: FAIRGAME_SOURCE, token: GH_TOKEN,
+    onPayerCounts: summary => console.log("Payer checks " + JSON.stringify(summary)) });
   const counts = ["scanned", "candidates", "reviewed", "qualified"].map(k => k + "=" + Number(status[k]));
   for (const key of ["listing", "payer", "changed", "competition", "budget"]) {
     if (Number.isSafeInteger(status.dropped?.[key])) counts.push(key + "=" + status.dropped[key]);

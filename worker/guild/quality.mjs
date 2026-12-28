@@ -28,6 +28,7 @@ import { isProximityJobId, looksLikeProximityReceipt, verifyProximityReceipt } f
 const MIN_CHARS = 40;
 const PRACTICE_MIN_CHARS = 20;
 export const WRITEUP_RESULT_MAX = 6000;
+export const EXECUTION_EVIDENCE_REASON = "This write-up admits the repository was not checked out or no command was executed.";
 export const PLAN_EVIDENCE_REASON = "Name a local fixture and give two distinct actions, each with a specific expected count or visible state.";
 
 const ADD = "Add a file path, a code reference, repro steps, test output, or a sentence that says no issue found after reviewing X at commit Y and names what you reviewed.";
@@ -314,7 +315,7 @@ export function submissionQuality(result, { practice = false, jobId = "", planRe
   if (!practice && !market && planRequested !== true && !isLiveScopeReview(text) && !satReceipt(text)
       && admitsUnexecutedWork(text) && !hasObservedExecutionEvidence(text)) {
     return reject(
-      "This write-up admits the repository was not checked out or no command was executed.",
+      EXECUTION_EVIDENCE_REASON,
       retry("The claim is still held. " + UNEXECUTED_ADD),
       UNEXECUTED_ADD,
     );

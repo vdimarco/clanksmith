@@ -409,6 +409,47 @@ test("MCP polls never stand in for an absent or stale paired worker", async () =
   }
 });
 
+test("the CLI and desktop explain a timed paired wait instead of diagnosing a missing check-in", async () => {
+  const body = doctorBody();
+  const home = homeWith({});
+  const until = body.now + 60000;
+  for (const pairedReason of ["draft_cooldown", "paid_draft_pause"]) {
+    const agent = { ...body.agent, workerPaired: true, railwayWorker: true, lastPairedWorkPoll: body.now - 3600000,
+      pairedState: "waiting", pairedReason, pairedCooldownUntil: until };
+    const options = connectedOptions(home, { agent, work: { ...body.work, wait: { reason: "other", message: "MCP only" } } });
+    for (const desktop of [true, false]) {
+      const report = await runChecks({ ...options, desktop });
+      const worker = report.checks.find(c => c.id === "worker")!;
+      assert.equal(worker.status, "warn");
+      assert.match(worker.detail, /Railway worker/);
+      assert.match(worker.detail, pairedReason === "paid_draft_pause" ? /Paid drafts are paused/ : /new drafts on hold/);
+      assert.ok(worker.fix.includes(new Date(until).toISOString()));
+      assert.doesNotMatch(formatText(report), /Check the Railway worker|MCP only/);
+      assert.equal(report.work?.cooldownUntil, desktop ? until : undefined);
+    }
+  }
+});
+
+test("only a live, matching paired wait excuses an overdue poll and a zero allowance stays paused", async () => {
+  const body = doctorBody();
+  const home = homeWith({});
+  const base = { ...body.agent, workerPaired: true, lastPairedWorkPoll: body.now - 3600000,
+    pairedState: "waiting", pairedReason: "paid_draft_pause", pairedCooldownUntil: body.now + 60000 };
+  for (const override of [
+    { pairedCooldownUntil: undefined }, { pairedCooldownUntil: body.now }, { pairedCooldownUntil: body.now - 1 },
+    { pairedCooldownUntil: String(body.now + 60000) }, { pairedCooldownUntil: Number.MAX_SAFE_INTEGER },
+    { pairedReason: "no_eligible_work" }, { pairedState: "assigned" }, { lastPairedWorkPoll: 0 },
+  ]) {
+    const report = await runChecks({ ...connectedOptions(home, { agent: { ...base, ...override } }), desktop: true });
+    assert.match(report.checks.find(c => c.id === "worker")!.fix, /Check the paired worker/);
+    assert.equal(report.work?.cooldownUntil, undefined);
+  }
+  const paused = connectedOptions(home, { agent: base, work: { ...body.work, workLimit: 0 } });
+  const report = await runChecks({ ...paused, desktop: true });
+  assert.match(report.checks.find(c => c.id === "worker")!.detail, /paused until you choose/);
+  assert.equal(report.work?.cooldownUntil, undefined);
+});
+
 test("desktop selects paired wait codes and keeps invalid account labels out of view", async () => {
   const body = doctorBody();
   const agent = { ...body.agent, workerPaired: true, lastPairedWorkPoll: body.now - 2000,

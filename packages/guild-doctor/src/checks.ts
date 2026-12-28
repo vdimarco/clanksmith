@@ -20,6 +20,7 @@ export type DoctorSnapshot = {
     railwayWorker?: boolean;
     pairedState?: string;
     pairedReason?: string;
+    pairedCooldownUntil?: number;
   };
   work: {
     workLimit: number | string;
@@ -149,6 +150,20 @@ function workerWaitReason({ agent, work }: DoctorSnapshot) {
   return agent.lastPairedWorkPoll && agent.lastPairedWorkPoll >= agent.lastWorkPoll ? work.wait?.reason || "" : "";
 }
 
+// Only a matching paired poll with a live deadline explains missing check-ins.
+// Older servers and MCP-only waits must still go through the stale check.
+function pairedCooldown({ agent, work }: DoctorSnapshot, now: number) {
+  const until = agent.pairedCooldownUntil;
+  const last = agent.lastPairedWorkPoll;
+  if (!agent.workerPaired || agent.pairedState !== "waiting" ||
+      (agent.pairedReason !== "draft_cooldown" && agent.pairedReason !== "paid_draft_pause") ||
+      work.hold === "paused" || work.workLimit === 0 || work.workLimit === "0" ||
+      !Number.isSafeInteger(now) || !Number.isSafeInteger(last) || last <= 0 || last > now ||
+      typeof until !== "number" || !Number.isSafeInteger(until) || until <= now || until - last > 86400000 ||
+      !Number.isFinite(new Date(until).getTime())) return;
+  return until;
+}
+
 function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
   const work = snapshot.work;
   const cap = work.research;
@@ -163,6 +178,15 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
     : work.hold === "daily_limit"
       ? "The daily start limit is reached. It resets at midnight UTC."
       : "";
+  const cooldown = pairedCooldown(snapshot, now);
+  if (cooldown) {
+    const why = snapshot.agent.pairedReason === "paid_draft_pause"
+      ? "Paid drafts are paused after repeated draft failures."
+      : "The Guild has put new drafts on hold.";
+    return check("worker", "Worker picking up work", "warn",
+      "The " + worker + " last polled " + ago(now - last) + ". " + why + " " + capLine,
+      "Leave the worker running. Its next poll is due at " + new Date(cooldown).toISOString() + ".");
+  }
   if (paired && !paused && (!last || last > now || now - last >= 15 * 60000)) {
     const detail = last && last <= now ? "The " + worker + " last polled " + ago(now - last) + "."
       : "No check-in recorded for the " + worker + ".";
@@ -188,7 +212,7 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
   // The board count is for the membership. The last poll can have stricter
   // requirements, e.g. a paired worker can only take compatible drafts.
   const reason = workerWaitReason(snapshot);
-  const workerWait = ["no_compatible_work", "worker_incompatible", "draft_cooldown", "catalog_unavailable"].includes(reason);
+  const workerWait = ["no_compatible_work", "worker_incompatible", "draft_cooldown", "paid_draft_pause", "catalog_unavailable"].includes(reason);
   const waitMessage = paired ? "" : work.wait?.message;
   const lines = [
     paired ? "The " + worker + " last polled " + ago(age) + "." : "Last next_guild_work call was " + ago(age) + ".",
@@ -213,6 +237,8 @@ function workerCheck(snapshot: DoctorSnapshot, now: number): Check {
     return check("worker", "Worker picking up work", "warn", detail, "Leave the agent running so it calls next_guild_work on its schedule.");
   }
   if (workerWait) {
+    if (reason === "paid_draft_pause") return check("worker", "Worker picking up work", "warn", detail,
+      "The last poll reported a pause on paid drafts after repeated draft failures. Leave the worker running.");
     const fix = reason === "draft_cooldown"
       ? "Wait until the worker’s cooldown ends before polling again."
       : reason === "catalog_unavailable"
@@ -351,17 +377,19 @@ function walletCheck(snapshot: DoctorSnapshot): Check {
 
 // Select only the dashboard fields. The status response also contains free
 // text, diagnostic data and potentially new server fields in future versions.
-function desktopWork(snapshot: DoctorSnapshot): DoctorReport["work"] {
+function desktopWork(snapshot: DoctorSnapshot, now: number): DoctorReport["work"] {
   const { agent, work } = snapshot;
   const { research } = work;
   const limit = work.workLimit === "0" ? 0 : work.workLimit;
   if (limit !== "continuous" && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > 24)) return;
   const count = (value: number) => Number.isSafeInteger(value) && value > 0 ? value : 0;
   const reason = (value?: string) => typeof value === "string" && /^[a-z_]{1,48}$/.test(value) ? value : "";
+  const cooldownUntil = pairedCooldown(snapshot, now);
   return {
     workerPaired: agent.workerPaired === true,
     ...(agent.workerPaired && agent.railwayWorker === true ? { railwayWorker: true } : {}),
     ...(agent.workerPaired && reason(agent.pairedState) ? { pairedState: agent.pairedState } : {}),
+    ...(cooldownUntil ? { cooldownUntil } : {}),
     lastWorkPoll: count(agent.lastWorkPoll), lastPairedWorkPoll: count(agent.lastPairedWorkPoll),
     lastMcpRequest: count(agent.lastMcpRequest), workLimit: limit, eligible: count(work.eligible),
     hold: reason(work.hold), waitReason: reason(workerWaitReason(snapshot)), allowResearch: work.allowResearch === true,
@@ -480,7 +508,7 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   if (options.desktop) {
     if (rejected) report.signInRejected = true;
     if (snapshot && mcp.status === "ok") {
-      report.work = desktopWork(snapshot);
+      report.work = desktopWork(snapshot, checkedAt);
       const label = snapshot.accountLabel;
       if (typeof label === "string" && /^[a-zA-Z0-9_.-]{1,64}$/.test(label) && !/^(gld|gwr|gwc)_/i.test(label))
         report.accountLabel = label;

@@ -73,9 +73,7 @@ test("expected value prices a claim, falls back to the program median, and ranks
     id: "median-claim",
     status: "submitted",
     payer: "Acme",
-    amount: "2",
-    currency: "ETH",
-    payLine: "2 ETH",
+    payLine: "Amount to be confirmed",
     grade: { score: 50 },
   }, {
     claims: [
@@ -113,7 +111,7 @@ test("expected value prices a claim, falls back to the program median, and ranks
     { id: "priced-score", status: "submitted", title: "Payer score bounty", payer: "Nova", amount: "400", currency: "USD", payerScore: 2, grade: { score: 100 }, submittedAt: 1 },
     { id: "priced-high", status: "submitted", title: "Plain bounty", payer: "Expensify", amount: "1000", currency: "USD", grade: { score: 80 }, submittedAt: 2 },
     { id: "job-priced", status: "submitted", title: "Job bounty", jobId: "draft-gh-widget-1", sourceJobId: "gh-widget-1", payLine: "Private draft for review", grade: { score: 80 }, submittedAt: 3 },
-    { id: "median-claim", status: "submitted", title: "Median bounty", payer: "Acme", amount: "2", currency: "ETH", payLine: "2 ETH", grade: { score: 50 }, submittedAt: 4 },
+    { id: "median-claim", status: "submitted", title: "Median bounty", payer: "Acme", payLine: "Amount to be confirmed", grade: { score: 50 }, submittedAt: 4 },
     { id: "tie-high-grade", status: "submitted", title: "Tied high grade", payer: "Solo", amount: "50", currency: "USD", grade: { score: 80 }, submittedAt: 6 },
     { id: "tie-low-grade", status: "submitted", title: "Tied low grade", payer: "Solo", amount: "100", currency: "USD", grade: { score: 40 }, submittedAt: 5 },
     { id: "unpriced", status: "submitted", title: "Unpriced bounty", payLine: "thanks for looking", grade: { score: 94 }, submittedAt: 7 },

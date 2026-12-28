@@ -446,7 +446,7 @@ test("POST /guild/admin/import-leads is admin only, idempotent, and hands the jo
   const jobs = await guildJobs(env);
   const offer = jobs.find((row) => row.id === savedBody.created[0].id);
   assert.ok(offer);
-  assert.equal(offer.draftCompatible, true);
+  assert.equal(offer.draftCompatible, false);
   assert.ok(offer.validUntil > NOW);
   for (const rule of LEAD_RULES) assert.ok(offer.workBrief.includes(rule));
 
@@ -478,7 +478,7 @@ test("a code-only member and a member with no skills both see bug bounty and con
   ], now);
   const offers = imported.jobs.map(leadOffer);
   assert.equal(offers.every((job) => job.openToAll === true), true);
-  assert.equal(offers.every((job) => job.draftCompatible === true), true);
+  assert.equal(offers.every((job) => job.draftCompatible === false), true);
   assert.equal(leadOffer({ id: "lead-empty", title: "Empty", workBrief: "   " }).draftCompatible, false);
   const stored = {
     id: "lead-already",
@@ -1327,7 +1327,10 @@ async function assertHoldClearLeavesDeathCooldown(book, env, memberId, now) {
   // Clearing the hold leaves the two quality deaths. Death cooldown still
   // counts them from failedAt for 24 hours after the later failure.
   assert.equal(after.overview.eligibility.reasons.death_cooldown, 1);
-  const leadJobs = (await guildJobs(env)).filter((job) => job.id === "lead-cowswap");
+  // Isolate the time gate from the execution-only catalog brief.
+  const [job] = (await guildJobs(env)).filter(row => row.id === "lead-cowswap");
+  const leadJobs = [{ ...job, title: "Keyboard focus", workBrief: "Propose an offline focus test.",
+    draftCompatible: true }];
   const cooled = await book.nextWork({
     memberId, workerId: "worker-c", now: Date.now(), draftOnly: true, jobs: leadJobs,
   });

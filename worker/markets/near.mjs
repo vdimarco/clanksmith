@@ -75,8 +75,8 @@ export async function scanNear({ token, request, now, screen }) {
       if (rows.get(id) !== null) {
         const row = listing(job, id, now);
         if (row) {
-          const zero = typeof job.budgetAmount === "string" && /^0+(?:\.0+)?$/.test(job.budgetAmount);
-          screen?.(row, job.description, job.budgetAmount != null && !zero);
+          const zero = typeof job.budgetAmount === "string" && /^0{1,36}(?:\.0{1,36})?$/.test(job.budgetAmount);
+          screen?.(row, job.budgetAmount == null ? null : job.description, job.budgetAmount != null && !zero);
         }
         rows.set(id, row);
       }

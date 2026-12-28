@@ -140,6 +140,7 @@ function paint() {
     title = phase === "stopping" ? "Stopping worker…" : phase === "starting" ? "Starting " + name
       : activity === "retrying" ? "Reconnecting worker"
       : activity === "limited" ? name + " is out of usage"
+      : activity === "waiting" && setup.retryAt > Date.now() ? name + " is waiting"
       : activity === "benchmark" ? "Local benchmark"
       : activity === "paused" ? "New jobs paused" : activity === "drafting" ? name + " is working" : name + " is running";
     if (phase === "starting") detail = "Checking the pairing and work limit on this computer.";
@@ -166,12 +167,16 @@ function paint() {
       : limit === 0 ? "New jobs are paused. Choose a daily limit in Work settings to allow work."
       : "Review your daily limit in Work settings before starting. Work can use your agent credits.";
   } else if (managed) {
-    const stale = limit !== 0 && work.lastPairedWorkPoll && checkedAt - work.lastPairedWorkPoll >= 15 * 60000;
-    title = stale ? "Check your worker" : "Monitoring your Guild";
+    const paused = limit === 0 || work.hold === "paused";
+    const waitingUntil = !paused && work.cooldownUntil > Date.now() ? work.cooldownUntil : 0;
+    const stale = !paused && !waitingUntil && work.lastPairedWorkPoll && checkedAt - work.lastPairedWorkPoll >= 15 * 60000;
+    title = waitingUntil ? "Worker waiting" : stale ? "Check your worker" : "Monitoring your Guild";
     if (phase !== "error") detail = work.lastPairedWorkPoll
       ? location + " last checked for jobs " + age(work.lastPairedWorkPoll) + "."
       : "Waiting for your paired worker’s first check-in.";
-    hint = limit === 0 || work.hold === "paused" ? "New jobs are paused." :
+    hint = paused ? "New jobs are paused." :
+      waitingUntil ? (work.waitReason === "paid_draft_pause" ? "Paid drafts are paused after repeated draft failures." : "New drafts are on hold.") +
+        " Next poll at " + localTime(waitingUntil) + "." :
       stale ? "No recent check-in. A draft or a cooldown can delay the next poll." :
       work.hold === "daily_limit" ? "Daily limit reached. It resets at midnight UTC." :
       work.hold === "capacity_full" ? "All job slots are in use." :
@@ -180,7 +185,8 @@ function paint() {
       work.waitReason === "catalog_unavailable" ? "The job list was unavailable at the last check." :
       work.lastPairedWorkPoll && ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
         ? "No matching jobs were available at that check." :
-      work.waitReason === "draft_cooldown" ? "The Guild is holding new drafts until the cooldown ends." :
+      work.waitReason === "draft_cooldown" ? "The last poll reported a draft cooldown." :
+      work.waitReason === "paid_draft_pause" ? "The last poll reported a pause on paid drafts after repeated draft failures." :
       work.eligible != null ? work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible for this account." : "";
   } else if (!agents.length) {
     title = connected ? "Monitoring your Guild" : "Connect to the Guild";

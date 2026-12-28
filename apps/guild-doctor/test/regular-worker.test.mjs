@@ -348,20 +348,28 @@ test("stale, released and replayed receipts do not count as new submissions", as
   assert.ok(states.some(state => state.activity === "released"));
 });
 
-test("a server cooldown delays new starts until the indicated time", async t => {
-  const { start, respond, states } = await fixture(t);
-  const cooldownUntil = Date.now() + 3600000;
-  respond.next = () => Response.json({ ok: true, state: "waiting", reason: "draft_cooldown", cooldownUntil });
-  let delay;
-  const run = await start({ sleepImpl: (ms, _, options) => {
-    delay = ms;
-    return sleep(ms, _, options);
-  } });
-  await until(() => delay);
-  await run.stop();
-  assert.equal(states.at(-1).retryAt, cooldownUntil);
-  assert.ok(delay > 3500000 && delay <= 3600000);
-});
+for (const [reason, message] of [["draft_cooldown", /cooldown/], ["paid_draft_pause", /Paid drafts are paused/]]) {
+  test(reason + " shows the server deadline and waits until that time without starting a draft", async t => {
+    const { start, respond, states, calls, log } = await fixture(t);
+    const cooldownUntil = Date.now() + 3600000;
+    respond.next = () => Response.json({ ok: true, state: "waiting", reason, cooldownUntil, message: "private details" });
+    let delay;
+    const run = await start({ sleepImpl: (ms, _, options) => {
+      delay = ms;
+      return sleep(ms, _, options);
+    } });
+    await until(() => delay);
+    await run.stop();
+    const state = states.at(-1);
+    assert.equal(state.activity, "waiting");
+    assert.equal(state.retryAt, cooldownUntil);
+    assert.match(state.message, message);
+    assert.doesNotMatch(state.message, /private details/);
+    assert.ok(delay > 3500000 && delay <= 3600000);
+    assert.deepEqual(calls.map(call => call.action), ["doctor-status", "next"]);
+    await assert.rejects(readFile(log), { code: "ENOENT" });
+  });
+}
 
 test("a sign-in changed outside the app during polling stops work before the local CLI", async t => {
   const { start, respond, states, calls, log, job } = await fixture(t);

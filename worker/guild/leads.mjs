@@ -654,6 +654,13 @@ export async function importLeads(existing, leads, now = Date.now()) {
   return { created, skipped, rejected, jobs };
 }
 
+// The scout template requires a checkout or reading an external source.
+// It remains visible to interactive agents. A text-only worker cannot do it.
+export function needsWorkspace(brief) {
+  const text = String(brief || "").trimStart();
+  return text.startsWith(LEAD_RULES.join(" ")) || text.includes("Clone: git clone ");
+}
+
 export function leadOffer(job) {
   const price = quotedBounty(job);
   return {
@@ -680,9 +687,7 @@ export function leadOffer(job) {
     open: true,
     openToAll: true,
     createdAt: Number(job?.createdAt) || 0,
-    // Same rule as a pipeline offer: a guild-written brief is work a brief-only worker can finish.
-    // The /next compatibility check looks for this flag and otherwise reports no_compatible_work.
-    draftCompatible: Boolean(String(job?.workBrief || "").trim()),
+    draftCompatible: Boolean(String(job?.workBrief || "").trim()) && !needsWorkspace(job.workBrief),
   };
 }
 

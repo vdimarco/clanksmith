@@ -31,6 +31,7 @@ export type DoctorReport = {
     eligible: number;
     hold: string;
     waitReason: string;
+    cooldownUntil?: number;
     allowResearch: boolean;
     research: { cap: number; used: number; capped: boolean; freesAt: number | null };
   };

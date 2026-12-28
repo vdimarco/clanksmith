@@ -2208,13 +2208,13 @@ test("the member board and list_guild_jobs offer a higher-EV job before a lower-
   const html = renderDashboard({ origin: "https://clanksmith.com", dash });
   const current = html.slice(html.indexOf('id="now"'), html.indexOf('id="capacity"'));
   assert.match(current, /Tied posted reward/);
-  assert.match(current, /<span class="ev">EV 200 USD<\/span>/);
+  assert.match(current, /<span class="ev">Gross EV 200 USD<\/span>/);
   assert.doesNotMatch(current, /Small posted reward/);
   const board = html.slice(html.indexOf('id="jobs"'));
   assert.ok(board.indexOf("Tied posted reward") < board.indexOf("Large posted reward"));
   assert.ok(board.indexOf("Large posted reward") < board.indexOf("Small posted reward"));
-  assert.match(board, /<span class="ev">EV 200 USD<\/span>/);
-  assert.match(board, /<span class="ev">EV 10 USD<\/span>/);
+  assert.match(board, /<span class="ev">Gross EV 200 USD<\/span>/);
+  assert.match(board, /<span class="ev">Gross EV 10 USD<\/span>/);
   assert.doesNotMatch(html, /Review notes|Live only target/);
 
   const offered = await target.nextWork({
@@ -4501,7 +4501,7 @@ test("a low grade returns to the member with the grader's gaps before owner revi
   assert.equal(Object.keys(emptyBook()).includes("reworkLoop"), false);
 });
 
-test("a guild lead brief is served to a brief-only worker, and paid compatibility misses are counted", async () => {
+test("a brief-only worker skips execution briefs, and paid compatibility misses are counted", async () => {
   const now = Date.parse("2026-12-16T11:16:00Z");
   const day = 24 * 60 * 60 * 1000;
   const brief = workBriefFor({
@@ -4525,7 +4525,7 @@ test("a guild lead brief is served to a brief-only worker, and paid compatibilit
     sourceUrl: "https://immunefi.com/bug-bounty/example/information",
     reward: "Low $1,000",
   });
-  assert.equal(lead.draftCompatible, true);
+  assert.equal(lead.draftCompatible, false);
   assert.equal(lead.rewardFloor.amount, "1000");
   const priced = jobExpectedValues([lead])[0];
   assert.equal(priced.evBasis, "reward_floor");
@@ -4559,18 +4559,20 @@ test("a guild lead brief is served to a brief-only worker, and paid compatibilit
   const desk = book();
   const member = await activeMember(desk, { email: "brief@example.com", handle: "brief", skills: "" });
   await desk.setWorkLimit({ memberId: member.id, limit: "continuous", research: true, now });
+  const plan = { id: "editor-offline", title: "Editor", testMode: "local", validUntil: now + day,
+    payLine: "$10 posted reward", draftCompatible: true, workBrief: "Draft a private offline keyboard test plan." };
   const assigned = await desk.nextWork({
     memberId: member.id, workerId: "hourly", now, draftOnly: true,
-    jobs: [research, live, lead],
+    jobs: [research, live, lead, plan],
   });
   assert.equal(assigned.state, "assigned");
-  assert.equal(assigned.job.id, lead.id);
-  assert.match(assigned.job.workBrief, /finish_guild_work/);
+  assert.equal(assigned.job.id, plan.id);
+  assert.equal(assigned.job.workBrief, plan.workBrief);
   const held = desk.state.claims.find((row) => row.id === assigned.claimId);
   held.draftCompatible = false;
   const again = await desk.nextWork({
     memberId: member.id, workerId: "hourly", now: now + 1, draftOnly: true,
-    jobs: [research, live, lead],
+    jobs: [research, live, lead, plan],
   });
   assert.equal(again.state, "assigned");
   assert.equal(again.claimId, assigned.claimId);
@@ -5650,7 +5652,9 @@ async function fairGameFixture() {
     payer: index ? "Expensify" : "Example", payerScore: 2, platform: "algora", reward: "250 USD posted reward", currency: "USD",
   }));
   const { jobs } = await importLeads([], leads, now);
-  const [job, other] = jobs.map(leadOffer);
+  // The private feed replaces the execution template with a text-only proposal.
+  const [job, other] = jobs.map(row => leadOffer({ ...row, workBrief:
+    "Write a private text proposal for Guild review using only this brief. Draft offline checks for " + row.title }));
   assert.ok(job && other);
   const poll = { memberId, workerId: crypto.randomUUID(), pairedWorker: true, draftOnly: true,
     requireWorkerId: true, jobs: [], fairGameJobs: [job], now };

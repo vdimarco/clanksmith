@@ -19,6 +19,16 @@ const secrets = { near: "AGENT_MARKET_AGENT_TOKEN", skunkworks: "SKUNKWORKS_API_
 const key = id => "markets:v1:" + id;
 const sizeLimit = 4 * 1024 * 1024;
 const maxAge = 6 * 60 * minute;
+// Older snapshots cannot establish an explicit zero or agreement among copies.
+const screenVersion = 2;
+
+function combineScreens(prior, next) {
+  if (!prior) return next;
+  for (const hold of ["reward", "restricted", "unsupported", "incomplete"]) {
+    if (prior === hold || next === hold) return hold;
+  }
+  return prior.task === next.task && prior.version === next.version ? prior : "incomplete";
+}
 
 async function load(kv, id) {
   const raw = await kv?.get(key(id));
@@ -81,13 +91,17 @@ async function refreshOne(kv, { id, minutes, scan }, now, token, fetchImpl) {
     // Restrict raw listing text to this invocation. Publish screen decisions
     // atomically with the exact rows accepted after full pagination.
     const decisions = new Map();
-    const screen = (job, detail, priced) => decisions.set(job, screenMarket(job, detail, now, priced));
-    const result = await scan({ id, now, request, screen, etag: old?.screens ? old.etag : undefined, token });
+    // Compare every observation before the adapter collapses overlapping pages.
+    // A listing is identified by its canonical link, never a provider's row ID.
+    const screen = (job, detail, priced) => {
+      const url = identity(job);
+      decisions.set(url, combineScreens(decisions.get(url), screenMarket(job, detail, now, priced)));
+    };
+    const result = await scan({ id, now, request, screen, etag: old?.screenVersion === screenVersion ? old.etag : undefined, token });
     const jobs = secrets[id] ? result : result.jobs;
     const updated = secrets[id] ? now : Date.parse(result.asOf);
-    // Keep the decision at its own row index even if a provider reuses an ID.
-    const screens = jobs.map(job => decisions.get(job) || "incomplete");
-    next = { checked: now, updated, state: "ok", jobs, etag, screens };
+    const screens = jobs.map(job => decisions.get(identity(job)) || "incomplete");
+    next = { checked: now, updated, state: "ok", jobs, etag, screens, screenVersion };
   } catch (error) {
     // No upstream errors, response bodies, tokens, or headers go into public
     // views or logs. Remove data on revoked access. Never publish partial pages.
@@ -136,7 +150,7 @@ async function inventory(kv, now, privateQueue = false) {
     let count = 0;
     if (state === "ok" || state === "stale") {
       const validUntil = Math.min(snap.checked + (minutes + 5) * minute, snap.updated + 2 * minutes * minute);
-      const screens = privateQueue && state === "ok" && snap.checked <= now && snap.updated <= now
+      const screens = privateQueue && state === "ok" && snap.screenVersion === screenVersion && snap.checked <= now && snap.updated <= now
         ? snap.screens : null;
       for (const [index, job] of snap.jobs.entries()) {
         if (job.deadline && !(Date.parse(job.deadline) > now)) continue;

@@ -4,11 +4,12 @@ import {
   BOUNTY_LABEL, PAID_LABEL, PAYER_RECENCY_DAYS, IDLE_DAYS,
   checkRepo, checkIssue, parseReward, countCrowd, checkCrowd, checkWorth,
 } from "../worker/fairgame/checks.mjs";
-import { excluded, explicitReward } from "../worker/fairgame/guards.mjs";
+import { excluded, explicitReward, proposalRestriction } from "../worker/fairgame/guards.mjs";
 
 const api = "https://api.github.com";
 const day = 86400000;
 const bounty = name => [BOUNTY_LABEL.toLowerCase(), "bounty"].includes(name.toLowerCase());
+const rewarded = name => name.toLowerCase() === PAID_LABEL.toLowerCase();
 const slug = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i;
 const validNumber = n => Number.isSafeInteger(n) && n > 0;
 const text = s => typeof s === "string" && s.trim().length > 0;
@@ -80,7 +81,7 @@ function qualify(issue, repo, now) {
   const body = stripHints(issue.body);
   const labels = labelsOf(issue);
   if (!body || body.length > 3000 || !labels.some(bounty) || labels.length > 20
-      || labels.some(l => l.toLowerCase() === PAID_LABEL.toLowerCase()) || excluded([repo, ...labels, issue.title, body].join(" "))) return null;
+      || labels.some(rewarded) || excluded([repo, ...labels, issue.title, body].join(" "))) return null;
   const reward = explicitReward({ labels, title: issue.title, body });
   if (!reward) return null;
   return { repo, number: issue.number, title: issue.title, body, labels, updatedAt: issue.updated_at, reward };
@@ -90,20 +91,22 @@ async function payer(get, name, now) {
   const path = "/repos/" + name;
   const repo = await get(path);
   if (!text(repo?.full_name) || repo.full_name.toLowerCase() !== name || repo.private !== false || repo.archived !== false
-      || repo.fork !== false || repo.disabled || !fresh(repo.pushed_at, now, IDLE_DAYS)) return null;
+      || repo.fork !== false || repo.disabled || !fresh(repo.pushed_at, now, IDLE_DAYS)) return "repository";
   const history = await get(path + "/issues?state=closed&labels=" + encodeURIComponent(PAID_LABEL)
     + "&sort=updated&direction=desc&per_page=100", "payments");
-  if (!Array.isArray(history) || history.length > 100) return null;
+  if (!Array.isArray(history) || history.length > 100) return "invalid_history";
   const paid = new Set();
   let lastPaidAt = "";
   for (const issue of history) {
     if (issue?.pull_request || issue?.state_reason === "not_planned") continue;
-    if (repository(issue) !== name || issue.state !== "closed" || !labelsOf(issue).includes(PAID_LABEL)
-        || !fresh(issue.closed_at, now) || paid.has(issue.number)) return null;
+    if (repository(issue) !== name || issue.state !== "closed" || !labelsOf(issue).some(rewarded)
+        || !fresh(issue.closed_at, now) || paid.has(issue.number)) return "invalid_history";
     paid.add(issue.number);
     if (!lastPaidAt || Date.parse(issue.closed_at) > Date.parse(lastPaidAt)) lastPaidAt = issue.closed_at;
   }
-  if (!fresh(lastPaidAt, now, PAYER_RECENCY_DAYS) || !checkRepo(repo, paid.size, now, 0, 0, lastPaidAt).ok) return null;
+  if (!paid.size) return "no_paid_history";
+  if (!fresh(lastPaidAt, now, PAYER_RECENCY_DAYS)) return "stale_history";
+  if (!checkRepo(repo, paid.size, now, 0, 0, lastPaidAt).ok) return "repository";
   return { paid, pushedAt: repo.pushed_at, lastPaidAt };
 }
 
@@ -128,7 +131,7 @@ function competition(issue, comments, timeline, reward, now) {
   return checkCrowd(crowd).ok && !crowd.claims && !crowd.attempts && !crowd.openPrs ? crowd : null;
 }
 
-export async function scout({ token, request = fetch, now = Date.now(), fallback = false } = {}) {
+export async function scout({ token, request = fetch, now = Date.now(), fallback = false, onPayerCounts } = {}) {
   const get = publicReads(token, request, fallback);
   // The scheduled Worker shares an anonymous quota. Two searches, three
   // repo/history pairs and two issue/comments/timeline triples cost at most 14 reads.
@@ -179,10 +182,13 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
   // At most 4 searches, 15 repo + reward reads and 8 issue + discussion
   // snapshots. Keep requests sequential to avoid bursts on shared runners.
   const repos = new Map();
+  const payerCounts = { repository: 0, invalid_history: 0, no_paid_history: 0, stale_history: 0, already_paid: 0 };
   const candidates = [];
   let detailed = 0;
   for (const hit of hits.values()) {
-    if (!hit) { dropped.listing++; continue; }
+    // Resolve conflicts across searches first. Ineligible topics and titles
+    // must not use a payer check, a discussion read or a candidate slot.
+    if (!hit || proposalRestriction(hit)) { dropped.listing++; continue; }
     if (candidates.length >= 4 || detailed >= maxDetails) { dropped.budget++; continue; }
     const { repo, number } = hit;
     if (!repos.has(repo)) {
@@ -190,7 +196,11 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
       repos.set(repo, await payer(get, repo, now));
     }
     const facts = repos.get(repo);
-    if (!facts || facts.paid.has(number)) { dropped.payer++; continue; }
+    if (typeof facts === "string" || facts.paid.has(number)) {
+      payerCounts[typeof facts === "string" ? facts : "already_paid"]++;
+      dropped.payer++;
+      continue;
+    }
     detailed++;
     const path = "/repos/" + repo + "/issues/" + number;
     const issue = await get(path);
@@ -204,5 +214,7 @@ export async function scout({ token, request = fetch, now = Date.now(), fallback
     if (!crowd || !checkWorth(hit.reward, crowd, null).ok) { dropped.competition++; continue; }
     candidates.push({ ...hit, pushedAt: facts.pushedAt, paidCount: facts.paid.size, lastPaidAt: facts.lastPaidAt, crowd });
   }
+  // Aggregate-only diagnostics stay on the runner, outside the signed feed.
+  onPayerCounts?.(payerCounts);
   return { scanned, candidates, dropped };
 }

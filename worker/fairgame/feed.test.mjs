@@ -791,3 +791,36 @@ test("only an idle matched poll refreshes missing evidence and the next poll can
   assert.equal(book.state.claims.length, 1);
   assert.equal(calls.length, 7);
 });
+
+test("an incompatible-only catalog can prepare a standby while preserving primary precedence and worker pauses", async () => {
+  const { env, memberId, call, book } = await world();
+  const { request, calls } = publicGithub();
+  env.FAIRGAME_FETCH = request;
+  const at = now - 30 * 60000;
+  assert.equal((await acceptSnapshot(env, { at, scanned: 1, dropped, candidates: [] }, at)).ok, true);
+  const next = book.nextWork.bind(book);
+  book.nextWork = args => next({ ...args, jobs: [{ id: "local-only", workBrief: "Requires local tools.",
+    testMode: "local", draftCompatible: false, validUntil: now + 3600000 }] });
+  const poll = async () => (await call("work/next", worker, { worker_id: id })).json();
+  const member = book.member(memberId);
+  member.draftCooldown = { [id]: { until: now + 60000 } };
+  assert.equal((await poll()).reason, "no_compatible_work");
+  assert.equal(calls.length, 0);
+  delete book.member(memberId).draftCooldown;
+  await book.setWorkLimit({ memberId, limit: "continuous", now });
+  for (let i = 0; i < 3; i++) {
+    book.state.claims.push({ id: crypto.randomUUID(), memberId, workerId: id, automatic: true,
+      jobId: "draft-lead-old" + i, sourceJobId: "lead-old" + i, status: "failed",
+      claimedAt: now - 60000, failedAt: now - 30000, failReason: "quality:no_evidence" });
+  }
+  assert.equal((await poll()).reason, "no_compatible_work");
+  assert.equal(calls.length, 0);
+  book.state.claims.length = 0;
+  assert.equal((await poll()).reason, "no_compatible_work");
+  assert.equal(calls.length, 7);
+  assert.equal((await poll()).reason, "no_compatible_work");
+  assert.equal(calls.length, 7);
+  assert.equal((await privateFeed(env, memberId, id, at + 45 * 60000 - 1)).offers.length, 0);
+  assert.equal((await privateFeed(env, memberId, id, at + 45 * 60000)).offers.length, 1);
+  assert.equal(book.state.claims.length, 0);
+});
