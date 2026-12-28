@@ -405,7 +405,7 @@ test("a worker at its usage limit retries once, releases the job and then waits 
 test("quality diagnostics never echo unrecognized server values", async t => {
   const { config, restart, logs } = await setup(t);
   config.response = action => action === "failed" ? Response.json({ ok: true })
-    : Response.json({ code: "quality_gate", check: "private detail", reason: "private message" }, { status: 400 });
+    : Response.json({ code: "quality_gate", check: "too_short\nprivate detail", reason: "private message" }, { status: 400 });
   await restart()();
   assert.doesNotMatch(logs.join(" "), /private|Guild quality check/);
 });
