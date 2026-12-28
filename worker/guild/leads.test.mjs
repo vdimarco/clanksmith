@@ -86,6 +86,37 @@ test("the lead gate rejects weak payers and bounty mills", () => {
   assert.equal(gateLead(lead({ payerScore: 3, url: "https://github.com/paraloom-labs/paraloom-core" })).ok, true);
 });
 
+test("the lead gate names a missing payer score separately from a score below 2", () => {
+  const open = { platform: "", url: "https://example.com/payme" };
+  const absent = lead(open);
+  delete absent.payerScore;
+  assert.deepEqual(gateLead(absent), { ok: false, reason: "missing payer score" });
+  assert.deepEqual(gateLead(lead({ ...open, payerScore: null })), { ok: false, reason: "missing payer score" });
+  assert.deepEqual(gateLead(lead({ ...open, payerScore: "" })), { ok: false, reason: "missing payer score" });
+  assert.deepEqual(gateLead(lead({ ...open, payerScore: "n/a" })), { ok: false, reason: "missing payer score" });
+  assert.deepEqual(gateLead(lead({ ...open, payerScore: 1 })), { ok: false, reason: "payer score below 2" });
+  assert.deepEqual(gateLead(lead({ ...open, payerScore: 0 })), { ok: false, reason: "payer score below 2" });
+  assert.equal(gateLead(lead({ ...open, payerScore: 2 })).ok, true);
+  const escrowMissing = lead({ url: "https://immunefi.com/bug-bounty/acme/scope/", platform: "" });
+  delete escrowMissing.payerScore;
+  assert.equal(gateLead(escrowMissing).ok, true);
+});
+
+test("known bounty platforms pass the lead gate without a high payer score", () => {
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://app.hats.finance/bug-bounties/acme-0xabc/rewards" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "Hats Finance", url: "https://github.com/acme/wallet" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://codehawks.com/c/2026-03-nft-dealers" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://codehawks.cyfrin.io/c/2026-03-nft-dealers" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "CodeHawks", url: "https://github.com/acme/wallet" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://yeswehack.com/programs/dojo" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "YesWeHack" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://bugrap.io/bounties/JOJO" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "BugRap" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "", url: "https://r.xyz/bug-bounty/programs/pancakeswap" })).ok, true);
+  assert.equal(gateLead(lead({ payerScore: 1, platform: "Remedy" })).ok, true);
+  assert.deepEqual(gateLead(lead({ payerScore: 1, platform: "", url: "https://remedy.xyz/bug-bounty/programs/pancakeswap" })), { ok: false, reason: "payer score below 2" });
+});
+
 test("program pages and reposts dedupe to one job", async () => {
   assert.equal(canonicalUrl("https://www.Immunefi.com/bug-bounty/acme/information/?utm_source=x"), "https://immunefi.com/bug-bounty/acme/information");
   assert.equal(programKey("https://immunefi.com/bug-bounty/acme/information/"), programKey("https://immunefi.com/bug-bounty/acme/scope"));
@@ -104,6 +135,17 @@ test("program pages and reposts dedupe to one job", async () => {
   assert.equal(programKey("https://cantina.xyz/bounties/wallet"), "cantina:wallet");
   assert.equal(programKey("https://algora.io/acme/bounties"), "algora:acme");
   assert.equal(programKey("https://algora.io/acme/bounties/42"), "algora:acme/42");
+  assert.equal(programKey("https://app.hats.finance/bug-bounties/acme-0xabc/rewards"), "hatsfinance:acme-0xabc");
+  assert.equal(programKey("https://hats.finance/audit-competitions/acme-0xabc/scope"), "hatsfinance:acme-0xabc");
+  assert.equal(programKey("https://www.codehawks.com/c/2026-03-nft-dealers"), "codehawks:2026-03-nft-dealers");
+  assert.equal(programKey("https://codehawks.cyfrin.io/c/2026-03-nft-dealers"), "codehawks:2026-03-nft-dealers");
+  assert.equal(programKey("https://yeswehack.com/programs/dojo"), "yeswehack:dojo");
+  assert.equal(programKey("https://www.yeswehack.com/programs/dojo"), "yeswehack:dojo");
+  assert.equal(programKey("https://bugrap.io/bounties/JOJO"), "bugrap:jojo");
+  assert.equal(programKey("https://www.bugrap.io/bounties/JOJO"), "bugrap:jojo");
+  assert.equal(programKey("https://r.xyz/bug-bounty/programs/pancakeswap"), "remedy:pancakeswap");
+  assert.equal(programKey("https://www.r.xyz/bug-bounty/programs/pancakeswap"), "remedy:pancakeswap");
+  assert.equal(programKey("https://remedy.xyz/bug-bounty/programs/pancakeswap"), "");
 
   const first = await importLeads([], [lead({
     url: "https://immunefi.com/bug-bounty/acme/information/?utm_source=x",
@@ -139,6 +181,11 @@ test("cross-platform titles and stored duplicates collapse to the richer lead", 
   assert.equal(titleDedupeKey("Osero Sherlock bug bounty"), titleDedupeKey("Osero Bug Bounty Program"));
   assert.equal(titleDedupeKey("HSuite DualDefense Audit Contest (HackenProof)"), titleDedupeKey("HackenProof x HSuite DualDefense Audit Contest"));
   assert.equal(titleDedupeKey("Zama bug bounty (Immunefi)"), titleDedupeKey("Zama Bug Bounty"));
+  assert.equal(titleDedupeKey("PancakeSwap bug bounty on Remedy"), titleDedupeKey("PancakeSwap Bug Bounty"));
+  assert.equal(titleDedupeKey("Dojo bug bounty (YesWeHack)"), titleDedupeKey("Dojo Bug Bounty"));
+  assert.equal(titleDedupeKey("NFT Dealers audit contest on CodeHawks"), titleDedupeKey("NFT Dealers"));
+  assert.equal(titleDedupeKey("HOPR bug bounty on Hats Finance"), titleDedupeKey("HOPR Bug Bounty"));
+  assert.equal(titleDedupeKey("JOJO bug bounty (BugRap)"), titleDedupeKey("JOJO Bug Bounty"));
   assert.notEqual(titleDedupeKey("Osero Bug Bounty Program"), titleDedupeKey("Inverse Finance"));
   assert.equal(titleDedupeKey("Mezzanine bug bounty"), "title:mezzanine");
 
@@ -342,6 +389,11 @@ test("import rejects a low score, a mill, and a past deadline, and keeps a passi
     { title: "No url", reward: "1", kind: "bug_bounty", payerScore: 3 },
   ], NOW);
   assert.deepEqual(result.rejected.map((row) => row.reason), ["payer score below 2", "bounty mill", "deadline passed", "missing url"]);
+  const unscored = lead({ url: "https://example.com/unscored", platform: "", title: "Unscored" });
+  delete unscored.payerScore;
+  const missing = await importLeads([], [unscored], NOW);
+  assert.deepEqual(missing.rejected.map((row) => row.reason), ["missing payer score"]);
+  assert.equal(missing.created.length, 0);
   assert.equal(result.created.length, 1);
   assert.equal(result.jobs[0].validUntil, Date.parse("2026-12-20T23:59:59Z"));
   assert.equal(result.jobs[0].open, true);
