@@ -31,13 +31,23 @@ const ESCROW = [
   ["sherlock", ["sherlock.xyz", "audits.sherlock.xyz"]],
   ["cantina", ["cantina.xyz"]],
   ["algora", ["algora.io"]],
+  ["hatsfinance", ["hats.finance"]],
+  ["codehawks", ["codehawks.com", "codehawks.cyfrin.io"]],
+  ["yeswehack", ["yeswehack.com"]],
+  ["bugrap", ["bugrap.io"]],
+  ["remedy", ["r.xyz"]],
 ];
 
 const PROGRAM_HOSTS = new Set([
   "immunefi.com", "hackenproof.com", "bugcrowd.com", "intigriti.com",
   "hackerone.com", "code4rena.com", "sherlock.xyz", "audits.sherlock.xyz",
-  "cantina.xyz", "algora.io",
+  "cantina.xyz", "algora.io", "hats.finance", "codehawks.com", "codehawks.cyfrin.io",
+  "yeswehack.com", "bugrap.io", "r.xyz",
 ]);
+const PROGRAM_HOST_ALIASES = {
+  "audits.sherlock.xyz": "sherlock.xyz",
+  "codehawks.cyfrin.io": "codehawks.com",
+};
 const MILL_REPO = /^(?:awesome-)?(?:bug-?)?bount(?:y|ies)(?:-list|-programs|-board|-repo)?$/;
 
 export function canonicalUrl(value) {
@@ -69,11 +79,15 @@ function partsOf(value) {
   catch { return []; }
 }
 
+function canonicalProgramHost(host) {
+  return PROGRAM_HOST_ALIASES[host] || host;
+}
+
 function listedProgramHost(host) {
   if (!host) return "";
-  if (PROGRAM_HOSTS.has(host)) return host === "audits.sherlock.xyz" ? "sherlock.xyz" : host;
+  if (PROGRAM_HOSTS.has(host)) return canonicalProgramHost(host);
   for (const item of PROGRAM_HOSTS) {
-    if (host.endsWith("." + item)) return item === "audits.sherlock.xyz" ? "sherlock.xyz" : item;
+    if (host.endsWith("." + item)) return canonicalProgramHost(item);
   }
   if (host.endsWith(".sherlock.xyz")) return "sherlock.xyz";
   return "";
@@ -138,6 +152,41 @@ export function programKey(value) {
     if (parts[1] === "bounties" && parts[2]) return "algora:" + org + "/" + parts[2];
     return "algora:" + org;
   }
+  if (host === "hats.finance") {
+    const reserved = new Set(["scope", "rewards", "submit", "leaderboard"]);
+    const index = parts.findIndex((part) => part === "audit-competitions" || part === "bug-bounties" || part === "vaults");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name || reserved.has(name)) return "";
+    return "hatsfinance:" + name;
+  }
+  if (host === "codehawks.com") {
+    const reserved = new Set(["contests", "competitions", "first-flights", "leaderboard", "login", "signup"]);
+    if (parts[0] === "c" && parts[1] && !reserved.has(parts[1])) return "codehawks:" + parts[1];
+    const index = parts.findIndex((part) => part === "contests" || part === "competitions");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name || reserved.has(name)) return "";
+    return "codehawks:" + name;
+  }
+  if (host === "yeswehack.com") {
+    const reserved = new Set(["programs", "login", "signup", "about", "blog"]);
+    const index = parts.indexOf("programs");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name || reserved.has(name)) return "";
+    return "yeswehack:" + name;
+  }
+  if (host === "bugrap.io") {
+    const reserved = new Set(["bounties", "programs", "about", "whitehats", "login"]);
+    const index = parts.findIndex((part) => part === "bounties" || part === "programs");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name || reserved.has(name)) return "";
+    return "bugrap:" + name;
+  }
+  if (host === "r.xyz") {
+    const index = parts.findIndex((part, offset) => part === "programs" && parts[offset - 1] === "bug-bounty");
+    const name = index >= 0 ? parts[index + 1] : "";
+    if (!name) return "";
+    return "remedy:" + name;
+  }
   const index = parts.lastIndexOf("programs");
   const company = index >= 0 ? parts[index + 1] : "";
   const program = index >= 0 ? parts[index + 2] : "";
@@ -173,11 +222,20 @@ export function isBountyMill(lead) {
 
 // Reject a weak payer unless the program sits on a known escrow platform.
 // Reject a repo whose name says it is a bounty list rather than a product.
+function numericPayerScore(value) {
+  if (value == null) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const score = Number(typeof value === "string" ? value.trim() : value);
+  return Number.isFinite(score) ? score : null;
+}
+
 export function gateLead(lead) {
   if (isBountyMill(lead)) return { ok: false, reason: "bounty mill" };
-  const score = Number(lead?.payerScore);
-  if (!escrowPlatform(lead) && !(Number.isFinite(score) && score >= 2)) {
-    return { ok: false, reason: "payer score below 2" };
+  if (!escrowPlatform(lead)) {
+    const score = numericPayerScore(lead?.payerScore);
+    if (score == null) return { ok: false, reason: "missing payer score" };
+    if (score < 2) return { ok: false, reason: "payer score below 2" };
   }
   return { ok: true };
 }
@@ -222,7 +280,9 @@ const TITLE_PHRASES = ["bug bounty", "program", "managed", "engagement", "audit 
 const TITLE_PLATFORMS = [
   "hackenproof x", "on sherlock", "on intigriti", "on immunefi", "on hackenproof",
   "on bugcrowd", "on hackerone", "on code4rena", "on cantina",
+  "on hats finance", "on codehawks", "on yeswehack", "on bugrap", "on remedy",
   "sherlock", "hackenproof", "intigriti", "immunefi", "bugcrowd", "hackerone", "code4rena", "cantina",
+  "hats finance", "codehawks", "yeswehack", "bugrap", "remedy",
 ];
 
 export function titleDedupeKey(title) {
