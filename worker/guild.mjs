@@ -2769,6 +2769,45 @@ async function connectorSignIn(request, env, action) {
   });
 }
 
+async function doctorWeb(request, env, changePace) {
+  const error = (status, message) => json({ ok: false, error: message }, status);
+  if (request.method !== (changePace ? "POST" : "GET")) return error(405, "Method not allowed.");
+  const session = readCookie(request, "guild_session");
+  if (!session) return error(401, "Sign in to Guild Doctor.");
+  let input;
+  if (changePace) {
+    if (request.headers.get("origin") !== new URL(request.url).origin)
+      return error(403, "Use this page to change your work settings.");
+    if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
+      return error(415, "Send JSON to change your work settings.");
+    try { input = await readBody(request); }
+    catch (cause) { return error(cause.status || 400, "Could not read the work settings."); }
+    const keys = ["action", "accountId", "limit", "resumeLimit"];
+    if (!input || !["pause", "resume"].includes(input.action) ||
+        !keys.every(key => Object.hasOwn(input, key)) || Object.keys(input).length !== keys.length)
+      return error(400, "Send the current work settings and a pause or resume action.");
+  }
+  try {
+    const now = Date.now();
+    const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(session), now });
+    if (!member?.id) return error(401, "Sign in to Guild Doctor.");
+    const memberId = member.id;
+    const accountId = await doctorAccountId(memberId);
+    if (!changePace) {
+      const status = await deskCall(env, "doctorWebStatus", { memberId, now });
+      return status ? json({ ok: true, accountId, ...status }) : error(401, "Sign in to Guild Doctor.");
+    }
+    if (input.accountId !== accountId) return error(409, "Your account changed. Refresh before continuing.");
+    const { action, limit, resumeLimit } = input;
+    const result = await deskCall(env, "setWorkLimit", {
+      memberId, pace: { action, limit, resumeLimit }, previewSettings: true, now,
+    });
+    return result.ok ? json({ ok: true }) : error(409, "Refresh your work settings before trying again.");
+  } catch {
+    return error(503, "Guild Doctor is temporarily unavailable.");
+  }
+}
+
 async function memberActivity(request, env) {
   if (request.method !== "GET") return json({ error: "method" }, 405);
   const session = readCookie(request, "guild_session");
@@ -3066,8 +3105,11 @@ async function checkConversionDelivery(request, env) {
 }
 
 export async function handleGuild(request, env, ctx) {
-  if (new URL(request.url).pathname === "/guild/deploy-check") return checkConversionDelivery(request, env);
-  if (new URL(request.url).pathname === "/guild/hourly-review") return runHourlyReview(request, env);
+  const path = new URL(request.url).pathname;
+  if (path === "/guild/deploy-check") return checkConversionDelivery(request, env);
+  if (path === "/guild/hourly-review") return runHourlyReview(request, env);
+  // Dashboard refreshes must not queue analytics or trigger background writes.
+  if (path === "/guild/app/status" || path === "/guild/app/pace") return doctorWeb(request, env, path === "/guild/app/pace");
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {

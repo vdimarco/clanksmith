@@ -38,6 +38,7 @@ const METHODS = new Set([
   "readMemberByTokenHash",
   "readSessionMember",
   "doctorStatus",
+  "doctorWebStatus",
   "doctorStart",
   "doctorWorkspace",
   "setMemberCapacity",

@@ -173,3 +173,13 @@ To sign a later build:
 - Linux: there is no Gatekeeper equivalent. The AppImage and the `.tar.gz` are still unsigned. The AppImage does not need libfuse2.
 
 The workflow sets `CSC_IDENTITY_AUTO_DISCOVERY=false` so CI does not try to sign and does not fail for a missing certificate.
+
+## Phone and web
+
+Open [Guild Doctor](https://clanksmith.com/guild/app/) in a browser. Sign in with the same Guild account that you paired on your computer. If the sign-in email opens the Guild desk, select **Guild Doctor app** there. Use **Install app** for the browser installation prompt or home screen instructions.
+
+**Overview** shows the latest paired check-in, any timed hold, the last reported checkout setting and recent jobs. The chart counts manual and automatic starts over seven UTC days. **Activity** searches up to 100 assignments, including active jobs. Open a job to see its dates and status, then use **View in Guild** to read its details on your account.
+
+**Pause pickup** stops new starts for the account. Existing assignments can finish. **Resume pickup** restores the previously saved allowance. Guild holds and cooldowns still apply. Your paired worker must stay running on its own machine. The phone never runs Codex, checks out repositories or requests an assignment.
+
+The app refreshes about once a minute while open. Offline storage holds only public page assets. Sign-in, job history and work controls need a connection.

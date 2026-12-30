@@ -33,6 +33,14 @@ const BOARD_CSP = SECURITY["content-security-policy"].replace(
   "https://rpc.mainnet.fastnear.com https://rpc.testnet.fastnear.com https://bzr.openai.com https://bzrcdn.openai.com",
   "https:",
 );
+const DOCTOR_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; " +
+  "base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const DOCTOR_ASSETS = new Map([
+  ["", "text/html"], ["index.html", "text/html"], ["manifest.webmanifest", "application/manifest+json"],
+  ["sw.js", "text/javascript"], ["app.js", "text/javascript"], ["app.css", "text/css"],
+  ["icon-192.png", "image/png"], ["mascot.png", "image/png"],
+]);
 
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 
@@ -141,7 +149,15 @@ async function routeSite(request, env, options = {}) {
       return response;
     }
   }
-  if (url.pathname === "/guild" || url.pathname.startsWith("/guild/")) {
+  if (url.pathname === "/guild/app" && ["GET", "HEAD"].includes(request.method)) {
+    url.pathname += "/";
+    return new Response(null, { status: 308, headers: { ...SECURITY, location: url.href, "cache-control": "no-store" } });
+  }
+  // Static installation requests need no Guild session or analytics retry.
+  // The two API paths still go through handleGuild.
+  const doctorFile = url.pathname.startsWith("/guild/app/") ? url.pathname.slice("/guild/app/".length) : null;
+  const doctorType = DOCTOR_ASSETS.get(doctorFile);
+  if (!doctorType && (url.pathname === "/guild" || url.pathname.startsWith("/guild/"))) {
     const guild = await handleGuild(request, env, options.ctx);
     if (guild) {
       for (const [name, value] of Object.entries(SECURITY)) guild.headers.set(name, value);
@@ -168,6 +184,16 @@ async function routeSite(request, env, options = {}) {
   }
   if (asset.status === 200 || asset.status === 404) {
     response.headers.set("cache-control", cacheFor(url.pathname, asset.status, asset.headers.get("content-type") || ""));
+  }
+  if (doctorFile !== null) {
+    response.headers.set("content-security-policy", DOCTOR_CSP);
+    if (doctorFile === "sw.js") response.headers.set("service-worker-allowed", "/guild/app/");
+    if (asset.status === 200 && doctorType) {
+      response.headers.set("content-type", doctorType + (doctorType === "image/png" ? "" : "; charset=utf-8"));
+    }
+    // Revalidate the anonymous shell online. Only the service worker holds its offline copy.
+    response.headers.set("cache-control", !doctorType || doctorFile === "sw.js" || url.search || asset.status !== 200
+      ? "no-store" : "public, no-cache, must-revalidate");
   }
   return response;
 }

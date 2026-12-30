@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f7f7f4">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Guild Doctor">
+  <meta name="robots" content="noindex">
+  <title>Guild Doctor</title>
+  <link rel="icon" href="/guild/app/icon-192.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/guild/app/manifest.webmanifest">
+  <link rel="preload" href="/fonts/ibm-plex-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/guild/app/app.css">
+  <script type="module" src="/guild/app/app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to content</a>
+  <header><div class="wrap top">
+    <a class="brand" href="#overview"><img src="/guild/app/mascot.png" width="48" height="44" alt="">Guild Doctor</a>
+    <nav aria-label="Guild Doctor" hidden>
+      <a href="#overview" aria-current="page"><i data-icon="home"></i>Overview</a>
+      <a href="#activity"><i data-icon="pulse"></i>Activity</a>
+    </nav>
+    <button id="install" aria-label="Install app"><i data-icon="download"></i><span>Install app</span></button>
+    <button id="account" aria-label="Account and settings" aria-haspopup="dialog" hidden></button>
+  </div></header>
+  <main id="main" class="wrap" tabindex="-1">
+    <noscript><a href="/guild/dashboard">Open the Guild dashboard</a> or enable JavaScript to use Guild Doctor.</noscript>
+    <section id="welcome" class="panel">
+      <div class="art" aria-hidden="true"><span></span><img src="/guild/app/mascot.png" alt=""></div>
+      <div class="welcome-copy">
+        <h1 id="welcome-title">Checking your worker…</h1>
+        <p id="message" role="status"></p>
+        <div class="actions">
+          <a class="primary" id="signin" target="_blank" rel="noopener" href="/guild#join" hidden>Sign in to the Guild <i data-icon="external"></i></a>
+          <button id="retry" hidden><i data-icon="refresh"></i>Check again</button>
+        </div>
+      </div>
+    </section>
+    <div id="member" hidden>
+      <div class="heading">
+        <h1 tabindex="-1" id="title">Worker overview</h1>
+        <span id="stamp"></span>
+        <button id="refresh" class="square" aria-label="Refresh worker status" title="Refresh"><i data-icon="refresh"></i></button>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <div id="overview">
+        <section class="panel worker" aria-labelledby="state">
+          <div id="mascot" class="art" aria-hidden="true"><span></span><img src="/guild/app/mascot.png" alt=""></div>
+          <div class="worker-info">
+            <h2 id="state" aria-live="polite"></h2>
+            <p id="poll"></p>
+            <div class="facts">
+              <div><i data-icon="infinity"></i><span id="allowance"></span></div>
+              <div><i data-icon="folder"></i><span id="sources"></span></div>
+            </div>
+          </div>
+          <p id="reason" hidden></p>
+          <button id="pace" class="primary" aria-haspopup="dialog" hidden></button>
+          <a id="setup" href="/guild#capacity" class="primary" hidden>Work settings <i data-icon="external"></i></a>
+        </section>
+        <section class="panel week" aria-labelledby="chart-title">
+          <div><h2 id="chart-title">Jobs started</h2><p title="All jobs by day, UTC">Last 7 days</p></div>
+          <strong id="total"></strong>
+          <ol id="bars" aria-label="Daily starts in UTC"></ol>
+        </section>
+      </div>
+      <section class="panel history" aria-labelledby="history-title">
+        <div class="section-heading">
+          <h2 id="history-title">Recent jobs</h2>
+          <a id="all" href="#activity">View all <i data-icon="arrow"></i></a>
+        </div>
+        <div id="filters" hidden>
+          <label><i data-icon="search"></i><input id="query" type="search" placeholder="Search jobs" aria-label="Search jobs" maxlength="120" autocomplete="off"></label>
+          <select id="filter" aria-label="Job status">
+            <option value="all">All statuses</option><option value="open">In progress</option>
+            <option value="submitted">Submitted</option><option value="accepted">Accepted</option><option value="closed">Closed</option>
+          </select>
+        </div>
+        <ul id="jobs"></ul>
+        <p id="empty" role="status" hidden></p>
+        <button id="clear" class="text-link" hidden>Clear filters</button>
+        <button id="more" class="text-link" hidden>Show more</button>
+        <a id="history-link" class="text-link" href="/guild/dashboard#work-history" hidden>Full Guild history <i data-icon="external"></i></a>
+      </section>
+    </div>
+  </main>
+  <dialog id="sheet" aria-labelledby="dialog-title">
+    <button class="square" aria-label="Close" id="dismiss" autofocus><i data-icon="close"></i></button>
+    <h2 id="dialog-title"></h2>
+    <div id="content"></div>
+    <div class="actions" id="choices"></div>
+  </dialog>
+</body>
+</html>
