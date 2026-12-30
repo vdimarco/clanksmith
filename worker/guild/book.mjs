@@ -8,6 +8,7 @@ import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, inde
 import { prepareReviewText } from "./review-input.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { needsWorkspace } from "./leads.mjs";
+import { checkoutTarget, validSource } from "../../lib/guild-source.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
 import { EXECUTION_EVIDENCE_REASON, PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
@@ -2232,7 +2233,7 @@ function withdrawnMarketClaim(state, claim, tickets, now) {
 
 function claimDeliveryIssue(claim, { workerId, attemptId, requireIdentity, pairedWorker }) {
   const market = isMarketDraft(claim);
-  const pairedOnly = claim.fairGame || isMaintenance(claim) || market;
+  const pairedOnly = claim.fairGame || claim.draftSource || isMaintenance(claim) || market;
   if (pairedOnly && pairedWorker !== true) return { ok: false, code: "lease_owned", error: "Use the paired worker for this assignment." };
   if (market && (!claim.automatic || !validGuildWorkerId(claim.workerId) || claim.workerId !== workerId))
     return { ok: false, code: "lease_owned", error: "This assignment requires its original paired worker." };
@@ -4013,6 +4014,62 @@ function compatibleDraft(job) {
     (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
 }
 
+// Only a public software issue or a build contest with a verified project
+// page can become a private source-assisted proposal. No commands from the
+// listing go to Git or to a shell.
+function draftSource(job) {
+  if (!validDoctorJobId(job?.id) || privateWorkspaceRow(job) || job.sourceJobId || job.open === false ||
+      job.experiment || job.id.startsWith("draft-") || job.id.startsWith("prize-plan-") ||
+      typeof job.workBrief !== "string" || !job.workBrief.trim() || compatibleDraft(job) ||
+      !["local", "unknown"].includes(job.testMode)) return;
+  const pipeline = /^gh-expensify-[1-9]\d*$/.test(job.id) && !job.kind;
+  const contest = job.kind === "contest";
+  if (!pipeline && !contest && job.kind !== "code_bounty") return;
+  if ((!contest && job.testMode !== "local") || jobSkillTags(job).includes("security") ||
+      job.skills?.includes?.("security") ||
+      /(?:vulnerab|bug[ -]?bount|exploit|pentest|penetration test|proof of concept|security|audit|cryptanaly|attack|malware|breach|brute[ -]?force|immunefi|hackenproof|hackerone|bugcrowd|sherlock\.xyz|code4rena|cantina\.xyz|(?:gld|gwr|gwc)_)/i
+        .test([job.title, job.task, job.scope, job.workBrief, job.programUrl, job.repo].join(" "))) return;
+  const { repo, issueUrl, programUrl, reviewRef } = workspaceListing(job);
+  // Reject unsafe or abbreviated pins instead of silently reviewing HEAD.
+  const commit = job.commit || job.sha;
+  const branch = job.branch || job.ref;
+  if (commit ? !/^[a-f0-9]{40}$/i.test(commit) || reviewRef !== String(commit).toLowerCase()
+    : branch && reviewRef !== branch) return;
+  if (job.repo && checkoutTarget(job.repo)?.url.toLowerCase() !== repo?.toLowerCase()) return;
+  if (!repo && (job.repo || commit || branch)) return;
+  if (!contest) {
+    const urls = [job.issueUrl, job.programUrl, job.sourceUrl].map(githubIssue).filter(Boolean);
+    if (!issueUrl || !repo || (job.issueUrl && !githubIssue(job.issueUrl)) ||
+        urls.some(url => url !== issueUrl.toLowerCase())) return;
+  }
+  const source = contest ? { kind: "contest", programUrl }
+    : { kind: "issue", issueUrl: repo + "/issues/" + issueUrl.split("/").pop() };
+  if (!contest && source.issueUrl.toLowerCase() !== issueUrl.toLowerCase()) return;
+  if (repo) Object.assign(source, { repo, ref: reviewRef || "HEAD" });
+  return validSource(source) ? source : undefined;
+}
+
+// Both explicit starts and unattended polls must name a single public row.
+// An issue can also appear as an imported listing under a different ID.
+function draftSources(jobs, claims) {
+  const ids = new Set();
+  const map = new Map();
+  const taken = new Set();
+  for (const claim of claims) {
+    if (["open", "submitted", "accepted"].includes(claim.status)) {
+      const issue = issueFor(claim);
+      if (issue) taken.add(issue);
+    }
+  }
+  for (const job of jobs) {
+    if (ids.has(job.id)) { map.delete(job.id); continue; }
+    ids.add(job.id);
+    const source = draftSource(job);
+    if (source && !(source.issueUrl && taken.has(source.issueUrl.toLowerCase()))) map.set(job.id, source);
+  }
+  return map;
+}
+
 function automaticStartHold(member, todays, claims, now) {
   if (!member.workLimit) return "paused";
   if (member.workLimit !== "continuous" && todays.length >= member.workLimit) return "daily_limit";
@@ -4292,15 +4349,17 @@ export class GuildBook {
     const toolHolds = toolHoldsByJob(this.state, now);
     const failureHolds = failureHoldsByJob(this.state, now);
     const source = jobs.filter(Boolean).map(ensureTestMode);
+    const capable = !stale && pairedPoll(member, now)?.sourceDrafts;
+    const sources = capable ? draftSources(source, claims) : new Map();
     const gates = {
       now, liveIds: liveTargetIds(this.state, source), isClosed: id => this.isClosedJob(id),
-      draftOnly: true, compatible: compatibleDraft, cooled: workerOnDraftCooldown(member, workerId, now),
+      draftOnly: true, compatible: job => compatibleDraft(job) || sources.has(job.id), cooled: workerOnDraftCooldown(member, workerId, now),
       startReason: id => this.startBlock(id, now, todays, member.id),
       toolHeld: id => toolHolds.has(bareJobId(id)), failureHeld: id => failureHolds.has(bareJobId(id)),
     };
     const reasonFor = job => {
       if (typeof job.workBrief !== "string" || !job.workBrief.trim()) return "No reviewed work brief is available.";
-      if (needsWorkspace(job.workBrief)) {
+      if (needsWorkspace(job.workBrief) && !sources.has(job.id)) {
         if (job.kind === "code_bounty" || job.workBrief.includes("Clone: git clone ") || job.workBrief.includes("Clone the repository locally.")) {
           return "Requires a repository checkout. Use an interactive workspace for this job.";
         }
@@ -4422,7 +4481,8 @@ export class GuildBook {
       const job = jobs.find(item => item?.id === jobId);
       let claim;
       if (mode === "worker") {
-        claim = this.allocateAutomatic(member, job, now, doctorWorkerId(this.state, member), false, false);
+        const source = draftSource(ensureTestMode(job));
+        claim = this.allocateAutomatic(member, job, now, doctorWorkerId(this.state, member), false, false, source);
         clearWait(member);
       } else {
         const created = this.createClaim(member, job, now, CLAIM_WINDOW_MS);
@@ -5420,7 +5480,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, sourceDrafts, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -5428,6 +5488,10 @@ export class GuildBook {
       let idleRework = false;
       const answer = (result) => {
         let next = result;
+        if (sourceMode && (result.state === "assigned" || result.state === "revision")) {
+          const held = this.state.claims.find(row => row.id === result.claimId && row.memberId === memberId);
+          if (held?.draftSource) next = { ...result, job: { ...result.job, source: held.draftSource } };
+        }
         if (next?.state === "assigned") {
           const claim = this.state.claims.find((row) => row.id === next.claimId);
           const proof = claim?.researchKind === "proof" || isProofJobId(claim?.sourceJobId || claim?.jobId);
@@ -5457,6 +5521,7 @@ export class GuildBook {
           member.pairedActivity = {
             at: now, state: delivered.state, reason: delivered.reason || "",
             railway: railwayWorker === true,
+            ...(sourceMode ? { sourceDrafts: sourceMode } : {}),
             ...(delivered.state === "waiting" && ["paid_draft_pause", "draft_cooldown"].includes(delivered.reason)
               && finiteUntil(delivered.cooldownUntil) > now ? { cooldownUntil: delivered.cooldownUntil } : {}),
           };
@@ -5494,6 +5559,8 @@ export class GuildBook {
       const list = [...plans, ...(jobs || []).filter(job => job && !isMarketDraft(job) && !job.prizeProject && !bareJobId(job.id).startsWith("prize-plan-")).map(ensureTestMode)];
       const pairedDraft = pairedWorker === true && draftOnly === true && typeof workerId === "string" && WORKER_UUID.test(workerId);
       const routed = pairedDraft && railwayWorker === true;
+      const sourceMode = pairedDraft && member.workerKey && !routed && ["automatic", "selected"].includes(sourceDrafts)
+        ? sourceDrafts : undefined;
       if (routed) {
         for (const row of this.state.claims) {
           if (row.memberId === memberId && row.workerId === workerId && isMarketDraft(row))
@@ -5510,9 +5577,16 @@ export class GuildBook {
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
-      const compatibleClaim = claim => canServe(claim) && (!draftOnly || (!needsWorkspace(claim.reviewBrief) &&
-        (claim.draftCompatible === true ||
-         catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleDraft(job)))));
+      const sources = sourceMode === "automatic" && catalogAvailable ? draftSources(list, this.state.claims) : new Map();
+      const compatibleOffer = job => compatibleDraft(job) || sources.has(job.id);
+      // A source assignment belongs to the paired worker that accepted it.
+      // Text-only clients cannot take over on resume, rework or revision.
+      const compatibleClaim = claim => {
+        if (!canServe(claim)) return false;
+        if (claim.draftSource) return Boolean(sourceMode && claim.workerId === workerId && validSource(claim.draftSource));
+        return !draftOnly || (!needsWorkspace(claim.reviewBrief) && (claim.draftCompatible === true ||
+          catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleDraft(job))));
+      };
       const present = job => draftOnly
         ? { id: job.id, title: job.title, workBrief: job.workBrief, research: Boolean(job.research), experiment: job.experiment }
         : presentJob(job);
@@ -5705,7 +5779,7 @@ export class GuildBook {
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now, workerId)).map((row) => row.sourceJobId));
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now, workerId);
       const ranked = rankOffers(
-        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleDraft(row))),
+        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleOffer(row))),
         member, offerContext, commissions,
       );
       const available = ranked.map((row) => row.job);
@@ -5811,7 +5885,7 @@ export class GuildBook {
             declined: declinedSources,
             researchCapped,
             draftOnly,
-            compatible: compatibleDraft,
+            compatible: compatibleOffer,
             startReason: (id) => this.startBlock(id, now, todaysClaims, memberId),
             cooled,
             toolHeld,
@@ -5897,7 +5971,7 @@ export class GuildBook {
         return answer(waiting(member, reason));
       }
       clearWait(member);
-      const stored = this.allocateAutomatic(member, job, now, workerId, revisions, privateJobs.has(job.id));
+      const stored = this.allocateAutomatic(member, job, now, workerId, revisions, privateJobs.has(job.id), sources.get(job.id));
       serveAutomatic(stored, now);
       if (isMarketDraft(job)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
@@ -5906,13 +5980,14 @@ export class GuildBook {
 
   // Reserving from Doctor and polling use identical draft, deadline and
   // accounting rules. Only actual delivery starts the worker's progress clock.
-  allocateAutomatic(member, job, now, workerId, revisions, privateJob) {
+  allocateAutomatic(member, job, now, workerId, revisions, privateJob, source) {
     const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
       payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
     const proof = job.researchKind === "proof";
     const proximity = job.researchKind === "proximity";
     const { claim } = this.createClaim(member, draft, now, automaticJobWindowMs(job), {
       automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleDraft(job),
+      ...(source ? { draftSource: source, ...(source.issueUrl ? { issueUrl: source.issueUrl } : {}) } : {}),
       ...(privateJob ? { fairGame: true } : {}),
       ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
         amount: "", currency: "", payer: "", autoRevise: false, payLine: "Unpaid private draft" } : {}),
