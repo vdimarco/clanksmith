@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { applyLocalFixes, assessLocal } from "../src/local.ts";
 import { formatText, refreshLocalCheck, runChecks } from "../src/checks.ts";
+import { desktopJobBoard } from "../src/index.ts";
 
 const TOKEN = "gld_" + "a".repeat(43);
 const ORIGIN = "https://clanksmith.com";
@@ -382,9 +383,79 @@ test("desktop reports select worker metrics from normal checks without changing 
     "GET /guild/doctor", "POST /guild/mcp", "POST /guild/doctor/heartbeat",
   ]);
   assert.equal(report.connectionInterrupted, undefined);
+  assert.equal("jobBoard" in report, false, "older servers do not report a board");
   const cliReport = await runChecks(options);
   assert.equal("work" in cliReport, false);
   assert.equal("connectionInterrupted" in cliReport, false);
+});
+
+test("only the initial desktop status requests jobs and only a verified desktop receives them", async () => {
+  const { now, capacity } = doctorBody();
+  const jobBoard = {
+    active: [{ id: "a", title: "Current task", claimedAt: now - 1000, expiresAt: now + 1000, automatic: false, rework: false }],
+    open: [{ id: "b", title: "Open task", skills: ["code"], payLine: "$15" }],
+  };
+  const options = connectedOptions(homeWith({}), { jobBoard, capacity: { ...capacity, online: false } });
+  for (const [desktop, verified] of [[true, true], [true, false], [false, true]]) {
+    const calls: string[] = [];
+    const report = await runChecks({
+      ...options, desktop,
+      fetch: async (url, init) => {
+        calls.push(url.slice(ORIGIN.length));
+        if (url.endsWith("/guild/mcp") && !verified) return Response.json({}, { status: 401 });
+        if (url.endsWith("/heartbeat")) return Response.json({}, { status: 429 });
+        return options.fetch(url, init);
+      },
+    });
+    assert.deepEqual(calls, [
+      desktop ? "/guild/doctor?jobs=1" : "/guild/doctor", "/guild/mcp", "/guild/doctor/heartbeat", "/guild/doctor",
+    ]);
+    if (desktop && verified) assert.deepEqual(report.jobBoard, jobBoard);
+    else assert.equal("jobBoard" in report, false);
+    assert.doesNotMatch(formatText(report), /Current task|Open task/);
+  }
+});
+
+test("the desktop board selects display fields, sorts unexpired claims and keeps the Guild's open job order", () => {
+  const { now } = doctorBody();
+  const board = desktopJobBoard({
+    active: [
+      null, { id: "../other" }, { id: "expired", expiresAt: now },
+      { id: "legacy", title: TOKEN, claimedAt: now + 10, automatic: "false", note: "private" },
+      { id: "later", title: "  Fix\nlabels\u202e ", expiresAt: now + 5000, automatic: true, workBrief: "private" },
+      { id: "next", title: "Check layout", expiresAt: now + 1000, claimedAt: now - 20, rework: true },
+      { id: "next", title: "Duplicate" },
+    ],
+    open: [
+      { id: TOKEN }, { id: "bad?id" }, { id: "bad#id" }, { id: "a".repeat(129) }, 7,
+      { id: "gh-2", title: "Examples", skills: ["code", "code", 42, "gwc_private", "reviews"], payLine: "  $50 ", url: "private" },
+      { id: "gh-1", title: "A".repeat(200), payLine: "gwr_private", workerId: "private" },
+      { id: "gh-2", title: "Duplicate" },
+    ],
+    workResult: "private",
+  }, now);
+  assert.deepEqual(board, {
+    active: [
+      { id: "next", title: "Check layout", expiresAt: now + 1000, claimedAt: now - 20, rework: true, automatic: null },
+      { id: "later", title: "Fix labels", expiresAt: now + 5000, claimedAt: 0, rework: false, automatic: true },
+      { id: "legacy", title: "Guild assignment", expiresAt: 0, claimedAt: 0, rework: false, automatic: null },
+    ],
+    open: [
+      { id: "gh-2", title: "Examples", skills: ["code", "reviews"], payLine: "$50" },
+      { id: "gh-1", title: "A".repeat(160), skills: [], payLine: "" },
+    ],
+  });
+});
+
+test("a missing board and an unavailable catalog are different from a confirmed empty list", () => {
+  const { now } = doctorBody();
+  for (const board of [undefined, null, {}, { active: "bad", open: [] }]) {
+    assert.equal(desktopJobBoard(board, now), undefined);
+  }
+  for (const open of [null, undefined, {}]) {
+    assert.deepEqual(desktopJobBoard({ active: [], open }, now), { active: [], open: null });
+  }
+  assert.deepEqual(desktopJobBoard({ active: [], open: [] }, now), { active: [], open: [] });
 });
 
 test("MCP polls never stand in for an absent or stale paired worker", async () => {

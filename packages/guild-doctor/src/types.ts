@@ -9,6 +9,19 @@ export type Check = {
   fixable: boolean;
 };
 
+export type JobBoard = {
+  active: Array<{
+    id: string;
+    title: string;
+    expiresAt: number;
+    claimedAt: number;
+    rework: boolean;
+    automatic: boolean | null;
+  }>;
+  // A missing catalog must not look like a successful check with no openings.
+  open: Array<{ id: string; title: string; skills: string[]; payLine: string }> | null;
+};
+
 export type DoctorReport = {
   accountId?: string;
   ok: boolean;
@@ -20,6 +33,7 @@ export type DoctorReport = {
   // The desktop requests these separately from the public CLI report.
   accountLabel?: string;
   signInRejected?: boolean;
+  jobBoard?: JobBoard;
   work?: {
     workerPaired: boolean;
     railwayWorker?: boolean;

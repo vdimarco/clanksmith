@@ -98,14 +98,18 @@ let outage = 0;
 const guild = createServer((request, response) => {
   request.resume();
   const now = Date.now();
-  const down = outage > 0 && request.url === "/guild/doctor";
+  const down = outage > 0 && request.url.split("?")[0] === "/guild/doctor";
   if (down) outage--;
   const known = request.headers.authorization === "Bearer " + token;
   const body = request.url === "/guild/mcp" ? { result: { serverInfo: { name: "stand-in" } } } : {
     ok: true, now, accountId: "member", payoutSet: true, payoutSource: "external",
+    ...(request.url === "/guild/doctor?jobs=1" && { jobBoard: {
+      active: [{ id: "current", title: "Review the guide", expiresAt: now + 7200000, rework: true }],
+      open: [{ id: "listing", title: "Improve layout", skills: ["code"], payLine: "$100 USD" }],
+    } }),
     agent: { lastMcpRequest: now, lastWorkPoll: now, lastPairedWorkPoll: 0, workerPaired: false },
     work: { workLimit: 1, allowResearch: true, research: { cap: 8, used: 1, capped: false, freesAt: null }, wait: null, hold: "", eligible: 1, reasons: {}, reasonLines: [] },
-    capacity: { maxConcurrent: 1, hoursPerWeek: 1, openSlots: 1, activeClaims: 0, set: true, lastSeen: now, online: true, stale: false, agentState: "idle", version },
+    capacity: { maxConcurrent: 2, hoursPerWeek: 1, openSlots: 1, activeClaims: 1, set: true, lastSeen: now, online: true, stale: false, agentState: "idle", version },
   };
   response.writeHead(down ? 503 : known ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(down ? {} : body));
 });
@@ -173,6 +177,13 @@ try {
   writeFileSync(join(profile, ".config", "clanksmith", "guild-doctor.json"), JSON.stringify({ token, origin }));
   await view.run("window.guildDoctor.check()");
   await until("the sign-in", () => view.run("verified(report)"));
+  assert.match(await view.run("document.querySelector('#active-jobs').innerText"), /Review the guide[\s\S]*Revision requested/);
+  assert.match(await view.run("document.querySelector('#open-jobs').innerText"), /Improve layout/);
+  assert.equal((await view.run("window.guildDoctor.jobs()")).open[0].title, "Improve layout");
+  await view.run("document.querySelector('#open-jobs button').click()");
+  assert.match(await view.run("document.getElementById('job-dialog').innerText"), /\$100 USD/);
+  await view.run("document.getElementById('job-dialog').close()");
+  log("job board, listing details and refresh passed");
   await view.run("openAgents()");
   const feedback = () => view.run("(({ textContent, dataset }) => ({ text: textContent, tone: dataset.tone }))(document.getElementById('agents-feedback'))");
   const press = () => view.run("document.getElementById('agents-connect').click()");

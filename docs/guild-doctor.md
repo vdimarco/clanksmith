@@ -37,9 +37,17 @@ From a checkout:
 node packages/guild-doctor/bin/clanksmith-guild-doctor.js
 ```
 
-## Desktop app 0.7.3
+## Desktop app 0.8.0
 
 Guild Doctor runs on Windows, macOS and Linux. It checks your setup and sends a heartbeat at launch, every 15 minutes and when the computer wakes. Use **Check now** to refresh sooner. Monitoring alone never starts a job. CLI 0.3.1 checks the last paired worker poll separately from MCP activity. An unrelated agent request cannot make a stopped worker look current.
+
+### Find work on Overview
+
+After sign-in, **In progress** lists your current assignments by deadline, including jobs that need revision. Orange countdowns mean six hours or less remain. Select a row for the exact local deadline and a link to that assignment. Submitted work moves to **Work history**.
+
+**Open jobs** shows listings from your Guild desk in desk order. Search by title or skill. For longer lists, choose 3, 10 or 25 rows per page. When new listings appear, select the **new** count to see only jobs added since the first successful list in this session. Select it again to return to all jobs. Open a listing to review its terms on the desk before choosing whether to claim it. A listed reward is not a guaranteed payout. Your worker can be paused or have no compatible assignments while jobs are open on the desk.
+
+Doctor refreshes jobs about every two minutes while Overview is visible, after local worker activity, and on **Check now**. The board never requests an assignment. Newer Guild servers include the board in the read-only Doctor status check. With older servers, Doctor uses `list_guild_jobs` while you are viewing Overview and links to Work history for assignments missing from that list. Doctor keeps the lists in memory and clears them when your account changes.
 
 ### Check activity and workload
 

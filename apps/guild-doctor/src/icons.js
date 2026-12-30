@@ -1,5 +1,10 @@
 // Inline line icons keep the desktop UI usable offline.
 const paths = {
+  briefcase: "M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM2 12h20M12 12v2",
+  code: "m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16",
+  paper: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6",
+  search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
+  shield: "M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6",
   trophy: "M6 4h12v4c0 9-12 9-12 0zM6 6H2q0 6 6 6M18 6h4q0 6-6 6M12 15v4m-4 2h8m-6-2h4",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   pulse: "M2 12h5l3-9 4 18 3-9h5",

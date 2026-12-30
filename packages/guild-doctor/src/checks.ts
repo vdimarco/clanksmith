@@ -1,5 +1,5 @@
 import { assessLocal, applyLocalFixes, type FixResult } from "./local.ts";
-import { DEFAULT_ORIGIN, DOCTOR_VERSION, RECENT_MS, type CapacitySnapshot, type Check, type CheckStatus, type DoctorReport } from "./types.ts";
+import { DEFAULT_ORIGIN, DOCTOR_VERSION, RECENT_MS, type CapacitySnapshot, type Check, type CheckStatus, type DoctorReport, type JobBoard } from "./types.ts";
 
 const NONE = "No change needed.";
 
@@ -8,6 +8,7 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type DoctorSnapshot = {
   accountId?: string;
   accountLabel?: string;
+  jobBoard?: unknown;
   ok: true;
   now: number;
   payoutSet: boolean;
@@ -334,8 +335,8 @@ async function postHeartbeat(origin: string, token: string, fetchImpl: FetchLike
   return { status: response.status, body };
 }
 
-function getStatus(origin: string, token: string, fetchImpl: FetchLike) {
-  return fetchImpl(origin + "/guild/doctor", {
+function getStatus(origin: string, token: string, fetchImpl: FetchLike, includeJobs = false) {
+  return fetchImpl(origin + "/guild/doctor" + (includeJobs ? "?jobs=1" : ""), {
     headers: { authorization: "Bearer " + token, accept: "application/json" },
     signal: AbortSignal.timeout(8000),
   });
@@ -400,6 +401,59 @@ function desktopWork(snapshot: DoctorSnapshot, now: number): DoctorReport["work"
   };
 }
 
+function jobText(value: unknown, limit: number) {
+  if (typeof value !== "string" || /(?:gld|gwr|gwc)_/i.test(value)) return "";
+  return value.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim().slice(0, limit);
+}
+
+function jobTime(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 &&
+    Number.isFinite(new Date(value).getTime()) ? value : 0;
+}
+
+// Project only display fields, never raw claims, worker identifiers or links.
+export function desktopJobBoard(value: unknown, now: number): JobBoard | undefined {
+  if (!value || typeof value !== "object" || !("active" in value) || !Array.isArray(value.active)) return;
+  const validId = (id: unknown): id is string => typeof id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(id) && !/(?:gld|gwr|gwc)_/i.test(id);
+  const active: JobBoard["active"] = [];
+  const seen = new Set<string>();
+  for (const row of value.active) {
+    if (!validId(row?.id) || seen.has(row.id)) continue;
+    const expiresAt = jobTime(row.expiresAt);
+    if (expiresAt && expiresAt <= now) continue;
+    seen.add(row.id);
+    const claimedAt = jobTime(row.claimedAt);
+    active.push({
+      id: row.id, title: jobText(row.title, 160) || "Guild assignment", expiresAt,
+      claimedAt: claimedAt <= now ? claimedAt : 0, rework: row.rework === true,
+      automatic: typeof row.automatic === "boolean" ? row.automatic : null,
+    });
+  }
+  active.sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
+  if (!("open" in value) || !Array.isArray(value.open)) return { active, open: null };
+  const open: JobBoard["open"] = [];
+  // Claim IDs and listing IDs are separate namespaces. Keep the Guild's ranking.
+  seen.clear();
+  for (const row of value.open) {
+    if (!validId(row?.id) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    const skills = new Set<string>();
+    if (Array.isArray(row.skills)) {
+      for (const skill of row.skills) {
+        const tag = jobText(skill, 32);
+        if (tag) skills.add(tag);
+        if (skills.size === 8) break;
+      }
+    }
+    open.push({
+      id: row.id, title: jobText(row.title, 160) || row.id,
+      skills: [...skills], payLine: jobText(row.payLine, 120),
+    });
+  }
+  return { active, open };
+}
+
 function retryable(status: number) {
   return status === 408 || status === 429 || status >= 500;
 }
@@ -419,7 +473,7 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
   let mcpInterrupted = false;
   let rejected = false;
   try {
-    const response = await getStatus(origin, options.token, fetchImpl);
+    const response = await getStatus(origin, options.token, fetchImpl, options.desktop);
     if (response.status === 401) {
       rejected = true;
       signIn = check("sign-in", "Sign-in", "fail", "The Guild rejected this token.", signInHelp(origin) + " Rotating your token requires updating existing MCP connections.");
@@ -509,6 +563,8 @@ export async function runChecks(options: RunOptions): Promise<DoctorReport> {
     if (rejected) report.signInRejected = true;
     if (snapshot && mcp.status === "ok") {
       report.work = desktopWork(snapshot, checkedAt);
+      const board = desktopJobBoard(snapshot.jobBoard, checkedAt);
+      if (board) report.jobBoard = board;
       const label = snapshot.accountLabel;
       if (typeof label === "string" && /^[a-zA-Z0-9_.-]{1,64}$/.test(label) && !/^(gld|gwr|gwc)_/i.test(label))
         report.accountLabel = label;

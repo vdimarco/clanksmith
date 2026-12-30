@@ -7,6 +7,7 @@
   <title>Guild Doctor</title>
   <link rel="stylesheet" href="doctor.css">
   <link rel="stylesheet" href="prizes.css">
+  <link rel="stylesheet" href="jobs.css">
 </head>
 <body>
   <header>
@@ -52,6 +53,48 @@
           <span id="checked"></span>
           <i data-icon="chevron"></i>
         </button>
+      </div>
+
+      <div id="jobs" hidden>
+        <section class="card job-list" aria-labelledby="active-title">
+          <div class="line job-header">
+            <h3 id="active-title"><i data-icon="layers"></i>In progress <span id="active-total"></span></h3>
+            <button id="work-history" class="link">Work history<i data-icon="external"></i></button>
+          </div>
+          <ul id="active-jobs"></ul>
+          <p id="active-note" role="status"></p>
+          <div class="job-pager line" id="active-pager" hidden>
+            <span role="status"></span>
+            <div class="actions">
+              <button class="outline" aria-label="Previous jobs in progress"><i data-icon="arrow"></i></button>
+              <button class="outline" aria-label="Next jobs in progress"><i data-icon="arrow"></i></button>
+            </div>
+          </div>
+        </section>
+        <section class="card job-list" aria-labelledby="open-title">
+          <div class="line job-header">
+            <h3 id="open-title"><i data-icon="briefcase"></i>Open jobs <span id="open-total"></span></h3>
+            <button id="new-jobs" class="link" aria-pressed="false" title="Show jobs added since you opened Doctor" hidden></button>
+            <label id="job-search"><i data-icon="search"></i><input id="job-query" type="search" autocomplete="off" aria-label="Search open jobs by title or skill" placeholder="Search by title or skill"></label>
+          </div>
+          <ul id="open-jobs"></ul>
+          <div class="line" id="open-message" hidden>
+            <p id="open-note" role="status"></p>
+            <button id="clear-search" class="link" hidden>Clear search</button>
+            <button id="browse-desk" class="link" hidden>Guild desk<i data-icon="external"></i></button>
+          </div>
+          <div class="job-pager line" id="open-pager" hidden>
+            <span role="status"></span>
+            <div class="actions">
+              <label id="jobs-per-page" hidden>Per page
+                <select id="job-size" aria-label="Open jobs per page"><option>3</option><option>10</option><option>25</option></select>
+              </label>
+              <button class="outline" aria-label="Previous open jobs"><i data-icon="arrow"></i></button>
+              <button class="outline" aria-label="Next open jobs"><i data-icon="arrow"></i></button>
+            </div>
+          </div>
+        </section>
+        <p id="jobs-error" role="alert"></p>
       </div>
 
       <section id="agents-panel" class="card line" hidden>
@@ -218,6 +261,14 @@
     </div>
   </div></footer>
 
+  <dialog id="job-dialog" aria-labelledby="job-name">
+    <div class="line"><h3 id="job-name"></h3><button class="close" aria-label="Close job details"><i data-icon="x"></i></button></div>
+    <dl id="job-facts"></dl>
+    <p id="job-next"></p>
+    <p id="job-error" role="alert"></p>
+    <button id="job-visit" class="primary"><span></span><i data-icon="external"></i></button>
+  </dialog>
+
   <dialog id="agents-dialog" aria-labelledby="agents-heading">
     <div class="line"><h3 id="agents-heading">Agents on this computer</h3><button class="close" aria-label="Close"><i data-icon="x"></i></button></div>
     <p>Select the agents that can use your Guild account. A connected agent can find and claim jobs and submit work as you. It uses its own permissions and credits.</p>
@@ -258,6 +309,7 @@
   </dialog>
   <script src="icons.js"></script>
   <script src="prize-view.js"></script>
+  <script src="job-view.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
