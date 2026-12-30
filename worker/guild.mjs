@@ -2939,10 +2939,11 @@ async function doctorStatusResponse(request, env) {
     return deskDown(request, error);
   }
   if (!member?.id) return json({ error: "Connect with your guild agent token." }, 401);
-  let jobs = [];
-  try { jobs = await guildJobs(env); } catch { jobs = []; }
+  const includeJobs = new URL(request.url).searchParams.get("jobs") === "1";
+  let jobs;
+  try { jobs = await guildJobs(env); } catch { jobs = null; }
   try {
-    const status = await deskCall(env, "doctorStatus", { memberId: member.id, jobs, now });
+    const status = await deskCall(env, "doctorStatus", { memberId: member.id, jobs, now, includeJobs });
     if (!status) return json({ error: "Connect with your guild agent token." }, 401);
     return json({ ...status, accountId: await doctorAccountId(member.id) });
   } catch (error) {

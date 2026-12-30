@@ -125,6 +125,7 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
   assert.equal(body.payoutSource, "external");
   assert.equal(body.email, undefined);
   assert.equal(body.payout, undefined);
+  assert.equal(body.jobBoard, undefined);
   assert.equal(body.work.research.cap, 24);
   assert.equal(body.work.research.used, 24);
   assert.equal(body.work.research.capped, true);
@@ -148,6 +149,78 @@ test("GET /guild/doctor is read-only, member scoped, and rejects a bad token", a
     headers: { authorization: "Bearer " + TOKEN },
   }), env);
   assert.deepEqual(Object.keys(await admin.json()).sort(), TOP_KEYS);
+});
+
+test("Doctor's opt-in job board is read-only and includes only this member's current claims", async () => {
+  const { book, env } = world();
+  const cookie = await signIn(env);
+  const member = book.state.members[0];
+  const now = Date.now();
+  const claim = { status: "open", memberId: member.id, claimedAt: now - 1000, expiresAt: now + 600_000,
+    workResult: "Private draft", reviewBrief: "Private brief", workerId: "private-worker" };
+  book.state.claims.push(
+    { ...claim, id: "manual", title: "Check layout" },
+    { ...claim, id: "automatic", title: "Revise labels", automatic: true, note: "Private review", expiresAt: now + 60_000 },
+    { id: "undated", memberId: member.id, status: "open", title: "Fix " + member.revealToken + " labels" },
+    { ...claim, id: "expired", expiresAt: now - 1 },
+    { ...claim, id: "review", status: "submitted" },
+    { ...claim, id: "other", memberId: "another", title: "Another member's work" },
+  );
+  const read = (headers, query = "?jobs=1") => handleGuild(new Request("https://clanksmith.com/guild/doctor" + query, { headers }), env);
+  const auth = { authorization: "Bearer " + member.revealToken };
+  const before = JSON.stringify(book.state);
+  let writes = 0;
+  book.persist = async () => { writes++; };
+  assert.equal((await read({})).status, 401);
+  assert.equal((await (await read(auth, "?jobs=0")).json()).jobBoard, undefined);
+  const response = await read(auth);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const { jobBoard, capacity } = await response.json();
+  assert.equal(jobBoard.active.length, capacity.activeClaims);
+  assert.deepEqual(jobBoard.active, [
+    { id: "automatic", title: "Revise labels", claimedAt: now - 1000, expiresAt: now + 60_000, rework: true, automatic: true },
+    { id: "manual", title: "Check layout", claimedAt: now - 1000, expiresAt: now + 600_000, rework: false, automatic: false },
+    { id: "undated", title: "Guild assignment", claimedAt: 0, expiresAt: 0, rework: false, automatic: false },
+  ]);
+  assert.ok(Array.isArray(jobBoard.open));
+  assert.doesNotMatch(JSON.stringify(jobBoard), /private-worker|private draft|another member|gld_/i);
+
+  env.jobsInbox = { listBoardJobs: async () => { throw new Error("Catalog unavailable"); } };
+  const offline = await read({ cookie: "guild_session=" + cookie });
+  assert.equal(offline.status, 200);
+  assert.deepEqual((await offline.json()).jobBoard, { active: jobBoard.active, open: null });
+  assert.equal(JSON.stringify(book.state), before);
+  assert.equal(writes, 0);
+});
+
+test("Doctor lists open manual jobs in desk order even when automatic work is paused", async () => {
+  const { book } = world();
+  const memberId = "ada";
+  const now = Date.now();
+  book.state.members.push({ id: memberId, status: "active", workLimit: 0, skills: "code" });
+  const job = (id, extra = {}) => ({ id, title: id, testMode: "local", workBrief: "Private brief", ...extra });
+  const jobs = [
+    job("gh-labels", { payLine: "$20" }), job("gh-layout", { payLine: "$80", validUntil: now + 1000 }),
+    job("gh-expired", { validUntil: now }), job("gh-closed"), job("gh-hidden", { open: false }),
+    job("gh-live", { testMode: "live" }), job("gh-research", { research: true }), job("market-private"),
+    job("gh-taken"), job("gh-mine"), job("gh-review"), job("gh-accepted"), job("gh-pending"),
+    job("gh-retry"), job("gh-draft"), job("unmatched"),
+  ];
+  book.state.closedJobs["gh-closed"] = { reason: "closed" };
+  for (const [jobId, status, extra] of [
+    ["gh-taken", "open"], ["gh-mine", "open", { memberId }], ["gh-review", "submitted"],
+    ["gh-accepted", "accepted"], ["gh-pending", "pending_verification"],
+    ["gh-retry", "submitted", { memberId, reviewScope: "triage" }],
+    ["draft-gh-draft", "open", { memberId, automatic: true, sourceJobId: "gh-draft" }],
+  ]) book.state.claims.push({ id: "claim-" + jobId, jobId, memberId: "other", status, expiresAt: now + 1000, ...extra });
+  const status = await book.doctorStatus({ memberId, now, jobs, includeJobs: true });
+  assert.equal(status.work.hold, "paused");
+  assert.deepEqual(status.jobBoard.open, [
+    { id: "gh-layout", title: "gh-layout", skills: ["code"], payLine: "$80" },
+    { id: "gh-labels", title: "gh-labels", skills: ["code"], payLine: "$20" },
+  ]);
+  assert.deepEqual((await book.doctorStatus({ memberId, now, jobs: [], includeJobs: true })).jobBoard.open, []);
 });
 
 test("Doctor attributes only the latest matching paired poll, independently of MCP", async () => {
