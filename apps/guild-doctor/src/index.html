@@ -72,15 +72,21 @@
           </div>
         </section>
         <section class="card job-list" aria-labelledby="open-title">
-          <div class="line job-header">
+          <div class="line job-header open-header">
             <h3 id="open-title"><i data-icon="briefcase"></i>Open jobs <span id="open-total"></span></h3>
+            <div id="job-filters" role="group" aria-label="Filter open jobs" hidden>
+              <button data-filter="all" aria-pressed="true">All</button>
+              <button data-filter="ready" aria-pressed="false">Worker-ready <span></span></button>
+              <button data-filter="blocked" aria-pressed="false">Blocked <span></span></button>
+            </div>
             <button id="new-jobs" class="link" aria-pressed="false" title="Show jobs added since you opened Doctor" hidden></button>
-            <label id="job-search"><i data-icon="search"></i><input id="job-query" type="search" autocomplete="off" aria-label="Search open jobs by title or skill" placeholder="Search by title or skill"></label>
+            <label id="job-search"><i data-icon="search"></i><input id="job-query" type="search" autocomplete="off" aria-label="Search jobs by title, skill or reason" placeholder="Search title, skill or reason"></label>
           </div>
+          <p id="job-compatibility" hidden></p>
           <ul id="open-jobs"></ul>
           <div class="line" id="open-message" hidden>
             <p id="open-note" role="status"></p>
-            <button id="clear-search" class="link" hidden>Clear search</button>
+            <button id="clear-search" class="link" hidden>Clear filters</button>
             <button id="browse-desk" class="link" hidden>Guild desk<i data-icon="external"></i></button>
           </div>
           <div class="job-pager line" id="open-pager" hidden>
@@ -263,10 +269,18 @@
 
   <dialog id="job-dialog" aria-labelledby="job-name">
     <div class="line"><h3 id="job-name"></h3><button class="close" aria-label="Close job details"><i data-icon="x"></i></button></div>
+    <p id="job-summary"></p>
     <dl id="job-facts"></dl>
+    <p id="job-blocked"></p>
     <p id="job-next"></p>
+    <p id="job-result" role="status"></p>
     <p id="job-error" role="alert"></p>
-    <button id="job-visit" class="primary"><span></span><i data-icon="external"></i></button>
+    <div class="actions job-actions">
+      <button id="job-manual" class="outline" hidden>Claim for myself</button>
+      <button id="job-start" class="primary" hidden><i data-icon="play"></i>Start with worker</button>
+      <button id="job-done" class="primary" hidden>Done</button>
+    </div>
+    <button id="job-visit" class="link"><span></span><i data-icon="external"></i></button>
   </dialog>
 
   <dialog id="agents-dialog" aria-labelledby="agents-heading">

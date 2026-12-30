@@ -17,9 +17,22 @@ export type JobBoard = {
     claimedAt: number;
     rework: boolean;
     automatic: boolean | null;
+    mode?: "worker" | "manual";
+    awaitingPickup?: boolean;
+    summary?: string;
   }>;
   // A missing catalog must not look like a successful check with no openings.
-  open: Array<{ id: string; title: string; skills: string[]; payLine: string }> | null;
+  open: Array<{
+    id: string;
+    title: string;
+    skills: string[];
+    payLine: string;
+    summary?: string;
+    // Older servers have no per-listing readiness or start permissions.
+    workerReady?: boolean;
+    blockedReason?: string;
+    manualAllowed?: boolean;
+  }> | null;
 };
 
 export type DoctorReport = {

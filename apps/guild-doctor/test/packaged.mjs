@@ -95,18 +95,38 @@ async function quit(view, run) {
 // A stand-in Guild on this computer. It can drop out as the real one does.
 const token = "gld_" + "b".repeat(43);
 let outage = 0;
-const guild = createServer((request, response) => {
-  request.resume();
+const starts = [];
+const open = [
+  { id: "listing", title: "Improve layout", skills: ["code"], payLine: "$100 USD", workerReady: true, manualAllowed: true },
+  { id: "manual", title: "Read the guide", skills: ["reviews"], workerReady: false, manualAllowed: true,
+    blockedReason: "Requires a checkout.", summary: "Review the examples in the guide." },
+];
+const active = [{ id: "current", title: "Review the guide", expiresAt: Date.now() + 7200000, rework: true }];
+const guild = createServer(async (request, response) => {
   const now = Date.now();
   const down = outage > 0 && request.url.split("?")[0] === "/guild/doctor";
   if (down) outage--;
   const known = request.headers.authorization === "Bearer " + token;
+  if (request.url === "/guild/doctor/start" && known && request.method === "POST") {
+    let data = "";
+    for await (const chunk of request) data += chunk;
+    const selection = JSON.parse(data);
+    starts.push(selection);
+    const index = open.findIndex(item => item.id === selection.jobId);
+    if (index < 0) return response.writeHead(409).end("{}");
+    const [item] = open.splice(index, 1);
+    const claimId = "claim-" + item.id;
+    const expiresAt = now + 3600000;
+    const automatic = selection.mode === "worker";
+    active.unshift({ id: claimId, title: item.title, expiresAt, automatic, awaitingPickup: automatic, mode: selection.mode });
+    return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      ok: true, claimId, mode: selection.mode, expiresAt, replayed: false,
+    }));
+  }
+  request.resume();
   const body = request.url === "/guild/mcp" ? { result: { serverInfo: { name: "stand-in" } } } : {
     ok: true, now, accountId: "member", payoutSet: true, payoutSource: "external",
-    ...(request.url === "/guild/doctor?jobs=1" && { jobBoard: {
-      active: [{ id: "current", title: "Review the guide", expiresAt: now + 7200000, rework: true }],
-      open: [{ id: "listing", title: "Improve layout", skills: ["code"], payLine: "$100 USD" }],
-    } }),
+    ...(request.url === "/guild/doctor?jobs=1" && { jobBoard: { active, open } }),
     agent: { lastMcpRequest: now, lastWorkPoll: now, lastPairedWorkPoll: 0, workerPaired: false },
     work: { workLimit: 1, allowResearch: true, research: { cap: 8, used: 1, capped: false, freesAt: null }, wait: null, hold: "", eligible: 1, reasons: {}, reasonLines: [] },
     capacity: { maxConcurrent: 2, hoursPerWeek: 1, openSlots: 1, activeClaims: 1, set: true, lastSeen: now, online: true, stale: false, agentState: "idle", version },
@@ -182,8 +202,23 @@ try {
   assert.equal((await view.run("window.guildDoctor.jobs()")).open[0].title, "Improve layout");
   await view.run("document.querySelector('#open-jobs button').click()");
   assert.match(await view.run("document.getElementById('job-dialog').innerText"), /\$100 USD/);
-  await view.run("document.getElementById('job-dialog').close()");
-  log("job board, listing details and refresh passed");
+  assert.deepEqual(starts, []);
+  await view.run("document.getElementById('job-start').click(); document.getElementById('job-start').click()");
+  await until("the selected job to be reserved", () => view.run("document.getElementById('job-result').innerText.includes('reserved')"));
+  assert.deepEqual(starts, [{ accountId: "member", jobId: "listing", mode: "worker" }]);
+  assert.match(await view.run("document.getElementById('active-jobs').innerText"), /Waiting for worker pickup/);
+  await view.run("document.getElementById('job-done').click()");
+  await view.run("document.querySelector('[data-filter=blocked]').click(); document.querySelector('#open-jobs button').click()");
+  assert.match(await view.run("document.getElementById('job-dialog').innerText"), /Review the examples[\s\S]*Requires a checkout/);
+  assert.equal(await view.run("document.getElementById('job-start').hidden"), true);
+  await view.run("document.getElementById('job-manual').click()");
+  await until("the manual claim", () => view.run("document.getElementById('job-result').innerText.includes('claimed')"));
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts[1], { accountId: "member", jobId: "manual", mode: "manual" });
+  assert.match(await view.run("document.getElementById('active-jobs').innerText"), /Manual claim/);
+  assert.match(await view.run("document.getElementById('open-note').innerText"), /No open jobs/);
+  await view.run("document.getElementById('job-done').click()");
+  log("job board, worker reservation, duplicate prevention and manual claim passed");
   await view.run("openAgents()");
   const feedback = () => view.run("(({ textContent, dataset }) => ({ text: textContent, tone: dataset.tone }))(document.getElementById('agents-feedback'))");
   const press = () => view.run("document.getElementById('agents-connect').click()");

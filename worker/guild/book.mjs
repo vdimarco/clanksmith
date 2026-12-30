@@ -3951,6 +3951,43 @@ function doctorLabel(value, limit) {
   catch { return ""; }
 }
 
+// Only the public task description belongs here. In particular, a private
+// worker brief or a URL is never a substitute for a missing description.
+function doctorSummary(job) {
+  if (!job || job.research || job.prizeProject || isMarketDraft(job) || isMaintenance(job)) return {};
+  const text = doctorLabel(job.task, 300);
+  if (!text || text === doctorLabel(job.title, 300) || /(?:[a-z]+:\/\/|www\.)/i.test(text)) return {};
+  return { summary: text };
+}
+
+function compatibleDraft(job) {
+  return !needsWorkspace(job?.workBrief) &&
+    (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
+}
+
+function automaticStartHold(member, todays, claims, now) {
+  if (!member.workLimit) return "paused";
+  if (member.workLimit !== "continuous" && todays.length >= member.workLimit) return "daily_limit";
+  return capacityFull(member, claims, now) ? "capacity_full" : "";
+}
+
+// Match the check-in window reported by Guild Doctor's worker health check.
+const DOCTOR_POLL_STALE_MS = 15 * 60 * 1000;
+
+// Paired worker polls and interactive agent requests can interleave. Older
+// members have no stored worker ID until they poll again. Only use a matching
+// event for the previous paired poll, never a different agent's last claim.
+function doctorWorkerId(state, member) {
+  if (!member.workerKey || !member.lastPairedWorkPoll) return "";
+  const id = member.lastPairedWorkerId ?? state.serving?.recent?.findLast(row =>
+    row.kind === "next" && row.memberId === member.id && row.at === member.lastPairedWorkPoll)?.workerId;
+  return validGuildWorkerId(id) ? id : "";
+}
+
+function doctorStarted(claim, replayed) {
+  return { ok: true, claimId: claim.id, expiresAt: claim.expiresAt, mode: claim.doctorMode, replayed };
+}
+
 function explainWait({ commissions, jobs, allowResearch, researchCapped, now, canStart }) {
   const freshPaid = [
     ...commissions,
@@ -4185,37 +4222,142 @@ export class GuildBook {
     });
   }
 
-  // Doctor is a read-only monitor. Unlike dashboard() and agentView(), it
-  // must not settle expired claims, record agent activity or expose drafts.
+  // Manual board jobs are a subset of the catalog. Compute the worker's
+  // gates for these exact IDs, not the wider account-level eligibility count.
+  doctorListings(member, jobs, now) {
+    const claims = this.state.claims;
+    const workerId = doctorWorkerId(this.state, member);
+    const day = Math.floor(now / 86400000);
+    const todays = claims.filter(row => row.memberId === member.id && row.automatic && Math.floor(row.claimedAt / 86400000) === day);
+    const held = claims.filter(row => isActiveClaim(row, now));
+    const busy = held.some(row => row.memberId === member.id && row.automatic && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId));
+    const limit = automaticStartHold(member, todays, claims, now);
+    const hold = !member.workerKey ? "Pair a worker to start automatic jobs."
+      : limit === "paused" ? "Automatic assignments are paused."
+      : ["queued", "open"].includes(practiceStatus(member.onboardingPractice, now)) ? "Finish the practice assignment first."
+      : limit === "daily_limit" ? "Daily job limit reached. Resets at midnight UTC."
+      : limit === "capacity_full" ? "All job slots are in use."
+      : busy ? "Your worker has an assignment in progress." : "";
+    const stale = !workerId || member.lastPairedWorkPoll > now || now - member.lastPairedWorkPoll >= DOCTOR_POLL_STALE_MS;
+    const paidPaused = workerId && paidDraftPauseUntil(recentDraftFailures(claims, workerId, now, this.state.paidDraftPauseClears), now);
+    const context = paidPaused && valuationContext(this.state, jobs);
+    const toolHolds = toolHoldsByJob(this.state, now);
+    const failureHolds = failureHoldsByJob(this.state, now);
+    const source = jobs.filter(Boolean).map(ensureTestMode);
+    const gates = {
+      now, liveIds: liveTargetIds(this.state, source), isClosed: id => this.isClosedJob(id),
+      draftOnly: true, compatible: compatibleDraft, cooled: workerOnDraftCooldown(member, workerId, now),
+      startReason: id => this.startBlock(id, now, todays, member.id),
+      toolHeld: id => toolHolds.has(bareJobId(id)), failureHeld: id => failureHolds.has(bareJobId(id)),
+    };
+    const reasonFor = job => {
+      if (typeof job.workBrief !== "string" || !job.workBrief.trim()) return "No reviewed work brief is available.";
+      if (needsWorkspace(job.workBrief)) {
+        if (job.kind === "code_bounty" || job.workBrief.includes("Clone: git clone ") || job.workBrief.includes("Clone the repository locally.")) {
+          return "Requires a repository checkout. Your worker can only use the supplied text.";
+        }
+        if (job.kind === "contest") return "Your worker cannot open the external contest rules.";
+        return "Your worker cannot open the external project instructions.";
+      }
+      if (job.testMode === "unresolved") return "The Guild has not classified this job yet.";
+      if (!job.validUntil) return "The listing has no verified assignment deadline.";
+      if (!proximityAssignable(job, claims)) return "A prerequisite is still unfinished.";
+      const reason = eligibilityReason(job, gates);
+      if (reason === "no_compatible_work") {
+        if (job.repo) return "Requires repository access. Your worker can only use the supplied text.";
+        if (job.programUrl) return "Your worker cannot open the external project instructions.";
+        return "This brief needs interactive work outside the paired worker.";
+      }
+      if (reason === "already_claimed") return "A draft for this listing has already been started or submitted.";
+      if (reason === "death_cooldown") return "An unfinished attempt temporarily put this job on hold.";
+      if (reason === "tool_hold") return "A required tool was unavailable. The Guild holds this job for 24 hours.";
+      if (reason === "failure_hold") return "Repeated failed checks put this job on hold.";
+      if (reason === "draft_cooldown") return "Your worker is cooling down after unfinished drafts.";
+      if (reason) return ELIGIBILITY_TEXT[reason] || "The Guild cannot assign this job to a worker.";
+      if (hold) return hold;
+      if (memberSkippedJob(claims, member.id, job, now, workerId)) return "This job was recently declined or released.";
+      if (repeatLeadFailure(claims, workerId, job, now)) return "Your worker failed a check on this job in the past 24 hours.";
+      if (paidPaused && isValuablePausedDraft(job, context)) return "Paid drafts are paused after repeated failed attempts.";
+      if (workerLacksBriefTool(member, job, claims, workerId, now)) {
+        const tool = doctorLabel(namedToolToken(job.requiredTool || job.neededTool || job.tool), 40);
+        return /^[A-Za-z][A-Za-z0-9_+-]*$/.test(tool) ? "Your worker is missing the required tool " + tool + "."
+          : "Your worker is missing a tool this job requires.";
+      }
+      if (stale) return "Waiting for your paired worker to check in.";
+      return "";
+    };
+
+    // Use the same desk ranking, visibility and manual claim rules for both
+    // listing and starting. A draft may be held under a different job ID.
+    const available = new Map();
+    // A duplicate ID must not match a different record at start time.
+    for (const job of source) available.set(job.id, available.has(job.id) ? null : job);
+    for (const claim of held) available.delete(claim.sourceJobId || bareJobId(claim.jobId));
+    const open = [];
+    for (const row of this.annotate(source, member.id, now)) {
+      const job = available.get(row.id);
+      if (!job?.id || doctorLabel(job.id, 128) !== job.id || job.open === false || (job.validUntil && job.validUntil <= now) ||
+          job.prizeProject || isMaintenance(job) || bareJobId(job.id).startsWith("prize-plan-") ||
+          row.state !== "open" || this.blocker(job.id, now, member.id)) continue;
+      const blockedReason = reasonFor(job);
+      open.push({
+        id: job.id, title: doctorLabel(job.title || job.id, 160) || "Guild assignment",
+        ...doctorSummary(job), skills: row.skills, payLine: doctorLabel(job.payLine, 120),
+        workerReady: !blockedReason, blockedReason, manualAllowed: true,
+      });
+    }
+    return open;
+  }
+
+  // Status must not settle expired claims, record activity or expose drafts.
   doctorJobBoard(memberId, jobs, now) {
-    const held = this.state.claims.filter(claim => isActiveClaim(claim, now));
-    const active = held.filter(claim => claim.memberId === memberId).map(claim => ({
+    const active = this.state.claims.filter(claim => claim.memberId === memberId && isActiveClaim(claim, now)).map(claim => ({
       id: claim.id,
       title: doctorLabel(claim.title || claim.jobId, 160) || "Guild assignment",
       expiresAt: finiteStamp(claim.expiresAt),
       claimedAt: finiteStamp(claim.claimedAt),
       rework: Boolean(String(claim.note || "").trim()),
       automatic: claim.automatic === true,
+      ...(claim.doctorMode && { mode: claim.doctorMode, awaitingPickup: unservedAutomatic(claim) }),
+      ...(!claim.automatic && Array.isArray(jobs) && doctorSummary(jobs.find(row => row?.id === claim.jobId))),
     })).sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
-    if (!Array.isArray(jobs)) return { active, open: null };
+    return { active, open: Array.isArray(jobs) ? this.doctorListings(this.member(memberId), jobs, now) : null };
+  }
 
-    // Keep the desk's skill filter and ranking. A worker can hold a draft
-    // under a different ID from its listing. Manual claims also have a
-    // member-specific blocker for previously submitted attempts.
-    const available = new Set(jobs.filter(job => job.id && job.open !== false &&
-      (!job.validUntil || job.validUntil > now)).map(job => job.id));
-    for (const claim of held) available.delete(claim.sourceJobId || bareJobId(claim.jobId));
-    const open = [];
-    for (const job of this.annotate(jobs, memberId, now)) {
-      if (job.state !== "open" || !available.delete(job.id) || this.blocker(job.id, now, memberId)) continue;
-      open.push({
-        id: job.id,
-        title: doctorLabel(job.title || job.id, 160) || "Guild assignment",
-        skills: job.skills,
-        payLine: doctorLabel(job.payLine, 120),
-      });
-    }
-    return { active, open };
+  doctorStart({ memberId, jobs, jobId, mode, now = Date.now() }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return { ok: false, code: "not_signed_in", error: "Sign in before starting a job." };
+      if (!["worker", "manual"].includes(mode) || typeof jobId !== "string" || !jobId) {
+        return { ok: false, code: "invalid_request", error: "Choose a job and how to start it." };
+      }
+      const mine = this.state.claims.find(row => row.memberId === memberId && isActiveClaim(row, now) &&
+        (row.sourceJobId || row.jobId) === jobId);
+      if (mine) return mine.doctorMode === mode ? doctorStarted(mine, true)
+        : { ok: false, code: "already_started", error: "This job is already in progress." };
+      if (!Array.isArray(jobs)) return { ok: false, code: "catalog_unavailable", error: "Job availability could not be checked." };
+
+      // Recheck inside the writer queue. A stale button cannot start a job
+      // that another member just claimed or silently switch to a different ID.
+      closeDeclinedNotOpen(this.state, now);
+      this.expire(now);
+      const row = this.doctorListings(member, jobs, now).find(item => item.id === jobId);
+      if (!row) return { ok: false, code: "job_unavailable", error: "This job is no longer open." };
+      if (mode === "worker" && !row.workerReady) return { ok: false, code: "worker_blocked", error: row.blockedReason };
+      if (mode === "manual" && !row.manualAllowed) return { ok: false, code: "manual_blocked", error: "This job cannot be claimed manually." };
+      const job = jobs.find(item => item?.id === jobId);
+      let claim;
+      if (mode === "worker") {
+        claim = this.allocateAutomatic(member, job, now, doctorWorkerId(this.state, member), false, false);
+        clearWait(member);
+      } else {
+        const created = this.createClaim(member, job, now, CLAIM_WINDOW_MS);
+        claim = this.state.claims.find(item => item.id === created.claim.id);
+        recordServe(this.state, { kind: "claim", memberId, now, jobId, result: { ok: true, claim } });
+      }
+      claim.doctorMode = mode;
+      return doctorStarted(claim, false);
+    });
   }
 
   doctorStatus({ memberId, jobs, now, includeJobs = false }) {
@@ -4357,6 +4499,9 @@ export class GuildBook {
     const emptyMembers = new Set();
     const draftId = shareDraftId ? "draft-" + jobId : "";
     for (const claim of this.state.claims) {
+      // An exact selection in Doctor reserves the listing, even for a
+      // concurrent desk claim that normally ignores automatic draft IDs.
+      if (claim.doctorMode === "worker" && claim.sourceJobId === jobId && isActiveClaim(claim, now)) return claim;
       if (claim.jobId !== jobId && !(shareDraftId && claim.jobId === draftId)) continue;
       if (claim.status === "accepted" || claim.status === "pending_verification" || claim.status === "verified") return claim;
       if (claim.status === "open" && claim.expiresAt > now) return claim;
@@ -5008,6 +5153,7 @@ export class GuildBook {
         if (member.workerKey !== connection.slice(4)) {
           delete member.lastPairedWorkPoll;
           delete member.pairedActivity;
+          delete member.lastPairedWorkerId;
           delete member.doctorSetup;
         }
         recordAgentAdded(member, now, blocked);
@@ -5127,6 +5273,7 @@ export class GuildBook {
         recordAgentAdded(member, now, blocked);
         delete member.lastPairedWorkPoll;
         delete member.pairedActivity;
+        delete member.lastPairedWorkerId;
         member.workerKey = workerKey;
       }
       member.workLimit = 0;
@@ -5232,6 +5379,7 @@ export class GuildBook {
         if (pairedWorker && delivered?.ok && member.lastPairedWorkPoll === now) {
           // The route match comes from the server. A provider name or a client
           // flag alone cannot identify Railway. Keep MCP waits independent.
+          member.lastPairedWorkerId = validGuildWorkerId(workerId) ? workerId : "";
           member.pairedActivity = {
             at: now, state: delivered.state, reason: delivered.reason || "",
             railway: railwayWorker === true,
@@ -5288,11 +5436,9 @@ export class GuildBook {
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
-      const compatibleJob = job => !needsWorkspace(job?.workBrief) &&
-        (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
       const compatibleClaim = claim => canServe(claim) && (!draftOnly || (!needsWorkspace(claim.reviewBrief) &&
         (claim.draftCompatible === true ||
-         catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleJob(job)))));
+         catalog.some(job => job.id === (claim.sourceJobId || claim.jobId) && compatibleDraft(job)))));
       const present = job => draftOnly
         ? { id: job.id, title: job.title, workBrief: job.workBrief, research: Boolean(job.research), experiment: job.experiment }
         : presentJob(job);
@@ -5374,6 +5520,8 @@ export class GuildBook {
       let job;
       if (open) {
         if (missingWorkerId) return needsWorker();
+        const awaitingPickup = open.doctorMode === "worker" && unservedAutomatic(open);
+        if (awaitingPickup && (!pairedWorker || open.workerId !== workerId)) return busy(open.expiresAt);
         if (!compatibleClaim(open)) return answer(waiting(member, "worker_incompatible"));
         if (open.workerId !== workerId) {
           if (open.workerId && holderIsFresh(open, member, now)) {
@@ -5387,6 +5535,7 @@ export class GuildBook {
           open.workerSeenAt = now;
         }
         clearWait(member);
+        if (awaitingPickup) open.autoRevise = revisions;
         serveAutomatic(open, now);
         const sourceId = open.sourceJobId || open.jobId;
         const listed = catalog.find(row => row.id === sourceId);
@@ -5419,7 +5568,8 @@ export class GuildBook {
         }
       }
       const heldQueue = this.state.claims
-        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.jobId))
+        .filter(row => row.memberId === memberId && !row.automatic && row.status === "open" &&
+          !(draftOnly && row.doctorMode === "manual") && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.jobId))
         .sort((a, b) => a.expiresAt - b.expiresAt);
       const held = heldQueue[0];
       if (held) {
@@ -5466,25 +5616,22 @@ export class GuildBook {
           ...(heldReturned ? reworkFields(held.note) : (held.note ? { reworkNote: held.note } : {})),
         });
       }
-      if (!member.workLimit) {
-        clearWait(member);
-        return answer({ ok: true, state: "paused" });
-      }
       const todaysClaims = claims.filter(row => Math.floor(row.claimedAt / 86400000) === day);
-      if (member.workLimit !== "continuous" && todaysClaims.length >= member.workLimit) {
+      const limit = automaticStartHold(member, todaysClaims, this.state.claims, now);
+      if (limit === "paused" || limit === "daily_limit") {
         clearWait(member);
-        return answer({ ok: true, state: "daily_limit" });
+        return answer({ ok: true, state: limit });
       }
       if (missingWorkerId) return needsWorker();
       // Practice, revisions and held claims above remain available if a
       // member lowers their limit. Only new automatic starts need a slot.
-      if (capacityFull(member, this.state.claims, now)) return answer(waiting(member, "capacity_full"));
+      if (limit === "capacity_full") return answer(waiting(member, limit));
       if (!catalogAvailable) return answer(waiting(member, "catalog_unavailable"));
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now, workerId)).map((row) => row.sourceJobId));
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now, workerId);
       const ranked = rankOffers(
-        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleJob(row))),
+        [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleDraft(row))),
         member, offerContext, commissions,
       );
       const available = ranked.map((row) => row.job);
@@ -5590,7 +5737,7 @@ export class GuildBook {
             declined: declinedSources,
             researchCapped,
             draftOnly,
-            compatible: compatibleJob,
+            compatible: compatibleDraft,
             startReason: (id) => this.startBlock(id, now, todaysClaims, memberId),
             cooled,
             toolHeld,
@@ -5676,35 +5823,43 @@ export class GuildBook {
         return answer(waiting(member, reason));
       }
       clearWait(member);
-      const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
-        payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
-      const proof = job.researchKind === "proof";
-      const proximity = job.researchKind === "proximity";
-      const { claim } = this.createClaim(member, draft, now, automaticJobWindowMs(job), {
-        automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleJob(job),
-        ...(privateJobs.has(job.id) ? { fairGame: true } : {}),
-        ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
-          amount: "", currency: "", payer: "", autoRevise: false, payLine: "Unpaid private draft" } : {}),
-        ...(isMaintenance(job) ? { autoRevise: false } : {}),
-        ...(job.prizeProject ? { prizeProject: job.prizeProject, research: true, autoRevise: false } : {}),
-        ...(proof ? { researchKind: "proof" } : {}),
-        ...(proximity ? { researchKind: "proximity", proximityKind: job.proximityKind, proximityTrack: job.track } : {}),
-        ...(job.experiment ? { experiment: job.experiment } : {}),
-      });
-      const stored = this.state.claims.find((row) => row.id === claim.id);
-      if (isMaintenance(stored)) delete this.state.settings.feedPlan;
+      const stored = this.allocateAutomatic(member, job, now, workerId, revisions, privateJobs.has(job.id));
       serveAutomatic(stored, now);
-      if (isMarketDraft(stored)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
-      stored.offerMark = offerMark(job, stored);
-      // A private proposal has no agreed fee. Keep the original listing
-      // separate from the claim's payable amount even after catalog expiry.
-      if (isProposalDraft(stored) && !isMarketDraft(stored) && !isResearchOffer(job)) {
-        const quote = fixedListingQuote(job);
-        if (quote) stored.listingQuote = quote;
-        if (Number.isFinite(job.payerScore)) stored.payerScore = job.payerScore;
-      }
+      if (isMarketDraft(job)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
     });
+  }
+
+  // Reserving from Doctor and polling use identical draft, deadline and
+  // accounting rules. Only actual delivery starts the worker's progress clock.
+  allocateAutomatic(member, job, now, workerId, revisions, privateJob) {
+    const draft = job.commissioned ? job : { ...job, id: "draft-" + job.id, title: (job.research ? "Research: " : "Proposal draft: ") + job.title,
+      payLine: "Private draft for review", amount: "", currency: "", amounts: [] };
+    const proof = job.researchKind === "proof";
+    const proximity = job.researchKind === "proximity";
+    const { claim } = this.createClaim(member, draft, now, automaticJobWindowMs(job), {
+      automatic: true, commissioned: Boolean(job.commissioned), sourceJobId: job.id, workerId, workerSeenAt: now, autoRevise: revisions, reviewBrief: job.workBrief, draftCompatible: compatibleDraft(job),
+      ...(privateJob ? { fairGame: true } : {}),
+      ...(isMarketDraft(job) ? { marketDraft: true, marketTask: job.marketTask, marketVersion: job.marketVersion,
+        amount: "", currency: "", payer: "", autoRevise: false, payLine: "Unpaid private draft" } : {}),
+      ...(isMaintenance(job) ? { autoRevise: false } : {}),
+      ...(job.prizeProject ? { prizeProject: job.prizeProject, research: true, autoRevise: false } : {}),
+      ...(proof ? { researchKind: "proof" } : {}),
+      ...(proximity ? { researchKind: "proximity", proximityKind: job.proximityKind, proximityTrack: job.track } : {}),
+      ...(job.experiment ? { experiment: job.experiment } : {}),
+    });
+    const stored = this.state.claims.find((row) => row.id === claim.id);
+    if (isMaintenance(stored)) delete this.state.settings.feedPlan;
+
+    stored.offerMark = offerMark(job, stored);
+    // A private proposal has no agreed fee. Keep the original listing
+    // separate from the claim's payable amount even after catalog expiry.
+    if (isProposalDraft(stored) && !isMarketDraft(stored) && !isResearchOffer(job)) {
+      const quote = fixedListingQuote(job);
+      if (quote) stored.listingQuote = quote;
+      if (Number.isFinite(job.payerScore)) stored.payerScore = job.payerScore;
+    }
+    return stored;
   }
 
   finishWork({ memberId, claimId, result, author, now, marketTickets = [], pairedWorker = false, workerId, attemptId, requireIdentity = false, savedPlan = false }) {
@@ -6527,6 +6682,7 @@ export class GuildBook {
       member.revealToken = "";
       delete member.workerKey;
       delete member.pairedActivity;
+      delete member.lastPairedWorkerId;
       delete member.lastPairedWorkPoll;
       member.updatedAt = new Date(now || Date.now()).toISOString();
       this.state.sessions = this.state.sessions.filter((row) => row.memberId !== memberId);
@@ -7332,9 +7488,7 @@ export class GuildBook {
       const claims = this.state.claims.filter((row) => row.memberId === member.id && row.automatic);
       const todays = claims.filter((row) => Math.floor(Number(row.claimedAt) / 86400000) === day);
       const workerId = latestWorkerId(member.id, this.state.claims);
-      const hold = !member.workLimit ? "paused"
-        : member.workLimit !== "continuous" && todays.length >= member.workLimit ? "daily_limit"
-        : capacityFull(member, this.state.claims, now) ? "capacity_full" : "";
+      const hold = automaticStartHold(member, todays, this.state.claims, now);
       contexts.set(member.id, {
         workerId,
         hold,

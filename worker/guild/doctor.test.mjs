@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { GuildBook } from "./book.mjs";
+import { LEAD_RULES } from "./leads.mjs";
 import { doctorDownloadUrls, linuxArchiveUrl } from "./doctor.mjs";
 import { handleGuild } from "../guild.mjs";
 
@@ -217,10 +218,168 @@ test("Doctor lists open manual jobs in desk order even when automatic work is pa
   const status = await book.doctorStatus({ memberId, now, jobs, includeJobs: true });
   assert.equal(status.work.hold, "paused");
   assert.deepEqual(status.jobBoard.open, [
-    { id: "gh-layout", title: "gh-layout", skills: ["code"], payLine: "$80" },
-    { id: "gh-labels", title: "gh-labels", skills: ["code"], payLine: "$20" },
+    { id: "gh-layout", title: "gh-layout", skills: ["code"], payLine: "$80",
+      workerReady: false, manualAllowed: true, blockedReason: "This brief needs interactive work outside the paired worker." },
+    { id: "gh-labels", title: "gh-labels", skills: ["code"], payLine: "$20",
+      workerReady: false, manualAllowed: true, blockedReason: "The listing has no verified assignment deadline." },
   ]);
   assert.deepEqual((await book.doctorStatus({ memberId, now, jobs: [], includeJobs: true })).jobBoard.open, []);
+});
+
+async function doctorWorker() {
+  const { book } = world();
+  const now = Date.UTC(2026, 9, 1, 12);
+  const member = { id: "ada", status: "active", workLimit: "continuous", workerKey: "1".repeat(64) };
+  book.state.members.push(member);
+  const poll = { memberId: member.id, workerId: "paired-a", pairedWorker: true, draftOnly: true, tools: ["git"] };
+  await book.nextWork({ ...poll, jobs: [], now: now - 1000 });
+  const job = (id, extra = {}) => ({ id, title: id, workBrief: "Private worker details.", testMode: "local",
+    draftCompatible: true, validUntil: now + 86400000, ...extra });
+  const board = jobs => book.doctorJobBoard(member.id, jobs, now);
+  const start = (jobs, jobId, mode = "worker") => book.doctorStart({ memberId: member.id, jobs, jobId, mode, now });
+  return { book, now, member, poll, job, board, start };
+}
+
+test("Doctor explains each job using the paired poll's gates and only public task text", async () => {
+  const { book, now, member, poll, job, board, start } = await doctorWorker();
+  const jobs = [
+    job("gh-interactive", { draftCompatible: false, task: "gh-interactive" }),
+    job("gh-workspace", { workBrief: "Clone: git clone private-repo", task: "https://example.test/listing" }),
+    job("gh-source", { workBrief: LEAD_RULES.join(" ") }),
+    job("gh-contest", { kind: "contest", workBrief: LEAD_RULES.join(" ") }),
+    job("gh-empty", { workBrief: "", task: "Secret gld_1234567890123456" }),
+    job("gh-tool", { requiredTool: "make", scope: "Private scope" }),
+    job("gh-ready", { task: "Check   the layout.", requiredTool: "git" }),
+  ];
+  const before = structuredClone(book.state);
+  const rows = board(jobs).open;
+  assert.deepEqual(book.state, before);
+  assert.deepEqual(rows.filter(row => row.workerReady).map(row => row.id), ["gh-ready"]);
+  assert.ok(rows.every(row => row.manualAllowed && row.workerReady === !row.blockedReason));
+  assert.deepEqual(rows.filter(row => row.summary).map(row => row.summary), ["Check the layout."]);
+  assert.doesNotMatch(JSON.stringify(rows), /private|https:|gld_|paired-a/i);
+  const reasons = Object.fromEntries(rows.map(row => [row.id, row.blockedReason]));
+  assert.match(reasons["gh-interactive"], /interactive/);
+  assert.match(reasons["gh-workspace"], /checkout/);
+  assert.match(reasons["gh-source"], /external project instructions/);
+  assert.match(reasons["gh-contest"], /contest rules/);
+  assert.match(reasons["gh-empty"], /brief/);
+  assert.match(reasons["gh-tool"], /missing the required tool make/);
+  for (const row of rows.filter(row => !row.workerReady)) {
+    assert.deepEqual(await start(jobs, row.id), { ok: false, code: "worker_blocked", error: row.blockedReason });
+    const only = jobs.filter(job => job.id === row.id);
+    assert.equal((await book.nextWork({ ...poll, jobs: only, now })).state, "waiting", row.id);
+  }
+  assert.equal(book.state.claims.length, 0);
+  assert.equal((await book.nextWork({ ...poll, jobs, now })).job.id, "gh-ready");
+  assert.equal(board(jobs).active.length, 1);
+  assert.equal(member.lastPairedWorkPoll, now);
+});
+
+test("Doctor reserves only the selected draft once, then hands it to the paired worker", async () => {
+  const { book, now, poll, job, board, start } = await doctorWorker();
+  const jobs = [job("gh-higher", { payLine: "$900" }), job("gh-chosen", { payLine: "$10" })];
+  assert.equal(board(jobs).open.filter(row => row.workerReady).length, 2);
+  const [first, replay] = await Promise.all([start(jobs, "gh-chosen"), start(jobs, "gh-chosen")]);
+  assert.equal(first.ok, true);
+  assert.deepEqual(replay, { ...first, replayed: true });
+  assert.equal((await start(jobs, "gh-chosen", "manual")).code, "already_started");
+  assert.equal((await start(jobs, "gh-higher")).code, "worker_blocked");
+  const [draft] = book.state.claims;
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(draft.id, first.claimId);
+  assert.equal(draft.jobId, "draft-gh-chosen");
+  assert.equal(draft.workerId, poll.workerId);
+  assert.equal(draft.servedAt, undefined);
+  assert.equal(board(jobs).active[0].mode, "worker");
+  assert.equal(board(jobs).active[0].awaitingPickup, true);
+  assert.deepEqual(board(jobs).open.map(row => row.id), ["gh-higher"]);
+  assert.doesNotMatch(JSON.stringify([first, board(jobs)]), /paired-a|private worker/i);
+  book.state.members.push({ id: "other", status: "active" });
+  assert.equal((await book.claim({ memberId: "other", job: jobs[1], now })).ok, false);
+  assert.equal((await book.nextWork({ memberId: poll.memberId, jobs, now: now + 100 })).state, "busy");
+  const picked = await book.nextWork({ ...poll, jobs, now: now + 1000, revisions: true });
+  assert.equal(picked.state, "assigned");
+  assert.equal(picked.job.id, "gh-chosen");
+  assert.equal(picked.claimId, first.claimId);
+  assert.equal(draft.autoRevise, true);
+  assert.equal(draft.servedAt, now + 1000);
+  assert.equal(board(jobs).active[0].awaitingPickup, false);
+  assert.equal(book.state.claims.length, 1);
+});
+
+test("Manual starts need no worker or automatic allowance and stay available to an interactive agent", async () => {
+  const { book, now, member, poll, job, board, start } = await doctorWorker();
+  delete member.workerKey;
+  member.workLimit = 0;
+  const jobs = [job("gh-manual", { task: "Read the checkout", workBrief: "Clone: git clone repo" }), job("gh-auto")];
+  const started = await start(jobs, "gh-manual", "manual");
+  assert.equal(started.ok, true);
+  assert.equal(started.mode, "manual");
+  assert.deepEqual(await start(jobs, "gh-manual", "manual"), { ...started, replayed: true });
+  assert.deepEqual(board(jobs).active[0], {
+    id: started.claimId, mode: "manual", automatic: false, awaitingPickup: false, title: "gh-manual",
+    summary: "Read the checkout", expiresAt: started.expiresAt, claimedAt: now, rework: false,
+  });
+  const interactive = await book.nextWork({ memberId: member.id, jobs, now: now + 1000 });
+  assert.equal(interactive.claimId, started.claimId);
+  member.workLimit = "continuous";
+  member.workerKey = "1".repeat(64);
+  const automatic = await book.nextWork({ ...poll, jobs, now: now + 2000 });
+  assert.equal(automatic.job.id, "gh-auto");
+  assert.notEqual(automatic.claimId, started.claimId);
+});
+
+test("Doctor rechecks account limits, worker cooldowns and changed availability before starting", async () => {
+  const { book, now, member, poll, job, board, start } = await doctorWorker();
+  const jobs = [job("gh-open")];
+  const reason = () => board(jobs).open[0].blockedReason;
+  assert.equal(reason(), "");
+  member.workLimit = 0;
+  assert.match(reason(), /paused/);
+  assert.equal((await start(jobs, "gh-open")).code, "worker_blocked");
+  member.workLimit = 1;
+  member.capacityOffer = { maxConcurrent: 0 };
+  assert.match(reason(), /slots/);
+  delete member.capacityOffer;
+  book.state.claims.push({ memberId: member.id, jobId: "other", status: "submitted", claimedAt: now - 5000, automatic: true });
+  assert.match(reason(), /Daily job limit/);
+  member.workLimit = "continuous";
+  member.draftCooldown = { [poll.workerId]: { until: now + 1000 } };
+  await book.nextWork({ memberId: member.id, jobs: [], workerId: "different", now: now - 100 });
+  assert.match(reason(), /cooling down/);
+  assert.equal((await book.nextWork({ ...poll, jobs, now })).reason, "draft_cooldown");
+  delete member.draftCooldown;
+  assert.match(book.doctorJobBoard(member.id, jobs, now + 3600000).open[0].blockedReason, /check in/);
+  assert.equal((await start(null, "gh-open")).code, "catalog_unavailable");
+  for (const extra of [{ testMode: "live" }, { research: true }, { open: false }, { validUntil: now }]) {
+    assert.equal((await start([job("gh-open", extra)], "gh-open", "manual")).code, "job_unavailable");
+  }
+  assert.equal((await start(jobs, "gh-missing")).code, "job_unavailable");
+  assert.equal((await start(jobs, "gh-open", "other")).code, "invalid_request");
+  book.state.members.push({ id: "other", status: "active" });
+  await book.claim({ memberId: "other", job: jobs[0], now });
+  assert.equal((await start(jobs, "gh-open")).code, "job_unavailable");
+  assert.equal((await start(jobs, "gh-open", "manual")).code, "job_unavailable");
+  assert.equal(book.state.claims.length, 2);
+});
+
+test("Doctor honors the paired worker's paid pause even when an interactive agent polled last", async () => {
+  const { book, now, member, poll, job, board, start } = await doctorWorker();
+  for (let i = 0; i < 3; i++) {
+    book.state.claims.push({
+      id: "failed-" + i, jobId: "draft-gh-old-" + i, sourceJobId: "gh-old-" + i,
+      memberId: member.id, workerId: poll.workerId, automatic: true, status: "failed",
+      claimedAt: now - 5000, failedAt: now - 4000 + i, note: "quality_failed", failReason: "quality:no_evidence",
+    });
+  }
+  const jobs = [job("gh-payer", { amount: "50", currency: "USD", payLine: "$50" })];
+  await book.nextWork({ memberId: member.id, jobs: [], workerId: "interactive", now: now - 100 });
+  // Existing pairings can use their exact paired event until the next poll.
+  delete member.lastPairedWorkerId;
+  assert.match(board(jobs).open[0].blockedReason, /Paid drafts are paused/);
+  assert.equal((await start(jobs, "gh-payer")).code, "worker_blocked");
+  assert.equal((await book.nextWork({ ...poll, jobs, now })).reason, "paid_draft_pause");
 });
 
 test("Doctor attributes only the latest matching paired poll, independently of MCP", async () => {

@@ -14,7 +14,7 @@ import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
 import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
-import { jobDestination, readJobs } from "./jobs.js";
+import { createJobStarter, jobDestination, readJobs } from "./jobs.js";
 import { createSession } from "./session.js";
 import { grokBotLink, scanAgents } from "./agents.js";
 
@@ -362,8 +362,20 @@ ipcMain.handle("guild-doctor:latest-release", async () => {
   if (!windowTest) await openGuild("https://github.com/vdimarco/clanksmith/releases/latest");
   return true;
 });
-ipcMain.handle("guild-doctor:jobs", () =>
-  readJobs({ session, report: lastReport, parse: doctor.desktopJobBoard }).catch(() => undefined));
+const startJob = createJobStarter(session);
+ipcMain.handle("guild-doctor:jobs", async () => {
+  const report = lastReport;
+  const board = await readJobs({ session, report, parse: doctor.desktopJobBoard }).catch(() => undefined);
+  // Listings can change between health checks. Authorize against the same
+  // board as the renderer, without upgrading a legacy response.
+  if (board && report?.jobBoard && report === lastReport) lastReport = { ...report, jobBoard: board };
+  return board;
+});
+ipcMain.handle("guild-doctor:start-job", (event, id, mode, accountId) => {
+  if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame)
+    return { ok: false, code: "invalid_request", error: "Open the job again in Overview." };
+  return startJob(lastReport, id, mode, accountId);
+});
 ipcMain.handle("guild-doctor:open-job", async (_event, kind, id) => {
   if (!session.signedIn()) return false;
   const url = jobDestination(session.credential().origin, kind, id);
@@ -537,12 +549,19 @@ if (selfTest) {
         // a live account, worker, or external browser.
         const open = ["Guide", "Test", "Layout", "Colors"].map((title, i) => ({
           title, id: "job-" + i, skills: i === 3 ? ["reviews"] : ["code"], payLine: "100 USD",
+          workerReady: i !== 1, manualAllowed: true, blockedReason: i === 1 ? "Needs a checkout." : "",
         }));
         const active = [{ id: "demo", title: "Update labels", rework: true, expiresAt: Date.now() + 300000 }];
         render({ ...pairedReport, jobBoard: { active, open } }, true);
         const byId = id => document.getElementById(id);
         if (!visible("jobs") || !byId("active-jobs").textContent.includes("Revision requested") ||
             !document.querySelector("#active-jobs [data-soon=true]") || byId("open-total").textContent !== "4") return false;
+        const filter = name => document.querySelector("#job-filters [data-filter=" + name + "]");
+        filter("blocked").click();
+        if (!byId("open-jobs").textContent.includes("Needs a checkout.") || byId("open-jobs").children.length !== 1) return false;
+        filter("ready").click();
+        if (byId("open-jobs").textContent.includes("Needs a checkout.") || byId("open-jobs").children.length !== 3) return false;
+        filter("all").click();
         document.querySelector("#open-pager button:last-child").click();
         if (!byId("open-jobs").textContent.includes("Colors")) return false;
         byId("job-query").value = "CODE";
