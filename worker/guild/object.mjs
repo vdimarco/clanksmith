@@ -39,6 +39,7 @@ const METHODS = new Set([
   "readSessionMember",
   "doctorStatus",
   "doctorStart",
+  "doctorWorkspace",
   "setMemberCapacity",
   "recordHeartbeat",
   "findWorker",

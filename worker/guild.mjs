@@ -21,7 +21,7 @@ import { loadProximityJobs, PROXIMITY_RESULT_MAX, PROXIMITY_SEED_KEY, proximityE
 import { collectJobs } from "./x/boardjob.mjs";
 import { hmacSha256, sameSecret } from "./x/sign.mjs";
 import { verifyTurnstile } from "./x/submit.mjs";
-import { AUTO_REGRADE_BATCH, MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective } from "./guild/book.mjs";
+import { AUTO_REGRADE_BATCH, MAGIC_TTL_MS, SESSION_TTL_MS, ensureDirective, validDoctorJobId } from "./guild/book.mjs";
 import { deliverPayoutNotes, sendMagicLink } from "./guild/mail.mjs";
 import { renderAccountSwitch } from "./guild/switch-account.mjs";
 import { gradeWriteup } from "./guild/grade.mjs";
@@ -650,14 +650,26 @@ export async function buildGuildJobs(env) {
     ...asGuildJob(job), workBrief: job.workBrief, draftCompatible: job.draftCompatible,
     validUntil: job.validUntil, ...listingFacts(job), ...competitionFields(job),
   }));
-  const imported = leads.map(leadOffer).map(withVerifiedSource);
+  const imported = leads.map(job => withVerifiedSource({ ...leadOffer(job), ...checkoutFacts(job) }));
   const proximity = await loadProximityJobs(env);
   return [...offers, ...board.filter(job => !closedRounds.has(job.id)).map(job => ({ ...asGuildJob(job), ...listingFacts(job) })), ...imported, ...proofJobs, ...researchJobs, ...proximity].map(withRepoBrief).map(withStoredBrief).map(withTestMode);
 }
 
-function listingFacts(job) {
+// Preserve issue-only sources and pinned revisions when the catalog is
+// rebuilt from a feed. Dropping a pin would select the default branch.
+function checkoutFacts(job) {
   const facts = {};
-  for (const key of ["task", "repo", "scope", "programUrl", "sourceUrl", "branch", "commit"]) {
+  const branch = job?.branch || job?.ref;
+  const commit = job?.commit || job?.sha;
+  if (typeof job?.issueUrl === "string" && job.issueUrl) facts.issueUrl = job.issueUrl.slice(0, 600);
+  if (typeof branch === "string" && branch) facts.branch = branch.slice(0, 600);
+  if (typeof commit === "string" && commit) facts.commit = commit.slice(0, 600);
+  return facts;
+}
+
+function listingFacts(job) {
+  const facts = checkoutFacts(job);
+  for (const key of ["task", "repo", "scope", "programUrl", "sourceUrl"]) {
     if (job?.[key]) facts[key] = String(job[key]).slice(0, 600);
   }
   return facts;
@@ -2811,7 +2823,8 @@ const ADMIN_PAGES = {
 };
 
 async function guildDoctor(request, env, path) {
-  if (path === "/guild/doctor/start") return startDoctorJob(request, env);
+  if (path === "/guild/doctor/start") return doctorJobSelection(request, env, "start");
+  if (path === "/guild/doctor/workspace") return doctorJobSelection(request, env, "workspace");
   if (path === "/guild/doctor/heartbeat") return postHeartbeat(request, env);
   if (path === "/guild/doctor/capacity") {
     if (request.method !== "POST") return json({ error: "method" }, 405);
@@ -2922,11 +2935,12 @@ async function postCapacity(request, env, redirectTo) {
   }
 }
 
-// Only an explicit choice in the signed-in app starts a job. Resolve the
-// listing and worker on the desk, never from a client-supplied work brief.
-async function startDoctorJob(request, env) {
+// Resolve the selection from the signed-in member's current catalog. Only the
+// start route may reserve a job. A workspace preview never polls a worker.
+async function doctorJobSelection(request, env, action) {
+  const workspace = action === "workspace";
   const failure = (status, code, error) => json({ ok: false, code, error }, status);
-  if (request.method !== "POST") return failure(405, "method", "Use POST to start a job.");
+  if (request.method !== "POST") return failure(405, "method", "Use POST to select a job.");
   if (!bearer(request).startsWith("gld_")) return failure(401, "not_signed_in", "Sign in to Guild Doctor.");
   const actor = await doctorActor(request, env);
   if (actor.error?.status === 401) return failure(401, "not_signed_in", "Sign in to Guild Doctor.");
@@ -2937,18 +2951,31 @@ async function startDoctorJob(request, env) {
   let input;
   try { input = await readBody(request, 1024); }
   catch (error) { return failure(error.status || 400, "invalid_request", "Invalid job selection."); }
-  const { jobId, mode, accountId } = input || {};
-  if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(jobId) ||
-      /(?:gld|gwr|gwc)_/i.test(jobId) || !["manual", "worker"].includes(mode)) {
-    return failure(400, "invalid_request", "Choose a job and how to start it.");
+  const { jobId, mode, accountId, kind, id } = input || {};
+  const selection = workspace ? id : jobId;
+  const valid = workspace
+    ? ["open", "active"].includes(kind) && Object.keys(input).every(key => ["accountId", "kind", "id"].includes(key))
+    : ["manual", "worker"].includes(mode);
+  if (!valid || !validDoctorJobId(selection)) {
+    return failure(400, "invalid_request", "Choose a valid job.");
   }
   const memberId = actor.member.id;
   if (accountId !== await doctorAccountId(memberId)) {
-    return failure(409, "account_changed", "Your account changed. Refresh before starting a job.");
+    return failure(409, "account_changed", "Your account changed. Refresh the job list.");
   }
+  const unavailable = () => failure(503, "catalog_unavailable", "The Guild could not check availability. Try again later.");
   let jobs;
   try { jobs = await guildJobs(env); }
-  catch { return failure(503, "catalog_unavailable", "The Guild could not check availability. Try again later."); }
+  catch { return unavailable(); }
+  if (workspace) {
+    if (!Array.isArray(jobs)) return unavailable();
+    try {
+      const listing = await deskCall(env, "doctorWorkspace", { memberId, kind, id, jobs, now: Date.now() });
+      if (!listing) return failure(409, "job_unavailable", "This job is no longer available.");
+      const { jobId, title, task, scope, repo, issueUrl, programUrl, sourceUrl, reviewRef } = listing;
+      return json({ ok: true, accountId, kind, id, jobId, title, task, scope, repo, issueUrl, programUrl, sourceUrl, reviewRef });
+    } catch { return unavailable(); }
+  }
   try {
     const result = await deskCall(env, "doctorStart", { memberId, jobId, mode, jobs, now: Date.now() });
     if (!result?.ok) return failure(409, result?.code || "job_unavailable", result?.error || "This job is no longer available.");
