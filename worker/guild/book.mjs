@@ -4051,21 +4051,27 @@ function draftSource(job) {
 
 // Both explicit starts and unattended polls must name a single public row.
 // An issue can also appear as an imported listing under a different ID.
-function draftSources(jobs, claims) {
+function draftSources(jobs, claims, now, blockedAliases) {
   const ids = new Set();
   const map = new Map();
-  const taken = new Set();
+  const taken = new Map();
   for (const claim of claims) {
-    if (["open", "submitted", "accepted"].includes(claim.status)) {
-      const issue = issueFor(claim);
-      if (issue) taken.add(issue);
-    }
+    if (!isActiveClaim(claim, now) && !["submitted", "accepted", "verified", "pending_verification"].includes(claim.status)) continue;
+    const issue = issueFor(claim);
+    if (!issue) continue;
+    if (!taken.has(issue)) taken.set(issue, new Set());
+    taken.get(issue).add(bareJobId(claim.sourceJobId || claim.jobId));
   }
   for (const job of jobs) {
     if (ids.has(job.id)) { map.delete(job.id); continue; }
     ids.add(job.id);
     const source = draftSource(job);
-    if (source && !(source.issueUrl && taken.has(source.issueUrl.toLowerCase()))) map.set(job.id, source);
+    if (!source) continue;
+    // startBlock handles this listing's own history, including whether a
+    // previous empty draft can be retried. Only check other IDs here.
+    const aliases = source.issueUrl && taken.get(source.issueUrl.toLowerCase());
+    if (aliases && (aliases.size > 1 || !aliases.has(job.id))) blockedAliases?.add(job.id);
+    else map.set(job.id, source);
   }
   return map;
 }
@@ -4350,7 +4356,8 @@ export class GuildBook {
     const failureHolds = failureHoldsByJob(this.state, now);
     const source = jobs.filter(Boolean).map(ensureTestMode);
     const capable = !stale && pairedPoll(member, now)?.sourceDrafts;
-    const sources = capable ? draftSources(source, claims) : new Map();
+    const blockedAliases = new Set();
+    const sources = capable ? draftSources(source, claims, now, blockedAliases) : new Map();
     const gates = {
       now, liveIds: liveTargetIds(this.state, source), isClosed: id => this.isClosedJob(id),
       draftOnly: true, compatible: job => compatibleDraft(job) || sources.has(job.id), cooled: workerOnDraftCooldown(member, workerId, now),
@@ -4359,6 +4366,7 @@ export class GuildBook {
     };
     const reasonFor = job => {
       if (typeof job.workBrief !== "string" || !job.workBrief.trim()) return "No reviewed work brief is available.";
+      if (blockedAliases.has(job.id)) return "A draft for this issue has already been started or submitted under another listing.";
       if (needsWorkspace(job.workBrief) && !sources.has(job.id)) {
         if (job.kind === "code_bounty" || job.workBrief.includes("Clone: git clone ") || job.workBrief.includes("Clone the repository locally.")) {
           return "Requires a repository checkout. Use an interactive workspace for this job.";
@@ -5577,7 +5585,7 @@ export class GuildBook {
       const commissions = this.commissionJobs(memberId, now);
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
-      const sources = sourceMode === "automatic" && catalogAvailable ? draftSources(list, this.state.claims) : new Map();
+      const sources = sourceMode === "automatic" && catalogAvailable ? draftSources(list, this.state.claims, now) : new Map();
       const compatibleOffer = job => compatibleDraft(job) || sources.has(job.id);
       // A source assignment belongs to the paired worker that accepted it.
       // Text-only clients cannot take over on resume, rework or revision.
