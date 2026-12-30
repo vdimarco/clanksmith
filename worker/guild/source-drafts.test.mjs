@@ -108,6 +108,42 @@ test("Doctor rechecks the paired worker's last capability and its freshness at r
   assert.equal(book.state.claims.length, 0);
 });
 
+test("Doctor keeps the actual issue blocker while a paired worker sleeps through a paid pause", async () => {
+  const { now, book, job, member, poll, row, start } = fixture();
+  Object.assign(job, { amount: "100", currency: "USD" });
+  for (let i = 0; i < 3; i++) {
+    book.state.claims.push({
+      id: "failed-" + i, jobId: "draft-old-" + i, sourceJobId: "old-" + i,
+      memberId: member.id, workerId, automatic: true, status: "failed",
+      claimedAt: now - 5000, failedAt: now - 4000 + i, note: "quality_failed", failReason: "quality:no_evidence",
+    });
+  }
+  const wait = await poll("automatic");
+  assert.equal(wait.reason, "paid_draft_pause");
+  const stale = now + 16 * 60000;
+  assert.equal(row(stale).workerReady, false);
+  assert.match(row(stale).blockedReason, /Paid drafts are paused/);
+  assert.equal((await start({ now: stale })).code, "worker_blocked");
+  book.state.claims.push({ id: "earlier", memberId: "another", sourceJobId: "other", jobId: "draft-other",
+    automatic: true, status: "submitted", claimedAt: now - 1000, issueUrl });
+  assert.match(row(stale).blockedReason, /already been started or submitted/);
+  assert.match(row(wait.cooldownUntil).blockedReason, /repository checkout/);
+});
+
+test("a live cooldown only informs the listing and never makes a stale worker ready", async () => {
+  const { now, member, poll, row, start } = fixture();
+  member.draftCooldown = { [workerId]: { until: now + 3600000 } };
+  assert.equal((await poll("automatic")).reason, "draft_cooldown");
+  const stale = now + 16 * 60000;
+  assert.match(row(stale).blockedReason, /cooling down/);
+  delete member.draftCooldown;
+  assert.match(row(stale).blockedReason, /check in/);
+  assert.equal(row(stale).workerReady, false);
+  assert.equal((await start({ now: stale })).code, "worker_blocked");
+  member.pairedActivity.reason = "no_compatible_work";
+  assert.match(row(stale).blockedReason, /repository checkout/);
+});
+
 test("resumes use the reserved source, and a text-only worker cannot take over a stale assignment", async () => {
   const { book, job, now, poll } = fixture();
   const first = await poll("automatic");

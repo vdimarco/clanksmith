@@ -4355,7 +4355,10 @@ export class GuildBook {
     const toolHolds = toolHoldsByJob(this.state, now);
     const failureHolds = failureHoldsByJob(this.state, now);
     const source = jobs.filter(Boolean).map(ensureTestMode);
-    const capable = !stale && pairedPoll(member, now)?.sourceDrafts;
+    // A Guild cooldown can outlast the check-in window. Keep the capability
+    // for explaining blockers only. The stale check below still blocks starts.
+    const poll = pairedPoll(member, now);
+    const capable = workerId && poll?.sourceDrafts && (!stale || poll.cooldownUntil);
     const blockedAliases = new Set();
     const sources = capable ? draftSources(source, claims, now, blockedAliases) : new Map();
     const gates = {
