@@ -411,6 +411,13 @@ function jobTime(value: unknown) {
     Number.isFinite(new Date(value).getTime()) ? value : 0;
 }
 
+function jobBlocker(value: unknown) {
+  const text = jobText(value, 240);
+  if (!text || /[<>@]|:\/\/|\bbearer\s|\b(?:password|api[_ -]?key|token|secret)\s*[:=]/i.test(text))
+    return "The Guild did not provide a reason. Check again for updated availability.";
+  return text;
+}
+
 // Project only display fields, never raw claims, worker identifiers or links.
 export function desktopJobBoard(value: unknown, now: number): JobBoard | undefined {
   if (!value || typeof value !== "object" || !("active" in value) || !Array.isArray(value.active)) return;
@@ -424,10 +431,15 @@ export function desktopJobBoard(value: unknown, now: number): JobBoard | undefin
     if (expiresAt && expiresAt <= now) continue;
     seen.add(row.id);
     const claimedAt = jobTime(row.claimedAt);
+    const manual = row.mode === "manual" || (row.mode == null && row.automatic === false);
+    const summary = manual ? jobText(row.summary, 300) : "";
     active.push({
       id: row.id, title: jobText(row.title, 160) || "Guild assignment", expiresAt,
       claimedAt: claimedAt <= now ? claimedAt : 0, rework: row.rework === true,
       automatic: typeof row.automatic === "boolean" ? row.automatic : null,
+      ...(row.mode === "manual" || row.mode === "worker" ? { mode: row.mode } : {}),
+      ...(row.awaitingPickup === true ? { awaitingPickup: true } : {}),
+      ...(summary ? { summary } : {}),
     });
   }
   active.sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
@@ -446,9 +458,16 @@ export function desktopJobBoard(value: unknown, now: number): JobBoard | undefin
         if (skills.size === 8) break;
       }
     }
+    const summary = jobText(row.summary, 300);
     open.push({
       id: row.id, title: jobText(row.title, 160) || row.id,
       skills: [...skills], payLine: jobText(row.payLine, 120),
+      ...(summary ? { summary } : {}),
+      ...(typeof row.workerReady === "boolean" ? {
+        workerReady: row.workerReady,
+        blockedReason: row.workerReady ? "" : jobBlocker(row.blockedReason),
+        manualAllowed: row.manualAllowed === true,
+      } : {}),
     });
   }
   return { active, open };

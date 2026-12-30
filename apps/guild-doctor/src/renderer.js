@@ -187,7 +187,7 @@ function paint() {
       work.pairedState === "busy" ? "Another worker holds the current assignment." :
       work.waitReason === "catalog_unavailable" ? "The job list was unavailable at the last check." :
       work.lastPairedWorkPoll && ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
-        ? "No matching jobs were available at that check." :
+        ? "Your worker found no automatic match. See the reason on each blocked job below." :
       work.waitReason === "draft_cooldown" ? "The last poll reported a draft cooldown." :
       work.waitReason === "paid_draft_pause" ? "The last poll reported a pause on paid drafts after repeated draft failures." :
       work.eligible != null ? work.eligible + (work.eligible === 1 ? " job is" : " jobs are") + " eligible for this account." : "";

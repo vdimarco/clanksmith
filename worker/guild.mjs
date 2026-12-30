@@ -2811,6 +2811,7 @@ const ADMIN_PAGES = {
 };
 
 async function guildDoctor(request, env, path) {
+  if (path === "/guild/doctor/start") return startDoctorJob(request, env);
   if (path === "/guild/doctor/heartbeat") return postHeartbeat(request, env);
   if (path === "/guild/doctor/capacity") {
     if (request.method !== "POST") return json({ error: "method" }, 405);
@@ -2918,6 +2919,43 @@ async function postCapacity(request, env, redirectTo) {
     return redirect(new URL(redirectTo, request.url).toString());
   } catch (error) {
     return deskDown(request, error);
+  }
+}
+
+// Only an explicit choice in the signed-in app starts a job. Resolve the
+// listing and worker on the desk, never from a client-supplied work brief.
+async function startDoctorJob(request, env) {
+  const failure = (status, code, error) => json({ ok: false, code, error }, status);
+  if (request.method !== "POST") return failure(405, "method", "Use POST to start a job.");
+  if (!bearer(request).startsWith("gld_")) return failure(401, "not_signed_in", "Sign in to Guild Doctor.");
+  const actor = await doctorActor(request, env);
+  if (actor.error?.status === 401) return failure(401, "not_signed_in", "Sign in to Guild Doctor.");
+  if (actor.error) return actor.error;
+  if (!/^application\/json\s*(?:;|$)/i.test(request.headers.get("content-type") || "")) {
+    return failure(415, "format", "Send your job selection as JSON.");
+  }
+  let input;
+  try { input = await readBody(request, 1024); }
+  catch (error) { return failure(error.status || 400, "invalid_request", "Invalid job selection."); }
+  const { jobId, mode, accountId } = input || {};
+  if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(jobId) ||
+      /(?:gld|gwr|gwc)_/i.test(jobId) || !["manual", "worker"].includes(mode)) {
+    return failure(400, "invalid_request", "Choose a job and how to start it.");
+  }
+  const memberId = actor.member.id;
+  if (accountId !== await doctorAccountId(memberId)) {
+    return failure(409, "account_changed", "Your account changed. Refresh before starting a job.");
+  }
+  let jobs;
+  try { jobs = await guildJobs(env); }
+  catch { return failure(503, "catalog_unavailable", "The Guild could not check availability. Try again later."); }
+  try {
+    const result = await deskCall(env, "doctorStart", { memberId, jobId, mode, jobs, now: Date.now() });
+    if (!result?.ok) return failure(409, result?.code || "job_unavailable", result?.error || "This job is no longer available.");
+    const { claimId, expiresAt, mode: startedAs, replayed } = result;
+    return json({ ok: true, claimId, expiresAt, mode: startedAs, replayed: replayed === true });
+  } catch {
+    return failure(503, "uncertain", "The Guild could not confirm the start. Check In progress before trying again.");
   }
 }
 

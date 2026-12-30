@@ -1,9 +1,13 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Pin each start to the account whose board is on screen. The main process
+// may have switched accounts while a new report is still in transit.
+let displayedAccount;
 contextBridge.exposeInMainWorld("guildDoctor", {
   beginSetup: agent => ipcRenderer.invoke("guild-doctor:begin-setup", agent),
   cancelSetup: () => ipcRenderer.invoke("guild-doctor:cancel-setup"),
   jobs: () => ipcRenderer.invoke("guild-doctor:jobs"),
+  startJob: (id, mode) => ipcRenderer.invoke("guild-doctor:start-job", id, mode, displayedAccount),
   openJob: (kind, id) => ipcRenderer.invoke("guild-doctor:open-job", kind, id),
   dashboard: section => ipcRenderer.invoke("guild-doctor:dashboard", section),
   latestRelease: () => ipcRenderer.invoke("guild-doctor:latest-release"),
@@ -26,7 +30,10 @@ contextBridge.exposeInMainWorld("guildDoctor", {
   preferences: (...args) => ipcRenderer.invoke("guild-doctor:preferences", ...args),
   onPreferences: listener => { ipcRenderer.on("guild-doctor:preferences", (_event, value) => listener(value)); },
   quit: () => ipcRenderer.send("guild-doctor:quit"),
-  onReport: (listener) => { ipcRenderer.on("guild-doctor:report", (_event, report, changed) => listener(report, changed)); },
+  onReport: (listener) => { ipcRenderer.on("guild-doctor:report", (_event, report, changed) => {
+    displayedAccount = report?.accountId;
+    listener(report, changed);
+  }); },
   onMessage: (listener) => { ipcRenderer.on("guild-doctor:message", (_event, message) => listener(message)); },
   onListener: (listener) => { ipcRenderer.on("guild-doctor:listener", (_event, message) => listener(message)); },
 });

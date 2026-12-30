@@ -447,6 +447,46 @@ test("the desktop board selects display fields, sorts unexpired claims and keeps
   });
 });
 
+test("only explicit flags enable job starts and safe display fields stay with the selected job", () => {
+  const { now } = doctorBody();
+  const board = desktopJobBoard({
+    active: [
+      { id: "manual", mode: "manual", summary: "  Update\nlabels", workBrief: "private" },
+      { id: "queued", mode: "worker", awaitingPickup: true, summary: "private" },
+      { id: "other", mode: "unknown", awaitingPickup: "true", summary: "private" },
+    ],
+    open: [
+      { id: "ready", workerReady: true, manualAllowed: true, blockedReason: "private", summary: "A".repeat(350) },
+      { id: "manual", workerReady: false, manualAllowed: true, blockedReason: " Requires\na workspace.\u202e " },
+      { id: "blocked", workerReady: false, manualAllowed: "true", blockedReason: TOKEN, summary: TOKEN },
+      { id: "malformed", workerReady: "true", manualAllowed: true, blockedReason: "private" },
+      { id: "legacy" },
+      { id: "unsafe", workerReady: false, blockedReason: "Open https://example.com/private" },
+    ],
+  }, now)!;
+  assert.equal(board.active[0].summary, "Update labels");
+  assert.equal(board.active[0].mode, "manual");
+  assert.equal(board.active[1].mode, "worker");
+  assert.equal(board.active[1].awaitingPickup, true);
+  assert.equal(board.active[2].mode, undefined);
+  assert.equal(board.active[2].awaitingPickup, undefined);
+  const [ready, manual, blocked, malformed, legacy, unsafe] = board.open!;
+  assert.equal(ready.workerReady, true);
+  assert.equal(ready.manualAllowed, true);
+  assert.equal(ready.blockedReason, "");
+  assert.equal(ready.summary?.length, 300);
+  assert.equal(manual.workerReady, false);
+  assert.equal(manual.manualAllowed, true);
+  assert.equal(manual.blockedReason, "Requires a workspace.");
+  assert.equal(blocked.manualAllowed, false);
+  for (const row of [blocked, unsafe]) assert.match(row.blockedReason!, /did not provide a reason/);
+  for (const row of [malformed, legacy]) {
+    assert.equal(row.workerReady, undefined);
+    assert.equal(row.manualAllowed, undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(board), /private|gld_|workBrief/);
+});
+
 test("a missing board and an unavailable catalog are different from a confirmed empty list", () => {
   const { now } = doctorBody();
   for (const board of [undefined, null, {}, { active: "bad", open: [] }]) {

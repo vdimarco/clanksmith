@@ -8,11 +8,19 @@ const jobView = (() => {
   const dialog = el("job-dialog");
   const pages = { active: 0, open: 0 };
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-  const label = item => item.rework ? "Revision requested" : item.automatic == null ? "In progress"
+  const label = item => item.rework ? "Revision requested" : item.awaitingPickup ? "Waiting for worker pickup" : item.automatic == null ? "In progress"
     : item.automatic ? "Worker assignment" : "Manual claim";
   const skills = item => item.skills.map(tag => tag[0].toUpperCase() + tag.slice(1)).join(" · ");
   const arrivals = el("new-jobs");
   const pageSize = el("job-size");
+  const filters = [...el("job-filters").querySelectorAll("button")];
+  const worker = el("job-start");
+  const manual = el("job-manual");
+  const done = el("job-done");
+  let filter = "all";
+  let starting, confirmation, accountId;
+  const state = item => item.workerReady === true ? "ready" : item.workerReady === false ? "blocked" : "unknown";
+  const status = item => ({ ready: "Worker-ready", blocked: "Blocked", unknown: "Readiness unknown" })[state(item)];
   let board, selected, pending, lastUpdate, capacity, legacy, initialOpen;
   const onlyNew = () => arrivals.getAttribute("aria-pressed") === "true";
   const visible = () => !root.hidden && !el("overview").hidden && !document.hidden;
@@ -39,7 +47,16 @@ const jobView = (() => {
     button.className = "job-row";
     button.dataset.id = item.id;
     const text = document.createElement("span");
-    text.append(node("strong", item.title), node("small", active ? label(item) : skills(item) || "Guild listing"));
+    text.className = "job-copy";
+    text.append(node("strong", item.title));
+    const sub = node("small", active ? label(item) : "");
+    if (!active) {
+      button.dataset.readiness = state(item);
+      sub.append(node("b", status(item)));
+      const context = item.blockedReason || skills(item);
+      if (context) sub.append(" · " + context);
+    }
+    text.append(sub);
     const value = document.createElement("span");
     value.className = "job-value";
     if (active && item.expiresAt) {
@@ -53,7 +70,10 @@ const jobView = (() => {
     const glyph = active ? item.rework ? "paper" : item.automatic ? "monitor" : "account"
       : item.skills.includes("security") ? "shield" : item.skills.includes("code") ? "code" : "paper";
     const tone = item.rework ? "warn" : glyph === "paper" || glyph === "shield" ? "neutral" : "ok";
-    button.append(indicator(glyph, tone), text, value, icon("chevron"));
+    const action = !active && (item.workerReady || item.manualAllowed)
+      ? node("span", item.workerReady ? "Start job" : "Claim job") : icon("chevron");
+    if (action.tagName === "SPAN") action.className = "job-cta";
+    button.append(indicator(glyph, tone), text, value, action);
     button.setAttribute("aria-haspopup", "dialog");
     button.addEventListener("click", () => details(kind, item));
     row.append(button);
@@ -61,9 +81,19 @@ const jobView = (() => {
   }
 
   function details(kind, item) {
+    if (!dialog.open) {
+      el("job-error").textContent = el("jobs-error").textContent = "";
+      confirmation = undefined;
+    }
     selected = { kind, id: item.id };
     el("job-name").textContent = item.title;
-    el("job-error").textContent = "";
+    el("job-summary").textContent = item.summary || "";
+    el("job-result").textContent = confirmation || "";
+    el("job-blocked").textContent = "";
+    manual.hidden = kind !== "open" || item.manualAllowed !== true;
+    worker.hidden = kind !== "open" || item.workerReady !== true;
+    done.hidden = !confirmation;
+    manual.className = worker.hidden ? "primary" : "outline";
     const facts = el("job-facts");
     facts.replaceChildren();
     function fact(name, value) {
@@ -75,16 +105,67 @@ const jobView = (() => {
       if (item.claimedAt) fact("Claimed", date.format(item.claimedAt));
       fact("Due", item.expiresAt ? date.format(item.expiresAt) : "No deadline listed");
       el("job-next").textContent = item.rework ? "Check the reviewer’s notes in Work history before revising this job."
-        : "Open Work history to see the latest details for this assignment.";
+        : item.awaitingPickup ? "Your paired worker will pick up this job on its next check."
+        : item.mode === "manual" ? "You’re responsible for completing this job before the deadline." : "";
     } else {
-      fact("Status", "Open");
+      fact("Status", status(item));
       fact("Skills", skills(item));
       fact("Listed reward", item.payLine || "Not specified");
-      el("job-next").textContent = "Review the listing and confirm availability on the Guild desk. Opening it won’t claim the job.";
+      el("job-blocked").textContent = item.blockedReason || "";
+      el("job-next").textContent = !worker.hidden
+        ? "Your worker can start a private draft on its next check. This counts toward your work limits. If you claim it yourself, the deadline starts now."
+        : !manual.hidden ? "You can still claim this job yourself. The deadline starts when you claim it. Your paired worker won’t pick it up."
+        : state(item) === "unknown" ? "The Guild didn’t report worker availability. Refresh before starting this job." : "";
     }
-    el("job-visit").querySelector("span").textContent = active ? "View assignment" : "Open on Guild desk";
+    el("job-visit").querySelector("span").textContent = active ? "View assignment" : "View original listing";
     if (!dialog.open) dialog.showModal();
   }
+
+  function busy(value) {
+    worker.disabled = manual.disabled = el("job-visit").disabled = dialog.querySelector(".close").disabled = value;
+    dialog.setAttribute("aria-busy", String(value));
+  }
+
+  async function start(mode) {
+    if (starting || selected?.kind !== "open" || !dialog.open) return;
+    const item = board?.open?.find(job => job.id === selected.id);
+    if (!item || (mode === "worker" ? !item.workerReady : !item.manualAllowed)) return;
+    const request = starting = {};
+    pending = undefined;
+    busy(true);
+    el("job-result").textContent = mode === "worker" ? "Reserving for your worker…" : "Claiming job…";
+    el("job-error").textContent = "";
+    let result;
+    try { result = await api?.startJob(item.id, mode); }
+    catch { /* A lost reply is ambiguous. Never automatically issue a second start. */ }
+    if (request !== starting) return;
+    starting = undefined;
+    busy(false);
+    el("job-result").textContent = "";
+    if (result?.ok) {
+      // Show the receipt immediately, then reconcile with the authoritative list.
+      const assigned = { id: result.claimId, title: item.title, summary: item.summary,
+        expiresAt: result.expiresAt, mode: result.mode, automatic: result.mode === "worker",
+        awaitingPickup: result.mode === "worker" && !result.replayed };
+      board = { active: [...(board?.active || []).filter(row => row.id !== assigned.id), assigned]
+        .sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity)),
+        open: board?.open?.filter(row => row.id !== item.id) ?? null };
+      pages.active = Math.floor(board.active.indexOf(assigned) / 2);
+      confirmation = result.replayed ? "Already in progress." : assigned.automatic ? "Job reserved for your worker." : "Job claimed. It’s now in progress.";
+      details("active", assigned);
+      renderBoard();
+      done.focus();
+    } else {
+      el("job-error").textContent = result?.error || "Could not confirm the start. Check In progress before trying again.";
+      manual.disabled = worker.disabled = true;
+    }
+    await refresh();
+  }
+
+  worker.addEventListener("click", () => start("worker"));
+  manual.addEventListener("click", () => start("manual"));
+  done.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (starting) event.preventDefault(); });
 
   async function visit(kind, id) {
     const feedback = el(dialog.open ? "job-error" : "jobs-error");
@@ -99,7 +180,9 @@ const jobView = (() => {
   el("job-visit").addEventListener("click", () => visit(selected.kind, selected.id));
   function clearSelection() {
     if (dialog.open) return;
-    selected = undefined;
+    selected = confirmation = undefined;
+    busy(false);
+    el("job-blocked").textContent = el("job-summary").textContent = el("job-result").textContent = "";
     el("job-name").textContent = el("job-next").textContent = el("job-error").textContent = "";
     el("job-facts").replaceChildren();
   }
@@ -153,13 +236,25 @@ const jobView = (() => {
     if (!added.length) arrivals.setAttribute("aria-pressed", "false");
     const pool = onlyNew() ? added : open || [];
     const term = query.value.trim().toLowerCase();
-    const results = pool.filter(item => !term || [item.title, ...item.skills].join(" ").toLowerCase().includes(term));
-    el("open-total").textContent = open ? results.length : "–";
+    const matched = pool.filter(item => !term || [item.title, ...item.skills, item.blockedReason].join(" ").toLowerCase().includes(term));
+    const results = matched.filter(item => filter === "all" || state(item) === filter);
+    for (const button of filters) {
+      const name = button.dataset.filter;
+      button.setAttribute("aria-pressed", String(filter === name));
+      if (name !== "all") button.querySelector("span").textContent = matched.filter(item => state(item) === name).length;
+    }
+    el("job-filters").hidden = !open?.length;
+    const unknown = open?.some(item => state(item) === "unknown");
+    el("job-compatibility").hidden = !unknown;
+    el("job-compatibility").textContent = unknown ? "The Guild hasn’t confirmed readiness for every listing. Those jobs are shown under All." : "";
+    el("open-total").textContent = open ? matched.length : "–";
     el("job-search").hidden = !open?.length;
     el("open-message").hidden = Boolean(results.length);
     el("open-note").textContent = !open ? pending ? "Loading open jobs…" : "The job list is unavailable. Try Check now."
       : !open.length ? "No open jobs right now. Doctor will check again automatically."
-      : !results.length ? "No jobs match your search." : "";
+      : results.length ? "" : term || onlyNew() ? "No jobs match your filters."
+      : filter === "ready" ? "No jobs are ready for your worker. Select Blocked to see why."
+      : "No jobs are blocked for your worker.";
     el("clear-search").hidden = !open?.length || Boolean(results.length);
     el("browse-desk").hidden = Boolean(open || pending);
     list("open", results, Number(pageSize.value));
@@ -168,12 +263,17 @@ const jobView = (() => {
   function renderBoard() {
     drawActive();
     drawOpen();
-    if (dialog.open) {
+    if (dialog.open && !starting) {
       const item = board?.[selected.kind]?.find(row => row.id === selected.id);
-      if (item) details(selected.kind, item);
-      else {
+      if (item) {
+        manual.disabled = worker.disabled = false;
+        details(selected.kind, item);
+      } else if (!board || (selected.kind === "open" && !board.open)) {
+        manual.disabled = worker.disabled = true;
+        if (!confirmation && !el("job-error").textContent) el("job-error").textContent = "Could not refresh this job. Use Check now to retry.";
+      } else {
+        el("jobs-error").textContent = el("job-error").textContent || "That job is no longer in the current list.";
         dialog.close();
-        el("jobs-error").textContent = "That job is no longer in the current list.";
       }
     }
   }
@@ -191,6 +291,10 @@ const jobView = (() => {
     pages.open = 0;
     drawOpen();
   }
+  for (const button of filters) button.addEventListener("click", () => {
+    filter = button.dataset.filter;
+    firstPage();
+  });
   arrivals.addEventListener("click", () => {
     arrivals.setAttribute("aria-pressed", String(!onlyNew()));
     firstPage();
@@ -199,12 +303,14 @@ const jobView = (() => {
   query.addEventListener("input", firstPage);
   el("clear-search").addEventListener("click", () => {
     query.value = "";
+    filter = "all";
+    arrivals.setAttribute("aria-pressed", "false");
     firstPage();
     query.focus();
   });
 
   async function refresh() {
-    if (pending || !api) return;
+    if (starting || pending || !api) return;
     if (!visible()) { lastUpdate = 0; return; }
     const request = pending = {};
     if (!board) renderBoard();
@@ -212,15 +318,22 @@ const jobView = (() => {
     if (pending !== request) return; // A newer report or sign-out superseded this request.
     pending = undefined;
     lastUpdate = Date.now();
-    board = next;
-    el("jobs-error").textContent = "";
+    // A confirmed receipt still belongs in progress if the follow-up
+    // read failed. Hide stale listings until the next successful read.
+    const keepReceipt = !next && confirmation && board;
+    board = keepReceipt ? { active: board.active, open: null } : next;
+    el("jobs-error").textContent = keepReceipt ? "Job started. Use Check now to refresh the list." : "";
     renderBoard();
   }
 
   function update(report, changed) {
     pending = undefined;
     root.hidden = !report;
+    changed = changed || accountId !== report?.accountId;
+    accountId = report?.accountId;
     if (!report || changed) {
+      starting = undefined;
+      filter = "all";
       dialog.close();
       clearSelection();
       initialOpen = undefined;
@@ -237,7 +350,7 @@ const jobView = (() => {
   }
 
   function tick() {
-    if (!visible()) return;
+    if (!visible() || starting) return;
     const now = Date.now();
     if (board?.active.some(item => item.expiresAt && item.expiresAt <= now)) {
       board = { ...board, active: board.active.filter(item => !item.expiresAt || item.expiresAt > now) };
