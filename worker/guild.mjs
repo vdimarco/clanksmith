@@ -1552,6 +1552,7 @@ async function capacityRequest(request, env, action, ctx) {
           feedScan: { route: env.FAIRGAME_ROUTE, at: feed.at, fallback: feed.fallback } } : {}),
         feedEnabled: Boolean(feed),
         savedPlan: Boolean(feed) && input.saved_plan === true,
+        sourceDrafts: pairedWorker && !routed ? input.source_drafts : undefined,
         revisions: input.revisions === true && pairedWorker, now: Date.now(), workerId, pairedWorker, draftOnly: pairedWorker || input.draft_only === true, requireWorkerId: true,
         ...(Array.isArray(input.tools) ? { tools: input.tools } : {}) });
       if (feed && result.ok && ctx?.waitUntil) {
