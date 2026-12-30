@@ -7,6 +7,7 @@ const verified = report => ["sign-in", "mcp"].every(id => report?.checks.some(c 
 let setup = { agents: [], phase: "detecting" };
 let report;
 let checkedAt = 0;
+let boardRefresh;
 let accountRevision = 0;
 let changingAccount = false;
 let reviewingSetup = false;
@@ -23,6 +24,7 @@ function show(view) {
   }
   window.scrollTo(0, 0);
   if (view === "prizes") prizeView.visit();
+  if (view === "overview") jobView.tick();
   updateClock();
   if (view === "settings" && bridge) readPreferences();
 }
@@ -76,8 +78,9 @@ function updateClock() {
   if (!$("prizes").hidden) {
     $("next-check").textContent = prizeView.syncing() ? "Board refreshes every 30 sec" : "Local board checks on request";
   } else {
+    const schedule = !$("overview").hidden && !$("jobs").hidden ? "Jobs every 2 min · Checks every 15 min" : "Checks every 15 min";
     $("next-check").textContent = report?.connectionInterrupted || setup.pairingStatus === "unavailable" || failedCheck
-      ? "Retrying in 1 min" : "Checks every 15 min";
+      ? "Retrying in 1 min" : schedule;
   }
 }
 function paint() {
@@ -174,13 +177,13 @@ function paint() {
     if (phase !== "error") detail = work.lastPairedWorkPoll
       ? location + " last checked for jobs " + age(work.lastPairedWorkPoll) + "."
       : "Waiting for your paired worker’s first check-in.";
-    hint = paused ? "New jobs are paused." :
+    hint = paused ? "Automatic assignments are paused." :
       waitingUntil ? (work.waitReason === "paid_draft_pause" ? "Paid drafts are paused after repeated draft failures." : "New drafts are on hold.") +
         " Next poll at " + localTime(waitingUntil) + "." :
       stale ? "No recent check-in. A draft or a cooldown can delay the next poll." :
       work.hold === "daily_limit" ? "Daily limit reached. It resets at midnight UTC." :
       work.hold === "capacity_full" ? "All job slots are in use." :
-      work.pairedState === "assigned" ? "The last poll returned an assignment. Check the dashboard for progress." :
+      work.pairedState === "assigned" ? "The last poll returned an assignment. See In progress below." :
       work.pairedState === "busy" ? "Another worker holds the current assignment." :
       work.waitReason === "catalog_unavailable" ? "The job list was unavailable at the last check." :
       work.lastPairedWorkPoll && ["no_eligible_work", "no_compatible_work", "worker_incompatible"].includes(work.waitReason)
@@ -226,6 +229,10 @@ function onSetup(next) {
       drafting: ["Started assignment", "edit"],
     }[next.activity];
     if (event) record(...event);
+    if (["drafting", "benchmark", "submitted", "released", "benchmarkSubmitted", "pendingVerification", "receiptVerified"].includes(next.activity)) {
+      clearTimeout(boardRefresh);
+      boardRefresh = setTimeout(jobView.refresh, 750);
+    }
   }
   if (next.lastPollAt && next.lastPollAt !== previous.lastPollAt) record("Worker checked for jobs", "radio", "ok", next.lastPollAt);
   if (previous.phase !== next.phase && !$("settings").hidden) readPreferences();
@@ -311,6 +318,7 @@ function render(next, changed = false) {
   failedCheck = false;
   if ($("message").textContent === checkError) $("message").textContent = "";
   if (changed) {
+    clearTimeout(boardRefresh);
     accountRevision++;
     reviewingSetup = false;
     changingAccount = false;
@@ -341,6 +349,7 @@ function render(next, changed = false) {
     record("Waiting for sign-in", "account");
   }
   renderCapacity(connected ? report.capacity : null);
+  jobView.update(connected ? report : null, changed);
   renderHealth();
   paint();
   loadAgents();
@@ -644,12 +653,11 @@ if (fixture && !bridge) {
     $("listener").textContent = text;
     $("token-entry").open = Boolean(text);
   });
-  setInterval(() => {
-    if (!document.hidden) { paint(); renderHistory(); prizeView.checkVisible(); }
-  }, 30000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) { paint(); renderHistory(); prizeView.checkVisible(); }
-  });
+  function updateVisible() {
+    if (!document.hidden) { paint(); renderHistory(); prizeView.checkVisible(); jobView.tick(); }
+  }
+  setInterval(updateVisible, 30000);
+  document.addEventListener("visibilitychange", updateVisible);
 } else {
   for (const button of document.querySelectorAll("button")) button.disabled = true;
   $("setup-title").textContent = "Could not start Guild Doctor";

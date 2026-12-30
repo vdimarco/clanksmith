@@ -14,6 +14,7 @@ import { launchRegularWorker, regularWorkerStatus } from "./regular-worker.js";
 import { createLoginStart } from "./login-start.js";
 import { createPreferences } from "./preferences.js";
 import { planUrl, readPrizeAtlas } from "./prize-atlas.js";
+import { jobDestination, readJobs } from "./jobs.js";
 import { createSession } from "./session.js";
 import { grokBotLink, scanAgents } from "./agents.js";
 
@@ -361,6 +362,15 @@ ipcMain.handle("guild-doctor:latest-release", async () => {
   if (!windowTest) await openGuild("https://github.com/vdimarco/clanksmith/releases/latest");
   return true;
 });
+ipcMain.handle("guild-doctor:jobs", () =>
+  readJobs({ session, report: lastReport, parse: doctor.desktopJobBoard }).catch(() => undefined));
+ipcMain.handle("guild-doctor:open-job", async (_event, kind, id) => {
+  if (!session.signedIn()) return false;
+  const url = jobDestination(session.credential().origin, kind, id);
+  if (!url) return false;
+  if (!windowTest) await openGuild(url);
+  return true;
+});
 ipcMain.handle("guild-doctor:dashboard", async (_event, section) => {
   const origin = doctor.originOf(session.credential().origin);
   if (!worker.approvedOrigin(origin) || !["overview", "prizes", "drafts"].includes(section)) throw new Error("Invalid dashboard destination.");
@@ -523,6 +533,29 @@ if (selfTest) {
         if (!visible("drafts-link") || !document.getElementById("drafts-account").textContent.includes("Demo")
             || !document.getElementById("worker-location").textContent.includes("Railway")
             || !document.getElementById("setup-hint").textContent.includes("assignment")) return false;
+        // Exercise the same renderer used by a connected member, without
+        // a live account, worker, or external browser.
+        const open = ["Guide", "Test", "Layout", "Colors"].map((title, i) => ({
+          title, id: "job-" + i, skills: i === 3 ? ["reviews"] : ["code"], payLine: "100 USD",
+        }));
+        const active = [{ id: "demo", title: "Update labels", rework: true, expiresAt: Date.now() + 300000 }];
+        render({ ...pairedReport, jobBoard: { active, open } }, true);
+        const byId = id => document.getElementById(id);
+        if (!visible("jobs") || !byId("active-jobs").textContent.includes("Revision requested") ||
+            !document.querySelector("#active-jobs [data-soon=true]") || byId("open-total").textContent !== "4") return false;
+        document.querySelector("#open-pager button:last-child").click();
+        if (!byId("open-jobs").textContent.includes("Colors")) return false;
+        byId("job-query").value = "CODE";
+        byId("job-query").dispatchEvent(new Event("input"));
+        if (byId("open-total").textContent !== "3" || byId("open-jobs").textContent.includes("Colors")) return false;
+        render({ ...pairedReport, jobBoard: { active, open: [...open, { ...open[0], id: "extra", title: "New listing" }] } });
+        byId("new-jobs").click();
+        if (byId("open-total").textContent !== "1") return false;
+        document.querySelector("#open-jobs button").click();
+        if (!byId("job-dialog").open || byId("job-name").textContent !== "New listing") return false;
+        render({ ...pairedReport, jobBoard: { active, open: null } }, true);
+        if (byId("job-dialog").open || byId("job-name").textContent || byId("job-query").value ||
+            !byId("open-note").textContent.includes("unavailable")) return false;
         const initialSetup = setup;
         for (const [activity, label] of [
           ["benchmark", "Started 3-SAT benchmark"], ["benchmarkSubmitted", "3-SAT result submitted"],
@@ -534,7 +567,7 @@ if (selfTest) {
         }
         onSetup(initialSetup);
         render(report, true);
-        if (visible("drafts-link") || document.getElementById("account-detail").textContent.includes("Demo")) return false;
+        if (visible("jobs") || byId("active-jobs").textContent || visible("drafts-link") || document.getElementById("account-detail").textContent.includes("Demo")) return false;
         await window.guildDoctor.beginSetup("codex");
         await rendered(() => visible("cancel-setup") && visible("pairing-id"), "practice approval");
         if (!visible("cancel-setup") || !document.getElementById("pairing-id").textContent.endsWith("abcd1234")) return false;
