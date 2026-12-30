@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { handleGuild } from "../guild.mjs";
+import { buildGuildJobs, handleGuild } from "../guild.mjs";
 import { GuildBook } from "./book.mjs";
 
 const url = "https://clanksmith.com/guild/doctor";
@@ -53,7 +53,12 @@ async function fixture({ paired = false } = {}) {
     headers: { authorization, accept: "application/json", "content-type": "application/json", ...headers },
     body: JSON.stringify({ jobId: "gh-chosen", mode: "manual", accountId, ...changes }),
   }), env);
-  return { book, member, desk, env, jobs, jobBoard, start, status };
+  const workspace = (changes = {}, headers = {}) => handleGuild(new Request(url + "/workspace", {
+    method: "POST",
+    headers: { authorization, accept: "application/json", "content-type": "application/json", ...headers },
+    body: JSON.stringify({ accountId, kind: "open", id: "gh-chosen", ...changes }),
+  }), env);
+  return { book, member, desk, env, jobs, jobBoard, start, status, workspace, accountId };
 }
 
 test("Doctor starts exactly the selected listing without a worker and returns a minimal replayable receipt", async () => {
@@ -139,4 +144,133 @@ test("Doctor reports a lost write response as uncertain and lets the member conf
   assert.equal(receipt.replayed, true);
   assert.equal(receipt.claimId, jobBoard.active[0].id);
   assert.equal(book.state.claims.length, 1);
+});
+
+test("Doctor workspace returns only public facts for an exact checkout job and its manual claim without writing", async () => {
+  const { book, jobs, start, workspace, accountId } = await fixture({ paired: true });
+  const issueUrl = "https://github.com/Org/Project/issues/45";
+  const job = Object.assign(jobs[1], {
+    title: "Document the layout", task: "Check the layout.", scope: "Desktop",
+    repo: "https://github.com/Org/Project.git", sourceUrl: issueUrl + "?ref=new#comment",
+    programUrl: issueUrl, branch: "stable/v2", commit: "abc1234".padEnd(40, "a"),
+    workBrief: "Clone: git clone private-repo", notes: "private notes", workerId: "private",
+  });
+  const listing = { ok: true, accountId, kind: "open", id: job.id, jobId: job.id, title: job.title,
+    task: job.task, scope: job.scope, repo: "https://github.com/Org/Project", reviewRef: job.commit,
+    issueUrl, sourceUrl: issueUrl, programUrl: issueUrl };
+  let writes = 0;
+  book.persist = () => writes++;
+  const before = structuredClone(book.state);
+  assert.deepEqual(await read(await workspace(), 200), listing);
+  assert.deepEqual(book.state, before);
+  assert.equal(writes, 0);
+  const { claimId } = await read(await start(), 200);
+  Object.assign(book.state.claims[0], { note: "private", title: "private", reviewBrief: "private" });
+  const claimed = structuredClone(book.state);
+  await read(await workspace(), 409, "job_unavailable");
+  const active = { kind: "active", id: claimId };
+  assert.deepEqual(await read(await workspace(active), 200), { ...listing, ...active });
+  assert.deepEqual(book.state, claimed);
+  assert.equal(writes, 1);
+});
+
+test("Doctor workspace verifies bearer, displayed account and exclusive selector before reading the catalog", async () => {
+  const { desk, env, workspace } = await fixture();
+  let calls = 0;
+  desk.catalog = async () => { calls++; throw new Error("private"); };
+  await read(await handleGuild(new Request(url + "/workspace", { headers: { authorization } }), env), 405, "method");
+  await read(await workspace({}, { authorization: "", cookie: "guild_session=browser" }), 401, "not_signed_in");
+  await read(await workspace({}, { authorization: "Bearer gld_revoked" }), 401, "not_signed_in");
+  await read(await workspace({}, { "content-type": "text/plain" }), 415, "format");
+  for (const accountId of [undefined, "other"]) await read(await workspace({ accountId }), 409, "account_changed");
+  for (const changes of [{ kind: "worker" }, { kind: undefined }, { id: token }, { id: "../jobs" }, { id: 1 },
+    { jobId: "gh-higher" }, { claimId: "gh-higher" }, { mode: "manual" }, { repo: "https://example.org" }]) {
+    await read(await workspace(changes), 400, "invalid_request");
+  }
+  await read(await workspace({ id: "x".repeat(1025) }), 413, "invalid_request");
+  assert.equal(calls, 0);
+  await read(await workspace(), 503, "catalog_unavailable");
+});
+
+test("Doctor never falls through to a different listing, a private claim or a stale workspace", async () => {
+  const { book, member, jobs, start, workspace } = await fixture();
+  const job = jobs[1];
+  const deny = async changes => read(await workspace(changes), 409, "job_unavailable");
+  const hidden = async changes => {
+    for (const extra of [{ open: false }, { validUntil: 1 }, { testMode: "live" }, { fairGame: true },
+      { research: true }, { prizeProject: "test" }, { marketDraft: true }]) {
+      jobs[1] = { ...job, ...extra };
+      await deny(changes);
+    }
+    jobs[1] = job;
+    jobs.push({ ...job, title: "Other job" });
+    await deny(changes);
+    jobs.pop();
+    book.state.closedJobs[job.id] = { at: Date.now() };
+    await deny(changes);
+    delete book.state.closedJobs[job.id];
+    book.state.liveTargets["draft-" + job.id] = true;
+    await deny(changes);
+    delete book.state.liveTargets["draft-" + job.id];
+    jobs.pop();
+    await deny(changes);
+    jobs.push(job);
+  };
+  await hidden({});
+  const { claimId } = await read(await start(), 200);
+  const active = { kind: "active", id: claimId };
+  await hidden(active);
+  await deny({ kind: "active", id: job.id });
+  await deny({ kind: "open", id: claimId });
+  const claim = book.state.claims[0];
+  for (const extra of [{ memberId: "other" }, { automatic: true }, { fairGame: true }, { marketDraft: true },
+    { expiresAt: 1 }, { status: "submitted" }, { jobId: "missing" }]) {
+    book.state.claims[0] = { ...claim, ...extra };
+    await deny(active);
+  }
+  book.state.claims[0] = claim;
+  member.skills = "code";
+  jobs[1] = { ...job, id: "other" };
+  await deny({ id: "other" });
+  assert.equal(book.state.claims.length, 1);
+});
+
+test("Doctor workspace omits credentials and unsafe links and never assumes an unspecified checkout ref", async () => {
+  const { workspace, accountId, jobs } = await fixture();
+  const job = Object.assign(jobs[1], {
+    task: "Authorization: private", scope: "https://user:pass@example.org/",
+    repo: "https://user:pass@github.com/Org/Repo", issueUrl: "http://example.org/issue",
+    sourceUrl: "https://example.org/%67ld_private", programUrl: "https://127.0.0.1/secret",
+  });
+  const expected = { ok: true, accountId, kind: "open", id: job.id, jobId: job.id, title: job.title };
+  assert.deepEqual(await read(await workspace(), 200), expected);
+  job.programUrl = "https://example.org/rules?token=private#sign-in";
+  assert.deepEqual(await read(await workspace(), 200), { ...expected, programUrl: "https://example.org/rules" });
+  job.repo = "https://github.com/Org/Repo";
+  const fields = { ...expected, repo: job.repo, programUrl: "https://example.org/rules" };
+  assert.deepEqual(await read(await workspace(), 200), fields);
+  job.branch = "release/v2";
+  assert.deepEqual(await read(await workspace(), 200), { ...fields, reviewRef: job.branch });
+  job.branch = undefined;
+  job.workBrief = "Clone: git clone repo. Branch to review: main. Private instructions.";
+  assert.deepEqual(await read(await workspace(), 200), { ...fields, reviewRef: "main" });
+});
+
+test("Doctor resolves issue-only listings and pinned refs after the catalog is built", async () => {
+  const { workspace, desk } = await fixture();
+  const issueUrl = "https://github.com/example/guide/issues/27";
+  const sha = "b".repeat(40);
+  const board = { id: "gh-chosen", sourcePostId: "guide", title: "Fix heading", issueUrl, sha, ref: "docs" };
+  const lead = { id: "lead-guide", title: "Update links", issueUrl, ref: "draft/v3",
+    validUntil: Date.now() + 600000, openToAll: true, kind: "code_bounty", workBrief: "Update the links." };
+  desk.catalog = () => buildGuildJobs({
+    jobsInbox: { listBoardJobs: async () => [board] },
+    GUILD: { get: async key => key === "guild:leads:v1" ? JSON.stringify({ jobs: [lead] }) : null },
+  });
+  for (const [id, expected] of [[board.id, sha], [lead.id, lead.ref]]) {
+    const result = await read(await workspace({ id }), 200);
+    assert.equal(result.repo, "https://github.com/example/guide");
+    assert.equal(result.issueUrl, issueUrl);
+    assert.equal(result.reviewRef, expected);
+  }
 });

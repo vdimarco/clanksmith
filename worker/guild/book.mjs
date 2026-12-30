@@ -12,7 +12,7 @@ import { sampleStatus, updateSample } from "./samples.mjs";
 import { EXECUTION_EVIDENCE_REASON, PLAN_EVIDENCE_REASON, submissionQuality, WRITEUP_RESULT_MAX } from "./quality.mjs";
 import { NUDGE_GAP_MS } from "./nudge.mjs";
 import { filterPool, jobSkillTags, rankBySkill } from "./skills.mjs";
-import { missingBriefPiece, presentJob, storedTargets } from "./repo-brief.mjs";
+import { missingBriefPiece, presentJob, repoAccess, storedTargets } from "./repo-brief.mjs";
 import { guildFacingTask, sanitizeShortCopy } from "./agent-copy.mjs";
 import { heuristicGrade } from "./grade.mjs";
 import { allowsModelReview, enqueueNexus, finishNexus, nexusBrief, nexusStatus, nexusView, reserveNexus } from "./nexus-queue.mjs";
@@ -3960,6 +3960,54 @@ function doctorSummary(job) {
   return { summary: text };
 }
 
+export function validDoctorJobId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !/(?:gld|gwr|gwc)_/i.test(id);
+}
+
+// Structured links only. Do not export query parameters, credentials or
+// fragments alongside a public listing, even when it came from a trusted feed.
+function workspaceUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\\]/.test(value)) return "";
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.port || !/^[\w.-]+\.[a-z]{2,}$/i.test(url.hostname) ||
+        /\.(?:local|localhost|internal)$/i.test(url.hostname)) return "";
+    const link = url.origin + url.pathname;
+    const decoded = decodeURIComponent(link);
+    if (link.length > 600 || /(?:gld|gwr|gwc)_|[%@\\?#]/i.test(decoded) || doctorLabel(decoded, 600) !== decoded) return "";
+    return link;
+  } catch { return ""; }
+}
+
+function workspaceListing(job) {
+  const text = (value, limit) => typeof value !== "string" || /(?:[a-z]+:\/\/|www\.|(?:gld|gwr|gwc)_)/i.test(value)
+    ? "" : doctorLabel(value, limit);
+  const details = { jobId: job.id, title: text(job.title, 160) || "Guild assignment" };
+  const links = {};
+  for (const key of ["repo", "issueUrl", "programUrl", "sourceUrl"]) links[key] = workspaceUrl(job[key]);
+  const access = repoAccess({ ...links, id: job.id, branch: job.branch, ref: job.ref, commit: job.commit, sha: job.sha });
+  if (access) {
+    links.repo = access.repoUrl;
+    if (access.issueUrl) links.issueUrl = access.issueUrl;
+    // repoAccess assumes main for an unspecified branch. Keep a checkout on
+    // the upstream default unless the listing or its generated brief pins it.
+    const ref = access.reviewRef;
+    if ((access.commit || ref === (job.branch || job.ref) || /Branch to review: main\./.test(job.workBrief)) &&
+        !/^[-/]/.test(ref) && text(ref, 80) === ref) details.reviewRef = ref;
+  }
+  for (const [key, value] of Object.entries(links)) if (value) details[key] = value;
+  for (const key of ["task", "scope"]) {
+    const value = text(job[key], 600);
+    if (value && value !== details.title) details[key] = value;
+  }
+  return details;
+}
+
+function privateWorkspaceRow(row) {
+  return row.automatic || row.fairGame || row.commissioned || row.research || row.researchKind || row.prizeProject ||
+    row.kind === "practice" || row.practice || row.private || row.hidden || isMaintenance(row) || isMarketDraft(row);
+}
+
 function compatibleDraft(job) {
   return !needsWorkspace(job?.workBrief) &&
     (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
@@ -4254,18 +4302,18 @@ export class GuildBook {
       if (typeof job.workBrief !== "string" || !job.workBrief.trim()) return "No reviewed work brief is available.";
       if (needsWorkspace(job.workBrief)) {
         if (job.kind === "code_bounty" || job.workBrief.includes("Clone: git clone ") || job.workBrief.includes("Clone the repository locally.")) {
-          return "Requires a repository checkout. Your worker can only use the supplied text.";
+          return "Requires a repository checkout. Use an interactive workspace for this job.";
         }
-        if (job.kind === "contest") return "Your worker cannot open the external contest rules.";
-        return "Your worker cannot open the external project instructions.";
+        if (job.kind === "contest") return "Review the external contest rules in an interactive workspace.";
+        return "Review the external project instructions in an interactive workspace.";
       }
       if (job.testMode === "unresolved") return "The Guild has not classified this job yet.";
       if (!job.validUntil) return "The listing has no verified assignment deadline.";
       if (!proximityAssignable(job, claims)) return "A prerequisite is still unfinished.";
       const reason = eligibilityReason(job, gates);
       if (reason === "no_compatible_work") {
-        if (job.repo) return "Requires repository access. Your worker can only use the supplied text.";
-        if (job.programUrl) return "Your worker cannot open the external project instructions.";
+        if (job.repo) return "Requires repository access. Use an interactive workspace for this job.";
+        if (job.programUrl) return "Review the external project instructions in an interactive workspace.";
         return "This brief needs interactive work outside the paired worker.";
       }
       if (reason === "already_claimed") return "A draft for this listing has already been started or submitted.";
@@ -4322,6 +4370,32 @@ export class GuildBook {
       ...(!claim.automatic && Array.isArray(jobs) && doctorSummary(jobs.find(row => row?.id === claim.jobId))),
     })).sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
     return { active, open: Array.isArray(jobs) ? this.doctorListings(this.member(memberId), jobs, now) : null };
+  }
+
+  // A preview can only resolve a current public listing. A claim ID proves
+  // which listing to look up, never a reason to return data from the claim.
+  doctorWorkspace({ memberId, jobs, kind, id, now = Date.now() }) {
+    return this.readOnly(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !Array.isArray(jobs) || !validDoctorJobId(id) || !["open", "active"].includes(kind)) return null;
+      let jobId = id;
+      if (kind === "active") {
+        const claims = this.state.claims.filter(row => row.id === id);
+        const claim = claims[0];
+        if (claims.length !== 1 || claim.memberId !== memberId || !isActiveClaim(claim, now) || !(claim.expiresAt > now) ||
+            privateWorkspaceRow(claim) || claim.sourceJobId || claim.doctorMode === "worker") return null;
+        jobId = claim.jobId;
+      }
+      if (!validDoctorJobId(jobId) || doctorLabel(jobId, 128) !== jobId || bareJobId(jobId).startsWith("prize-plan-") ||
+          liveTargetIds(this.state, jobs).has(bareJobId(jobId))) return null;
+      const rows = jobs.filter(row => row?.id === jobId);
+      const job = rows[0];
+      if (rows.length !== 1 || privateWorkspaceRow(job) || job.open === false || (job.validUntil && job.validUntil <= now)) return null;
+      const visible = kind === "open"
+        ? this.doctorListings(member, jobs, now).some(row => row.id === id && row.manualAllowed)
+        : this.annotate(jobs, memberId, now).some(row => row.id === jobId && row.state === "yours" && row.claimId === id);
+      return visible ? workspaceListing(job) : null;
+    });
   }
 
   doctorStart({ memberId, jobs, jobId, mode, now = Date.now() }) {
