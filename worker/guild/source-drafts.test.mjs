@@ -226,3 +226,27 @@ test("unsafe or ambiguous sources stay blocked and access is never inferred", as
     assert.notEqual(row()?.workerReady, true);
   }
 });
+
+test("Doctor reports prior drafts separately from checkout support, including alternate IDs", async () => {
+  for (const alias of [false, true]) {
+    const { book, job, poll, row, start, now } = fixture();
+    const id = alias ? "another-listing" : job.id;
+    book.state.claims.push({ id: "earlier", memberId: "another", sourceJobId: id, jobId: "draft-" + id,
+      automatic: true, status: "submitted", claimedAt: now - 1000, issueUrl });
+    assert.equal((await poll("automatic")).state, "waiting");
+    assert.equal(row().workerReady, false);
+    assert.match(row().blockedReason, /already been started or submitted/);
+    assert.equal((await start()).ok, false);
+    assert.equal(book.state.claims.length, 1);
+  }
+});
+
+test("expired reservations under an alternate ID do not suppress checkout support", async () => {
+  const { book, poll, row, now } = fixture();
+  await poll("selected");
+  const claim = { id: "earlier", memberId: "another", sourceJobId: "other", jobId: "draft-other",
+    automatic: true, status: "open", claimedAt: now - 20000, expiresAt: now + 5000, issueUrl };
+  book.state.claims.push(claim);
+  assert.equal(row().workerReady, false);
+  assert.equal(row(now + 5001).workerReady, true);
+});
