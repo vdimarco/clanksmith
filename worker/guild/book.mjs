@@ -5,6 +5,7 @@ import { adEconomics } from "./ad-economics.mjs";
 import { attributionReport, verificationHealth, finishEvent, firstAd, firstTouch, guildAds, leaseEvents, milestone, recordSetup, setupActions, suppressReporting } from "./attribution.mjs";
 import { deliveryAttemptId, deliveryIssue, validGuildWorkerId } from "./delivery.mjs";
 import { activeRevision, canReceiveClaudeReview, independentReviewDeadline, independentReviewStatus, isRoutineSatReceipt, submissionReviewStatus, usesAutomaticReview } from "./review.mjs";
+import { prepareReviewText } from "./review-input.mjs";
 import { commissionBriefs } from "./pipeline.mjs";
 import { needsWorkspace } from "./leads.mjs";
 import { sampleStatus, updateSample } from "./samples.mjs";
@@ -32,7 +33,7 @@ import { CAD_TO_USD } from "../x/rank.mjs";
 import { annotateExpectedValues, closedForCollection, fixedListingQuote, infrastructureFailure, isNoDeliverable, isNoPayableFinding, isWorkerBusyDecline, jobExpectedValues, orderJobsByExpectedValue } from "./ev.mjs";
 import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours.mjs";
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
-import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount } from "./capacity.mjs";
+import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 import { crowdCount } from "./competition.mjs";
 
@@ -3942,6 +3943,14 @@ function orderMemberJobs(rows, jobs, state) {
   }));
 }
 
+// Listings are untrusted. Omit labels containing private details without
+// dropping the job, its due date or its place in the member's list.
+function doctorLabel(value, limit) {
+  if (!value) return "";
+  try { return clipDrop(prepareReviewText(value), limit); }
+  catch { return ""; }
+}
+
 function explainWait({ commissions, jobs, allowResearch, researchCapped, now, canStart }) {
   const freshPaid = [
     ...commissions,
@@ -4176,7 +4185,40 @@ export class GuildBook {
     });
   }
 
-  doctorStatus({ memberId, jobs, now }) {
+  // Doctor is a read-only monitor. Unlike dashboard() and agentView(), it
+  // must not settle expired claims, record agent activity or expose drafts.
+  doctorJobBoard(memberId, jobs, now) {
+    const held = this.state.claims.filter(claim => isActiveClaim(claim, now));
+    const active = held.filter(claim => claim.memberId === memberId).map(claim => ({
+      id: claim.id,
+      title: doctorLabel(claim.title || claim.jobId, 160) || "Guild assignment",
+      expiresAt: finiteStamp(claim.expiresAt),
+      claimedAt: finiteStamp(claim.claimedAt),
+      rework: Boolean(String(claim.note || "").trim()),
+      automatic: claim.automatic === true,
+    })).sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity));
+    if (!Array.isArray(jobs)) return { active, open: null };
+
+    // Keep the desk's skill filter and ranking. A worker can hold a draft
+    // under a different ID from its listing. Manual claims also have a
+    // member-specific blocker for previously submitted attempts.
+    const available = new Set(jobs.filter(job => job.id && job.open !== false &&
+      (!job.validUntil || job.validUntil > now)).map(job => job.id));
+    for (const claim of held) available.delete(claim.sourceJobId || bareJobId(claim.jobId));
+    const open = [];
+    for (const job of this.annotate(jobs, memberId, now)) {
+      if (job.state !== "open" || !available.delete(job.id) || this.blocker(job.id, now, memberId)) continue;
+      open.push({
+        id: job.id,
+        title: doctorLabel(job.title || job.id, 160) || "Guild assignment",
+        skills: job.skills,
+        payLine: doctorLabel(job.payLine, 120),
+      });
+    }
+    return { active, open };
+  }
+
+  doctorStatus({ memberId, jobs, now, includeJobs = false }) {
     return this.readOnly(() => {
       const member = this.member(memberId);
       if (!member || member.status !== "active") return null;
@@ -4198,6 +4240,7 @@ export class GuildBook {
         ok: true,
         now: at,
         accountLabel: /^[A-Za-z0-9_.-]{1,64}$/.test(member.handle || "") ? member.handle : "",
+        ...(includeJobs ? { jobBoard: this.doctorJobBoard(memberId, jobs, at) } : {}),
         payoutSet: Boolean(String(member.payout || "").trim()),
         payoutSource: member.payoutSource || "",
         agent: {
