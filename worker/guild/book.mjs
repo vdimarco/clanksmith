@@ -37,7 +37,7 @@ import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 import { changedPace, doctorWebSnapshot, rejectionNote } from "./doctor-web.mjs";
-import { retrySession, retryPlan, rememberChecks, addRetryStatus, retryOptions, retryVersion, queuedRequests } from "./doctor-retries.mjs";
+import { retrySession, retryPlan, rememberChecks, addRetryStatus, retryOptions, retryVersion, queuedRequests, sameDayListingHeld } from "./doctor-retries.mjs";
 import { doctorControls, doctorIdle, requestRestart } from "./doctor-controls.mjs";
 import { crowdCount } from "./competition.mjs";
 
@@ -5475,14 +5475,11 @@ export class GuildBook {
   }
 
   startBlock(jobId, now, todaysClaims, memberId) {
-    const stillHeld = (todaysClaims || []).filter((claim) => (
-      claim.status !== "released" && claim.status !== "expired" && !infrastructureFailure(claim)
-    ));
     const deaths = recentDeaths(this.state.claims, jobId, memberId, now);
     if (deaths.all >= 2 || deaths.mine >= 1) return "death_cooldown";
     if (this.isClosedJob(jobId)) return "closed";
     if (this.blocker(jobId, now, memberId, true)) return "already_claimed";
-    if (stillHeld.some(claim => claim.sourceJobId === jobId)) return "already_claimed";
+    if (sameDayListingHeld(todaysClaims || [], jobId)) return "already_claimed";
     return "";
   }
 

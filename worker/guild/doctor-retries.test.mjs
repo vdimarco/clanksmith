@@ -265,6 +265,31 @@ test("retry now requires a signed-in same-origin request for the current account
   assert.equal(member.doctorRetries.requests, undefined);
 });
 
+test("a released, unserved reservation before the rejection does not hide Retry now", async t => {
+  const { book, prior, status, post, poll, member } = await pairedFixture(t);
+  book.state.claims.unshift({ ...prior, id: "unused", claimedAt: now - 180000, status: "released",
+    releasedAt: now - 120000, releaseReason: "unserved", note: "Released. This automatic claim was never served.",
+    reviewedAt: 0, submittedAt: 0, workResult: "" });
+  assert.equal((await poll(now)).state, "waiting");
+  const view = await status(now);
+  assert.equal(view.startsToday, 2);
+  assert.equal(view.jobs.find(row => row.id === prior.id).retry.canRetryNow, true);
+  assert.equal((await post()).status, 200);
+  member.workLimit = 2;
+  assert.equal((await poll(now + 3)).state, "daily_limit");
+  member.workLimit = "continuous";
+  assert.equal((await poll(now + 4)).retry, true);
+  assert.equal(book.state.claims.at(-1).retryOf, prior.id);
+  assert.equal((await post()).status, 409);
+});
+
+test("another same-day rejection still blocks an early retry even before the next poll", async t => {
+  const { book, prior, status, post } = await pairedFixture(t);
+  book.state.claims.unshift({ ...prior, id: "other", claimedAt: now - 180000, reviewedAt: now - 120000 });
+  assert.equal((await status(now)).jobs[0].retry.canRetryNow, undefined);
+  assert.equal((await post()).status, 409);
+});
+
 test("retry now rechecks the listing, allowance, pairing and holds at both request and pickup", async t => {
   const { input, member, jobs, post, book, poll, status, prior } = await pairedFixture(t);
   const key = member.workerKey;
