@@ -1,6 +1,7 @@
 // Rejections remain closed. Prioritize one fresh ordinary draft within
 // normal paired polling. No separate start clock or permission.
 import { doctorTests } from "./doctor-tests.mjs";
+import { infrastructureFailure } from "./ev.mjs";
 import { sha256Hex } from "./proof.mjs";
 import { validSource } from "../../lib/guild-source.mjs";
 import { isMaintenance } from "../fairgame/maintenance.mjs";
@@ -88,6 +89,13 @@ export function retryVersion(member, c, now) {
     member.workLimit, member.doctorRetries.since, c.id, c.sourceJobId, c.claimedAt, c.reviewedAt, c.draftSource, midnight(now)]));
 }
 
+// Share the scheduler's duplicate rule with the app. A released reservation
+// still counts toward the allowance, but no longer holds that listing.
+export function sameDayListingHeld(starts, jobId, except) {
+  return starts.some(row => row !== except && row.sourceJobId === jobId &&
+    row.status !== "released" && row.status !== "expired" && !infrastructureFailure(row));
+}
+
 export function retryOptions(member, poll, claims, now, issueFor) {
   const session = member.doctorRetries;
   if (!session || session.workerId !== member.lastPairedWorkerId || !member.workerKey ||
@@ -126,7 +134,7 @@ export function retryOptions(member, poll, claims, now, issueFor) {
       : busy ? detail("waiting", "Waiting for a free worker slot.")
       : detail("queued", "The worker will try once when the listing is eligible.");
     if (c.status === "rejected" && !c.retryOf && ordinary(c) &&
-        !starts.some(row => row.id !== c.id && row.sourceJobId === c.sourceJobId)) {
+        !sameDayListingHeld(starts, c.sourceJobId, c)) {
       result.canRetryNow = true;
       result.version = retryVersion(member, c, now);
     }
