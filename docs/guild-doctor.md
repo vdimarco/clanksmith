@@ -183,3 +183,19 @@ Open [Guild Doctor](https://clanksmith.com/guild/app/) in a browser. Sign in wit
 **Pause pickup** stops new starts for the account. Existing assignments can finish. **Resume pickup** restores the previously saved allowance. Guild holds and cooldowns still apply. Your paired worker must stay running on its own machine. The phone never runs Codex, checks out repositories or requests an assignment.
 
 The app refreshes about once a minute while open. Offline storage holds only public page assets. Sign-in, job history and work controls need a connection.
+
+### Inspect job outcomes
+
+Select a bar in **Jobs started** to see that UTC day's assignments and their current outcomes. The total counts starts, including repeat attempts on a listing. Automatic and manual starts are counted separately. The totals cover the whole day, even if the list is capped at 100. Choose **All dates** for recent activity. Search titles and available explanations, filter by outcome, or sort by activity, start time, score or title. An unscored job sorts after scored jobs in either score order.
+
+**Rejected** means a review declined a submission. **Failed** means a worker or quality check reported a failure. An interruption does not necessarily say why the worker stopped. **Released** means the job went back to the queue. Open a job to see available review notes, dates and scores. Restricted notes and draft text stay out of the app.
+
+### Manage a paired worker
+
+**Clear cooldown** requires an active Guild member session and Guild admin sign-in in the same browser. Only the currently displayed Guild draft cooldown or paid draft pause for that pairing can be cleared. Failure history, per-job restrictions, provider limits and the saved allowance stay intact. If the worker is sleeping until the old deadline, choose **Restart worker** to check again sooner.
+
+**Restart worker** is optional for a running, paired Linux service. It is disabled by default. To opt in, use the updated standalone worker with its adjacent `guild-doctor-idle.mjs` module under systemd with `Restart=on-failure`. Set `Environment=GUILD_DOCTOR_IDLE_RESTART=1` in a service override. Reload the unit and restart the service while idle. To opt out, remove that override and reload and restart while idle.
+
+An idle worker checks for a request over outbound HTTPS about every 30 seconds. One confirmed request expires in two minutes and is delivered at most once to the paired process. A five-minute interval limits repeat requests. The process exits with status 75 and systemd restarts it after the unit's configured delay. The app waits for a new process to check in before confirming a restart. An offline computer or stopped service must be started locally. The restart cannot take a command, path or service name, and it cannot interrupt an active draft.
+
+Keep your Guild session private. Anyone using that session could pause pickup, resume the saved allowance or request an idle restart. Sign out on shared devices. A restart does not grant permission to run project scripts or tests.

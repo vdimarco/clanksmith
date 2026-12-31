@@ -238,3 +238,65 @@ dialog .primary{font-size:16px;min-height:45px}
   #filters{display:grid}
 }
 @media(prefers-reduced-motion:reduce){#refresh:disabled svg{animation:none}}
+
+/* Worker controls stay inside the paired worker card. */
+#controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px;width:100%}
+#controls:has(#pace[hidden]){display:none}
+#restart{border:1px solid #c9ab97;background:#fffaf7;padding:10px 16px;min-height:50px}
+#restart:disabled{cursor:default}
+#restart svg{width:18px}
+#hold-controls,#control-status{margin-top:-15px;font-size:15px}
+#control-status{max-width:57%}
+#controls:has(#restart:not([hidden])) .primary{min-width:0;padding-inline:18px;font-size:17px;min-height:50px}
+#controls:has(#restart:not([hidden])){max-width:85%}
+.worker:has(#restart:not([hidden])) .art{height:246px;top:8px}
+.worker:has(#restart:not([hidden])) .art img{max-width:244px}
+.week{grid-template-rows:auto 1fr auto;gap:12px 8px}
+#bars li{min-width:0}
+#bars button{width:100%;flex:1;flex-direction:column;justify-content:end;gap:6px;font-size:inherit;border-radius:6px}
+#bars button:hover .bar,#bars button:focus-visible .bar{background:#f98935}
+#bars span{font-size:14px}
+#breakdown{grid-column:1/-1;text-align:center;font-size:15px;padding-top:10px;border-top:1px solid var(--line)}
+#matches{color:var(--muted);font-size:15px;margin-bottom:12px}
+#day-summary{margin:0 0 18px;background:var(--soft);padding:14px 18px;border-radius:13px}
+.summary-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.summary-heading h3{margin:0;letter-spacing:-.035em}
+#day-summary p{font-size:16px;color:var(--muted)}
+.outcomes{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
+.outcomes button{padding:5px 12px;background:white;border:1px solid var(--edge);font-size:15px;border-radius:10px;gap:7px}
+.outcomes button[aria-pressed=true]{border-color:#242427;box-shadow:inset 0 0 0 1px #242427}
+.outcomes button:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--dot,#7b8089)}
+.explanation{margin:12px 0 18px;padding:12px 15px;border-radius:11px;background:var(--soft);overflow-wrap:anywhere}
+.explanation p{margin-top:4px;color:var(--ink);font-size:16px}
+.row-detail{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:15px;color:var(--muted);margin-top:6px;line-height:1.35;overflow-wrap:anywhere}
+@media(min-width:761px) and (max-width:1080px) {
+  #controls:has(#restart:not([hidden])){max-width:100%}
+  #controls:has(#restart:not([hidden])) .primary,#restart{padding-inline:10px;font-size:15px}
+  .worker:has(#restart:not([hidden])) .art{height:212px}
+  #control-status{max-width:100%}
+}
+@media(max-width:760px){
+  #controls:has(#restart:not([hidden])){max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  #controls:has(#restart:not([hidden])) .primary,#restart{font-size:14px;padding:8px 4px;gap:5px;min-height:46px;height:100%}
+  #controls svg{width:16px}
+  #hold-controls,#control-status{margin-top:-6px;max-width:100%;font-size:14px}
+  .worker:has(#restart:not([hidden])) .art{height:160px}
+  .week{gap:7px}
+  #bars button{gap:4px}
+  #bars span{font-size:12px}
+  #breakdown{font-size:13px;padding-top:7px;margin-top:1px}
+  #day-summary{padding:8px 11px 14px}
+  .outcomes{gap:6px}
+  .outcomes button{font-size:13px;gap:5px;padding:6px 9px;min-height:40px}
+  #day-summary p,#matches{font-size:14px}
+  #filters{display:grid;grid-template-columns:1fr 1fr}
+  #filters label{grid-column:1/-1}
+  #filters select{width:100%}
+  #member[data-view=activity] .job{grid-template-columns:1fr auto auto;gap:8px;padding-block:13px}
+  #member[data-view=activity] .job-icon{display:none}
+  .row-detail{font-size:13px}
+}
+@media(max-width:365px){
+  #controls:has(#restart:not([hidden])) svg{display:none}
+  #controls:has(#restart:not([hidden])) .primary,#restart{font-size:13px}
+}

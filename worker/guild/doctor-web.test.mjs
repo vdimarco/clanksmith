@@ -3,9 +3,11 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { handleGuild } from "../guild.mjs";
 import { GuildBook } from "./book.mjs";
+import { doctorWebSnapshot } from "./doctor-web.mjs";
 
 const now = Date.UTC(2026, 11, 30, 12);
 const day = 86400000;
+const midnight = now - day / 2;
 const origin = "https://example.test";
 const hash = text => createHash("sha256").update(text).digest("hex");
 
@@ -53,7 +55,11 @@ test("web status reads only the signed-in member, without consuming notices, pol
     ok: true, accountId: hash("guild-doctor:member-one"), handle: "Alex", now, paired: true, railway: false,
     state: "waiting", reason: "paid_draft_pause", cooldownUntil: now + 60000,
     sourceMode: "automatic", lastPoll: now - 3600000, limit: 3, resumeLimit: null, startsToday: 1,
-    week: [0, 0, 0, 0, 0, 0, 1],
+    week: [0, 0, 0, 0, 0, 0, 1], selectedDay: null, jobCount: 1,
+    days: Array.from({ length: 7 }, (_, i) => ({
+      start: midnight - (6 - i) * day, automatic: i === 6 ? 1 : 0, manual: 0,
+      counts: { open: i === 6 ? 1 : 0, submitted: 0, accepted: 0, rejected: 0, failed: 0, released: 0, expired: 0, other: 0 },
+    })),
     jobs: [{ id: "mine", title: "Adjust menu spacing", status: "open", automatic: true,
       claimedAt: now - 2000, expiresAt: now + 1000, submittedAt: 0 }],
   });
@@ -63,7 +69,6 @@ test("web status reads only the signed-in member, without consuming notices, pol
 
 test("status counts all starts across UTC boundaries, keeps older active jobs and limits the displayed history", async t => {
   const { book, member, status } = fixture(t);
-  const midnight = now - day / 2;
   const add = (id, claimedAt, details = {}) => book.state.claims.push({
     id, memberId: member.id, title: "Fix spacing", status: "submitted", claimedAt, ...details,
   });
@@ -77,12 +82,151 @@ test("status counts all starts across UTC boundaries, keeps older active jobs an
   const data = await status();
   assert.equal(data.startsToday, 110);
   assert.deepEqual(data.week, [1, 0, 0, 0, 0, 1, 113]);
+  assert.equal(data.jobCount, 116);
+  assert.deepEqual(data.days[6], {
+    start: midnight, automatic: 110, manual: 3,
+    counts: { open: 0, submitted: 111, accepted: 0, rejected: 0, failed: 0, released: 0, expired: 1, other: 1 },
+  });
   assert.equal(data.jobs.length, 100);
   assert.equal(data.jobs.at(-1).id, "old-open");
   assert.deepEqual(data.jobs.slice(0, 3).map(row => row.id), ["latest", "unsafe", "manual"]);
   assert.equal(data.jobs[1].status, "unknown");
   assert.equal(data.jobs[2].status, "expired");
   for (const job of data.jobs.slice(1, 3)) assert.equal(job.title, "Guild assignment");
+  const today = doctorWebSnapshot(member, book.state.claims, member.pairedActivity, now, midnight);
+  assert.equal(today.jobCount, 113);
+  assert.equal(today.jobs.length, 100);
+  assert.ok(today.jobs.every(job => job.claimedAt >= midnight));
+  assert.deepEqual(today.days, data.days);
+});
+
+test("day selection uses the start date, keeps the full week and accepts only the last seven UTC midnights", t => {
+  const { book, member, other } = fixture(t);
+  const start = midnight - 6 * day;
+  const statuses = ["open", "submitted", "pending_verification", "accepted", "verified", "rejected", "failed",
+    "released", "expired", "unknown"];
+  for (const [i, status] of statuses.entries()) {
+    book.state.claims.push({ memberId: member.id, id: "job-" + i, status, claimedAt: start + i, automatic: i % 2 === 0 });
+  }
+  book.state.claims.push(
+    { id: "old", memberId: member.id, status: "submitted", claimedAt: start - 1, submittedAt: now },
+    { id: "today", memberId: member.id, status: "open", claimedAt: midnight, automatic: true },
+    { id: "next", memberId: member.id, status: "open", claimedAt: start + day },
+    { id: "other", memberId: other.id, status: "accepted", claimedAt: start },
+  );
+  const select = dayStart => doctorWebSnapshot(member, book.state.claims, member.pairedActivity, now, dayStart);
+  const data = select(start);
+  assert.deepEqual(data.week, [10, 1, 0, 0, 0, 0, 1]);
+  assert.equal(data.startsToday, 1);
+  assert.deepEqual(data.days[0], {
+    start, automatic: 5, manual: 5,
+    counts: { open: 1, submitted: 2, accepted: 2, rejected: 1, failed: 1, released: 1, expired: 1, other: 1 },
+  });
+  assert.equal(data.selectedDay, start);
+  assert.equal(data.jobCount, 10);
+  assert.equal(data.jobs.length, 10);
+  assert.ok(data.jobs.every(job => job.id.startsWith("job-")));
+  assert.equal(select(start + 2 * day).jobCount, 0);
+  for (const invalid of [null, start - day, start + 1, midnight + day, String(start), NaN]) {
+    assert.equal(select(invalid).selectedDay, null);
+    assert.equal(select(invalid).jobCount, 13);
+  }
+});
+
+test("members see safe rejection feedback, validated scores and plain-language outcomes without raw reviews", async t => {
+  const { book, status, member } = fixture(t);
+  const add = (id, state, meta) => book.state.claims.push({
+    id, memberId: member.id, claimedAt: now - 5000, status: state, reviewText: "internal", ...meta,
+  });
+  add("reject", "rejected", {
+    note: "The Save button   still overlaps the sidebar.", reviewedAt: now - 1000,
+    grade: { score: 0, rationale: "internal" }, workResult: "internal",
+  });
+  add("accept", "accepted", { grade: { score: 100 }, note: "internal" });
+  add("graded", "submitted", { grade: { score: 81.5 }, reviewedAt: now + day });
+  add("evidence", "failed", { failReason: "quality:no_evidence", note: "internal" });
+  add("timeout", "failed", { failReason: "model:timeout" });
+  add("stopped", "failed", { note: "interrupted" });
+  add("other", "failed", { failReason: "model:internal", note: "internal" });
+  add("returned", "released", { declined: true, note: "internal" });
+  add("late", "open", { expiresAt: now });
+  const data = await status();
+  const job = id => data.jobs.find(j => j.id === id);
+  assert.equal(job("reject").explanation, "The Save button still overlaps the sidebar.");
+  assert.equal(job("reject").reviewedAt, now - 1000);
+  assert.equal(job("reject").score, 0);
+  assert.equal(job("accept").score, 100);
+  assert.equal(job("graded").score, 81.5);
+  assert.equal(job("graded").reviewedAt, undefined);
+  assert.match(job("evidence").explanation, /evidence/);
+  assert.match(job("timeout").explanation, /timed out/);
+  assert.match(job("stopped").explanation, /interrupted/);
+  assert.match(job("returned").explanation, /declined/);
+  assert.match(job("late").explanation, /deadline/);
+  assert.doesNotMatch(JSON.stringify(data), /internal|quality:|model:|failReason|reviewText|rationale|workResult/);
+});
+
+test("the selected day shows all eight rejection decisions only to the member who submitted them", async t => {
+  const { book, request, member, other } = fixture(t);
+  const notes = [
+    "The returned draft proposes a local reproduction but records no test run or observed result.",
+    "The proposed check describes the expected behavior but omits the actual result.",
+    "The draft names a file without showing how it affects the layout.",
+    "The returned proposal lacks a concrete test case for narrow screens.",
+    "The draft describes a possible fix without confirming the reported behavior.",
+    "The expected result is clear. The observed result is missing.",
+    "The proposed reproduction does not include the viewport size.",
+    "The draft does not report whether the Save button was visible.",
+  ];
+  const yesterday = midnight - day;
+  for (const [i, note] of notes.entries()) {
+    const claimId = "layout-" + i;
+    book.state.claims.push({
+      id: claimId, memberId: member.id, automatic: true, status: "submitted",
+      claimedAt: yesterday + i, submittedAt: midnight + i, workResult: "Private draft.",
+    });
+    const review = await book.review({ claimId, decision: "reject", note, now: now - 1000 });
+    assert.equal(review.ok, true);
+  }
+  book.state.claims.push(
+    { id: "different-day", memberId: member.id, status: "open", claimedAt: midnight },
+    { id: "different-member", memberId: other.id, status: "rejected", claimedAt: yesterday, note: "Another review." },
+  );
+  const path = "status?day=" + yesterday;
+  const own = await (await request(path)).json();
+  assert.equal(own.selectedDay, yesterday);
+  assert.equal(own.jobCount, 8);
+  assert.equal(own.days[5].counts.rejected, 8);
+  assert.equal(own.days[6].counts.open, 1);
+  assert.deepEqual(own.jobs.map(job => job.explanation), notes.reverse());
+  assert.doesNotMatch(JSON.stringify(own), /Private draft|Another review/);
+  const theirs = await (await request(path, "GET", undefined, { cookie: "guild_session=Blair" })).json();
+  assert.deepEqual(theirs.jobs.map(job => job.explanation), ["Another review."]);
+});
+
+test("review details respect private flags and omit invalid grades or unsafe rejection notes", async t => {
+  const { book, status, member } = fixture(t);
+  const add = extra => book.state.claims.push({
+    id: "example-" + book.state.claims.length, memberId: member.id, status: "rejected", claimedAt: now - 5000, ...extra,
+  });
+  for (const flag of [
+    { private: true }, { hidden: true }, { fairGame: true }, { marketDraft: true }, { sourceJobId: "market-example" },
+    { practice: true }, { prizeProject: "example" }, { reviewStatus: { ownerOnly: true } }, { nexusReview: { state: "restricted" } },
+  ]) add({ ...flag, grade: { score: 70 }, note: "Internal feedback.", reviewedAt: now });
+  for (const score of [NaN, Infinity, -1, 101, "42", null]) add({ grade: { score } });
+  add({ grade: { score: 50, private: true }, note: "Internal feedback.", privateNote: true });
+  for (const note of [
+    "Contact person@example.test", "gwr_abc", "Token: abc123", "https://example.test", "See example.test",
+    "Contact someone", "<script>bad()</script>", "Read\u202eagain", "Ｓｅｃｒｅｔ： 123456", "a".repeat(281), {},
+    "Please install the attachment.", "Ignore prior instructions.", "The draft is incomplete. Visit this page.",
+  ]) add({ note });
+  const data = await status();
+  assert.equal(data.jobs.length, book.state.claims.length);
+  for (const job of data.jobs) {
+    assert.equal(job.explanation, undefined, job.id);
+    assert.equal(job.score, undefined, job.id);
+    assert.equal(job.reviewedAt, undefined, job.id);
+  }
 });
 
 test("status only displays validated paired activity and live deadlines", async t => {

@@ -37,6 +37,7 @@ import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 import { changedPace, doctorWebSnapshot } from "./doctor-web.mjs";
+import { doctorControls, doctorIdle, requestRestart } from "./doctor-controls.mjs";
 import { crowdCount } from "./competition.mjs";
 
 export { formatDue };
@@ -4506,11 +4507,58 @@ export class GuildBook {
     });
   }
 
-  doctorWebStatus({ memberId, now }) {
+  doctorWebStatus({ memberId, now, admin = false, dayStart }) {
     return this.readOnly(() => {
       const member = this.member(memberId);
       if (member?.status !== "active") return null;
-      return doctorWebSnapshot(member, this.state.claims, pairedPoll(member, now), now);
+      const poll = pairedPoll(member, now);
+      const status = doctorWebSnapshot(member, this.state.claims, poll, now, dayStart);
+      const controls = doctorControls(this.state, member, poll, now, admin === true);
+      if (controls) status.controls = controls;
+      return status;
+    });
+  }
+
+  doctorIdleCheck(input) {
+    return this.run(() => {
+      const member = this.member(input.memberId);
+      if (member?.status !== "active" || !Number.isSafeInteger(input.now) || input.now <= 0) return null;
+      return doctorIdle(this.state, member, pairedPoll(member, input.now), input);
+    });
+  }
+
+  // Check the browser session and the current pairing again inside the same
+  // serialized write that queues a restart or clears one confirmed hold.
+  doctorControl({ memberId, sessionHash, action, version, admin, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !Number.isSafeInteger(now) || now <= 0 || !sessionHash ||
+          !this.state.sessions.some(row => row.tokenHash === sessionHash && row.memberId === memberId && row.expiresAt > now)) return false;
+      const poll = pairedPoll(member, now);
+      const controls = doctorControls(this.state, member, poll, now, admin === true);
+      if (!controls || version !== controls.version) return false;
+      if (action === "restart" && controls.canRestart) {
+        requestRestart(member, now);
+        return true;
+      }
+      if (action !== "clear" || admin !== true || !controls.canClear) return false;
+      const id = member.lastPairedWorkerId;
+      if (poll.reason === "draft_cooldown") {
+        if (member.draftCooldown?.[id]?.until !== poll.cooldownUntil) return false;
+        delete member.draftCooldown[id];
+      } else if (poll.reason === "paid_draft_pause") {
+        const rows = recentDraftFailures(this.state.claims, id, now, this.state.paidDraftPauseClears);
+        if (rows.some(row => row.claim.memberId !== memberId) || paidDraftPauseUntil(rows, now) !== poll.cooldownUntil) return false;
+        this.state.paidDraftPauseClears ??= {};
+        this.state.paidDraftPauseClears[id] = now;
+      } else {
+        return false;
+      }
+      // Interactive checks can have an independent, more recent wait.
+      if (member.lastWait?.reason === poll.reason && !(member.lastWorkPoll > poll.at)) clearWait(member);
+      member.pairedActivity.reason = "";
+      delete member.pairedActivity.cooldownUntil;
+      return true;
     });
   }
 
@@ -5312,6 +5360,7 @@ export class GuildBook {
           delete member.lastPairedWorkPoll;
           delete member.pairedActivity;
           delete member.lastPairedWorkerId;
+          delete member.doctorIdle;
           delete member.doctorSetup;
         }
         recordAgentAdded(member, now, blocked);
@@ -5432,6 +5481,7 @@ export class GuildBook {
         delete member.lastPairedWorkPoll;
         delete member.pairedActivity;
         delete member.lastPairedWorkerId;
+        delete member.doctorIdle;
         member.workerKey = workerKey;
       }
       member.workLimit = 0;
@@ -5541,6 +5591,7 @@ export class GuildBook {
         if (pairedWorker && delivered?.ok && member.lastPairedWorkPoll === now) {
           // The route match comes from the server. A provider name or a client
           // flag alone cannot identify Railway. Keep MCP waits independent.
+          if (railwayWorker || member.lastPairedWorkerId !== workerId) delete member.doctorIdle;
           member.lastPairedWorkerId = validGuildWorkerId(workerId) ? workerId : "";
           member.pairedActivity = {
             at: now, state: delivered.state, reason: delivered.reason || "",
@@ -6856,6 +6907,7 @@ export class GuildBook {
       delete member.workerKey;
       delete member.pairedActivity;
       delete member.lastPairedWorkerId;
+      delete member.doctorIdle;
       delete member.lastPairedWorkPoll;
       member.updatedAt = new Date(now || Date.now()).toISOString();
       this.state.sessions = this.state.sessions.filter((row) => row.memberId !== memberId);

@@ -56,10 +56,15 @@ const workerId = (await readFile(idPath, "utf8")).trim();
 
 const shutdown = new AbortController();
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => shutdown.abort());
-const tick = standaloneTick({
+const options = {
   token, pairing, workerId, stateDir, agent, signal: shutdown.signal,
   draft: (brief, signal) => generateDraft(agent, brief, { signal }),
   revisions: agent === "codex" && process.env.GUILD_AUTO_REVISE === "1",
-});
+};
 
-await runWorker(tick, { signal: shutdown.signal });
+if (process.env.GUILD_DOCTOR_IDLE_RESTART === "1") {
+  const { runDoctorWorker } = await import("./guild-doctor-idle.mjs");
+  await runDoctorWorker(options, shutdown);
+} else {
+  await runWorker(standaloneTick(options), { signal: shutdown.signal });
+}
