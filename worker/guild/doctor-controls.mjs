@@ -1,5 +1,6 @@
 // Only the paired process polls. The browser never supplies a worker, command,
 // process or service name. Keep only the latest request per pairing.
+import { needsEvidence } from "./doctor-retries.mjs";
 import { capacityFull, isActiveClaim } from "./capacity.mjs";
 import { sha256Hex } from "./proof.mjs";
 
@@ -71,7 +72,7 @@ function wakeRetry(state, member, poll, previous, bootId, now) {
   const live = queue.requests.find(row => Number.isSafeInteger(row?.at) && row.at >= poll.at &&
     row.at > (previous.wokeThrough || 0) && row.at <= now && Number.isSafeInteger(row.expiresAt) &&
     row.expiresAt > now && state.claims.some(c => c.id === row.claimId && c.memberId === member.id &&
-      c.workerId === queue.workerId && c.automatic === true && c.status === "rejected" && !c.retryOf));
+      c.workerId === queue.workerId && c.automatic === true && c.status === "rejected" && !c.retryOf && !needsEvidence(queue.issueEvidence, c)));
   if (!live || !canStop(state, member, poll, now) || capacityFull(member, state.claims, now)) return;
   member.doctorIdle.wokeThrough = now;
   return { ok: true, wake: true, boot_id: bootId, expiresAt: Math.min(live.expiresAt, now + 30000) };

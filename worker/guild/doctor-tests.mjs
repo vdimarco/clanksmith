@@ -10,14 +10,29 @@ const setup = " (possible setup failure)";
 
 // The runner reports observations, not an attestation. Return only local labels,
 // bounded counts and the validated checkout ID. Never echo filenames or output.
-function runSummary(text, issue) {
+const focusedScopes = new Map([
+  ["110837", "The checks covered the export request. They did not generate a CSV or compare its tax codes with Classic."],
+  ["110918", "The checks compared member data. They did not mount the page or count React renders during a rename."],
+  ["111264", "The checks simulated keyboard events. They did not unlock an iPhone or check whether the compose box stayed visible."],
+  ["110350", "The checks compared chart interaction logic. They did not display the chart in a browser or verify the visible legend."],
+]);
+
+export function focusedScope(source) {
+  const id = source?.issueUrl?.split("/").pop();
+  if (source?.repo?.toLowerCase() === "https://github.com/expensify/app" && source.ref === "main" &&
+      source.issueUrl === source.repo + "/issues/" + id && focusedScopes.has(id)) return focusedScopes.get(id);
+  return "These focused checks did not verify the reported behavior in the application.";
+}
+
+function runSummary(text, source) {
+  const issue = source.issueUrl.split("/").pop();
   // Custom checks append a free-form local observation. Retain only the
   // fixed command's check count when its test ID matches the assigned issue.
   const focused = /^Worker-authored offline fixture\. Ran node --test --test-concurrency=1 --test-reporter=tap ([1-9]\d{0,14})\.test\.cjs\. Both checks passed\. \S.*$/.exec(text);
   if (focused) {
     if (focused[1] !== issue) return;
     return { runner: "node", status: "passed", total: 2, passed: 2, failed: 0,
-      summary: "Two focused checks passed. This does not confirm a fix." };
+      coverage: "partial", summary: focusedScope(source) };
   }
 
   const custom = text.startsWith(fixture);
@@ -80,9 +95,13 @@ export function doctorTests(claim) {
   if (status === "It did not run the project’s tests.") tests = { status: "skipped" };
   else if (status === "No isolated test result could be verified.") tests = { status: "unavailable" };
   else if (status.startsWith(observed) && status.length <= observed.length + 600 && status === status.trimEnd()) {
-    tests = runSummary(status.slice(observed.length), draftSource.issueUrl.split("/").pop());
+    tests = runSummary(status.slice(observed.length), draftSource);
   }
   if (!tests) return;
+  if (tests.status === "passed" && !tests.coverage) {
+    tests.coverage = "partial";
+    tests.summary = "The selected tests passed. Their totals alone cannot establish whether the reported behavior occurred.";
+  }
   tests.commit = receipt[1];
   if (Number.isSafeInteger(submittedAt) && submittedAt > 0 && submittedAt <= 8640000000000000) tests.at = submittedAt;
   return tests;

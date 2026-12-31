@@ -11,6 +11,7 @@ const marker = "\n\nGuild Doctor checked out commit " + commit + " and supplied 
 const observed = "Isolated test observation: ";
 const node = "node --test on an offline source snapshot (src/private/name.test.js, more.test.js) ";
 const end = ". These counts alone do not establish reproduction.";
+const partial = {coverage:"partial", summary:"The selected tests passed. Their totals alone cannot establish whether the reported behavior occurred."};
 const success = node + "exited 0. Runner reported 2 tests, 2 passed, 0 failed" + end;
 const focused = "Worker-authored offline fixture. Ran node --test --test-concurrency=1 --test-reporter=tap 123.test.cjs. Both checks passed. Private observations stay in the draft.";
 
@@ -22,11 +23,11 @@ const parse = text => doctorTests(sample(observed + text));
 test("only a fixed set of worker-reported test fields leaves a submitted draft", () => {
   for (const status of ["submitted", "rejected", "accepted", "verified"]) {
     const claim = { ...sample(), status, privateNote: "private", hasPrivateResult: true };
-    assert.deepEqual(doctorTests(Object.freeze(claim)), { runner: "node", status: "passed", total: 2, passed: 2, failed: 0, commit, at });
+    assert.deepEqual(doctorTests(Object.freeze(claim)), { runner: "node", status: "passed", total: 2, passed: 2, failed: 0, ...partial, commit, at });
   }
   const stats = parse(focused);
   assert.deepEqual(stats, { runner: "node", status: "passed", total: 2, passed: 2, failed: 0,
-    summary: "Two focused checks passed. This does not confirm a fix.", commit, at });
+    coverage: "partial", summary: "These focused checks did not verify the reported behavior in the application.", commit, at });
   assert.doesNotMatch(JSON.stringify(stats), /private|123|fixture|\.cjs|github/i);
   assert.equal(parse(focused.replace("123", "456")), undefined);
   assert.equal(parse(focused.replace("Both checks passed.", "OK")), undefined);
@@ -56,7 +57,7 @@ test("separate runner failures from the Guild's draft decision", () => {
     { runner: "python", status: "failed", total: 3, passed: 1, failed: 1, errors: 1, commit, at });
   const jest = "Jest on an offline source snapshot (foo.test.ts) ";
   assert.deepEqual(parse(jest + "exited 0. Runner reported 1 test, 1 passed, 0 failed, 0 errors" + end),
-    { runner: "jest", status: "passed", total: 1, passed: 1, failed: 0, errors: 0, commit, at });
+    { runner: "jest", status: "passed", total: 1, passed: 1, failed: 0, errors: 0, ...partial, commit, at });
   const errors = "exited 1. Jest reported 3 suite loading or runtime errors. No reproduction established.";
   assert.deepEqual(parse(jest + errors), { runner: "jest", status: "failed", errors: 3, commit, at,
     summary: "Jest reported a loading or runtime error." });
@@ -91,5 +92,19 @@ test("reject malformed, overlong and contradictory receipts without copying text
     success.replace("2 tests", "2 test"), success.replace("2 passed", "02 passed"),
     success.replace("0 failed", "0 failed, 0 errors"), success.replace("node --test", "Jest")]) {
     assert.equal(parse(text), undefined);
+  }
+});
+
+test("issue-specific gaps apply only to the intended repository and fixture", () => {
+  const base = "https://github.com/Expensify/App";
+  for (const [id, gap] of [["110837",/CSV/], ["110918",/React/], ["111264",/iPhone/], ["110350",/browser/]]) {
+    const claim = sample(observed + focused.replace("123",id));
+    const report = (repo,ref="main") => doctorTests({...claim, draftSource:{kind:"issue", repo, issueUrl:repo+"/issues/"+id,ref}});
+    assert.match(report(base).summary,gap);
+    assert.equal(report(base).coverage,"partial");
+    assert.equal(report(base).passed,2);
+    assert.doesNotMatch(report(base).summary,/Private observations/);
+    assert.doesNotMatch(report(repo).summary,gap);
+    assert.doesNotMatch(report(base,"other").summary,gap);
   }
 });

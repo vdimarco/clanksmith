@@ -6,17 +6,8 @@ import { chromium } from "playwright";
 import { fileURLToPath } from "node:url";
 import { doctorWebSnapshot } from "./guild/doctor-web.mjs";
 
-test("Doctor charts all failed and rejected starts and drills down to matching explanations", async t => {
-  const now = Date.UTC(2026, 11, 30, 12);
-  const yesterday = Date.UTC(2026, 11, 29);
-  const member = { id: "demo", handle: "Alex" };
-  const claims = [
-    { id: "error", memberId: member.id, status: "failed", failReason: "model:timeout", claimedAt: yesterday },
-    { id: "review", memberId: member.id, status: "rejected", note: "Missing evidence.", claimedAt: yesterday },
-    ...Array.from({ length: 120 }, (_, i) =>
-      ({ id: "job-" + i, memberId: member.id, status: "accepted", claimedAt: now - i })),
-  ];
-  const origin = "https://example.test";
+const origin = "https://example.test";
+async function doctorPage(t, readStatus) {
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
     (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
   const browser = await chromium.launch({ executablePath });
@@ -27,13 +18,27 @@ test("Doctor charts all failed and rejected starts and drills down to matching e
     const url = new URL(route.request().url());
     if (url.origin !== origin || route.request().method() !== "GET") return route.abort();
     if (url.pathname === "/guild/app/status") {
-      const snapshot = doctorWebSnapshot(member, claims, null, now, Number(url.searchParams.get("day")));
+      const snapshot = readStatus(Number(url.searchParams.get("day")));
       return route.fulfill({ json: { ok: true, accountId: "demo", ...snapshot } });
     }
     const path = url.pathname === "/guild/app/" ? "/guild/app/index.html" : url.pathname;
     if (!/^\/(guild\/app\/|fonts\/)?[a-z0-9.-]+$/i.test(path)) return route.abort();
     return route.fulfill({ path: fileURLToPath(new URL("../site" + path, import.meta.url)) });
   });
+  return page;
+}
+
+test("Doctor charts all failed and rejected starts and drills down to matching explanations", async t => {
+  const now = Date.UTC(2026, 11, 30, 12);
+  const yesterday = Date.UTC(2026, 11, 29);
+  const member = { id: "demo", handle: "Alex" };
+  const claims = [
+    { id: "error", memberId: member.id, status: "failed", failReason: "model:timeout", claimedAt: yesterday },
+    { id: "review", memberId: member.id, status: "rejected", note: "Missing evidence.", claimedAt: yesterday },
+    ...Array.from({ length: 120 }, (_, i) =>
+      ({ id: "job-" + i, memberId: member.id, status: "accepted", claimedAt: now - i })),
+  ];
+  const page = await doctorPage(t, day => doctorWebSnapshot(member, claims, null, now, day));
   await page.goto(origin + "/guild/app/");
   const bars = page.locator("#bars button");
   const bar = bars.nth(5);
@@ -56,4 +61,43 @@ test("Doctor charts all failed and rejected starts and drills down to matching e
     assert.equal(await page.locator("#jobs li").count(), 1);
     assert.ok((await page.locator("#jobs").innerText()).includes(message));
   }
+});
+
+test("Doctor separates partial checks from review and keeps blocked retries out of the queue", async t => {
+  const partial = { status: "passed", coverage: "partial", total: 2, passed: 2, failed: 0, summary: "Only the request was tested." };
+  const rejected = { title: "Tax export", status: "rejected", explanation: "No CSV was generated.", tests: partial };
+  const retry = { state: "stopped", attempt: 1 };
+  const page = await doctorPage(t, () => ({
+    now: Date.now(), week: Array(7).fill(0), limit: "continuous",
+    retries: { enabled: true, queued: 0, running: 0, stopped: 1, needsEvidence: 1 },
+    jobs: [
+      { ...rejected, id: "old", explanation: "Original review.", tests: { ...partial, preflight: true },
+        retry: { ...retry, tests: partial, superseded: true, rejection: rejected.explanation } },
+      { ...rejected, id: "new", retry },
+      { id: "blocked", title: "Keyboard", status: "rejected", tests: { status: "skipped" },
+        retry: { state: "needs_evidence", attempt: 0, reason: "Waiting for an iOS test." } },
+      { id: "failed", title: "Failed checks", status: "submitted", tests: { status: "failed", coverage: "partial" } },
+    ],
+  }));
+  await page.goto(origin + "/guild/app/#activity/retries");
+  const filter = page.locator("#filter");
+  await filter.waitFor();
+  assert.match(await page.locator("#retry-counts").innerText(), /1 needs evidence/);
+  assert.equal(await page.locator(".job").count(), 2);
+  await filter.selectOption("needs-evidence");
+  await page.locator(".job").click();
+  assert.match(await page.locator("#content").innerText(), /Needs evidence.*Waiting for an iOS test/s);
+  assert.equal(await page.locator("#retry-now").count(), 0);
+  await page.locator("#dismiss").click();
+  await filter.selectOption("test-partial");
+  assert.equal(await page.locator(".job-tests").innerText(), "Partially tested");
+  await page.locator(".job").click();
+  assert.match(await page.locator("#content").innerText(), /No CSV was generated.*Partially tested.*Only the request was tested.*2 passed/s);
+  await page.locator("#dismiss").click();
+  await filter.selectOption("all");
+  await page.locator('[data-job="old"]').click();
+  assert.match(await page.locator("#content").innerText(), /Why the retry was rejected.*No CSV.*Retry tests.*original draft.*Original review.*Preflight tests · Partially tested/s);
+  await page.locator("#dismiss").click();
+  await filter.selectOption("test-failed");
+  assert.equal(await page.locator(".job-tests").innerText(), "Tests · failed");
 });

@@ -138,11 +138,11 @@ test("only an explicit paired automatic poll enables ongoing retries over HTTP",
   t.mock.method(globalThis, "fetch", () => assert.fail("no outbound requests"));
   const desk = { catalog: async () => jobs, run: (method, args) => book[method](args) };
   const env = { GUILD_DESK: { getByName: () => desk } };
-  const request = async (mode, flag) => {
+  const request = async (mode, flag, issueEvidence) => {
     const r = await handleGuild(new Request("https://example.test/guild/work/next", {
       method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({ worker_id: workerId, draft_only: true, source_drafts: mode,
-        retry_rejected: flag, retry_checks: [check] }),
+        retry_rejected: flag, retry_checks: [check], issue_evidence: issueEvidence }),
     }), env);
     assert.equal(r.status, 200);
   };
@@ -153,6 +153,13 @@ test("only an explicit paired automatic poll enables ongoing retries over HTTP",
   await request("automatic", true);
   const report = await book.doctorStatus({ memberId: member.id, jobs, now, includeJobs: true });
   assert.deepEqual(report.retries, { enabled: true, queued: 1, running: 0, stopped: 0, readyNow: 1, preflights: 1 });
+  book.state.claims[0].reviewBrief += requirement;
+  await request("automatic", true, "focused-v1");
+  const held = await book.doctorStatus({ memberId: member.id, jobs, now, includeJobs: true });
+  assert.equal(held.retries.needsEvidence, 1);
+  assert.equal(held.retries.readyNow, 0);
+  assert.equal(held.retries.queued, 0);
+  assert.equal(held.retries.focusedOnly, true);
 });
 
 test("cooldown takes precedence and a missing listing can return later", async () => {
@@ -381,4 +388,108 @@ test("a later change in the listing or another claim cannot inherit an early req
   assert.equal(view.retries.requested, undefined);
   assert(!view.jobs.some(j => j.retry?.canRetryNow));
   assert.equal(book.state.claims.length,2);
+});
+
+const evidence = {issueEvidence:"focused-v1"};
+const requirement = " Reproduce the problem locally. Write a private Guild write-up with what happened.";
+
+test("focused worker holds an unproven issue before a start, preserves manual access and continues ordinary work", async () => {
+  const {book,member,poll,jobs} = await fixture();
+  book.state.claims.length = 0;
+  jobs[0].workBrief += requirement;
+  assert.equal((await poll(now, evidence)).state,"waiting");
+  const listing = book.doctorListings(member,jobs,now)[0];
+  assert.equal(listing.workerReady,false);
+  assert.equal(listing.manualAllowed,true);
+  assert.match(listing.blockedReason,/evidence/i);
+  assert.equal((await book.doctorStart({memberId:member.id,jobs,jobId:job.id,mode:"worker",now})).code,"worker_blocked");
+  assert.equal(book.state.claims.length,0);
+  const url = repo + "/issues/778";
+  jobs.push({...job,id:"lead-1234567812345678",issueUrl:url,programUrl:url,sourceUrl:url});
+  assert.equal((await poll(now+1000,evidence)).job.id,jobs[1].id);
+  assert.equal(book.state.claims.length,1);
+});
+
+test("a queued early request cannot override missing evidence or spend a start after midnight", async t => {
+  const {book,prior,member,poll,status,post,check} = await pairedFixture(t);
+  prior.note="The returned draft verifies only the request and does not reproduce the missing tax code in a locally generated CSV.";
+  assert.equal((await post()).status,200);
+  assert.equal(member.doctorRetries.requests.length,1);
+  assert.equal((await poll(now,{...evidence,retryChecks:[check]})).state,"waiting");
+  assert.equal(member.doctorRetries.requests.length,0);
+  const view=await status(now);
+  assert.equal(view.jobs[0].retry.state,"needs_evidence");
+  assert.equal(view.jobs[0].retry.attempt,0);
+  assert.equal(view.jobs[0].retry.nextAt,undefined);
+  assert.equal(view.jobs[0].retry.canRetryNow,undefined);
+  assert.equal(view.jobs[0].tests.coverage,"partial");
+  assert.equal(view.retries.queued,0);
+  assert.equal(view.retries.needsEvidence,1);
+  assert.equal((await post()).status,409);
+  assert.equal((await poll(reset,evidence)).state,"waiting");
+  assert.equal(book.state.claims.length,1);
+  assert.equal(prior.status,"rejected");
+  assert.equal(member.workLimit,"continuous");
+});
+
+test("an uncovered requirement in a changed brief blocks an otherwise eligible retry", async () => {
+  const {poll,status,jobs}=await fixture();
+  jobs[0].workBrief += requirement;
+  await poll(now,evidence);
+  assert.equal((await status(now)).jobs[0].retry.state,"needs_evidence");
+  assert.equal((await poll(reset,evidence)).state,"waiting");
+  jobs[0].workBrief = job.workBrief;
+  assert.equal((await poll(reset+2000,evidence)).retry,true);
+});
+
+test("only a paired worker can return outstanding work for missing evidence and replay safely", async () => {
+  const {book, member, jobs, prior: old, poll} = await fixture();
+  book.state.claims.length = 0;
+  const prior = book.allocateAutomatic(member, {...jobs[0], workBrief:job.workBrief+requirement}, now-10, workerId, false, false, old.draftSource);
+  prior.doctorMode = "worker";
+  const handoff=await poll(now,evidence);
+  assert.equal(handoff.state,"assigned");
+  const args={action:"failed",reason:"needs_evidence",memberId:member.id,workerId,now:now+1,
+    claimId:prior.id,version:0,pairedWorker:true,attemptId:handoff.attemptId,requireIdentity:true};
+  assert.equal((await book.updateWorkerDraft({...args,pairedWorker:false})).ok,false);
+  assert.equal((await book.updateWorkerDraft({...args,attemptId:"stale"})).ok,false);
+  assert.equal(prior.status,"open");
+  assert.equal((await book.updateWorkerDraft(args)).released,true);
+  assert.equal((await book.updateWorkerDraft(args)).obsolete,true);
+  assert.equal(prior.status,"released");
+  assert.equal(member.draftCooldown,undefined);
+});
+
+test("a linked rejection uses the sanitized review for the new attempt and withholds private notes", async () => {
+  const {book,prior,poll,status} = await fixture();
+  await poll(now); await poll(reset);
+  const latest = book.state.claims.at(-1);
+  Object.assign(latest, {status:"rejected",reviewedAt:reset+100,note:"The app did not render the chart."});
+  const original = async () => (await status(reset+200,today)).jobs.find(j=>j.id===prior.id);
+  assert.equal((await original()).retry.rejection, latest.note);
+  latest.notePrivate = true;
+  assert.equal((await original()).retry.rejection,undefined);
+  latest.notePrivate = false; latest.note = "See https://example.com for details.";
+  assert.equal((await original()).retry.rejection,undefined);
+});
+
+test("an unsupported rework keeps the previous submission intact", async () => {
+  const { book, prior, poll } = await fixture();
+  Object.assign(prior, { status: "submitted", note: "", reviewedAt: 0, reviewBrief: prior.reviewBrief + requirement, grade: { score: 25 } });
+  const saved = { submittedAt: prior.submittedAt, note: "", grade: structuredClone(prior.grade) };
+  const original = prior.workResult;
+  assert.equal(book.reworkClaim({ claimId: prior.id, note: "Missing local reproduction.", now: now - 1000 }).ok, true);
+  prior.reworkPrior = saved;
+  assert.equal((await poll(now, evidence)).state, "waiting");
+  assert.equal(prior.status, "submitted");
+  assert.equal(prior.workResult, original);
+  assert.equal(prior.submittedAt, saved.submittedAt);
+  assert.equal(book.state.claims.length, 1);
+});
+
+test("a proposal and reproduction steps can still run on a focused worker", async () => {
+  const { book, jobs, poll } = await fixture();
+  book.state.claims.length = 0;
+  jobs[0].workBrief += " Include a local reproduction plan. Provide reproduction steps. No local reproduction required. Do not reproduce the issue locally.";
+  assert.equal((await poll(now, evidence)).state, "assigned");
 });

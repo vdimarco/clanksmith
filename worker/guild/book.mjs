@@ -37,7 +37,8 @@ import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 import { changedPace, doctorWebSnapshot, rejectionNote } from "./doctor-web.mjs";
-import { retrySession, retryPlan, rememberChecks, addRetryStatus, retryOptions, retryVersion, queuedRequests, sameDayListingHeld } from "./doctor-retries.mjs";
+import { focusedChecks } from "../../lib/guild-evidence.mjs";
+import { evidenceHold, needsEvidence, retrySession, retryPlan, rememberChecks, addRetryStatus, retryOptions, retryVersion, queuedRequests, sameDayListingHeld } from "./doctor-retries.mjs";
 import { doctorControls, doctorIdle, requestRestart } from "./doctor-controls.mjs";
 import { crowdCount } from "./competition.mjs";
 
@@ -4369,6 +4370,8 @@ export class GuildBook {
     // for explaining blockers only. The stale check below still blocks starts.
     const poll = pairedPoll(member, now);
     const capable = workerId && poll?.sourceDrafts && (!stale || poll.cooldownUntil);
+    const heldForEvidence = poll?.issueEvidence && workerId
+      ? retryPlan(member, claims, workerId, 0, issueFor) : null;
     const blockedAliases = new Set();
     const sources = capable ? draftSources(source, claims, now, blockedAliases) : new Map();
     const gates = {
@@ -4412,6 +4415,10 @@ export class GuildBook {
         return /^[A-Za-z][A-Za-z0-9_+-]*$/.test(tool) ? "Your worker is missing the required tool " + tool + "."
           : "Your worker is missing a tool this job requires.";
       }
+      const prior = retryPrior || heldForEvidence?.previous(job);
+      if (evidenceHold(poll?.issueEvidence, sources.get(job.id), job.workBrief) ||
+          (prior && needsEvidence(poll?.issueEvidence, prior)))
+        return "Needs evidence. This job requires a local reproduction beyond the worker’s focused tests. Use an interactive workspace.";
       if (stale) return "Waiting for your paired worker to check in.";
       return "";
     };
@@ -5601,7 +5608,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, sourceDrafts, retryRejected, retryChecks, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, sourceDrafts, retryRejected, retryChecks, issueEvidence, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -5654,6 +5661,7 @@ export class GuildBook {
             railway: railwayWorker === true,
             ...(sourceMode ? { sourceDrafts: sourceMode } : {}),
             ...(session ? { retryRejected: true } : {}),
+            ...(evidenceMode ? { issueEvidence: evidenceMode } : {}),
             ...(delivered.state === "waiting" && ["paid_draft_pause", "draft_cooldown"].includes(delivered.reason)
               && finiteUntil(delivered.cooldownUntil) > now ? { cooldownUntil: delivered.cooldownUntil } : {}),
           };
@@ -5693,6 +5701,7 @@ export class GuildBook {
       const routed = pairedDraft && railwayWorker === true;
       const sourceMode = pairedDraft && member.workerKey && !routed && ["automatic", "selected"].includes(sourceDrafts)
         ? sourceDrafts : undefined;
+      const evidenceMode = sourceMode && issueEvidence === focusedChecks ? focusedChecks : undefined;
       if (routed) {
         for (const row of this.state.claims) {
           if (row.memberId === memberId && row.workerId === workerId && isMarketDraft(row))
@@ -5713,6 +5722,8 @@ export class GuildBook {
       const session = sourceMode === "automatic" && retryRejected === true ? retrySession(member, workerId, now) : null;
       const retries = session ? retryPlan(member, this.state.claims, workerId, session.since, issueFor) : null;
       if (session) {
+        if (evidenceMode) session.issueEvidence = evidenceMode;
+        else delete session.issueEvidence;
         rememberChecks(session, retryChecks, retries, now);
         if (session.requests) session.requests = queuedRequests(session, retries, now);
       }
@@ -5790,6 +5801,13 @@ export class GuildBook {
         return true;
       };
       const servable = (row) => row.status === "open" && !isPendingReview(row) && !stalled(row) && !this.isClosedJob(row.sourceJobId || row.jobId);
+      // A review can return a draft independently of the retry queue.
+      // Preserve the previous submission when this worker cannot add evidence.
+      if (evidenceMode) for (const claim of claims) {
+        if (claim.workerId === workerId && servable(claim) && reworkHandoff(claim) &&
+            needsEvidence(evidenceMode, claim) && claim.reworkPrior && !supervisedAttempt(claim, now))
+          keepDeclinedReworkDraft(claim, "The worker cannot verify the required application behavior.", now);
+      }
       const visible = (row) => canServe(row) && servable(row) && !hiddenRework(row);
       const reworkOpen = claims.find((row) => visible(row) && reworkHandoff(row));
       let open = reworkOpen || claims.find(visible);
@@ -5839,7 +5857,8 @@ export class GuildBook {
       const day = Math.floor(now / 86400000);
       if (revisions) {
         const pending = claims.filter(c => c.workerId === workerId && c.status === "submitted" &&
-          activeRevision(c, now) && revisionAllowed(this.state, c) && compatibleClaim(c));
+          activeRevision(c, now) && revisionAllowed(this.state, c) && compatibleClaim(c) &&
+          !evidenceHold(evidenceMode, c.draftSource, c.reviewBrief, c.revisionRequest?.feedback));
         const used = member.revisionBudget?.day === day ? member.revisionBudget.used : 0;
         const claim = pending.find(c => c.revisionRequest.startedAt) || ((member.workLimit === "continuous" || used < Math.min(2, member.workLimit)) && pending[0]);
         if (claim) {
@@ -5925,8 +5944,18 @@ export class GuildBook {
       const priority = new Map();
       const requested = new Map(session?.requests?.map((r, i) => [r.claimId, i]));
       const available = [];
+      const missingEvidence = new Set();
+      const previousIssues = evidenceMode ? retryPlan(member, this.state.claims, workerId, 0, issueFor) : null;
       for (const { job: candidate } of ranked) {
         const prior = retries?.previous(candidate);
+        // Keep the prior in the plan so it cannot fall through to ordinary
+        // pickup, including when another listing points to the same issue.
+        const earlier = prior || previousIssues?.previous(candidate);
+        if (evidenceHold(evidenceMode, sources.get(candidate.id), candidate.workBrief) ||
+            (earlier && needsEvidence(evidenceMode, earlier))) {
+          if (prior) missingEvidence.add(prior.id);
+          continue;
+        }
         if (!prior) available.push(candidate);
         else if (candidate.open !== false && !excludedDraftTopic(candidate) &&
                  retries.matches(candidate, sources.get(candidate.id), prior))
@@ -5988,9 +6017,12 @@ export class GuildBook {
         // Record only blocked prior IDs and fixed codes. App refreshes must
         // never fetch a fresh catalog or mutate assignment state.
         session.blocks = [];
+        if (session.requests && missingEvidence.size)
+          session.requests = session.requests.filter(row => !missingEvidence.has(row.claimId));
         for (const [id, prior] of retries.pending) {
           if (prior.retryOf || ready.has(id)) continue;
-          if (!eligibleIds.has(id)) session.blocks.push([prior.id, "unavailable"]);
+          if (missingEvidence.has(prior.id)) session.blocks.push([prior.id, "evidence"]);
+          else if (!eligibleIds.has(id)) session.blocks.push([prior.id, "unavailable"]);
           else session.blocks.push([prior.id, "held"]);
           if (session.blocks.length >= 100) break;
         }
@@ -6078,6 +6110,7 @@ export class GuildBook {
               && !automaticReviewHold(this.state, claim)
               && !independentReviewStatus(claim, member, now)
               && compatibleClaim(claim)
+              && !needsEvidence(evidenceMode, claim)
               && !claimMatchesLive(claim, liveIds)
               && !this.isClosedJob(claim.sourceJobId || claim.jobId)
               && !passedRework.has(claim.id)
@@ -6415,6 +6448,27 @@ export class GuildBook {
         if (reason === "saved_plan_unavailable" && !version && claim.savedCheckAt && canCheckSaved(claim, now)) {
           claim.savedCheckEnded = now;
           return { ok: true };
+        }
+        if (reason === "needs_evidence") {
+          // Drain a reservation made just before the worker upgraded. This is
+          // neither a provider failure nor a new retry. Verify ownership and
+          // the actual requirement independently of the returned reason code.
+          const member = this.member(memberId);
+          const mode = member?.lastPairedWorkerId === workerId && pairedPoll(member, now)?.issueEvidence;
+          if (!pairedWorker || !evidenceHold(mode, claim.draftSource, claim.reviewBrief,
+            version ? request?.feedback : claim.note)) return { ok: false, error: "Unexpected evidence hold." };
+          if (version) {
+            if (!activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
+              return { ok: true, obsolete: true };
+            request.failure = reason;
+          } else {
+            if (claim.status !== "open") return { ok: true, obsolete: true };
+            if (!keepDeclinedReworkDraft(claim, "Application evidence is unavailable.", now)) {
+              releaseToQueue(this.state, claim, now, "Released. The required application behavior could not be verified.", { email: false });
+              claim.releaseReason = reason;
+            }
+          }
+          return { ok: true, released: true };
         }
         if (!["model_failed", "interrupted", "quality_failed"].includes(reason)) return { ok: false, error: "Invalid failure reason." };
         if (version) {
