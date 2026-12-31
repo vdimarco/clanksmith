@@ -73,7 +73,7 @@ $("dismiss").onclick = () => sheet.close();
 sheet.addEventListener("close", () => {
   $("content").replaceChildren();
   $("choices").replaceChildren();
-  $("dialog-title").textContent = "";
+  $("dialog-title").textContent = "Guild Doctor";
 });
 
 let data, read, writing = false, receivedAt = 0, checkedAt = 0, count = 15;
@@ -357,13 +357,13 @@ function cancelRead() {
 window.addEventListener("offline", () => { cancelRead(); welcome(false); });
 window.addEventListener("online", () => refresh());
 window.addEventListener("pagehide", () => { cancelRead(); clearPrivate(); });
-window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refresh();
+  if (!document.hidden) void refresh();
 });
 setInterval(() => {
   if (document.hidden || sheet.open || writing || read) return;
-  if (Date.now() - checkedAt >= 60000) refresh();
+  if (Date.now() - checkedAt >= 60000) void refresh();
   else if (data) renderWorker();
 }, 15000);
-refresh();
+void refresh();
