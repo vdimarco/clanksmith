@@ -1,3 +1,4 @@
+import { doctorTests } from "./doctor-tests.mjs";
 import { isActiveClaim } from "./capacity.mjs";
 import { sanitizeShortCopy } from "./agent-copy.mjs";
 import { privateDetails } from "./review-input.mjs";
@@ -77,7 +78,7 @@ const FAILURES = new Map([
 
 // Rejection notes are visible in member history. Withhold the entire note
 // if it includes private details, outbound directions or unsafe content.
-function rejectionNote(value) {
+export function rejectionNote(value) {
   if (typeof value !== "string" || value.length > 280) return "";
   const text = value.normalize("NFKC").trim();
   if (privateDetails(text) || /[@<>{}\x60\\\r\n]|:\/\/|\bwww\.|\b[\w-]+\.[a-z]{2,}\b|\b[a-f\d]{16,}\b/i.test(text) ||
@@ -92,6 +93,8 @@ function outcome(claim, status, now) {
       claim.practice || claim.prizeProject || claim.fairGame || isMarketDraft(claim) || isMaintenance(claim) ||
       ["private", "restricted"].includes(claim.nexusReview?.state)) return {};
   const result = {};
+  const tests = doctorTests(claim);
+  if (tests) result.tests = tests;
   if (status === "failed") {
     result.explanation = FAILURES.get(claim.failReason) || FAILURES.get(claim.note) || "The worker could not finish the draft.";
   } else if (status === "expired") {

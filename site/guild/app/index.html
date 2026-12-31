@@ -81,6 +81,11 @@
           <h2 id="history-title">Recent jobs</h2>
           <a id="all" href="#activity">View all <i data-icon="arrow"></i></a>
         </div>
+        <a id="retry-summary" href="#activity/retries" hidden>
+          <i data-icon="refresh"></i>
+          <span><strong id="retry-mode"></strong><span id="retry-counts"></span></span>
+          <i data-icon="next"></i>
+        </a>
         <div id="day-summary" hidden></div>
         <div id="filters" hidden>
           <label><i data-icon="search"></i><input id="query" type="search" placeholder="Search jobs" aria-label="Search jobs" maxlength="120" autocomplete="off"></label>
@@ -89,6 +94,10 @@
             <option value="submitted">Submitted</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option>
             <option value="failed">Failed</option><option value="released">Released</option>
             <option value="expired">Expired</option><option value="other">Other</option>
+            <optgroup label="Worker activity">
+              <option value="retries">Retries</option><option value="tests">Test results</option>
+              <option value="test-failed">Failed tests</option>
+            </optgroup>
           </select>
           <select id="sort" aria-label="Sort jobs">
             <option value="activity">Latest activity</option><option value="newest">Newest start</option>
