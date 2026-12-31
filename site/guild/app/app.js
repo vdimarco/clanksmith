@@ -487,7 +487,21 @@ function renderJobs() {
   list.replaceChildren(...jobs.slice(0, activity ? count : 4).map(jobRow));
   if (focusId) Array.from(list.querySelectorAll("button")).find(b => b.dataset.job === focusId)?.focus({preventScroll:true});
   $("more").hidden = !activity || count >= jobs.length;
-  $("clear").hidden = !activity || jobs.length > 0 || (!term && filter === "all");
+  const firstCheck = !data.jobs.length && !data.jobCount && !data.selectedDay && data.paired && !data.lastPoll;
+  $("clear").hidden = firstCheck || !activity || jobs.length > 0 || (!term && filter === "all");
+  if (firstCheck) {
+    // Never infer a different identity or look up another member. Keep the
+    // visible account and the existing, verified sign-in flow together.
+    const box = $("empty");
+    const current = data.handle ? "Signed in as " + data.handle : "Your Guild account";
+    if (box.querySelector("strong")?.textContent !== current) {
+      box.replaceChildren(el("strong", current),
+        el("span", "No worker has checked in here yet. If your worker is already running, check that you used the same email on both devices."),
+        link("Switch account", "/guild/switch"));
+    }
+    box.hidden = false;
+    return;
+  }
   note("empty", jobs.length ? "" : activity && !term && filter === "retries" ? "No retries in this history." :
     activity && !term && filter === "tests" ? "No test results in this history." :
     data.jobs.length ? "No jobs match these filters." : data.selectedDay ? "No jobs started on this day." : "Your assignments will appear here when you pick up work.");
@@ -554,7 +568,7 @@ function clearPrivate() {
   resetFilters();
   $("member").hidden = nav.hidden = $("account").hidden = true;
   $("account").textContent = "";
-  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources", "control-status", "day-summary", "matches", "breakdown", "retry-mode", "retry-counts"]) $(id).replaceChildren();
+  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources", "control-status", "day-summary", "matches", "empty", "breakdown", "retry-mode", "retry-counts"]) $(id).replaceChildren();
   document.title = "Guild Doctor";
 }
 function welcome(signIn) {
@@ -709,7 +723,8 @@ $("account").onclick = () => {
     ["Automatic starts today", String(data.startsToday)],
     ["Next check due", data.cooldownUntil > now() && date(data.cooldownUntil)],
   ]), el("p", "Daily totals reset at midnight UTC. Keep the paired worker running to pick up jobs." +
-    (data.retries?.enabled ? " Automatic retries use the same allowance and pause with pickup." : ""))],
+    (data.retries?.enabled ? " Automatic retries use the same allowance and pause with pickup." : "")),
+    link("Switch account", "/guild/switch")],
   [link("Guild dashboard", "/guild/dashboard"), link("Work settings", "/guild#capacity", true)]);
 };
 
