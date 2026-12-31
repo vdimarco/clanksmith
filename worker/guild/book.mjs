@@ -36,7 +36,8 @@ import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
-import { changedPace, doctorWebSnapshot } from "./doctor-web.mjs";
+import { changedPace, doctorWebSnapshot, rejectionNote } from "./doctor-web.mjs";
+import { retrySession, retryPlan, rememberChecks, addRetryStatus } from "./doctor-retries.mjs";
 import { doctorControls, doctorIdle, requestRestart } from "./doctor-controls.mjs";
 import { crowdCount } from "./competition.mjs";
 
@@ -1170,6 +1171,7 @@ function publicClaim(claim, member, now = Date.now(), ownerHold = "") {
   delete view.marketTask;
   delete view.marketVersion;
   delete view.issueUrl;
+  delete view.retryOf;
   delete view.workHolds;
   delete view.giveUp;
   delete view.offerMark;
@@ -4016,6 +4018,13 @@ function compatibleDraft(job) {
     (job?.draftCompatible === true || Boolean(job?.research && job.experiment));
 }
 
+function excludedDraftTopic(job) {
+  return jobSkillTags(job).includes("security") ||
+      job.skills?.includes?.("security") ||
+      /(?:vulnerab|bug[ -]?bount|exploit|pentest|penetration test|proof of concept|security|audit|cryptanaly|attack|malware|breach|brute[ -]?force|immunefi|hackenproof|hackerone|bugcrowd|sherlock\.xyz|code4rena|cantina\.xyz|(?:gld|gwr|gwc)_)/i
+        .test([job.title, job.task, job.scope, job.workBrief, job.programUrl, job.repo].join(" "));
+}
+
 // Only a public software issue or a build contest with a verified project
 // page can become a private source-assisted proposal. No commands from the
 // listing go to Git or to a shell.
@@ -4027,10 +4036,7 @@ function draftSource(job) {
   const pipeline = /^gh-expensify-[1-9]\d*$/.test(job.id) && !job.kind;
   const contest = job.kind === "contest";
   if (!pipeline && !contest && job.kind !== "code_bounty") return;
-  if ((!contest && job.testMode !== "local") || jobSkillTags(job).includes("security") ||
-      job.skills?.includes?.("security") ||
-      /(?:vulnerab|bug[ -]?bount|exploit|pentest|penetration test|proof of concept|security|audit|cryptanaly|attack|malware|breach|brute[ -]?force|immunefi|hackenproof|hackerone|bugcrowd|sherlock\.xyz|code4rena|cantina\.xyz|(?:gld|gwr|gwc)_)/i
-        .test([job.title, job.task, job.scope, job.workBrief, job.programUrl, job.repo].join(" "))) return;
+  if ((!contest && job.testMode !== "local") || excludedDraftTopic(job)) return;
   const { repo, issueUrl, programUrl, reviewRef } = workspaceListing(job);
   // Reject unsafe or abbreviated pins instead of silently reviewing HEAD.
   const commit = job.commit || job.sha;
@@ -4513,6 +4519,7 @@ export class GuildBook {
       if (member?.status !== "active") return null;
       const poll = pairedPoll(member, now);
       const status = doctorWebSnapshot(member, this.state.claims, poll, now, dayStart);
+      addRetryStatus(status, member, this.state.claims, poll, now, issueFor);
       const controls = doctorControls(this.state, member, poll, now, admin === true);
       if (controls) status.controls = controls;
       return status;
@@ -4579,12 +4586,19 @@ export class GuildBook {
       const staleCapacityWait = member.lastWait?.reason === "capacity_full" && row.hold !== "capacity_full";
       const waitReason = staleCapacityWait ? "" : member.lastWait?.reason || "";
       const poll = pairedPoll(member, at);
+      const progress = { jobs: [] };
+      if (includeJobs && member.doctorRetries) {
+        progress.jobs = doctorWebSnapshot(member, this.state.claims, poll, at).jobs;
+        addRetryStatus(progress, member, this.state.claims, poll, at, issueFor);
+      }
       const code = value => typeof value === "string" && /^[a-z_]{1,55}$/.test(value) ? value : "";
       return {
         ok: true,
         now: at,
         accountLabel: /^[A-Za-z0-9_.-]{1,64}$/.test(member.handle || "") ? member.handle : "",
         ...(includeJobs ? { jobBoard: this.doctorJobBoard(memberId, jobs, at) } : {}),
+        ...(progress.retries ? { retries: { ...progress.retries,
+          preflights: progress.jobs.filter(job => job.tests?.preflight).length } } : {}),
         payoutSet: Boolean(String(member.payout || "").trim()),
         payoutSource: member.payoutSource || "",
         agent: {
@@ -5359,6 +5373,7 @@ export class GuildBook {
         if (member.workerKey !== connection.slice(4)) {
           delete member.lastPairedWorkPoll;
           delete member.pairedActivity;
+          delete member.doctorRetries;
           delete member.lastPairedWorkerId;
           delete member.doctorIdle;
           delete member.doctorSetup;
@@ -5480,6 +5495,7 @@ export class GuildBook {
         recordAgentAdded(member, now, blocked);
         delete member.lastPairedWorkPoll;
         delete member.pairedActivity;
+        delete member.doctorRetries;
         delete member.lastPairedWorkerId;
         delete member.doctorIdle;
         member.workerKey = workerKey;
@@ -5554,7 +5570,7 @@ export class GuildBook {
     });
   }
 
-  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, sourceDrafts, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
+  nextWork({ memberId, jobs, marketTickets = [], fairGameJobs = [], feedScan, railwayWorker = false, feedEnabled = false, savedPlan = false, sourceDrafts, retryRejected, retryChecks, now, workerId = "mcp", revisions = false, pairedWorker = false, allowOnboarding = false, draftOnly = false, catalogAvailable = true, requireWorkerId = false, tools }) {
     return this.run(() => {
       closeDeclinedNotOpen(this.state, now);
       let serveReasons = null;
@@ -5565,6 +5581,14 @@ export class GuildBook {
         if (sourceMode && (result.state === "assigned" || result.state === "revision")) {
           const held = this.state.claims.find(row => row.id === result.claimId && row.memberId === memberId);
           if (held?.draftSource) next = { ...result, job: { ...result.job, source: held.draftSource } };
+          if (held?.retryOf && result.state === "assigned" && !result.reworkNote) {
+            const prior = this.state.claims.find(c => c.id === held.retryOf && c.memberId === memberId &&
+              c.workerId === workerId && c.sourceJobId === held.sourceJobId && c.status === "rejected");
+            const note = prior && !prior.notePrivate && !prior.privateNote && !prior.private && !prior.hidden &&
+              !prior.ownerOnly && !prior.reviewStatus?.ownerOnly && !["private", "restricted"].includes(prior.nexusReview?.state)
+              ? rejectionNote(prior.note) : "";
+            next = { ...next, retry: true, ...(note ? { reworkNote: note } : {}) };
+          }
         }
         if (next?.state === "assigned") {
           const claim = this.state.claims.find((row) => row.id === next.claimId);
@@ -5592,11 +5616,13 @@ export class GuildBook {
           // The route match comes from the server. A provider name or a client
           // flag alone cannot identify Railway. Keep MCP waits independent.
           if (railwayWorker || member.lastPairedWorkerId !== workerId) delete member.doctorIdle;
+          if (session) member.doctorRetries = session;
           member.lastPairedWorkerId = validGuildWorkerId(workerId) ? workerId : "";
           member.pairedActivity = {
             at: now, state: delivered.state, reason: delivered.reason || "",
             railway: railwayWorker === true,
             ...(sourceMode ? { sourceDrafts: sourceMode } : {}),
+            ...(session ? { retryRejected: true } : {}),
             ...(delivered.state === "waiting" && ["paid_draft_pause", "draft_cooldown"].includes(delivered.reason)
               && finiteUntil(delivered.cooldownUntil) > now ? { cooldownUntil: delivered.cooldownUntil } : {}),
           };
@@ -5653,6 +5679,9 @@ export class GuildBook {
       const pool = withResearchGeneration(list, this.state.claims).filter((job) => proximityAssignable(job, this.state.claims) && !alreadyDrafted(job));
       const catalog = [...commissions, ...pool, ...list];
       const sources = sourceMode === "automatic" && catalogAvailable ? draftSources(list, this.state.claims, now) : new Map();
+      const session = sourceMode === "automatic" && retryRejected === true ? retrySession(member, workerId, now) : null;
+      const retries = session ? retryPlan(member, this.state.claims, workerId, session.since, issueFor) : null;
+      if (session) rememberChecks(session, retryChecks, retries, now);
       const compatibleOffer = job => compatibleDraft(job) || sources.has(job.id);
       // A source assignment belongs to the paired worker that accepted it.
       // Text-only clients cannot take over on resume, rework or revision.
@@ -5857,7 +5886,20 @@ export class GuildBook {
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleOffer(row))),
         member, offerContext, commissions,
       );
-      const available = ranked.map((row) => row.job);
+      // Stable partition inside the normal scheduler. Filter exhausted and
+      // changed listings out of ordinary pickup too, including issue aliases.
+      const priority = new Map();
+      const available = [];
+      for (const { job: candidate } of ranked) {
+        const prior = retries?.previous(candidate);
+        if (!prior) available.push(candidate);
+        else if (!excludedDraftTopic(candidate) && retries.matches(candidate, sources.get(candidate.id), prior))
+          priority.set(candidate, prior);
+      }
+      if (priority.size) {
+        const firstPublic = available.findIndex(row => !row.commissioned);
+        available.splice(firstPublic < 0 ? available.length : firstPublic, 0, ...priority.keys());
+      }
       const cooled = workerOnDraftCooldown(member, workerId, now);
       // No external lead or review is created by an owner request. A private
       // maintenance proposal comes last and consumes the usual start slot.
@@ -5896,6 +5938,19 @@ export class GuildBook {
       const failureHolds = failureHoldsByJob(this.state, now);
       const failureHeld = (id) => failureHolds.has(bareJobId(id));
       const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id);
+      if (session) {
+        const eligibleIds = new Set([...priority.keys()].map(row => row.id));
+        const ready = new Set([...priority.keys()].filter(canTake).map(row => row.id));
+        // Record only blocked prior IDs and fixed codes. App refreshes must
+        // never fetch a fresh catalog or mutate assignment state.
+        session.blocks = [];
+        for (const [id, prior] of retries.pending) {
+          if (prior.retryOf || ready.has(id)) continue;
+          if (!eligibleIds.has(id)) session.blocks.push([prior.id, "unavailable"]);
+          else if (Math.floor(prior.claimedAt / 86400000) < day) session.blocks.push([prior.id, "held"]);
+          if (session.blocks.length >= 100) break;
+        }
+      }
       const paidReady = ranked.some((row) => payerOffer(row) && canTake(row.job));
       const paidBeforePlan = plans.length && ranked.some(({ job }) => (job.commissioned || paidBoardJob(job)) && canTake(job));
       const offerEv = new Map(ranked.map((row) => [String(row.job?.id), row.ev || 0]));
@@ -6047,6 +6102,7 @@ export class GuildBook {
       }
       clearWait(member);
       const stored = this.allocateAutomatic(member, job, now, workerId, revisions, privateJobs.has(job.id), sources.get(job.id));
+      if (priority.has(job)) stored.retryOf = priority.get(job).id;
       serveAutomatic(stored, now);
       if (isMarketDraft(job)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });
@@ -6906,6 +6962,7 @@ export class GuildBook {
       member.revealToken = "";
       delete member.workerKey;
       delete member.pairedActivity;
+      delete member.doctorRetries;
       delete member.lastPairedWorkerId;
       delete member.doctorIdle;
       delete member.lastPairedWorkPoll;

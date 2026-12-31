@@ -78,7 +78,7 @@ sheet.addEventListener("close", () => {
 
 let data, read, writing = false, receivedAt = 0, checkedAt = 0, count = 15;
 const selectedDay = () => /^#activity\/\d{13}$/.test(location.hash) ? Number(location.hash.slice(10)) : null;
-const onActivity = () => location.hash === "#activity" || selectedDay() !== null;
+const onActivity = () => location.hash === "#activity" || location.hash === "#activity/retries" || selectedDay() !== null;
 const now = () => data.now + Math.max(0, Date.now() - receivedAt);
 const day = 86400000;
 const dateTime = new Intl.DateTimeFormat(undefined, {dateStyle:"medium", timeStyle:"short"});
@@ -262,8 +262,66 @@ const statuses = {
 const jobState = job => Object.hasOwn(statuses, job.status) ? statuses[job.status] : ["Unknown", ""];
 const jobMode = job => job.automatic ? "Automatic" : "Manual";
 const jobTitle = job => job.title.replace(/^Proposal draft:\s*/i, "") || "Guild assignment";
+const retryStates = {
+  queued: "Queued", waiting: "Waiting", running: "Running", submitted: "Submitted",
+  accepted: "Accepted", stopped: "Stopped", paused: "Paused", unavailable: "Unavailable",
+};
+const testStates = {
+  passed: "Passed", failed: "Failed", timeout: "Timed out", unavailable: "Unavailable",
+  unverified: "Unverified", skipped: "Skipped",
+};
+const hasRetry = job => Object.hasOwn(retryStates, job.retry?.state);
+const hasTests = job => Object.hasOwn(testStates, job.tests?.status);
+const validCount = n => Number.isSafeInteger(n) && n >= 0;
+function retrySummary() {
+  const r = data.retries;
+  const area = $("retry-summary");
+  area.hidden = !r || data.selectedDay != null || ![r.queued, r.running, r.stopped].every(validCount);
+  if (area.hidden) return;
+  const mode = !r.enabled ? "off" : !data.limit ? "paused" : "on";
+  $("retry-mode").textContent = "Automatic retries " + mode;
+  $("retry-counts").replaceChildren(el("span", r.queued + " queued"), " · ", el("span", r.running + " running"),
+    " · ", el("span", r.stopped + " stopped"));
+  const filtered = onActivity() && $("filter").value === "retries";
+  area.href = filtered ? "#activity" : "#activity/retries";
+  area.title = filtered ? "Show all jobs" : "Show retry history";
+}
+function testLabel(t) {
+  const prefix = t.preflight ? "Preflight" : "Tests";
+  if (t.status === "passed" && t.total > 0 && validCount(t.total) && validCount(t.passed))
+    return prefix + " · " + t.passed + "/" + t.total + " passed";
+  return prefix + " · " + testStates[t.status].toLowerCase();
+}
+function retryDetail(retry) {
+  const box = el("section", "", "retry-detail");
+  const attempt = validCount(retry.attempt) && retry.attempt ? " " + retry.attempt : "";
+  box.append(el("h3", "Retry" + attempt + " · " + retryStates[retry.state]));
+  if (retry.reason) box.append(el("p", retry.reason));
+  if (retry.nextAt || retry.updatedAt) box.append(info([
+    ["Eligible from", date(retry.nextAt)], ["Updated", date(retry.updatedAt)],
+  ]));
+  return box;
+}
+function testDetail(t) {
+  const box = el("section", "", "test-detail");
+  const runners = { node: "Node.js", jest: "Jest", python: "Python" };
+  const result = [["total", t.total], ["passed", t.passed], ["failed", t.failed], [t.errors === 1 ? "error" : "errors", t.errors]]
+    .filter(([, value]) => validCount(value)).map(([key, value]) => value + " " + key).join(" · ");
+  box.append(el("h3", (t.preflight ? "Preflight tests" : "Isolated tests") + " · " + testStates[t.status]));
+  if (result) box.append(el("p", result, "test-counts"));
+  if (t.summary) box.append(el("p", t.summary));
+  if (t.preflight) box.append(el("p", "The worker ran these checks separately from the original draft."));
+  box.append(info([
+    ["Runner", Object.hasOwn(runners, t.runner) && runners[t.runner]],
+    ["Commit", /^[\da-f]{40}$/i.test(t.commit) && t.commit.slice(0, 12)],
+    ["Reported", date(t.at)],
+  ]));
+  return box;
+}
 function jobDetails(job) {
   const details = [];
+  if (hasRetry(job)) details.push(retryDetail(job.retry));
+  if (hasTests(job)) details.push(testDetail(job.tests));
   if (job.explanation) {
     const reason = el("div", "", "explanation");
     reason.append(el("strong", job.status === "rejected" ? "Why it was rejected" : "What happened"),
@@ -274,7 +332,7 @@ function jobDetails(job) {
     ["Status", jobState(job)[0]], ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
     ["Submitted", date(job.submittedAt)], ["Reviewed", date(job.reviewedAt)],
     ["Review score", Number.isFinite(job.score) ? job.score + " / 100" : ""], ["Due", job.status === "open" && date(job.expiresAt)],
-  ])], [link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true)]);
+  ])], [button("Done", () => sheet.close()), link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true)]);
 }
 function jobRow(job) {
   const [label, tone] = jobState(job);
@@ -289,6 +347,16 @@ function jobRow(job) {
   symbol.append(icon(type));
   const stamp = Math.max(job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
   copy.append(el("strong", name), el("small", jobMode(job) + (stamp ? " · " + age(now() - stamp) : "")));
+  if (hasRetry(job) || hasTests(job)) {
+    const activity = el("span", "", "job-activity");
+    if (hasRetry(job)) activity.append(el("span", "Retry " + retryStates[job.retry.state].toLowerCase(), "job-retry"));
+    if (hasTests(job)) {
+      const result = el("span", testLabel(job.tests), "job-tests");
+      result.dataset.result = job.tests.status;
+      activity.append(result);
+    }
+    copy.append(activity);
+  }
   if (job.explanation && onActivity()) copy.append(el("span", job.explanation, "row-detail"));
   const tag = el("span", label, "status");
   tag.dataset.tone = tone;
@@ -300,11 +368,14 @@ function renderJobs() {
   if (!data) return;
   const activity = onActivity();
   const filter = $("filter").value, term = $("query").value.trim().toLowerCase();
+  retrySummary();
   const mode = activity ? $("sort").value : "activity";
   const jobs = data.jobs.filter(job => {
     const status = jobState(job)[2] || (Object.hasOwn(statuses, job.status) ? job.status : "other");
-    return !activity || ((filter === "all" || filter === status) &&
-      (jobTitle(job) + " " + (job.explanation || "")).toLowerCase().includes(term));
+    const match = filter === "all" || filter === status || (filter === "retries" && hasRetry(job)) ||
+      (filter === "tests" && hasTests(job)) || (filter === "test-failed" && job.tests?.status === "failed");
+    return !activity || (match && [jobTitle(job), job.explanation, job.retry?.state, job.retry?.reason,
+      job.tests?.status, job.tests?.summary].join(" ").toLowerCase().includes(term));
   });
   const latest = job => Math.max(job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
   const compare = {
@@ -325,7 +396,9 @@ function renderJobs() {
   if (focusId) Array.from(list.querySelectorAll("button")).find(b => b.dataset.job === focusId)?.focus({preventScroll:true});
   $("more").hidden = !activity || count >= jobs.length;
   $("clear").hidden = !activity || jobs.length > 0 || (!term && filter === "all");
-  note("empty", jobs.length ? "" : data.jobs.length ? "No jobs match these filters." : data.selectedDay ? "No jobs started on this day." : "Your assignments will appear here when you pick up work.");
+  note("empty", jobs.length ? "" : activity && !term && filter === "retries" ? "No retries in this history." :
+    activity && !term && filter === "tests" ? "No test results in this history." :
+    data.jobs.length ? "No jobs match these filters." : data.selectedDay ? "No jobs started on this day." : "Your assignments will appear here when you pick up work.");
 }
 function renderView() {
   if (!data) return;
@@ -336,6 +409,7 @@ function renderView() {
   $("history-title").textContent = activity ? "Job history" : "Recent jobs";
   $("overview").hidden = $("all").hidden = activity;
   $("filters").hidden = $("history-link").hidden = !activity;
+  if (location.hash === "#activity/retries") $("filter").value = "retries";
   for (const item of nav.querySelectorAll("a")) {
     if (item.hash === (activity ? "#activity" : "#overview")) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
@@ -349,8 +423,13 @@ function resetFilters() {
   $("sort").value = "activity";
   count = 15;
 }
-$("query").oninput = $("sort").onchange = $("filter").onchange = () => { count = 15; renderJobs(); };
-$("clear").onclick = () => { resetFilters(); renderJobs(); $("query").focus(); };
+$("query").oninput = $("sort").onchange = () => { count = 15; renderJobs(); };
+$("filter").onchange = () => {
+  if (selectedDay() === null) history.replaceState(null, "", $("filter").value === "retries" ? "#activity/retries" : "#activity");
+  count = 15;
+  renderJobs();
+};
+$("clear").onclick = () => { resetFilters(); $("filter").onchange(); $("query").focus(); };
 $("more").onclick = () => {
   const start = count;
   count += 15;
@@ -375,7 +454,7 @@ function clearPrivate() {
   resetFilters();
   $("member").hidden = nav.hidden = $("account").hidden = true;
   $("account").textContent = "";
-  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources", "control-status", "day-summary", "matches", "breakdown"]) $(id).replaceChildren();
+  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources", "control-status", "day-summary", "matches", "breakdown", "retry-mode", "retry-counts"]) $(id).replaceChildren();
   document.title = "Guild Doctor";
 }
 function welcome(signIn) {
@@ -474,7 +553,8 @@ $("account").onclick = () => {
     ["Saved allowance", limitText(data.limit || data.resumeLimit)],
     ["Automatic starts today", String(data.startsToday)],
     ["Next check due", data.cooldownUntil > now() && date(data.cooldownUntil)],
-  ]), el("p", "Daily totals reset at midnight UTC. Keep the paired worker running to pick up jobs.")],
+  ]), el("p", "Daily totals reset at midnight UTC. Keep the paired worker running to pick up jobs." +
+    (data.retries?.enabled ? " Automatic retries use the same allowance and pause with pickup." : ""))],
   [link("Guild dashboard", "/guild/dashboard"), link("Work settings", "/guild#capacity", true)]);
 };
 

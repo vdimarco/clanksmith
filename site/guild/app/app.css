@@ -278,6 +278,26 @@ dialog .primary{font-size:16px;min-height:45px}
 .explanation{margin:12px 0 18px;padding:12px 15px;border-radius:11px;background:var(--soft);overflow-wrap:anywhere}
 .explanation p{margin-top:4px;color:var(--ink);font-size:16px}
 .row-detail{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:15px;color:var(--muted);margin-top:6px;line-height:1.35;overflow-wrap:anywhere}
+#retry-summary{display:flex;align-items:center;gap:12px;background:var(--soft);border-radius:11px;padding:13px 16px;margin-bottom:15px}
+#retry-summary>span{flex:1;display:flex;align-items:baseline;gap:3px 18px;flex-wrap:wrap}
+#retry-summary svg{color:var(--link)}
+#retry-summary:hover strong{text-decoration:underline}
+#retry-counts{font-size:15px;color:var(--muted)}
+#retry-counts span{white-space:nowrap}
+.job-activity{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:5px;font-weight:600;font-size:15px}
+.job-retry{color:#204f9e}
+.job-tests{color:var(--muted)}
+.job-tests[data-result=passed]{color:#166439}
+.job-tests:is([data-result=failed],[data-result=timeout]){color:#ae3029}
+.retry-detail,.test-detail{padding:13px 15px;background:#eef4fd;border-radius:11px;margin:12px 0;font-size:16px;overflow-wrap:anywhere}
+.test-detail{background:var(--bg)}
+dialog h3{margin:0;letter-spacing:-.02em;font-size:18px}
+dialog section p{margin-top:6px;color:var(--ink)}
+dialog section dl:not(:empty){margin-top:10px}
+dialog section dl div{padding-block:7px 0;border:0}
+dialog section dt{flex-shrink:0}
+dialog section dd{text-wrap:balance}
+.test-counts{font-weight:600;text-wrap:balance}
 @media(min-width:761px) and (max-width:1080px) {
   #controls:has(#restart:not([hidden])){max-width:100%}
   #controls:has(#restart:not([hidden])) .primary,#restart{padding-inline:10px;font-size:15px}
@@ -305,8 +325,16 @@ dialog .primary{font-size:16px;min-height:45px}
   #member[data-view=activity] .job{grid-template-columns:1fr auto auto;gap:8px;padding-block:13px}
   #member[data-view=activity] .job-icon{display:none}
   .row-detail{font-size:13px}
+  #retry-summary{padding:10px;gap:8px}
+  #retry-counts,.job-activity{font-size:13px}
+  .job-activity{gap:2px 8px}
+  .retry-detail,.test-detail{padding:12px}
+  dialog section p,dialog section dl{font-size:14px}
+  dialog h3{font-size:16px}
 }
 @media(max-width:365px){
+  #filters{grid-template-columns:1fr}
+  #retry-summary>svg:first-child{display:none}
   #controls:has(#restart:not([hidden])) svg{display:none}
   #controls:has(#restart:not([hidden])) .primary,#restart{font-size:13px}
 }
