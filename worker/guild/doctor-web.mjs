@@ -100,7 +100,8 @@ function outcome(claim, status, now) {
   } else if (status === "expired") {
     result.explanation = "The assignment deadline passed before submission.";
   } else if (status === "released") {
-    result.explanation = claim.declined ? "The worker declined this assignment." : "The assignment was released before completion.";
+    result.explanation = claim.releaseReason === "needs_evidence" ? "The worker could not verify the required behavior in the application."
+      : claim.declined ? "The worker declined this assignment." : "The assignment was released before completion.";
   } else if (status === "rejected" && !claim.notePrivate && !claim.privateNote) {
     const note = rejectionNote(claim.note);
     if (note) result.explanation = note;

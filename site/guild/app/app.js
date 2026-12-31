@@ -119,6 +119,8 @@ function workerStatus() {
   if (reason === "practice_pending") return ["Waiting", "orange", "Finish your practice assignment first."];
   if (state === "busy") return ["Busy", "blue", "Another worker holds the assignment."];
   if (data.retries?.requested) return ["Pickup requested", "blue", "Your retry is waiting for the next available worker check-in."];
+  if (data.retries?.focusedOnly && data.retries.needsEvidence)
+    return ["Waiting", "green", "Pickup is automatic. Jobs marked “Needs evidence” require an application test this worker can’t run."];
   if (reason === "no_eligible_work" || reason === "no_compatible_work")
     return ["Waiting", "green", "No eligible jobs at the last check. Pickup is automatic."];
   return ["Waiting", "green", "Checking for eligible jobs automatically."];
@@ -277,17 +279,20 @@ const jobMode = job => job.automatic ? "Automatic" : "Manual";
 const jobTitle = job => job.title.replace(/^Proposal draft:\s*/i, "") || "Guild assignment";
 const retryStates = {
   queued: "Queued", requested: "Requested", waiting: "Waiting", running: "Running", submitted: "Submitted",
-  accepted: "Accepted", stopped: "Stopped", paused: "Paused", unavailable: "Unavailable",
+  accepted: "Accepted", stopped: "Stopped", paused: "Paused", unavailable: "Unavailable", needs_evidence: "Needs evidence",
 };
 const testStates = {
   passed: "Passed", failed: "Failed", timeout: "Timed out", unavailable: "Unavailable",
-  unverified: "Unverified", skipped: "Skipped",
+  unverified: "Unverified", skipped: "Skipped", partial: "Partially tested",
 };
 const hasRetry = job => Object.hasOwn(retryStates, job.retry?.state);
 const hasReport = tests => Object.hasOwn(testStates, tests?.status);
 const latestTests = job => hasReport(job.retry?.tests) ? job.retry.tests : job.tests;
 const hasTests = job => hasReport(latestTests(job));
-const canRetryNow = job => job?.status === "rejected" && job.retry?.canRetryNow === true &&
+// A focused check can pass without exercising the reported behavior. Keep
+// failures visible even if the same run also covered only part of the issue.
+const testState = t => t?.status === "passed" && (t.coverage === "partial" || t.preflight) ? "partial" : t?.status;
+const canRetryNow = job => job?.status === "rejected" && ["queued", "waiting"].includes(job.retry?.state) && job.retry.canRetryNow === true &&
   typeof job.retry.version === "string" && /^[0-9a-f]{64}$/.test(job.retry.version);
 const validCount = n => Number.isSafeInteger(n) && n >= 0;
 function retrySummary() {
@@ -298,15 +303,23 @@ function retrySummary() {
   const mode = !r.enabled ? "off" : !data.limit ? "paused" : "on";
   $("retry-mode").textContent = "Automatic retries " + mode;
   const requested = validCount(r.requested) && r.requested <= r.queued ? r.requested : 0;
-  $("retry-counts").replaceChildren(el("span", (r.queued - requested) + " queued"), " · ", el("span", r.running + " running"),
-    " · ", el("span", r.stopped + " stopped"));
-  if (requested) $("retry-counts").prepend(el("span", requested + " requested"), " · ");
+  const counts = [[requested, "requested"], [r.queued - requested, "queued"], [r.running, "running"],
+    [r.needsEvidence, r.needsEvidence === 1 ? "needs evidence" : "need evidence"], [r.stopped, "stopped"]];
+  const list = $("retry-counts");
+  list.replaceChildren();
+  for (const [n, label] of counts) {
+    if (!validCount(n) || !n) continue;
+    if (list.childElementCount) list.append(" · ");
+    list.append(el("span", n + " " + label));
+  }
+  if (!list.childElementCount) list.textContent = "No retries pending";
   const filtered = onActivity() && $("filter").value === "retries";
   area.href = filtered ? "#activity" : "#activity/retries";
   area.title = filtered ? "Show all jobs" : "Show retry history";
 }
 function testLabel(job) {
   const t = latestTests(job);
+  if (testState(t) === "partial") return testStates.partial;
   const prefix = t === job.retry?.tests ? "Retry tests" : t.preflight ? "Preflight" : "Tests";
   if (t.status === "passed" && t.total > 0 && validCount(t.total) && validCount(t.passed))
     return prefix + " · " + t.passed + "/" + t.total + " passed";
@@ -340,12 +353,15 @@ function retryDetail(job) {
 }
 function testDetail(t, label = t.preflight ? "Preflight tests" : "Isolated tests") {
   const box = el("section", "", "test-detail");
+  const state = testState(t);
+  box.dataset.result = state;
   const runners = { node: "Node.js", jest: "Jest", python: "Python" };
   const result = [["total", t.total], ["passed", t.passed], ["failed", t.failed], [t.errors === 1 ? "error" : "errors", t.errors]]
     .filter(([, value]) => validCount(value)).map(([key, value]) => value + " " + key).join(" · ");
-  box.append(el("h3", label + " · " + testStates[t.status]));
-  if (result) box.append(el("p", result, "test-counts"));
+  box.append(el("h3", state === "partial" && label === "Isolated tests" ? testStates.partial : label + " · " + testStates[state]));
   if (t.summary) box.append(el("p", t.summary));
+  else if (state === "partial" || state === "passed") box.append(el("p", "These checks alone cannot confirm the reported issue."));
+  if (result) box.append(el("p", result, "test-counts"));
   if (t.preflight) box.append(el("p", "The worker ran these checks separately from the original draft."));
   box.append(info([
     ["Runner", Object.hasOwn(runners, t.runner) && runners[t.runner]],
@@ -354,18 +370,22 @@ function testDetail(t, label = t.preflight ? "Preflight tests" : "Isolated tests
   ]));
   return box;
 }
+function explanation(label, message) {
+  const reason = el("div", "", "explanation");
+  reason.append(el("strong", label), el("p", message));
+  return reason;
+}
 function jobContent(job) {
   const details = [];
   if (hasRetry(job)) details.push(retryDetail(job));
   const retryTests = hasReport(job.retry?.tests);
+  if (job.retry?.rejection) details.push(explanation("Why the retry was rejected", job.retry.rejection));
   if (retryTests) details.push(testDetail(job.retry.tests, "Retry tests"));
-  if (hasReport(job.tests)) details.push(testDetail(job.tests, retryTests && !job.tests.preflight ? "Original tests" : undefined));
   if (job.explanation) {
-    const reason = el("div", "", "explanation");
-    reason.append(el("strong", job.status === "rejected" ? "Why it was rejected" : "What happened"),
-      el("p", job.explanation));
-    details.push(reason);
+    const heading = retryTests || job.retry?.rejection ? "Why the original draft was rejected" : "Why it was rejected";
+    details.push(explanation(job.status === "rejected" ? heading : "What happened", job.explanation));
   }
+  if (hasReport(job.tests)) details.push(testDetail(job.tests, retryTests && !job.tests.preflight ? "Original tests" : undefined));
   return [...details, info([
     [hasRetry(job) ? "Draft status" : "Status", jobState(job)[0]],
     ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
@@ -387,7 +407,7 @@ function refreshDetail() {
   const top = sheet.scrollTop;
   const focused = document.activeElement;
   const inside = $("content").contains(focused);
-  const changed = job.retry?.state !== detailJob.retry?.state || latestTests(job)?.status !== latestTests(detailJob)?.status;
+  const changed = job.retry?.state !== detailJob.retry?.state || testState(latestTests(job)) !== testState(latestTests(detailJob));
   detailJob = job;
   $("dialog-title").textContent = jobTitle(job);
   $("content").replaceChildren(...jobContent(job));
@@ -415,12 +435,13 @@ function jobRow(job) {
   if (hasRetry(job) || hasTests(job)) {
     const activity = el("span", "", "job-activity");
     if (hasRetry(job)) {
-      const cue = canRetryNow(job) ? "Retry available now" : "Retry " + retryStates[job.retry.state].toLowerCase();
+      const cue = job.retry.state === "needs_evidence" ? retryStates.needs_evidence :
+        canRetryNow(job) ? "Retry available now" : "Retry " + retryStates[job.retry.state].toLowerCase();
       activity.append(el("span", cue, "job-retry"));
     }
     if (hasTests(job)) {
       const result = el("span", testLabel(job), "job-tests");
-      result.dataset.result = latestTests(job).status;
+      result.dataset.result = testState(latestTests(job));
       activity.append(result);
     }
     copy.append(activity);
@@ -441,8 +462,11 @@ function renderJobs() {
   const jobs = data.jobs.filter(job => {
     const status = jobState(job)[2] || (Object.hasOwn(statuses, job.status) ? job.status : "other");
     const match = filter === "all" || filter === status || (filter === "retries" && hasRetry(job) && !job.retry.superseded) ||
+      (filter === "needs-evidence" && job.retry?.state === "needs_evidence") ||
+      (filter === "test-partial" && !job.retry?.superseded && testState(latestTests(job)) === "partial") ||
       (filter === "tests" && hasTests(job)) || (filter === "test-failed" && latestTests(job)?.status === "failed");
-    return !activity || (match && [jobTitle(job), job.explanation, job.retry?.state, job.retry?.reason,
+    return !activity || (match && [jobTitle(job), job.explanation, hasRetry(job) ? retryStates[job.retry.state] : "", job.retry?.reason,
+      job.retry?.rejection, hasTests(job) ? testLabel(job) : "",
       job.tests?.status, job.tests?.summary, job.retry?.tests?.status, job.retry?.tests?.summary].join(" ").toLowerCase().includes(term));
   });
   const latest = job => Math.max(job.retry?.requestedAt || 0, job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);

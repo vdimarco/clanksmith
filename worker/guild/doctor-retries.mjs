@@ -1,5 +1,7 @@
 // Rejections remain closed. Prioritize one fresh ordinary draft within
 // normal paired polling. No separate start clock or permission.
+import { focusedChecks, requiresReproduction } from "../../lib/guild-evidence.mjs";
+import { rejectionNote } from "./doctor-web.mjs";
 import { doctorTests } from "./doctor-tests.mjs";
 import { infrastructureFailure } from "./ev.mjs";
 import { sha256Hex } from "./proof.mjs";
@@ -74,12 +76,25 @@ export function rememberChecks(session, checks, plan, now) {
   if (accepted.length) session.checks = accepted;
 }
 
+// An isolated test count cannot supply an application-level observation.
+export function evidenceHold(mode, source, brief, feedback) {
+  return mode === focusedChecks && source?.kind === "issue" && requiresReproduction(brief, feedback);
+}
+
+export function needsEvidence(mode, claim) {
+  return evidenceHold(mode, claim.draftSource, claim.reviewBrief, claim.notePrivate || claim.privateNote ? "" : claim.note);
+}
+
+const evidenceReason = "This job needs a local reproduction. Your worker can run focused checks only. Use an interactive workspace to verify the behavior. This hold uses no retry.";
+
 // Requests are bound to a specific rejection on this pairing. They never
 // hold a lease. Only a normal worker poll can consume the requested start.
 export function queuedRequests(session, plan, now) {
   const active = new Set();
+  const blocks = new Map(session.blocks);
   for (const c of plan.pending.values()) {
-    if (c.status === "rejected" && !c.retryOf && ordinary(c)) active.add(c.id);
+    if (c.status === "rejected" && !c.retryOf && ordinary(c) && !needsEvidence(session.issueEvidence, c) &&
+        blocks.get(c.id) !== "evidence") active.add(c.id);
   }
   return (session.requests || []).filter(r => active.has(r.claimId) && r.at <= now && r.expiresAt > now);
 }
@@ -110,6 +125,9 @@ export function retryOptions(member, poll, claims, now, issueFor) {
     (member.workLimit !== "continuous" && starts.length + requests.length >= member.workLimit);
   function pending(c) {
     const block = blocks.get(c.id);
+    if (needsEvidence(session.issueEvidence, c) || block === "evidence") return {
+      state: "needs_evidence", attempt: 0, updatedAt: c.reviewedAt || c.claimedAt, reason: evidenceReason,
+    };
     const index = requests.findIndex(r => r.claimId === c.id);
     const request = requests[index];
     const nextAt = Math.max(request ? 0 : nextDay(c.claimedAt), poll.cooldownUntil || 0,
@@ -164,9 +182,11 @@ export function addRetryStatus(snapshot, member, claims, poll, now, issueFor) {
   const { plan, pending } = options;
   const jobs = new Map(snapshot.jobs.map(job => [job.id, job]));
   const counts = { enabled: poll.retryRejected === true, queued: 0, running: 0, stopped: 0 };
+  if (poll.issueEvidence === focusedChecks) counts.focusedOnly = true;
   for (const c of plan.pending.values()) {
     if (!ordinary(c)) continue;
     const result = c.retryOf ? attemptState(c, now) : pending(c);
+    if (result.state === "needs_evidence") counts.needsEvidence = (counts.needsEvidence || 0) + 1;
     if (result.state === "requested") counts.requested = (counts.requested || 0) + 1;
     if (["queued", "waiting", "paused", "requested"].includes(result.state)) counts.queued++;
     else if (result.state === "running") counts.running++;
@@ -178,14 +198,16 @@ export function addRetryStatus(snapshot, member, claims, poll, now, issueFor) {
       const tests = row?.tests || doctorTests(c);
       // Keep an open detail sheet current, even if the retry landed on
       // another day. Show one listing in the retry filter when both are present.
-      original.retry = { ...result, ...(row ? { superseded: true } : {}), ...(tests ? { tests } : {}) };
+      const rejection = c.status === "rejected" && !c.notePrivate && !c.privateNote && rejectionNote(c.note);
+      original.retry = { ...result, ...(row ? { superseded: true } : {}), ...(tests ? { tests } : {}),
+        ...(rejection ? { rejection } : {}) };
     }
   }
   for (const check of session.checks || []) {
     const job = jobs.get(check.claimId);
     if (job?.status !== "rejected" || job.tests?.status !== "skipped" || check.at > now) continue;
-    job.tests = { status: "passed", preflight: true, total: check.passed, passed: check.passed, failed: 0,
-      runner: "node", commit: check.commit, at: check.at, summary: "Focused checks passed. Reproducing the full issue may require further testing." };
+    job.tests = { status: "passed", preflight: true, coverage: "partial", total: check.passed, passed: check.passed, failed: 0,
+      runner: "node", commit: check.commit, at: check.at, summary: "These separate checks did not confirm the reported behavior in the application." };
   }
   snapshot.retries = counts;
 }
