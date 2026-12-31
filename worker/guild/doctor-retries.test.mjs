@@ -152,7 +152,7 @@ test("only an explicit paired automatic poll enables ongoing retries over HTTP",
   }
   await request("automatic", true);
   const report = await book.doctorStatus({ memberId: member.id, jobs, now, includeJobs: true });
-  assert.deepEqual(report.retries, { enabled: true, queued: 1, running: 0, stopped: 0, preflights: 1 });
+  assert.deepEqual(report.retries, { enabled: true, queued: 1, running: 0, stopped: 0, readyNow: 1, preflights: 1 });
 });
 
 test("cooldown takes precedence and a missing listing can return later", async () => {
@@ -184,4 +184,176 @@ test("ordinary text drafts use the same allowance and opt-in, while private hist
   const result = await poll(reset);
   assert.equal(result.retry, true);
   assert.equal(result.job.source, undefined);
+});
+
+async function pairedFixture(t) {
+  const state = await fixture();
+  const { book, member, prior, jobs, poll, status } = state;
+  const origin = "https://example.test";
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", () => assert.fail("No outbound requests"));
+  const sessionHash = hash("browser");
+  book.state.sessions.push({ memberId: member.id, tokenHash: sessionHash, expiresAt: reset + day });
+  await poll(now);
+  const view = await status(now);
+  const version = view.jobs[0].retry.version;
+  const input = { accountId: hash("guild-doctor:" + member.id), version, claimId: prior.id };
+  const desk = { catalog: async () => jobs, run: (method, args) => book[method](args) };
+  const env = { GUILD_DESK: { getByName: () => desk } };
+  const post = (data = input, headers = {}, method = "POST") => handleGuild(new Request(origin + "/guild/app/retry", {
+    method, headers: { cookie: "guild_session=browser", origin, "content-type": "application/json", ...headers },
+    body: method === "POST" ? JSON.stringify(data) : undefined,
+  }), env);
+  return { ...state, input, post, desk, view, sessionHash };
+}
+
+test("retry now advances only the selected rejection, coalesces taps and updates both rows", async t => {
+  const { book, member, prior, post, poll, status, view } = await pairedFixture(t);
+  assert.equal(view.jobs[0].retry.canRetryNow, true);
+  const original = structuredClone(prior);
+  const responses = await Promise.all([post(), post()]);
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { ok: true });
+  }
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(member.doctorRetries.requests.length, 1);
+  const queued = await status(now);
+  assert.equal(queued.jobs[0].retry.state, "requested");
+  assert.equal(queued.jobs[0].retry.canRetryNow, undefined);
+  assert.equal(queued.jobs[0].retry.nextAt, undefined);
+  assert.equal(queued.retries.requested, 1);
+  assert.equal(queued.startsToday, 1);
+  const [one, two] = await Promise.all([poll(now + 1000), poll(now + 2000)]);
+  assert.equal(one.state, "assigned");
+  assert.equal(one.retry, true);
+  assert.equal(one.claimId, two.claimId);
+  assert.deepEqual(prior, original);
+  assert.equal(member.doctorRetries.requests.length, 0);
+  assert.equal((await post()).status, 409);
+  const running = await status(now + 3000);
+  assert.equal(running.retries.running, 1);
+  assert.equal(running.startsToday, 2);
+  assert(running.jobs.every(j => j.retry.state === "running" && !j.retry.canRetryNow));
+  const retry = book.state.claims.at(-1);
+  Object.assign(retry, { status: "submitted", submittedAt: now + 4000, workResult: skipped.replace("It did not run the project’s tests.",
+    "Isolated test observation: node --test on an offline source snapshot (menu.test.js) exited 0. Runner reported 2 tests, 2 passed, 0 failed. These counts alone do not establish reproduction.") });
+  const sent = await status(now + 5000);
+  assert.equal(sent.jobs.find(row => row.id === prior.id).retry.tests.passed, 2);
+  assert.equal(sent.jobs.find(row => row.id === prior.id).tests.status, "skipped");
+  Object.assign(retry, { status: "rejected", reviewedAt: now + 6000 });
+  assert.equal((await poll(reset)).state, "waiting");
+  assert.equal((await poll(reset + day)).state, "waiting");
+  assert.equal(book.state.claims.length, 2);
+  assert.equal((await status(reset + day)).retries.stopped, 1);
+});
+
+test("retry now requires a signed-in same-origin request for the current account and rejection", async t => {
+  const { input, post, book, member, jobs, sessionHash } = await pairedFixture(t);
+  assert.equal((await post(input, {}, "GET")).status, 405);
+  assert.equal((await post(input, { cookie: "" })).status, 401);
+  assert.equal((await post(input, { origin: "https://other.test" })).status, 403);
+  assert.equal((await post(input, { "content-type": "text/plain" })).status, 415);
+  for (const extra of [{version:undefined}, {claimId:""}, {jobId:job.id}, {mode:"manual"}, {action:"start"}])
+    assert.equal((await post({...input,...extra})).status, 400);
+  for (const extra of [{version:"f".repeat(64)}, {accountId:"different"}, {claimId:"other"}])
+    assert.equal((await post({...input,...extra})).status, 409);
+  book.state.sessions.length = 0;
+  assert.equal(await book.doctorRetryNow({ ...input, memberId:member.id, jobs, sessionHash, now }),false);
+  assert.equal(book.state.claims.length, 1);
+  assert.equal(member.doctorRetries.requests, undefined);
+});
+
+test("retry now rechecks the listing, allowance, pairing and holds at both request and pickup", async t => {
+  const { input, member, jobs, post, book, poll, status, prior } = await pairedFixture(t);
+  const key = member.workerKey;
+  member.workerKey = hash("changed");
+  assert.equal((await post()).status, 409);
+  member.workerKey = key;
+  for (const limit of [0,1]) {
+    member.workLimit = limit;
+    assert.equal((await status(now)).jobs[0].retry.canRetryNow, undefined);
+    assert.equal((await post(input)).status, 409);
+  }
+  member.workLimit = "continuous";
+  const source = jobs[0];
+  for (const change of [{open:false}, {branch:"stale"}, {validUntil:now}, {draftCompatible:true,repo:"",workBrief:"Text"}]) {
+    jobs[0] = {...source,...change};
+    assert.equal((await post()).status,409);
+  }
+  jobs[0] = source;
+  member.draftCooldown = { [workerId]: { until: now + 10000 } };
+  assert.equal((await post()).status,409);
+  delete member.draftCooldown;
+  assert.equal((await post()).status,200);
+  member.workLimit = 0;
+  assert.equal((await poll(now + 100)).state, "paused");
+  member.workLimit = 1;
+  assert.equal((await poll(now + 200)).state, "daily_limit");
+  member.workLimit = "continuous";
+  member.draftCooldown = { [workerId]: { until: now + 10000 } };
+  assert.equal((await poll(now + 300)).reason, "draft_cooldown");
+  delete member.draftCooldown;
+  assert.equal((await poll(now + 400, { jobs: [] })).state, "waiting");
+  assert.equal((await poll(now + 500, { jobs: [{ ...source, branch: "different" }] })).state, "waiting");
+  assert.equal(book.state.claims.length,1);
+  assert.equal((await poll(now + 600)).retry, true);
+  assert.equal(book.state.claims.at(-1).retryOf,prior.id);
+});
+
+test("picked retries follow selection order, including while busy, and use the existing daily slots", async t => {
+  const { book, jobs, member, poll, status, prior, post, input } = await pairedFixture(t);
+  const url = repo + "/issues/456";
+  const second = { ...job, id: "lead-aaaaaaaabbbbbbbb", issueUrl: url, sourceUrl: url, programUrl: url };
+  jobs.push(second);
+  const other = { ...prior, id: "another-claim", sourceJobId: second.id, jobId: "draft-" + second.id,
+    issueUrl: url, draftSource: { ...prior.draftSource, issueUrl: url } };
+  book.state.claims.push(other);
+  member.workLimit = 4;
+  const view = await status(now);
+  const send = c => post({ ...input, claimId: c.id, version: view.jobs.find(j => j.id === c.id).retry.version });
+  assert.equal((await send(other)).status, 200);
+  assert.equal((await send(prior)).status, 200);
+  const queue = await status(now);
+  assert.equal(queue.retries.requested, 2);
+  assert.match(queue.jobs.find(j => j.id === prior.id).retry.reason, /Position 2/);
+  const assigned = await poll(now + 1000);
+  assert.equal(assigned.job.id, second.id);
+  assert.equal((await poll(now + 2000)).claimId, assigned.claimId);
+  const progress = await status(now + 2000);
+  assert.equal(progress.retries.running, 1);
+  assert.equal(progress.retries.requested, 1);
+  assert.equal(progress.jobs.filter(j => j.retry && !j.retry.superseded).length, 2);
+  Object.assign(book.state.claims.at(-1), { status: "rejected", reviewedAt: now + 3000 });
+  assert.equal((await poll(now + 4000)).job.id, job.id);
+  Object.assign(book.state.claims.at(-1), { status: "rejected", reviewedAt: now + 5000 });
+  assert.equal((await poll(now + 6000)).state, "daily_limit");
+  assert.equal((await status(now + 6000)).startsToday, 4);
+  assert.equal((await poll(reset)).state, "waiting");
+  assert.equal(book.state.claims.length, 4);
+});
+
+test("expiry leaves one ordinary scheduled retry and stale requests cannot target later claims", async t => {
+  const { member, post, poll, status, prior, book } = await pairedFixture(t);
+  assert.equal((await post()).status, 200);
+  assert.equal(member.doctorRetries.requests[0].expiresAt, reset);
+  assert.equal((await status(reset)).retries.requested, undefined);
+  const fresh = await poll(reset);
+  assert.equal(fresh.retry, true);
+  assert.equal(book.state.claims.at(-1).retryOf, prior.id);
+  assert.equal((await post()).status, 409);
+  assert.equal(member.doctorRetries.requests.length, 0);
+});
+
+test("a later change in the listing or another claim cannot inherit an early request", async t => {
+  const { book, prior, post, status, member, poll } = await pairedFixture(t);
+  assert.equal((await post()).status, 200);
+  book.state.claims.push({ ...prior, id:"replacement", claimedAt:now + 500, reviewedAt:now + 700 });
+  assert.equal((await poll(now + 1000)).state, "waiting");
+  assert.equal(member.doctorRetries.requests.length, 0);
+  const view = await status(now + 1200);
+  assert.equal(view.retries.requested, undefined);
+  assert(!view.jobs.some(j => j.retry?.canRetryNow));
+  assert.equal(book.state.claims.length,2);
 });

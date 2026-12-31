@@ -9,7 +9,7 @@ const bootId = randomUUID();
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const waiting = new Set(["waiting", "paused", "daily_limit"]);
 
-async function restartRequested(response, now) {
+async function idleAction(response, now) {
   if (response.status !== 200 || response.redirected ||
       response.headers.get("content-type")?.split(";")[0].trim() !== "application/json" ||
       Number(response.headers.get("content-length")) > 512) {
@@ -25,9 +25,11 @@ async function restartRequested(response, now) {
   }
   const result = JSON.parse(bytes.toString("utf8", 0, size));
   const at = now();
-  return result?.ok === true && result.restart === true && result.boot_id === bootId &&
-    Number.isSafeInteger(result.expiresAt) && result.expiresAt > at && result.expiresAt <= at + 180000 &&
-    Object.keys(result).length === 4;
+  if (result?.ok !== true || result.boot_id !== bootId || !Number.isSafeInteger(result.expiresAt) ||
+      result.expiresAt <= at || Object.keys(result).length !== 4) return false;
+  if (result.restart === true && result.expiresAt <= at + 180000) return "restart";
+  if (result.wake === true && result.expiresAt <= at + 60000) return "wake";
+  return false;
 }
 
 export async function runDoctorWorker(options, shutdown, { runtime = process, wait = sleep, now = Date.now } = {}) {
@@ -46,7 +48,8 @@ export async function runDoctorWorker(options, shutdown, { runtime = process, wa
         method: "POST", redirect: "error", signal: deadline, cache: "no-store",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body,
       });
-      return await restartRequested(response, now) && !deadline.aborted;
+      const action = await idleAction(response, now);
+      return !deadline.aborted && action;
     } catch {
       // A failed check must not change the next poll or expose a raw error.
       return false;
@@ -55,7 +58,7 @@ export async function runDoctorWorker(options, shutdown, { runtime = process, wa
 
   // Observe just the state from the transport's existing JSON read. A provider
   // backoff after a failed draft can have the same duration as a Guild hold.
-  let idleReply = false, idle = false;
+  let idleReply = false, idle = false, canWake = false, lastWake = -Infinity;
   const poll = standaloneTick({ ...options, request: async (url, init) => {
     const response = await request(url, init);
     if (url !== endpoint + "next" || !response.ok) return response;
@@ -64,12 +67,14 @@ export async function runDoctorWorker(options, shutdown, { runtime = process, wa
       async json() {
         const value = await response.json();
         idleReply = value?.ok === true && waiting.has(value.state);
+        canWake = idleReply && options.retryRejected === true && value.state === "waiting" &&
+          !value.cooldownUntil && !["draft_cooldown", "paid_draft_pause", "capacity_full", "practice_pending"].includes(value.reason);
         return value;
       },
     };
   } });
   async function tick() {
-    idle = idleReply = false;
+    idle = idleReply = canWake = false;
     const delay = await poll();
     idle = idleReply && Number.isSafeInteger(delay) && delay >= 120000;
     return delay;
@@ -80,10 +85,24 @@ export async function runDoctorWorker(options, shutdown, { runtime = process, wa
     while (!signal.aborted) {
       const start = now();
       if (start >= until) return;
+      // Preserve the heartbeat cadence across an early poll. Otherwise two
+      // quick requests could consume the second signal before we can act.
+      if (start < lastWake + 30000) {
+        await wait(Math.min(until, lastWake + 30000) - start, undefined, { signal });
+        continue;
+      }
       const next = Math.min(start + 30000, until);
-      if (await heartbeat(Math.min(5000, until - start)) && !signal.aborted) {
+      const action = await heartbeat(Math.min(5000, until - start));
+      if (signal.aborted) return;
+      if (action === "restart") {
         runtime.exitCode = 75;
         shutdown.abort();
+        return;
+      }
+      // End only the ordinary two-minute idle wait. The next transport poll
+      // still enforces all assignment rules. Never shorten provider backoff.
+      if (action === "wake" && canWake && delay === 120000) {
+        lastWake = start;
         return;
       }
       const left = next - now();

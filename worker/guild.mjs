@@ -2797,7 +2797,8 @@ async function doctorIdleRequest(request, env) {
 
 async function doctorWeb(request, env, path) {
   const control = path === "/guild/app/control";
-  const writing = control || path === "/guild/app/pace";
+  const retry = path === "/guild/app/retry";
+  const writing = control || retry || path === "/guild/app/pace";
   const error = (status, message) => json({ ok: false, error: message }, status);
   if (request.method !== (writing ? "POST" : "GET")) return error(405, "Method not allowed.");
   const session = readCookie(request, "guild_session");
@@ -2809,9 +2810,11 @@ async function doctorWeb(request, env, path) {
     if (!doctorJson(request)) return error(415, "Send JSON to change your work settings.");
     try { input = await readBody(request, 1024); }
     catch (cause) { return error(cause.status || 400, "Could not read the work settings."); }
-    const keys = control ? ["action", "accountId", "version"] : ["action", "accountId", "limit", "resumeLimit"];
+    const keys = retry ? ["accountId", "claimId", "version"] :
+      control ? ["action", "accountId", "version"] : ["action", "accountId", "limit", "resumeLimit"];
     const actions = control ? ["restart", "clear"] : ["pause", "resume"];
-    if (!input || !actions.includes(input.action) ||
+    if (!input || (retry ? !validDoctorJobId(input.claimId) || typeof input.version !== "string" ||
+        !/^[0-9a-f]{64}$/.test(input.version) : !actions.includes(input.action)) ||
         !keys.every(key => Object.hasOwn(input, key)) || Object.keys(input).length !== keys.length)
       return error(400, "Check the action and refresh your worker settings.");
   }
@@ -2832,6 +2835,14 @@ async function doctorWeb(request, env, path) {
       return status ? json({ ok: true, accountId, ...status }) : error(401, "Sign in to Guild Doctor.");
     }
     if (input.accountId !== accountId) return error(409, "Your account changed. Refresh before continuing.");
+    if (retry) {
+      const jobs = await guildJobs(env);
+      if (!Array.isArray(jobs)) return error(503, "Could not check the listing. Please try again.");
+      const ok = await deskCall(env, "doctorRetryNow", {
+        memberId, sessionHash, claimId: input.claimId, version: input.version, jobs, now: Date.now(),
+      });
+      return ok ? json({ ok: true }) : error(409, "This retry is no longer available. Check the latest job status.");
+    }
     if (control) {
       const { action, version } = input;
       if (action === "clear" && !admin) return error(403, "Sign in as a Guild admin to clear a cooldown.");
@@ -3151,7 +3162,7 @@ export async function handleGuild(request, env, ctx) {
   if (path === "/guild/hourly-review") return runHourlyReview(request, env);
   // Dashboard refreshes must not queue analytics or trigger background writes.
   if (path === "/guild/work/doctor-idle") return doctorIdleRequest(request, env);
-  if (["/guild/app/status", "/guild/app/pace", "/guild/app/control"].includes(path)) return doctorWeb(request, env, path);
+  if (["/guild/app/status", "/guild/app/pace", "/guild/app/control", "/guild/app/retry"].includes(path)) return doctorWeb(request, env, path);
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {

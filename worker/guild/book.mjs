@@ -37,7 +37,7 @@ import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
 import { changedPace, doctorWebSnapshot, rejectionNote } from "./doctor-web.mjs";
-import { retrySession, retryPlan, rememberChecks, addRetryStatus } from "./doctor-retries.mjs";
+import { retrySession, retryPlan, rememberChecks, addRetryStatus, retryOptions, retryVersion, queuedRequests } from "./doctor-retries.mjs";
 import { doctorControls, doctorIdle, requestRestart } from "./doctor-controls.mjs";
 import { crowdCount } from "./competition.mjs";
 
@@ -4343,7 +4343,7 @@ export class GuildBook {
 
   // Manual board jobs are a subset of the catalog. Compute the worker's
   // gates for these exact IDs, not the wider account-level eligibility count.
-  doctorListings(member, jobs, now) {
+  doctorListings(member, jobs, now, retryPrior = null) {
     const claims = this.state.claims;
     const workerId = doctorWorkerId(this.state, member);
     const day = Math.floor(now / 86400000);
@@ -4355,8 +4355,10 @@ export class GuildBook {
       : limit === "paused" ? "Automatic assignments are paused."
       : ["queued", "open"].includes(practiceStatus(member.onboardingPractice, now)) ? "Finish the practice assignment first."
       : limit === "daily_limit" ? "Daily job limit reached. Resets at midnight UTC."
-      : limit === "capacity_full" ? "All job slots are in use."
-      : busy ? "Your worker has an assignment in progress." : "";
+      // A priority request may wait behind a running job. It cannot take
+      // a slot until nextWork checks capacity again.
+      : !retryPrior && limit === "capacity_full" ? "All job slots are in use."
+      : !retryPrior && busy ? "Your worker has an assignment in progress." : "";
     const stale = !workerId || member.lastPairedWorkPoll > now || now - member.lastPairedWorkPoll >= DOCTOR_POLL_STALE_MS;
     const paidPaused = workerId && paidDraftPauseUntil(recentDraftFailures(claims, workerId, now, this.state.paidDraftPauseClears), now);
     const context = paidPaused && valuationContext(this.state, jobs);
@@ -4372,7 +4374,8 @@ export class GuildBook {
     const gates = {
       now, liveIds: liveTargetIds(this.state, source), isClosed: id => this.isClosedJob(id),
       draftOnly: true, compatible: job => compatibleDraft(job) || sources.has(job.id), cooled: workerOnDraftCooldown(member, workerId, now),
-      startReason: id => this.startBlock(id, now, todays, member.id),
+      startReason: id => this.startBlock(id, now,
+        retryPrior?.sourceJobId === id ? todays.filter(c => c !== retryPrior) : todays, member.id),
       toolHeld: id => toolHolds.has(bareJobId(id)), failureHeld: id => failureHolds.has(bareJobId(id)),
     };
     const reasonFor = job => {
@@ -4526,6 +4529,36 @@ export class GuildBook {
     });
   }
 
+  // Only move up an existing automatic retry. No browser-provided listing,
+  // code, worker name or commands. Recheck the session inside the writer.
+  doctorRetryNow({ memberId, sessionHash, claimId, version, jobs, now }) {
+    return this.run(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active" || !Number.isSafeInteger(now) || now <= 0 || !sessionHash ||
+          !validDoctorJobId(claimId) || !Array.isArray(jobs) ||
+          !this.state.sessions.some(row => row.tokenHash === sessionHash && row.memberId === memberId && row.expiresAt > now))
+        return false;
+      const options = retryOptions(member, pairedPoll(member, now), this.state.claims, now, issueFor);
+      if (!options) return false;
+      const { requests, plan, pending } = options;
+      const prior = [...plan.pending.values()].find(c => c.id === claimId);
+      if (!prior || prior.status !== "rejected" || prior.retryOf || retryVersion(member, prior, now) !== version) return false;
+      if (requests.some(r => r.claimId === claimId)) return true;
+      if (!pending(prior).canRetryNow) return false;
+      const matches = jobs.filter(row => row?.id === prior.sourceJobId);
+      if (matches.length !== 1) return false;
+      const job = ensureTestMode(matches[0]);
+      if (excludedDraftTopic(job) || !plan.matches(job, draftSource(job), prior)) return false;
+      const current = this.doctorListings(member, jobs, now, prior).find(row => row.id === job.id);
+      if (!current?.workerReady) return false;
+      // The request expires if this worker cannot pick it up. Normal
+      // scheduled pickup remains available, with the same single retry cap.
+      const reset = (Math.floor(now / 86400000) + 1) * 86400000;
+      member.doctorRetries.requests = [...requests, { claimId, at: now, expiresAt: Math.min(job.validUntil, reset) }];
+      return true;
+    });
+  }
+
   doctorIdleCheck(input) {
     return this.run(() => {
       const member = this.member(input.memberId);
@@ -4598,6 +4631,7 @@ export class GuildBook {
         accountLabel: /^[A-Za-z0-9_.-]{1,64}$/.test(member.handle || "") ? member.handle : "",
         ...(includeJobs ? { jobBoard: this.doctorJobBoard(memberId, jobs, at) } : {}),
         ...(progress.retries ? { retries: { ...progress.retries,
+          readyNow: progress.jobs.filter(job => job.retry?.canRetryNow).length,
           preflights: progress.jobs.filter(job => job.tests?.preflight).length } } : {}),
         payoutSet: Boolean(String(member.payout || "").trim()),
         payoutSource: member.payoutSource || "",
@@ -5681,7 +5715,10 @@ export class GuildBook {
       const sources = sourceMode === "automatic" && catalogAvailable ? draftSources(list, this.state.claims, now) : new Map();
       const session = sourceMode === "automatic" && retryRejected === true ? retrySession(member, workerId, now) : null;
       const retries = session ? retryPlan(member, this.state.claims, workerId, session.since, issueFor) : null;
-      if (session) rememberChecks(session, retryChecks, retries, now);
+      if (session) {
+        rememberChecks(session, retryChecks, retries, now);
+        if (session.requests) session.requests = queuedRequests(session, retries, now);
+      }
       const compatibleOffer = job => compatibleDraft(job) || sources.has(job.id);
       // A source assignment belongs to the paired worker that accepted it.
       // Text-only clients cannot take over on resume, rework or revision.
@@ -5889,16 +5926,20 @@ export class GuildBook {
       // Stable partition inside the normal scheduler. Filter exhausted and
       // changed listings out of ordinary pickup too, including issue aliases.
       const priority = new Map();
+      const requested = new Map(session?.requests?.map((r, i) => [r.claimId, i]));
       const available = [];
       for (const { job: candidate } of ranked) {
         const prior = retries?.previous(candidate);
         if (!prior) available.push(candidate);
-        else if (!excludedDraftTopic(candidate) && retries.matches(candidate, sources.get(candidate.id), prior))
+        else if (candidate.open !== false && !excludedDraftTopic(candidate) &&
+                 retries.matches(candidate, sources.get(candidate.id), prior))
           priority.set(candidate, prior);
       }
       if (priority.size) {
         const firstPublic = available.findIndex(row => !row.commissioned);
-        available.splice(firstPublic < 0 ? available.length : firstPublic, 0, ...priority.keys());
+        const order = row => requested.get(priority.get(row).id) ?? requested.size;
+        const sorted = [...priority.keys()].sort((a, b) => order(a) - order(b));
+        available.splice(firstPublic < 0 ? available.length : firstPublic, 0, ...sorted);
       }
       const cooled = workerOnDraftCooldown(member, workerId, now);
       // No external lead or review is created by an owner request. A private
@@ -5923,7 +5964,13 @@ export class GuildBook {
           }
         }
       }
-      const canStart = row => this.canStartJob(row.id, now, todaysClaims, memberId);
+      // The allowance above counts every start. Only the duplicate check for
+      // the exact requested listing can omit its most recent rejected claim.
+      const canStart = (row, preview = false) => {
+        const prior = priority.get(row);
+        const early = prior && (preview === true || requested.has(prior.id));
+        return this.canStartJob(row.id, now, early ? todaysClaims.filter(c => c !== prior) : todaysClaims, memberId);
+      };
       // Cooldown still withholds paying drafts. Unpaid practice does not fill that wait.
       const payingHeld = cooled && ranked.some((row) => (row.ev || 0) > 0 && canStart(row.job) && !declinedSources.has(row.job.id) && isCooldownJob(row.job));
       const heldBack = (row) => (cooled && isCooldownJob(row)) || (payingHeld && isUnpaidPractice(row));
@@ -5937,17 +5984,17 @@ export class GuildBook {
       const toolHeld = (id) => toolHolds.has(bareJobId(id));
       const failureHolds = failureHoldsByJob(this.state, now);
       const failureHeld = (id) => failureHolds.has(bareJobId(id));
-      const canTake = (row) => canStart(row) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id);
+      const canTake = (row, preview) => canStart(row, preview) && !heldBack(row) && !skippedRelease(row) && !repeatFail(row) && !skipPaidDraft(row) && !lacksTool(row) && !toolHeld(row.id) && !failureHeld(row.id);
       if (session) {
         const eligibleIds = new Set([...priority.keys()].map(row => row.id));
-        const ready = new Set([...priority.keys()].filter(canTake).map(row => row.id));
+        const ready = new Set([...priority.keys()].filter(row => canTake(row, true)).map(row => row.id));
         // Record only blocked prior IDs and fixed codes. App refreshes must
         // never fetch a fresh catalog or mutate assignment state.
         session.blocks = [];
         for (const [id, prior] of retries.pending) {
           if (prior.retryOf || ready.has(id)) continue;
           if (!eligibleIds.has(id)) session.blocks.push([prior.id, "unavailable"]);
-          else if (Math.floor(prior.claimedAt / 86400000) < day) session.blocks.push([prior.id, "held"]);
+          else session.blocks.push([prior.id, "held"]);
           if (session.blocks.length >= 100) break;
         }
       }
@@ -6102,7 +6149,10 @@ export class GuildBook {
       }
       clearWait(member);
       const stored = this.allocateAutomatic(member, job, now, workerId, revisions, privateJobs.has(job.id), sources.get(job.id));
-      if (priority.has(job)) stored.retryOf = priority.get(job).id;
+      if (priority.has(job)) {
+        stored.retryOf = priority.get(job).id;
+        if (session.requests) session.requests = session.requests.filter(r => r.claimId !== stored.retryOf);
+      }
       serveAutomatic(stored, now);
       if (isMarketDraft(job)) stored.expiresAt = Math.min(stored.expiresAt, job.validUntil);
       return answer({ ok: true, state: "assigned", claimId: stored.id, job: present(job), expiresAt: stored.expiresAt });

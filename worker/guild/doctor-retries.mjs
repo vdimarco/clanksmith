@@ -1,5 +1,7 @@
 // Rejections remain closed. Prioritize one fresh ordinary draft within
 // normal paired polling. No separate start clock or permission.
+import { doctorTests } from "./doctor-tests.mjs";
+import { sha256Hex } from "./proof.mjs";
 import { validSource } from "../../lib/guild-source.mjs";
 import { isMaintenance } from "../fairgame/maintenance.mjs";
 import { isMarketDraft } from "../markets/identity.mjs";
@@ -71,22 +73,66 @@ export function rememberChecks(session, checks, plan, now) {
   if (accepted.length) session.checks = accepted;
 }
 
-function pendingState(c, member, poll, now, block) {
-  const updatedAt = c.reviewedAt || c.claimedAt;
-  const nextAt = Math.max(nextDay(c.claimedAt), poll.cooldownUntil || 0,
-    poll.state === "daily_limit" ? nextDay(poll.at) : 0);
-  const detail = (state, reason) => ({ state, reason, attempt: 1, updatedAt, ...(state !== "unavailable" && nextAt > now ? { nextAt } : {}) });
-  if (!poll.retryRejected) return detail("paused", "Automatic retries are off on this worker.");
-  if (!member.workLimit) return detail("paused", "Automatic pickup is paused.");
-  if (block === "unavailable") return detail("unavailable", "The original listing is closed, missing or has changed.");
-  if (poll.cooldownUntil > now) return detail("waiting", "Waiting for the worker cooldown to end.");
-  if (now - poll.at >= 15 * 60000) return detail("waiting", "Waiting for the paired worker to check in.");
-  if (nextAt > now) return detail("queued", "One new attempt can start after the UTC day resets if the listing is eligible.");
-  if (poll.reason === "catalog_unavailable") return detail("waiting", "Waiting for the Guild job list.");
-  if (poll.state === "busy" || poll.reason === "capacity_full" || ["assigned", "revision"].includes(poll.state))
-    return detail("waiting", "Waiting for a free worker slot.");
-  if (block === "held") return detail("waiting", "Guild eligibility checks are holding this listing. The worker will check again.");
-  return detail("queued", "The worker will try once when the listing is eligible.");
+// Requests are bound to a specific rejection on this pairing. They never
+// hold a lease. Only a normal worker poll can consume the requested start.
+export function queuedRequests(session, plan, now) {
+  const active = new Set();
+  for (const c of plan.pending.values()) {
+    if (c.status === "rejected" && !c.retryOf && ordinary(c)) active.add(c.id);
+  }
+  return (session.requests || []).filter(r => active.has(r.claimId) && r.at <= now && r.expiresAt > now);
+}
+
+export function retryVersion(member, c, now) {
+  return sha256Hex(JSON.stringify(["doctor-retry-v1", member.id, member.workerKey, member.lastPairedWorkerId,
+    member.workLimit, member.doctorRetries.since, c.id, c.sourceJobId, c.claimedAt, c.reviewedAt, c.draftSource, midnight(now)]));
+}
+
+export function retryOptions(member, poll, claims, now, issueFor) {
+  const session = member.doctorRetries;
+  if (!session || session.workerId !== member.lastPairedWorkerId || !member.workerKey ||
+      !poll || poll.railway || poll.at > now) return;
+  const plan = retryPlan(member, claims, session.workerId, session.since, issueFor);
+  const requests = queuedRequests(session, plan, now);
+  const blocks = new Map(session.blocks);
+  const today = midnight(now);
+  const starts = claims.filter(c => c.memberId === member.id && c.automatic && c.claimedAt >= today && c.claimedAt < today + DAY);
+  const maxed = member.workLimit !== "continuous" && starts.length >= member.workLimit;
+  const full = requests.length >= 24 ||
+    (member.workLimit !== "continuous" && starts.length + requests.length >= member.workLimit);
+  function pending(c) {
+    const block = blocks.get(c.id);
+    const index = requests.findIndex(r => r.claimId === c.id);
+    const request = requests[index];
+    const nextAt = Math.max(request ? 0 : nextDay(c.claimedAt), poll.cooldownUntil || 0,
+      member.draftCooldown?.[session.workerId]?.until || 0, maxed && member.workLimit ? today + DAY : 0);
+    const detail = (state, reason) => ({ state, reason, attempt: 1, updatedAt: request?.at || c.reviewedAt || c.claimedAt,
+      ...(request ? { requestedAt: request.at } : {}),
+      ...(state !== "unavailable" && nextAt > now ? { nextAt } : {}) });
+    if (!poll.retryRejected || poll.sourceDrafts !== "automatic") return detail("paused", "Automatic retries are off on this worker.");
+    if (!member.workLimit) return detail("paused", "Automatic pickup is paused.");
+    if (block === "unavailable") return detail("unavailable", "The original listing is closed, missing or has changed.");
+    if (maxed) return detail("waiting", "Your daily allowance is used up. It resets at midnight UTC.");
+    if (poll.cooldownUntil > now || member.draftCooldown?.[session.workerId]?.until > now)
+      return detail("waiting", "Waiting for the worker cooldown to end.");
+    if (now - poll.at >= 15 * 60000) return detail("waiting", "Waiting for the paired worker to check in.");
+    if (poll.reason === "catalog_unavailable") return detail("waiting", "Waiting for the Guild job list.");
+    if (block === "held") return detail("waiting", "Guild eligibility checks are holding this listing. The worker will check again.");
+    const busy = poll.state === "busy" || poll.reason === "capacity_full" || ["assigned", "revision"].includes(poll.state);
+    if (request) return detail("requested", index > 0 ? "In the priority queue. Position " + (index + 1) + "."
+      : busy ? "Next in the retry queue when the worker is free." : "Requested for the next worker check-in.");
+    if (full) return detail("waiting", "Your worker has other retries queued. Check back after pickup.");
+    const result = nextAt > now ? detail("queued", "Scheduled after the UTC day resets. You can move this retry forward.")
+      : busy ? detail("waiting", "Waiting for a free worker slot.")
+      : detail("queued", "The worker will try once when the listing is eligible.");
+    if (c.status === "rejected" && !c.retryOf && ordinary(c) &&
+        !starts.some(row => row.id !== c.id && row.sourceJobId === c.sourceJobId)) {
+      result.canRetryNow = true;
+      result.version = retryVersion(member, c, now);
+    }
+    return result;
+  }
+  return { plan, requests, pending };
 }
 
 function attemptState(c, now) {
@@ -104,23 +150,28 @@ function attemptState(c, now) {
 }
 
 export function addRetryStatus(snapshot, member, claims, poll, now, issueFor) {
+  const options = retryOptions(member, poll, claims, now, issueFor);
+  if (!options) return;
   const session = member.doctorRetries;
-  if (!session || session.workerId !== member.lastPairedWorkerId || !member.workerKey ||
-      !poll || poll.railway || poll.at > now) return;
-  const plan = retryPlan(member, claims, session.workerId, session.since, issueFor);
+  const { plan, pending } = options;
   const jobs = new Map(snapshot.jobs.map(job => [job.id, job]));
-  const blocks = new Map(session.blocks);
   const counts = { enabled: poll.retryRejected === true, queued: 0, running: 0, stopped: 0 };
   for (const c of plan.pending.values()) {
     if (!ordinary(c)) continue;
-    const result = c.retryOf ? attemptState(c, now) : pendingState(c, member, poll, now, blocks.get(c.id));
-    if (["queued", "waiting", "paused"].includes(result.state)) counts.queued++;
+    const result = c.retryOf ? attemptState(c, now) : pending(c);
+    if (result.state === "requested") counts.requested = (counts.requested || 0) + 1;
+    if (["queued", "waiting", "paused", "requested"].includes(result.state)) counts.queued++;
     else if (result.state === "running") counts.running++;
     else if (result.state === "stopped") counts.stopped++;
     const row = jobs.get(c.id);
     if (row) row.retry = result;
     const original = c.retryOf && jobs.get(c.retryOf);
-    if (original) original.retry = result;
+    if (original) {
+      const tests = row?.tests || doctorTests(c);
+      // Keep an open detail sheet current, even if the retry landed on
+      // another day. Show one listing in the retry filter when both are present.
+      original.retry = { ...result, ...(row ? { superseded: true } : {}), ...(tests ? { tests } : {}) };
+    }
   }
   for (const check of session.checks || []) {
     const job = jobs.get(check.claimId);

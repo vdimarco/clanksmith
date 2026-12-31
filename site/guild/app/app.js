@@ -63,14 +63,26 @@ function info(rows) {
   }
   return list;
 }
-function showSheet(title, content, actions = []) {
+let detailJob, retryPost;
+function showSheet(title, content, actions = [], job) {
+  detailJob = job;
+  $("retry-update").textContent = "";
+  note("retry-feedback");
   $("dialog-title").textContent = title;
   $("content").replaceChildren(...content);
   $("choices").replaceChildren(...actions);
   sheet.showModal();
+  sheet.scrollTop = 0;
 }
 $("dismiss").onclick = () => sheet.close();
 sheet.addEventListener("close", () => {
+  if (sheet.open) return;
+  if (detailJob && document.activeElement === document.body) {
+    Array.from($("jobs").querySelectorAll("button")).find(b => b.dataset.job === detailJob.id)?.focus({preventScroll:true});
+  }
+  detailJob = undefined;
+  $("retry-update").textContent = "";
+  note("retry-feedback");
   $("content").replaceChildren();
   $("choices").replaceChildren();
   $("dialog-title").textContent = "Guild Doctor";
@@ -106,6 +118,7 @@ function workerStatus() {
   if (reason === "capacity_full") return ["Waiting", "orange", "All job slots are in use."];
   if (reason === "practice_pending") return ["Waiting", "orange", "Finish your practice assignment first."];
   if (state === "busy") return ["Busy", "blue", "Another worker holds the assignment."];
+  if (data.retries?.requested) return ["Pickup requested", "blue", "Your retry is waiting for the next available worker check-in."];
   if (reason === "no_eligible_work" || reason === "no_compatible_work")
     return ["Waiting", "green", "No eligible jobs at the last check. Pickup is automatic."];
   return ["Waiting", "green", "Checking for eligible jobs automatically."];
@@ -263,7 +276,7 @@ const jobState = job => Object.hasOwn(statuses, job.status) ? statuses[job.statu
 const jobMode = job => job.automatic ? "Automatic" : "Manual";
 const jobTitle = job => job.title.replace(/^Proposal draft:\s*/i, "") || "Guild assignment";
 const retryStates = {
-  queued: "Queued", waiting: "Waiting", running: "Running", submitted: "Submitted",
+  queued: "Queued", requested: "Requested", waiting: "Waiting", running: "Running", submitted: "Submitted",
   accepted: "Accepted", stopped: "Stopped", paused: "Paused", unavailable: "Unavailable",
 };
 const testStates = {
@@ -271,7 +284,11 @@ const testStates = {
   unverified: "Unverified", skipped: "Skipped",
 };
 const hasRetry = job => Object.hasOwn(retryStates, job.retry?.state);
-const hasTests = job => Object.hasOwn(testStates, job.tests?.status);
+const hasReport = tests => Object.hasOwn(testStates, tests?.status);
+const latestTests = job => hasReport(job.retry?.tests) ? job.retry.tests : job.tests;
+const hasTests = job => hasReport(latestTests(job));
+const canRetryNow = job => job?.status === "rejected" && job.retry?.canRetryNow === true &&
+  typeof job.retry.version === "string" && /^[0-9a-f]{64}$/.test(job.retry.version);
 const validCount = n => Number.isSafeInteger(n) && n >= 0;
 function retrySummary() {
   const r = data.retries;
@@ -280,34 +297,53 @@ function retrySummary() {
   if (area.hidden) return;
   const mode = !r.enabled ? "off" : !data.limit ? "paused" : "on";
   $("retry-mode").textContent = "Automatic retries " + mode;
-  $("retry-counts").replaceChildren(el("span", r.queued + " queued"), " · ", el("span", r.running + " running"),
+  const requested = validCount(r.requested) && r.requested <= r.queued ? r.requested : 0;
+  $("retry-counts").replaceChildren(el("span", (r.queued - requested) + " queued"), " · ", el("span", r.running + " running"),
     " · ", el("span", r.stopped + " stopped"));
+  if (requested) $("retry-counts").prepend(el("span", requested + " requested"), " · ");
   const filtered = onActivity() && $("filter").value === "retries";
   area.href = filtered ? "#activity" : "#activity/retries";
   area.title = filtered ? "Show all jobs" : "Show retry history";
 }
-function testLabel(t) {
-  const prefix = t.preflight ? "Preflight" : "Tests";
+function testLabel(job) {
+  const t = latestTests(job);
+  const prefix = t === job.retry?.tests ? "Retry tests" : t.preflight ? "Preflight" : "Tests";
   if (t.status === "passed" && t.total > 0 && validCount(t.total) && validCount(t.passed))
     return prefix + " · " + t.passed + "/" + t.total + " passed";
   return prefix + " · " + testStates[t.status].toLowerCase();
 }
-function retryDetail(retry) {
+function retryDetail(job) {
+  const { retry } = job;
+  const available = canRetryNow(job);
   const box = el("section", "", "retry-detail");
+  box.tabIndex = -1;
+  box.dataset.state = retry.state;
   const attempt = validCount(retry.attempt) && retry.attempt ? " " + retry.attempt : "";
   box.append(el("h3", "Retry" + attempt + " · " + retryStates[retry.state]));
-  if (retry.reason) box.append(el("p", retry.reason));
-  if (retry.nextAt || retry.updatedAt) box.append(info([
-    ["Eligible from", date(retry.nextAt)], ["Updated", date(retry.updatedAt)],
-  ]));
+  if (available) {
+    const copy = el("p", "Your worker will pick this up when free. This uses the job’s one retry and counts toward your allowance.");
+    copy.id = "retry-copy";
+    const action = button("", () => requestRetry(job), true);
+    action.id = "retry-now";
+    action.setAttribute("aria-describedby", copy.id);
+    action.append(icon("refresh"), el("span", "Retry now"));
+    box.append(copy, action);
+    if (retry.nextAt) box.append(el("p", "Or wait for automatic pickup after " + date(retry.nextAt) + ".", "retry-time"));
+  } else {
+    if (retry.reason) box.append(el("p", retry.reason));
+    box.append(info([
+      ["Eligible from", date(retry.nextAt)], ["Sent", date(retry.requestedAt)],
+      ["Updated", retry.updatedAt !== retry.requestedAt && date(retry.updatedAt)],
+    ]));
+  }
   return box;
 }
-function testDetail(t) {
+function testDetail(t, label = t.preflight ? "Preflight tests" : "Isolated tests") {
   const box = el("section", "", "test-detail");
   const runners = { node: "Node.js", jest: "Jest", python: "Python" };
   const result = [["total", t.total], ["passed", t.passed], ["failed", t.failed], [t.errors === 1 ? "error" : "errors", t.errors]]
     .filter(([, value]) => validCount(value)).map(([key, value]) => value + " " + key).join(" · ");
-  box.append(el("h3", (t.preflight ? "Preflight tests" : "Isolated tests") + " · " + testStates[t.status]));
+  box.append(el("h3", label + " · " + testStates[t.status]));
   if (result) box.append(el("p", result, "test-counts"));
   if (t.summary) box.append(el("p", t.summary));
   if (t.preflight) box.append(el("p", "The worker ran these checks separately from the original draft."));
@@ -318,21 +354,50 @@ function testDetail(t) {
   ]));
   return box;
 }
-function jobDetails(job) {
+function jobContent(job) {
   const details = [];
-  if (hasRetry(job)) details.push(retryDetail(job.retry));
-  if (hasTests(job)) details.push(testDetail(job.tests));
+  if (hasRetry(job)) details.push(retryDetail(job));
+  const retryTests = hasReport(job.retry?.tests);
+  if (retryTests) details.push(testDetail(job.retry.tests, "Retry tests"));
+  if (hasReport(job.tests)) details.push(testDetail(job.tests, retryTests && !job.tests.preflight ? "Original tests" : undefined));
   if (job.explanation) {
     const reason = el("div", "", "explanation");
     reason.append(el("strong", job.status === "rejected" ? "Why it was rejected" : "What happened"),
       el("p", job.explanation));
     details.push(reason);
   }
-  showSheet(jobTitle(job), [...details, info([
-    ["Status", jobState(job)[0]], ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
+  return [...details, info([
+    [hasRetry(job) ? "Draft status" : "Status", jobState(job)[0]],
+    ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
     ["Submitted", date(job.submittedAt)], ["Reviewed", date(job.reviewedAt)],
     ["Review score", Number.isFinite(job.score) ? job.score + " / 100" : ""], ["Due", job.status === "open" && date(job.expiresAt)],
-  ])], [button("Done", () => sheet.close()), link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true)]);
+  ])];
+}
+function jobDetails(job) {
+  showSheet(jobTitle(job), jobContent(job), [
+    button("Done", () => sheet.close()), link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true),
+  ], job);
+  retryBusy();
+}
+function refreshDetail() {
+  if (!sheet.open || !detailJob) return;
+  const job = data.jobs.find(j => j.id === detailJob.id);
+  if (!job) return sheet.close();
+  if (JSON.stringify(job) === JSON.stringify(detailJob)) return;
+  const top = sheet.scrollTop;
+  const focused = document.activeElement;
+  const inside = $("content").contains(focused);
+  const changed = job.retry?.state !== detailJob.retry?.state || latestTests(job)?.status !== latestTests(detailJob)?.status;
+  detailJob = job;
+  $("dialog-title").textContent = jobTitle(job);
+  $("content").replaceChildren(...jobContent(job));
+  if (changed) {
+    note("retry-feedback");
+    $("retry-update").textContent = [hasRetry(job) && "Retry " + retryStates[job.retry.state],
+      hasTests(job) && testLabel(job)].filter(Boolean).join(". ");
+  }
+  if (inside) ((focused.id && $(focused.id)) || sheet.querySelector(".retry-detail") || $("dismiss")).focus({preventScroll:true});
+  sheet.scrollTop = top;
 }
 function jobRow(job) {
   const [label, tone] = jobState(job);
@@ -349,10 +414,13 @@ function jobRow(job) {
   copy.append(el("strong", name), el("small", jobMode(job) + (stamp ? " · " + age(now() - stamp) : "")));
   if (hasRetry(job) || hasTests(job)) {
     const activity = el("span", "", "job-activity");
-    if (hasRetry(job)) activity.append(el("span", "Retry " + retryStates[job.retry.state].toLowerCase(), "job-retry"));
+    if (hasRetry(job)) {
+      const cue = canRetryNow(job) ? "Retry available now" : "Retry " + retryStates[job.retry.state].toLowerCase();
+      activity.append(el("span", cue, "job-retry"));
+    }
     if (hasTests(job)) {
-      const result = el("span", testLabel(job.tests), "job-tests");
-      result.dataset.result = job.tests.status;
+      const result = el("span", testLabel(job), "job-tests");
+      result.dataset.result = latestTests(job).status;
       activity.append(result);
     }
     copy.append(activity);
@@ -372,12 +440,12 @@ function renderJobs() {
   const mode = activity ? $("sort").value : "activity";
   const jobs = data.jobs.filter(job => {
     const status = jobState(job)[2] || (Object.hasOwn(statuses, job.status) ? job.status : "other");
-    const match = filter === "all" || filter === status || (filter === "retries" && hasRetry(job)) ||
-      (filter === "tests" && hasTests(job)) || (filter === "test-failed" && job.tests?.status === "failed");
+    const match = filter === "all" || filter === status || (filter === "retries" && hasRetry(job) && !job.retry.superseded) ||
+      (filter === "tests" && hasTests(job)) || (filter === "test-failed" && latestTests(job)?.status === "failed");
     return !activity || (match && [jobTitle(job), job.explanation, job.retry?.state, job.retry?.reason,
-      job.tests?.status, job.tests?.summary].join(" ").toLowerCase().includes(term));
+      job.tests?.status, job.tests?.summary, job.retry?.tests?.status, job.retry?.tests?.summary].join(" ").toLowerCase().includes(term));
   });
-  const latest = job => Math.max(job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
+  const latest = job => Math.max(job.retry?.requestedAt || 0, job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
   const compare = {
     activity: (a, b) => latest(b) - latest(a),
     newest: (a, b) => b.claimedAt - a.claimedAt,
@@ -450,7 +518,15 @@ window.addEventListener("hashchange", () => {
 
 function clearPrivate() {
   data = null;
+  if (retryPost) {
+    retryPost.controller.abort();
+    retryPost = undefined;
+    writing = false;
+  }
+  detailJob = undefined;
   sheet.close();
+  $("retry-update").textContent = "";
+  note("retry-feedback");
   resetFilters();
   $("member").hidden = nav.hidden = $("account").hidden = true;
   $("account").textContent = "";
@@ -468,7 +544,16 @@ function welcome(signIn) {
 }
 function busy() {
   $("retry").disabled = $("refresh").disabled = $("pace").disabled = !!read || writing;
+  retryBusy();
   if (data) renderControls();
+}
+function retryBusy() {
+  const action = $("retry-now");
+  if (!action) return;
+  const sending = retryPost?.claimId === detailJob?.id;
+  action.disabled = writing || !!retryPost;
+  action.setAttribute("aria-busy", String(sending));
+  action.querySelector("span").textContent = sending ? (writing ? "Requesting…" : "Checking status…") : "Retry now";
 }
 const options = { credentials:"same-origin", mode:"same-origin", cache:"no-store", redirect:"error" };
 async function refresh(message = "") {
@@ -501,6 +586,15 @@ async function refresh(message = "") {
     renderWorker();
     chart();
     renderView();
+    refreshDetail();
+    if (retryPost) {
+      const { claimId, error } = retryPost;
+      const job = data.jobs.find(j => j.id === claimId);
+      retryPost = undefined;
+      if (error && !["requested", "running", "submitted", "accepted", "stopped"].includes(job?.retry?.state)) {
+        note(detailJob?.id === claimId && sheet.open ? "retry-feedback" : "notice", error);
+      }
+    }
   } catch {
     if (read === request) welcome(false);
   } finally {
@@ -509,6 +603,43 @@ async function refresh(message = "") {
   }
 }
 $("retry").onclick = $("refresh").onclick = () => refresh();
+
+// Never repeat a write after a lost reply. Re-read the member's queue
+// before offering another action, even if the sheet has since closed.
+async function requestRetry(job) {
+  if (writing || retryPost || !data || !sheet.open || detailJob !== job || !canRetryNow(job)) return;
+  const { accountId } = data;
+  const expected = { accountId, claimId: job.id, version: job.retry.version };
+  cancelRead();
+  const controller = new AbortController();
+  const request = retryPost = { claimId: job.id, controller };
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  writing = true;
+  note("retry-feedback");
+  if (document.activeElement === $("retry-now")) sheet.querySelector(".retry-detail").focus({preventScroll:true});
+  busy();
+  try {
+    const result = await fetch("/guild/app/retry", {
+      ...options, method:"POST", headers:{"content-type":"application/json"},
+      body:JSON.stringify(expected), signal:controller.signal,
+    });
+    if (retryPost !== request) return;
+    if (result.status === 401) return welcome(true);
+    const response = await result.json();
+    if (result.status === 409) {
+      request.error = typeof response?.error === "string" && response.error.length <= 180 && response.error.trim()
+        ? response.error : "The job changed. Check the latest retry status.";
+    } else if (!result.ok || response?.ok !== true) throw new Error();
+  } catch {
+    request.error = "Couldn’t confirm the request. Check the updated status before trying again.";
+  } finally {
+    clearTimeout(timeout);
+    if (retryPost === request) {
+      writing = false;
+      await refresh();
+    }
+  }
+}
 
 // Send the exact settings displayed in the confirmation. The server checks
 // them again with the member session and never accepts a new limit here.
@@ -595,9 +726,12 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refresh();
 });
 setInterval(() => {
-  if (document.hidden || sheet.open || writing || read) return;
+  if (document.hidden || (sheet.open && !detailJob) || writing || read) return;
   const restarting = ["queued", "restarting"].includes(data?.controls?.status);
-  if (restarting || Date.now() - checkedAt >= 60000) void refresh();
-  else if (data) renderWorker();
-}, 15000);
+  const pickup = data?.retries?.requested || detailJob?.retry?.state === "requested";
+  const active = restarting || data?.retries?.running || detailJob?.retry?.state === "running";
+  const interval = pickup ? 5000 : active ? 15000 : 60000;
+  if (Date.now() - checkedAt >= interval) void refresh();
+  else if (data && !sheet.open) renderWorker();
+}, 5000);
 void refresh();

@@ -290,6 +290,17 @@ dialog .primary{font-size:16px;min-height:45px}
 .job-tests[data-result=passed]{color:#166439}
 .job-tests:is([data-result=failed],[data-result=timeout]){color:#ae3029}
 .retry-detail,.test-detail{padding:13px 15px;background:#eef4fd;border-radius:11px;margin:12px 0;font-size:16px;overflow-wrap:anywhere}
+.retry-detail[data-state=requested] h3,.retry-detail[data-state=running] h3{color:#204f9e}
+.retry-detail[data-state=accepted]{background:#eaf7ea}
+.retry-detail[data-state=stopped]{background:#fff3e8}
+#retry-now{margin-top:14px;width:100%;min-height:48px}
+#retry-now[aria-busy=true]{opacity:1;background:#444b55}
+#retry-update{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#retry-feedback{padding:10px 13px;border-radius:10px;background:#fff3e1;color:#744117;overflow-wrap:anywhere;font-size:15px}
+.retry-detail .retry-time{font-size:14px;margin-top:10px;color:#404c62}
+dialog:has(#retry-now) .actions a{background:none;color:var(--link);padding:0}
+dialog:has(#retry-now) .actions{justify-content:space-between}
+@media(prefers-reduced-motion:no-preference){#retry-now[aria-busy=true] svg{animation:spin .9s linear infinite}}
 .test-detail{background:var(--bg)}
 dialog h3{margin:0;letter-spacing:-.02em;font-size:18px}
 dialog section p{margin-top:6px;color:var(--ink)}

@@ -41,6 +41,7 @@ const METHODS = new Set([
   "doctorWebStatus",
   "doctorIdleCheck",
   "doctorControl",
+  "doctorRetryNow",
   "doctorStart",
   "doctorWorkspace",
   "setMemberCapacity",

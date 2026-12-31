@@ -265,3 +265,75 @@ test("the clear route requires both the member session and a verified admin cook
   assert.equal(after.reason, "");
   assert.equal(after.cooldownUntil, 0);
 });
+
+function queuedRetry(reason) {
+  const context = fixture(reason);
+  const { book, poll, member } = context;
+  poll.retryRejected = true;
+  const rejected = { id: "previous", memberId: member.id, workerId, automatic: true, status: "rejected" };
+  book.state.claims.push(rejected);
+  const queued = { claimId: rejected.id, at: now, expiresAt: now + 3600000 };
+  member.doctorRetries = { workerId, requests: [queued] };
+  return { ...context, rejected, queued };
+}
+
+test("a live early retry signals the current idle boot once without reserving work", async () => {
+  const { book, idle, member, poll, queued } = queuedRetry();
+  const original = structuredClone(book.state.claims);
+  assert.deepEqual(await idle(), { ok: true, restart: false });
+  const signal = await idle({ now: now + 10 });
+  assert.deepEqual(signal, { ok: true, wake: true, boot_id: bootId, expiresAt: now + 30010 });
+  assert.deepEqual(await idle({ now: now + 1000 }), { ok: true, restart: false });
+  assert.deepEqual(await idle({ now: now + 30000 }), { ok: true, restart: false });
+  assert.deepEqual(member.doctorRetries.requests, [queued]);
+  assert.equal(member.lastPairedWorkPoll, poll.at);
+  assert.deepEqual(book.state.claims, original);
+  assert.equal(member.doctorIdle.request, undefined);
+});
+
+test("a retry wake is unavailable on a hold, a different boot, a stale request, or any busy worker", async () => {
+  for (const change of [
+    ({ poll }) => { poll.state = "busy"; },
+    ({ poll }) => { poll.state = "daily_limit"; },
+    ({ poll }) => { poll.reason = "capacity_full"; },
+    ({ poll }) => { poll.sourceDrafts = "selected"; },
+    ({ poll }) => { poll.retryRejected = false; },
+    ({ member }) => { member.workLimit = 0; },
+    ({ member }) => { member.doctorRetries.workerId = otherId; },
+    ({ member }) => { member.capacityOffer = { maxConcurrent: 0 }; },
+    ({ member }) => { member.draftCooldown = { [workerId]: { until: now + 60000 } }; },
+    ({ rejected }) => { rejected.workerId = otherId; },
+    ({ rejected }) => { rejected.status = "accepted"; },
+    ({ rejected }) => { rejected.memberId = "two"; },
+    ({ queued }) => { queued.at = now - 10000; },
+    ({ queued }) => { queued.at = now + 30000; },
+    ({ queued }) => { queued.expiresAt = now; },
+    ({ book, member }) => { book.state.claims.push({ id: "busy", memberId: member.id, automatic: true, status: "open" }); },
+  ]) {
+    const ctx = queuedRetry();
+    await ctx.idle();
+    change(ctx);
+    assert.deepEqual(await ctx.idle({ now: now + 1 }), { ok: true, restart: false });
+    assert.equal(ctx.member.doctorIdle.wokeThrough, undefined);
+  }
+  for (const reason of ["draft_cooldown", "paid_draft_pause"]) {
+    const ctx = queuedRetry(reason);
+    await ctx.idle();
+    assert.deepEqual(await ctx.idle({ now: now + 10 }), { ok: true, restart: false });
+  }
+  const ctx = queuedRetry();
+  await ctx.idle();
+  assert.deepEqual(await ctx.idle({ bootId: nextBoot, now: now + 1 }), { ok: true, restart: false });
+});
+
+test("explicit restart keeps precedence over pending retries and delivery never outlives the retry", async () => {
+  const { idle, status, control } = queuedRetry();
+  await idle();
+  assert.equal(await control("restart", (await status()).controls.version), true);
+  assert.equal((await idle({ now: now + 1 })).restart, true);
+  assert.deepEqual(await idle({ now: now + 2 }), { ok: true, restart: false });
+  const ctx = queuedRetry();
+  ctx.queued.expiresAt = now + 500;
+  await ctx.idle();
+  assert.equal((await ctx.idle({ now: now + 1 })).expiresAt, now + 500);
+});
