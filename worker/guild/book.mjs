@@ -1116,6 +1116,16 @@ function claimActivity(c, member, now) {
   ];
 }
 
+// Share the same public feedback on assignment and on an upgrade-time release.
+function priorRejection(claims, claim, memberId, workerId) {
+  if (!claim.retryOf) return "";
+  const prior = claims.find(c => c.id === claim.retryOf && c.memberId === memberId &&
+    c.workerId === workerId && c.sourceJobId === claim.sourceJobId && c.status === "rejected");
+  return prior && !prior.notePrivate && !prior.privateNote && !prior.private && !prior.hidden &&
+    !prior.ownerOnly && !prior.reviewStatus?.ownerOnly && !["private", "restricted"].includes(prior.nexusReview?.state)
+    ? rejectionNote(prior.note) : "";
+}
+
 function pairedPoll(member, now) {
   const poll = member.pairedActivity;
   if (!member.workerKey || !member.lastPairedWorkPoll || poll?.at !== member.lastPairedWorkPoll) return null;
@@ -5620,11 +5630,7 @@ export class GuildBook {
           const held = this.state.claims.find(row => row.id === result.claimId && row.memberId === memberId);
           if (held?.draftSource) next = { ...result, job: { ...result.job, source: held.draftSource } };
           if (held?.retryOf && result.state === "assigned" && !result.reworkNote) {
-            const prior = this.state.claims.find(c => c.id === held.retryOf && c.memberId === memberId &&
-              c.workerId === workerId && c.sourceJobId === held.sourceJobId && c.status === "rejected");
-            const note = prior && !prior.notePrivate && !prior.privateNote && !prior.private && !prior.hidden &&
-              !prior.ownerOnly && !prior.reviewStatus?.ownerOnly && !["private", "restricted"].includes(prior.nexusReview?.state)
-              ? rejectionNote(prior.note) : "";
+            const note = priorRejection(this.state.claims, held, memberId, workerId);
             next = { ...next, retry: true, ...(note ? { reworkNote: note } : {}) };
           }
         }
@@ -5935,7 +5941,7 @@ export class GuildBook {
       const researchCapped = researchCapStarts(this.state.claims, memberId, now).length >= RESEARCH_DAILY_CAP;
       const declinedSources = new Set(claims.filter((row) => declinedSourceActive(row, now, workerId)).map((row) => row.sourceJobId));
       const skippedRelease = (row) => memberSkippedJob(this.state.claims, memberId, row, now, workerId);
-      const ranked = rankOffers(
+      const offers = rankOffers(
         [...commissions, ...pool].filter(row => eligible(row) && (!row.research || !researchCapped) && (!draftOnly || compatibleOffer(row))),
         member, offerContext, commissions,
       );
@@ -5946,16 +5952,20 @@ export class GuildBook {
       const available = [];
       const missingEvidence = new Set();
       const previousIssues = evidenceMode ? retryPlan(member, this.state.claims, workerId, 0, issueFor) : null;
-      for (const { job: candidate } of ranked) {
+      const ranked = [];
+      for (const offer of offers) {
+        const candidate = offer.job;
         const prior = retries?.previous(candidate);
         // Keep the prior in the plan so it cannot fall through to ordinary
         // pickup, including when another listing points to the same issue.
         const earlier = prior || previousIssues?.previous(candidate);
         if (evidenceHold(evidenceMode, sources.get(candidate.id), candidate.workBrief) ||
             (earlier && needsEvidence(evidenceMode, earlier))) {
-          if (prior) missingEvidence.add(prior.id);
+          if (prior && prior.sourceJobId === candidate.id) missingEvidence.add(prior.id);
           continue;
         }
+        // Unsupported offers cannot displace other work in the paid-job checks below.
+        ranked.push(offer);
         if (!prior) available.push(candidate);
         else if (candidate.open !== false && !excludedDraftTopic(candidate) &&
                  retries.matches(candidate, sources.get(candidate.id), prior))
@@ -6455,8 +6465,9 @@ export class GuildBook {
           // the actual requirement independently of the returned reason code.
           const member = this.member(memberId);
           const mode = member?.lastPairedWorkerId === workerId && pairedPoll(member, now)?.issueEvidence;
-          if (!pairedWorker || !evidenceHold(mode, claim.draftSource, claim.reviewBrief,
-            version ? request?.feedback : claim.note)) return { ok: false, error: "Unexpected evidence hold." };
+          const note = version ? request?.feedback : claim.note || priorRejection(this.state.claims, claim, memberId, workerId);
+          if (!pairedWorker || !evidenceHold(mode, claim.draftSource, claim.reviewBrief, note))
+            return { ok: false, error: "Unexpected evidence hold." };
           if (version) {
             if (!activeRevision(claim, now) || request.id !== requestId || request.round !== version || claim.status !== "submitted")
               return { ok: true, obsolete: true };

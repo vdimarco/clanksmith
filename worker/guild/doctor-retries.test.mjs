@@ -493,3 +493,35 @@ test("a proposal and reproduction steps can still run on a focused worker", asyn
   jobs[0].workBrief += " Include a local reproduction plan. Provide reproduction steps. No local reproduction required. Do not reproduce the issue locally.";
   assert.equal((await poll(now, evidence)).state, "assigned");
 });
+
+test("after upgrading, a reserved retry can release using the linked public rejection only", async () => {
+  const { book, prior, poll } = await fixture();
+  prior.note = "The returned draft does not reproduce the missing tax code in a locally generated CSV.";
+  await poll(now);
+  const old = await poll(reset);
+  assert.equal(old.retry, true);
+  const next = await poll(reset + 1000, evidence);
+  assert.equal(next.claimId, old.claimId);
+  assert.equal(next.reworkNote, prior.note);
+  const args = { action: "failed", reason: "needs_evidence", memberId: prior.memberId, workerId,
+    claimId: next.claimId, attemptId: next.attemptId, now: reset + 2000, pairedWorker: true, requireIdentity: true };
+  prior.notePrivate = true;
+  assert.equal((await book.updateWorkerDraft(args)).ok, false);
+  prior.notePrivate = false;
+  assert.equal((await book.updateWorkerDraft(args)).released, true);
+  assert.equal(book.state.claims.at(-1).status, "released");
+  assert.equal((await poll(reset + 3000, evidence)).state, "waiting");
+});
+
+test("an unsupported alias cannot cancel a pending request for the supported listing", async t => {
+  const { member, post, jobs, prior, poll, status } = await pairedFixture(t);
+  prior.note = "Improve the proposal. Do not include a local reproduction.";
+  assert.equal((await post()).status, 200);
+  jobs.push({ ...job, id: "lead-bbbbbbbbbbbbbbbb", workBrief: job.workBrief + " Please reproduce locally." });
+  member.draftCooldown = { [workerId]: { until: now + 60000 } };
+  assert.equal((await poll(now + 1000, evidence)).reason, "draft_cooldown");
+  assert.equal(member.doctorRetries.requests.length, 1);
+  assert.equal((await status(now + 2000)).jobs[0].retry.state, "waiting");
+  delete member.draftCooldown;
+  assert.equal((await poll(now + 3000, evidence)).job.id, job.id);
+});
