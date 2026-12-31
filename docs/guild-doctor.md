@@ -186,7 +186,9 @@ The app refreshes about once a minute while open. Offline storage holds only pub
 
 ### Inspect job outcomes
 
-Select a bar in **Jobs started** to see that UTC day's assignments and their current outcomes. The total counts starts, including repeat attempts on a listing. Automatic and manual starts are counted separately. The totals cover the whole day, even if the list is capped at 100. Choose **All dates** for recent activity. Search titles and available explanations, filter by outcome, or sort by activity, start time, score or title. An unscored job sorts after scored jobs in either score order.
+**Jobs started** shows the last seven UTC days. Each bar separates failed jobs (solid red) from drafts rejected in review (purple stripes). Peach covers all other starts, including work in progress. The legend shows weekly counts. Select a day, then **Failed** or **Rejected**, to see the matching jobs and any available explanations.
+
+The total counts starts, including repeat attempts on a listing. Automatic and manual starts are counted separately. The totals cover the whole day, even if the list is capped at 100. Choose **All dates** for recent activity. Search titles and available explanations, filter by outcome, or sort by activity, start time, score or title. An unscored job sorts after scored jobs in either score order.
 
 **Rejected** means a review declined a submission. **Failed** means a worker or quality check reported a failure. An interruption does not necessarily say why the worker stopped. **Released** means the job went back to the queue. Open a job to see available review notes, dates and scores. Restricted notes and draft text stay out of the app.
 

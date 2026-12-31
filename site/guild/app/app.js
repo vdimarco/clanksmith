@@ -173,6 +173,11 @@ $("restart").onclick = () => confirmControl("restart");
 $("clear-hold").onclick = () => confirmControl("clear");
 
 const dayLabel = new Intl.DateTimeFormat("en", { weekday:"short", month:"short", day:"numeric", timeZone:"UTC" });
+// The API counts every start in the week, even when job history is truncated.
+// Keep worker failures separate from drafts rejected in review.
+function chartCounts(total, failed, rejected) {
+  return { failed, rejected, other: total - failed - rejected };
+}
 function chart() {
   const { week, days } = data;
   const max = Math.max(1, ...week);
@@ -180,6 +185,8 @@ function chart() {
   const total = week.reduce((sum, n) => sum + n, 0);
   $("total").textContent = total;
   const prior = document.activeElement?.dataset.day;
+  const hasCounts = days?.length === week.length && days.every(d => d.counts);
+  let failures = 0, rejections = 0;
   $("bars").replaceChildren(...week.map((n, i) => {
     const start = days?.[i]?.start ?? Math.floor(data.now / day) * day - day * (6 - i);
     const label = full.format(start);
@@ -187,6 +194,18 @@ function chart() {
     const target = button("", () => { location.hash = "activity/" + start; });
     target.dataset.day = String(start);
     target.title = label + " UTC · " + n + (n === 1 ? " start" : " starts");
+    if (hasCounts) {
+      const { failed, rejected } = days[i].counts;
+      failures += failed;
+      rejections += rejected;
+      target.title += " · " + failed + " failed · " + rejected + " rejected";
+      for (const [status, count] of Object.entries(chartCounts(n, failed, rejected))) {
+        if (!count) continue;
+        const segment = el("span", "", status);
+        segment.style.flexGrow = count;
+        bar.append(segment);
+      }
+    }
     target.setAttribute("aria-label", "Show jobs for " + target.title);
     bar.style.height = (n / max * 64) + "%";
     target.append(el("b", String(n)), bar, el("span", label.slice(0, 3)));
@@ -196,6 +215,13 @@ function chart() {
   if (prior) Array.from($("bars").querySelectorAll("button")).find(b => b.dataset.day === prior)?.focus({preventScroll:true});
   const automatic = days?.reduce((sum, row) => sum + row.automatic, 0);
   note("breakdown", days ? automatic + " automatic · " + (total - automatic) + " manual" : "");
+  if (hasCounts) {
+    const legend = el("span", "", "legend");
+    for (const [status, count] of Object.entries(chartCounts(total, failures, rejections))) {
+      legend.append(el("span", count + " " + status, status));
+    }
+    $("breakdown").prepend(legend);
+  }
   $("chart-title").nextElementSibling.textContent = "7 days · Select a day";
 }
 
@@ -231,7 +257,7 @@ const statuses = {
   open: ["In progress", "blue", "open"],
   submitted: ["Submitted", "light", "submitted"], pending_verification: ["In review", "blue", "submitted"],
   accepted: ["Accepted", "green", "accepted"], verified: ["Verified", "green", "accepted"],
-  rejected: ["Rejected", "red"], failed: ["Failed", "red"], released: ["Released", "orange"], expired: ["Expired", ""],
+  rejected: ["Rejected", "purple"], failed: ["Failed", "red"], released: ["Released", "orange"], expired: ["Expired", ""],
 };
 const jobState = job => Object.hasOwn(statuses, job.status) ? statuses[job.status] : ["Unknown", ""];
 const jobMode = job => job.automatic ? "Automatic" : "Manual";

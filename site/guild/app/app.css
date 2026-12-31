@@ -52,7 +52,8 @@ h2{font-size:28px}
 [data-tone=green]{--dot:#118728}
 [data-tone=blue]{--dot:#256bec}
 [data-tone=orange]{--dot:#d57110}
-[data-tone=red]{--dot:#bd4937}
+[data-tone=red]{--dot:#bd362e}
+[data-tone=purple]{--dot:#6453ac}
 [data-tone=light]{--dot:#47b558}
 #poll{margin-top:9px}
 .facts{display:grid;gap:13px;margin-top:23px;font-size:19px;letter-spacing:-.02em}
@@ -76,8 +77,16 @@ h2{font-size:28px}
 #bars li{display:flex;flex-direction:column;justify-content:end;align-items:center;gap:6px;font-size:16px;line-height:1.2;font-weight:600}
 #bars b{font-weight:600}
 #bars span{color:var(--muted)}
-.bar{width:100%;min-height:2px;border-radius:6px 6px 1px 1px;background:#ffd2aa;flex:none}
-#bars li:last-child .bar{background:var(--accent)}
+.bar{width:100%;min-height:2px;border-radius:6px 6px 1px 1px;background:#ffd2aa;flex:none;display:flex;flex-direction:column-reverse;overflow:hidden}
+.bar:has(span){min-height:min-content}
+.bar span{min-height:3px;flex-basis:0}
+#bars li:last-child button>span{color:var(--link);font-weight:700}
+.legend{display:flex;align-items:center;justify-content:center;gap:4px 15px;flex-wrap:wrap;margin-bottom:6px}
+.legend span{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--ink)}
+.legend span:before{content:"";width:12px;height:12px;border-radius:3px}
+.bar .failed,.legend .failed:before{background:#bd362e}
+.bar .rejected,.legend .rejected:before{background:repeating-linear-gradient(135deg,#6453ac 0 3px,#a499d8 3px 5px)}
+.bar .other,.legend .other:before{background:#ffd2aa}
 .history{margin-top:24px;padding-block:0 10px}
 .section-heading{justify-content:space-between;min-height:76px;gap:10px}
 .section-heading h2{font-size:30px}
@@ -254,7 +263,7 @@ dialog .primary{font-size:16px;min-height:45px}
 .week{grid-template-rows:auto 1fr auto;gap:12px 8px}
 #bars li{min-width:0}
 #bars button{width:100%;flex:1;flex-direction:column;justify-content:end;gap:6px;font-size:inherit;border-radius:6px}
-#bars button:hover .bar,#bars button:focus-visible .bar{background:#f98935}
+#bars button:hover .bar,#bars button:focus-visible .bar{outline:2px solid var(--link);outline-offset:1px}
 #bars span{font-size:14px}
 #breakdown{grid-column:1/-1;text-align:center;font-size:15px;padding-top:10px;border-top:1px solid var(--line)}
 #matches{color:var(--muted);font-size:15px;margin-bottom:12px}
@@ -285,6 +294,7 @@ dialog .primary{font-size:16px;min-height:45px}
   #bars button{gap:4px}
   #bars span{font-size:12px}
   #breakdown{font-size:13px;padding-top:7px;margin-top:1px}
+  .legend{column-gap:10px}
   #day-summary{padding:8px 11px 14px}
   .outcomes{gap:6px}
   .outcomes button{font-size:13px;gap:5px;padding:6px 9px;min-height:40px}
