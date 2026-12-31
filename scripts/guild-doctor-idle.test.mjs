@@ -157,3 +157,70 @@ test("a shutdown during the heartbeat always wins over a late restart", async ()
     assert.equal(result.calls.includes("next"), at === 2);
   }
 });
+
+const wake = (boot_id, now) => ({ ok: true, wake: true, boot_id, expiresAt: now + 30000 });
+
+test("a paired retry signal interrupts only an opted-in idle wait and the next poll uses the usual transport", async () => {
+  const result = await simulate({
+    retryRejected: true, runFor: 60000,
+    control: (boot, now, index) => index === 3 ? Response.json(wake(boot, now)) : idle(),
+  });
+  assert.deepEqual(result.calls, ["doctor-idle", "next", "doctor-idle", "doctor-idle", "next"]);
+  assert.deepEqual(result.delays, [30000, 30000]);
+  assert.equal(result.code, undefined);
+});
+
+test("wake replies remain bounded even when repeated and cannot cancel shutdown", async () => {
+  const result = await simulate({
+    retryRejected: true,
+    control: (boot, now) => Response.json(wake(boot, now)),
+  });
+  assert.equal(result.calls.filter(c => c === "next").length, 5);
+  assert.deepEqual(result.delays, [30000, 30000, 30000, 30000]);
+  assert.equal(result.code, undefined);
+  const stopped = await simulate({
+    retryRejected: true,
+    control: (boot, now, i, shutdown) => {
+      if (i === 2) shutdown.abort();
+      return Response.json(wake(boot, now));
+    },
+  });
+  assert.deepEqual(stopped.calls, ["doctor-idle", "next", "doctor-idle"]);
+  assert.deepEqual(stopped.delays, []);
+  assert.equal(stopped.code, undefined);
+});
+
+test("a wake reply with the wrong scope, shape or expiry cannot start a poll", async () => {
+  for (const overrides of [
+    { retryRejected: false }, { retryRejected: "true" },
+    ...[{ state: "paused" }, { state: "daily_limit" }, { state: "busy" }, { reason: "capacity_full" },
+      { reason: "paid_draft_pause" }, { reason: "draft_cooldown", cooldownUntil: Date.now() + 3600000 },
+    ].map(fields => ({ next: () => Response.json({ ok: true, state: "waiting", ...fields }) })),
+    ...[{ wake: 1 }, { ok: false }, { restart: true }, { claimId: "other" }, { boot_id: randomUUID() },
+      { expiresAt: Date.now() }, { expiresAt: Date.now() + 3600000 },
+    ].map(fields => ({ control: (boot, now) => Response.json({ ...wake(boot, now), ...fields }) })),
+  ]) {
+    const result = await simulate({
+      retryRejected: true, control: (boot, now) => Response.json(wake(boot, now)), ...overrides,
+    });
+    assert.equal(result.calls.filter(c => c === "next").length, 1);
+    assert.equal(result.code, undefined);
+  }
+});
+
+test("an early poll that reaches provider quota cannot shorten either provider backoff", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "guild-retry-idle-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const claimId = randomUUID();
+  let polls = 0;
+  const result = await simulate({
+    stateDir, retryRejected: true, runFor: 3900000,
+    next: () => !polls++ ? Response.json({ ok: true, state: "waiting" }) :
+      Response.json({ ok: true, state: "assigned", claimId, job: { workBrief: "Write a short guide." } }),
+    draft: async () => { throw Object.assign(new Error("quota"), { limited: true }); },
+    control: (boot, now) => Response.json(wake(boot, now)),
+  });
+  assert.deepEqual(result.delays, [300000, 3600000]);
+  assert.deepEqual(result.calls, ["doctor-idle", "next", "doctor-idle", "next", "next", "failed"]);
+  assert.equal(result.code, undefined);
+});
