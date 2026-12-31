@@ -36,6 +36,7 @@ import { claimWorkHours, rememberPriorWorkHold, rememberWorkHold } from "./hours
 import { isTestSignup, isReportingTest } from "./signup-audience.mjs";
 import { capacityForMember, capacityFull, cleanVersion, deriveAgentState, guildCapacitySummary, HEARTBEAT_MIN_GAP_MS, parseCapacityInput, activeClaimCount, isActiveClaim } from "./capacity.mjs";
 import { dueSoonClaims } from "./due-soon.mjs";
+import { changedPace, doctorWebSnapshot } from "./doctor-web.mjs";
 import { crowdCount } from "./competition.mjs";
 
 export { formatDue };
@@ -4505,6 +4506,14 @@ export class GuildBook {
     });
   }
 
+  doctorWebStatus({ memberId, now }) {
+    return this.readOnly(() => {
+      const member = this.member(memberId);
+      if (member?.status !== "active") return null;
+      return doctorWebSnapshot(member, this.state.claims, pairedPoll(member, now), now);
+    });
+  }
+
   doctorStatus({ memberId, jobs, now, includeJobs = false }) {
     return this.readOnly(() => {
       const member = this.member(memberId);
@@ -5275,9 +5284,13 @@ export class GuildBook {
     });
   }
 
-  setWorkLimit({ memberId, limit, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, replace = false, previewSettings = false, now = Date.now() }) {
+  setWorkLimit({ memberId, limit, pace, research, reviewLimit, nudges, measurementVisit = "", connection = "", blocked = false, previewPair = false, replace = false, previewSettings = false, now = Date.now() }) {
     return this.run(() => {
       const member = this.member(memberId);
+      if (pace !== undefined) {
+        limit = member?.status === "active" ? changedPace(member, pace) : null;
+        if (limit === null) return { ok: false, error: "Refresh your work settings and try again." };
+      }
       if (member?.status !== "active" || (limit !== "continuous" && (!Number.isInteger(limit) || limit < 0 || limit > 24)))
         return { ok: false, error: "Choose continuous work or a daily job limit from 0 to 24." };
       if (reviewLimit !== undefined && !["all", "2"].includes(reviewLimit))

@@ -1,0 +1,369 @@
+// No credentials or member data are persisted by this companion.
+const $ = id => document.getElementById(id);
+const nav = document.querySelector("nav");
+const sheet = $("sheet");
+const paths = {
+  download: "M12 3v12m-5-5 5 5 5-5M3 16v4h18v-4",
+  refresh: "M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3",
+  home: "M3 10 12 3l9 7v11h-6v-8H9v8H3z",
+  pulse: "M2 12h5l3-9 4 18 3-9h5",
+  infinity: "M12 12C8 6 6 6 4 7a5.5 5.5 0 0 0 0 10c2 1 4 1 8-5s6-6 8-5a5.5 5.5 0 0 1 0 10c-2 1-4 1-8-5z",
+  folder: "M2 6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM10 10a1 1 0 1 0 .01 0M10 12v5m0-2q4 0 4-2M14 11a1 1 0 1 0 .01 0",
+  arrow: "M3 12h18m-7-7 7 7-7 7", next: "m9 5 7 7-7 7", close: "m6 6 12 12M18 6 6 18",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zm-2 5 6 6",
+  pause: "M6 3h4v18H6zM14 3h4v18h-4z", play: "M6 3v18l14-9z",
+  chart: "M3 13h4v8H3zM10 8h4v13h-4zM17 3h4v18h-4z",
+  file: "M5 3h14v18H5zM8.5 8h7m-7 4h7m-7 4h4",
+  code: "m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16",
+  sun: "M17 12A5 5 0 1 1 7 12a5 5 0 1 1 10 0M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M20 4l-2 2M6 18l-2 2",
+  external: "M13 4h7v7m0-7L9 15m0-9H4v14h14v-5",
+};
+function icon(key) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", paths[key]);
+  if (["pause", "play", "chart"].includes(key)) {
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute("stroke", "none");
+  }
+  svg.append(path);
+  return svg;
+}
+for (const item of document.querySelectorAll("[data-icon]")) item.replaceWith(icon(item.dataset.icon));
+function el(tag, text = "", className = "") {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  if (className) item.className = className;
+  return item;
+}
+function link(label, href, primary = false) {
+  const a = el("a", label, primary ? "primary" : "text-link");
+  a.href = href;
+  a.append(icon("external"));
+  return a;
+}
+function button(label, handler, primary = false) {
+  const b = el("button", label, primary ? "primary" : "");
+  b.onclick = handler;
+  return b;
+}
+function note(id, message = "") {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+function info(rows) {
+  const list = el("dl");
+  for (const [label, value] of rows) {
+    if (!value) continue;
+    const row = el("div");
+    row.append(el("dt", label), el("dd", value));
+    list.append(row);
+  }
+  return list;
+}
+function showSheet(title, content, actions = []) {
+  $("dialog-title").textContent = title;
+  $("content").replaceChildren(...content);
+  $("choices").replaceChildren(...actions);
+  sheet.showModal();
+}
+$("dismiss").onclick = () => sheet.close();
+sheet.addEventListener("close", () => {
+  $("content").replaceChildren();
+  $("choices").replaceChildren();
+  $("dialog-title").textContent = "Guild Doctor";
+});
+
+let data, read, writing = false, receivedAt = 0, checkedAt = 0, count = 15;
+const onActivity = () => location.hash === "#activity";
+const now = () => data.now + Math.max(0, Date.now() - receivedAt);
+const day = 86400000;
+const dateTime = new Intl.DateTimeFormat(undefined, {dateStyle:"medium", timeStyle:"short"});
+const date = stamp => stamp ? dateTime.format(stamp) : "";
+function age(ms) {
+  return ms < 60000 ? "just now" : ms < 3600000 ? Math.floor(ms / 60000) + "m ago" :
+    ms < day ? Math.floor(ms / 3600000) + "h ago" : Math.floor(ms / day) + "d ago";
+}
+const limitText = n => n === "continuous" ? "Continuous" : n ? n + (n === 1 ? " start per day" : " starts per day") : "Pickup off";
+
+function workerStatus() {
+  const {paired, limit, lastPoll, reason, cooldownUntil, state, jobs} = data;
+  if (!paired) return ["Not paired", "", "Connect a worker on your computer to start automatic pickup."];
+  if (!limit) return ["Paused", "", data.resumeLimit ? "" : "Choose a work allowance to start pickup."];
+  if (cooldownUntil > now()) return ["On hold", "orange",
+    (reason === "paid_draft_pause" ? "Paid drafts paused. " : "New drafts on hold. ") + "Next check due " + date(cooldownUntil) + "."];
+  if (state === "daily_limit") return ["Daily limit", "orange", "New starts reset at midnight UTC."];
+  if (!lastPoll) return ["Paired", "", "Waiting for the first check-in."];
+  if (now() - lastPoll >= 900000) return ["Check worker", "orange", "No recent check-in. Check that the worker is running on your computer."];
+  if (jobs.some(job => job.status === "open" && job.automatic) || state === "revision") return ["Working", "green"];
+  if (reason === "worker_incompatible" || state === "worker_id_required")
+    return ["Check worker", "orange", "Update Guild Doctor on your computer, then restart the paired worker."];
+  if (reason === "catalog_unavailable") return ["Waiting", "orange", "The job list was unavailable at the last check."];
+  if (reason === "capacity_full") return ["Waiting", "orange", "All job slots are in use."];
+  if (reason === "practice_pending") return ["Waiting", "orange", "Finish your practice assignment first."];
+  if (state === "busy") return ["Busy", "blue", "Another worker holds the assignment."];
+  return ["Waiting", "green", "Checking for eligible jobs automatically."];
+}
+function renderWorker() {
+  const {paired, railway, limit, resumeLimit, lastPoll, sourceMode} = data;
+  const [state, tone, detail] = workerStatus();
+  if ($("state").textContent !== state) $("state").textContent = state;
+  $("state").dataset.tone = tone;
+  const poll = $("poll");
+  poll.textContent = !paired ? "No paired worker" : railway ? "Railway worker" : "Paired worker";
+  if (lastPoll) poll.append(" · ", el("span", "Checked in " + age(now() - lastPoll)));
+  $("allowance").textContent = limitText(limit || resumeLimit);
+  $("sources").textContent = sourceMode === "automatic" ? "Automatic checkout"
+    : sourceMode === "selected" ? "Selected checkouts" : "Checkout unconfirmed";
+  $("sources").parentElement.hidden = !paired;
+  note("reason", detail);
+  const canChange = paired && !!(limit || resumeLimit);
+  $("pace").hidden = !canChange;
+  $("setup").hidden = canChange;
+  $("pace").replaceChildren(icon(limit ? "pause" : "play"), limit ? "Pause pickup" : "Resume pickup");
+  $("pace").disabled = writing;
+  $("stamp").textContent = "Updated " + age(Date.now() - receivedAt);
+}
+function chart() {
+  const { week } = data;
+  const max = Math.max(1, ...week);
+  const full = new Intl.DateTimeFormat("en", { weekday:"long", month:"short", day:"numeric", timeZone:"UTC" });
+  $("total").textContent = week.reduce((sum, n) => sum + n, 0);
+  $("bars").replaceChildren(...week.map((n, i) => {
+    const label = full.format(data.now - day * (6 - i));
+    const item = el("li"), bar = el("div", "", "bar");
+    item.title = label + " UTC · " + n + (n === 1 ? " start" : " starts");
+    item.setAttribute("aria-label", item.title);
+    bar.style.height = (n / max * 68) + "%";
+    item.append(el("b", String(n)), bar, el("span", label[0]));
+    return item;
+  }));
+}
+
+const statuses = {
+  open: ["In progress", "blue", "open"],
+  submitted: ["Submitted", "light", "submitted"], pending_verification: ["In review", "blue", "submitted"],
+  accepted: ["Accepted", "green", "accepted"], verified: ["Verified", "green", "accepted"],
+  rejected: ["Rejected", "red"], failed: ["Failed", "red"], released: ["Released", "orange"], expired: ["Expired", ""],
+};
+const jobState = job => Object.hasOwn(statuses, job.status) ? statuses[job.status] : ["Unknown", ""];
+const jobMode = job => job.automatic ? "Automatic" : "Manual";
+const jobTitle = job => job.title.replace(/^Proposal draft:\s*/i, "") || "Guild assignment";
+function jobDetails(job) {
+  showSheet(jobTitle(job), [info([
+    ["Status", jobState(job)[0]], ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
+    ["Submitted", date(job.submittedAt)], ["Due", job.status === "open" && date(job.expiresAt)],
+  ])], [link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true)]);
+}
+function jobRow(job) {
+  const [label, tone] = jobState(job);
+  const name = jobTitle(job);
+  const type = /chart|graph|data|report/i.test(name) ? "chart" : /copy|doc|guide|text/i.test(name) ? "file"
+    : /color|contrast|theme|dark mode/i.test(name) ? "sun" : "code";
+  const row = el("li"), b = button("", () => jobDetails(job));
+  b.className = "job";
+  b.dataset.job = job.id;
+  b.setAttribute("aria-haspopup", "dialog");
+  const symbol = el("span", "", "job-icon " + type), copy = el("span");
+  symbol.append(icon(type));
+  const stamp = job.submittedAt || job.claimedAt;
+  copy.append(el("strong", name), el("small", jobMode(job) + (stamp ? " · " + age(now() - stamp) : "")));
+  const tag = el("span", label, "status");
+  tag.dataset.tone = tone;
+  b.append(symbol, copy, tag, icon("next"));
+  row.append(b);
+  return row;
+}
+function renderJobs() {
+  if (!data) return;
+  const activity = onActivity();
+  const filter = $("filter").value, term = $("query").value.trim().toLowerCase();
+  const jobs = activity ? data.jobs.filter(job => (filter === "all" || filter === (jobState(job)[2] || "closed"))
+    && jobTitle(job).toLowerCase().includes(term)) : data.jobs;
+  const list = $("jobs"), focusId = document.activeElement?.dataset.job;
+  list.replaceChildren(...jobs.slice(0, activity ? count : 4).map(jobRow));
+  if (focusId) Array.from(list.querySelectorAll("button")).find(b => b.dataset.job === focusId)?.focus({preventScroll:true});
+  $("more").hidden = !activity || count >= jobs.length;
+  $("clear").hidden = !activity || jobs.length > 0 || (!term && filter === "all");
+  note("empty", jobs.length ? "" : data.jobs.length ? "No jobs match these filters." : "Your assignments will appear here when you pick up work.");
+}
+function renderView() {
+  if (!data) return;
+  const activity = onActivity();
+  $("member").dataset.view = activity ? "activity" : "overview";
+  $("title").textContent = activity ? "Activity" : "Worker overview";
+  document.title = $("title").textContent + " · Guild Doctor";
+  $("history-title").textContent = activity ? "Job history" : "Recent jobs";
+  $("overview").hidden = $("all").hidden = activity;
+  $("filters").hidden = $("history-link").hidden = !activity;
+  for (const item of nav.querySelectorAll("a")) {
+    if (item.hash === (activity ? "#activity" : "#overview")) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  }
+  renderJobs();
+}
+function resetFilters() {
+  $("query").value = "";
+  $("filter").value = "all";
+  count = 15;
+}
+$("query").oninput = $("filter").onchange = () => { count = 15; renderJobs(); };
+$("clear").onclick = () => { resetFilters(); renderJobs(); $("query").focus(); };
+$("more").onclick = () => {
+  const start = count;
+  count += 15;
+  renderJobs();
+  $("jobs").children[start]?.querySelector("button").focus();
+};
+window.addEventListener("hashchange", () => {
+  if (!data) return;
+  sheet.close();
+  resetFilters();
+  renderView();
+  $("title").focus({preventScroll:true});
+  window.scrollTo(0, 0);
+});
+
+function clearPrivate() {
+  data = null;
+  sheet.close();
+  resetFilters();
+  $("member").hidden = nav.hidden = $("account").hidden = true;
+  $("account").textContent = "";
+  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources"]) $(id).replaceChildren();
+  document.title = "Guild Doctor";
+}
+function welcome(signIn) {
+  clearPrivate();
+  $("welcome").hidden = $("retry").hidden = false;
+  $("signin").hidden = !signIn;
+  $("welcome-title").textContent = signIn ? "See your worker" : navigator.onLine ? "Can’t reach the Guild" : "You’re offline";
+  $("message").textContent = signIn
+    ? "Sign in with the email you used to pair your worker. Come back here to see jobs and manage pickup."
+    : "Reconnect to see your latest jobs. Your worker runs separately on its own device.";
+}
+function busy() {
+  $("retry").disabled = $("refresh").disabled = $("pace").disabled = !!read || writing;
+}
+const options = { credentials:"same-origin", mode:"same-origin", cache:"no-store", redirect:"error" };
+async function refresh(message = "") {
+  if (read || writing) return;
+  checkedAt = Date.now();
+  const request = read = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 15000);
+  busy();
+  try {
+    const result = await fetch("/guild/app/status", {...options, signal:request.signal});
+    if (read !== request) return;
+    if (result.status === 401) return welcome(true);
+    if (!result.ok) throw new Error();
+    const next = await result.json();
+    if (read !== request) return;
+    if (!next.ok || !next.accountId || !Number.isSafeInteger(next.now) || !Array.isArray(next.jobs) ||
+        next.week?.length !== 7 || !next.week.every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error();
+    if (data && data.accountId !== next.accountId) clearPrivate();
+    data = next;
+    receivedAt = Date.now();
+    $("welcome").hidden = true;
+    $("member").hidden = nav.hidden = $("account").hidden = false;
+    $("account").textContent = (data.handle || "G")[0].toUpperCase();
+    note("notice", message);
+    renderWorker();
+    chart();
+    renderView();
+  } catch {
+    if (read === request) welcome(false);
+  } finally {
+    clearTimeout(timeout);
+    if (read === request) { read = null; busy(); }
+  }
+}
+$("retry").onclick = $("refresh").onclick = () => refresh();
+
+// Send the exact settings displayed in the confirmation. The server checks
+// them again with the member session and never accepts a new limit here.
+async function changePace(expected) {
+  if (writing || !data || read || expected.accountId !== data.accountId) return;
+  writing = true;
+  sheet.close();
+  busy();
+  let message = "";
+  try {
+    const result = await fetch("/guild/app/pace", {
+      ...options, method:"POST", headers:{"content-type":"application/json"},
+      body:JSON.stringify(expected), signal:AbortSignal.timeout(15000),
+    });
+    if (result.status === 409) message = "Your account or allowance changed. Review the updated settings.";
+    else if (!result.ok || !(await result.json()).ok) throw new Error();
+  } catch {
+    message = "We couldn’t confirm the change. Check the latest worker status before trying again.";
+  } finally {
+    writing = false;
+    await refresh(message);
+  }
+}
+$("pace").onclick = () => {
+  const {accountId, limit, resumeLimit} = data;
+  const expected = {accountId, limit, resumeLimit, action:limit ? "pause" : "resume"};
+  const label = limit ? "Pause pickup" : "Resume pickup";
+  showSheet(label + "?", [el("p", limit
+    ? "This pauses new assignments for your Guild account. Work already in progress can finish. Your allowance will be saved."
+    : "Your worker can claim jobs, use agent credits and submit private drafts again. Existing Guild holds still apply."),
+    el("p", "Saved allowance · " + limitText(limit || resumeLimit))],
+    [button("Cancel", () => sheet.close()), button(label, () => changePace(expected), true)]);
+};
+$("account").onclick = () => {
+  showSheet(data.handle || "Guild account", [info([
+    ["Worker", data.paired ? data.railway ? "Railway" : "Paired" : "Not paired"],
+    ["Last check-in", date(data.lastPoll) || "No check-in"],
+    ["Saved allowance", limitText(data.limit || data.resumeLimit)],
+    ["Automatic starts today", String(data.startsToday)],
+    ["Next check due", data.cooldownUntil > now() && date(data.cooldownUntil)],
+  ]), el("p", "Daily totals reset at midnight UTC. Keep the paired worker running to pick up jobs.")],
+  [link("Guild dashboard", "/guild/dashboard"), link("Work settings", "/guild#capacity", true)]);
+};
+
+let promptEvent;
+const installed = matchMedia("(display-mode: standalone)");
+$("install").hidden = installed.matches || navigator.standalone === true;
+window.addEventListener("beforeinstallprompt", event => {
+  event.preventDefault();
+  promptEvent = event;
+});
+window.addEventListener("appinstalled", () => { $("install").hidden = true; promptEvent = null; });
+$("install").onclick = async () => {
+  if (promptEvent) {
+    const event = promptEvent;
+    promptEvent = null;
+    try { await event.prompt(); return; } catch { /* Show platform instructions below. */ }
+  }
+  showSheet("Install Guild Doctor", [
+    el("p", "iPhone or iPad · Open this page in Safari, tap Share, then Add to Home Screen."),
+    el("p", "Android · In Chrome, open the menu and choose Add to Home screen or Install app."),
+    el("p", "Computer · Look for the install icon in the address bar, or bookmark this page."),
+  ], [button("Done", () => sheet.close(), true)]);
+};
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/guild/app/sw.js", {scope:"/guild/app/"})
+    .catch(() => { $("install").title = "Offline access unavailable. You can still bookmark this page."; });
+}
+function cancelRead() {
+  read?.abort();
+  read = null;
+  busy();
+}
+window.addEventListener("offline", () => { cancelRead(); welcome(false); });
+window.addEventListener("online", () => refresh());
+window.addEventListener("pagehide", () => { cancelRead(); clearPrivate(); });
+window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refresh();
+});
+setInterval(() => {
+  if (document.hidden || sheet.open || writing || read) return;
+  if (Date.now() - checkedAt >= 60000) void refresh();
+  else if (data) renderWorker();
+}, 15000);
+void refresh();

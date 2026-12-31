@@ -480,7 +480,7 @@ ${dueSoonSection(dash.dueSoon)}
 ${success}
 ${ledgerNotice(dash)}
 ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
-<p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
+<p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/app/">Guild Doctor app</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
 ${doctorDesk(dash.spareCapacity)}
 <section class="card" id="now">
 <h2 class="d">Current work</h2>
@@ -977,7 +977,7 @@ function dashboardPace(dash) {
   const pace = !running ? "New work is paused." : dash.workLimit === "continuous" ? "Continuous" : dash.workLimit + (dash.workLimit === 1 ? " start per day" : " starts per day");
   return `<section id="pace" data-activity="${esc(dash.activitySnapshot)}" data-view="${dash.member.id ? sha256Hex("member-dashboard:" + dash.member.id).slice(0, 20) : ""}">
 <div><h1>Dashboard</h1>
-<p class="member-line">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a> <a href="/guild/switch">Switch account</a></p>
+<p class="member-line">Signed in as <a href="/guild#profile">${esc(dash.member.handle)}</a> <a href="/guild/switch">Switch account</a> <a href="/guild/app/">Guild Doctor app</a></p>
 <p class="checkin" data-recent="${Boolean(recent)}"><span${poll ? ` title="${esc(when(poll))}"` : ""}>${esc(checked)}${poll ? pollTime(poll, Date.now()) : ""}</span><span>${esc(pace)}</span></p>
 ${hold || waiting ? `<p class="wait-reason">${hold || esc(waiting)}</p>` : ""}
 <div role="status"><a href="/guild/dashboard" id="refresh-activity" hidden>New activity · Refresh</a></div></div>
