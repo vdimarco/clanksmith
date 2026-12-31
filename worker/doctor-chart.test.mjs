@@ -101,3 +101,30 @@ test("Doctor separates partial checks from review and keeps blocked retries out 
   await filter.selectOption("test-failed");
   assert.equal(await page.locator(".job-tests").innerText(), "Tests · failed");
 });
+
+test("a paired account without a check-in explains empty history and drops its name on switch", async t => {
+  const now = Date.now();
+  const handle = "a".repeat(64);
+  let member = { id: "first", handle, workerKey: "paired" };
+  const page = await doctorPage(t, () => ({
+    ...doctorWebSnapshot(member, [], null, now), accountId: member.id,
+  }));
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto(origin + "/guild/app/#activity/retries");
+  const empty = page.locator("#empty");
+  const change = empty.getByRole("link", { name: "Switch account" });
+  await change.waitFor();
+  assert.match(await empty.innerText(), /No worker has checked in/);
+  assert.equal(await empty.locator("strong").innerText(), "Signed in as " + handle);
+  assert.equal(await change.getAttribute("href"), "/guild/switch");
+  assert.equal(await page.locator("#clear").isVisible(), false);
+  assert.equal(await empty.evaluate(e => e.scrollWidth > e.clientWidth), false);
+  await page.locator("#account").click();
+  assert.equal(await page.locator("#content .text-link").getAttribute("href"), "/guild/switch");
+  await page.locator("#dismiss").click();
+  member = { id: "second", handle: "Alex", workerKey: "paired", lastPairedWorkPoll: now };
+  await page.locator("#refresh").click();
+  await change.waitFor({ state: "detached" });
+  assert.equal((await page.locator("body").textContent()).includes(handle), false);
+  assert.equal(await page.locator("#account").innerText(), "A");
+});
