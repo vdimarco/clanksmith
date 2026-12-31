@@ -2769,35 +2769,74 @@ async function connectorSignIn(request, env, action) {
   });
 }
 
-async function doctorWeb(request, env, changePace) {
+function doctorJson(request) {
+  return request.headers.get("content-type")?.split(";")[0].trim() === "application/json";
+}
+
+async function doctorIdleRequest(request, env) {
+  if (request.method !== "POST") return json({ ok: false }, 405);
+  const token = bearer(request);
+  if (!/^gwr_[0-9a-f]{64}$/.test(token)) return json({ ok: false }, 401);
+  if (!doctorJson(request)) return json({ ok: false }, 415);
+  let input;
+  try { input = await readBody(request, 512); } catch (error) { return json({ ok: false }, error.status || 400); }
+  if (!setupId(input?.boot_id) || !setupId(input?.worker_id) || Object.keys(input).length !== 2)
+    return json({ ok: false }, 400);
+  try {
+    const workerKey = await sha256(token);
+    const member = await deskCall(env, "findWorker", { tokenHash: workerKey });
+    if (!member?.id) return json({ ok: false }, 401);
+    const result = await deskCall(env, "doctorIdleCheck", {
+      memberId: member.id, workerKey, workerId: input.worker_id, bootId: input.boot_id, now: Date.now(),
+    });
+    return result ? json(result) : json({ ok: false }, 409);
+  } catch { return json({ ok: false }, 503); }
+}
+
+async function doctorWeb(request, env, path) {
+  const control = path === "/guild/app/control";
+  const writing = control || path === "/guild/app/pace";
   const error = (status, message) => json({ ok: false, error: message }, status);
-  if (request.method !== (changePace ? "POST" : "GET")) return error(405, "Method not allowed.");
+  if (request.method !== (writing ? "POST" : "GET")) return error(405, "Method not allowed.");
   const session = readCookie(request, "guild_session");
   if (!session) return error(401, "Sign in to Guild Doctor.");
   let input;
-  if (changePace) {
+  if (writing) {
     if (request.headers.get("origin") !== new URL(request.url).origin)
       return error(403, "Use this page to change your work settings.");
-    if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
-      return error(415, "Send JSON to change your work settings.");
-    try { input = await readBody(request); }
+    if (!doctorJson(request)) return error(415, "Send JSON to change your work settings.");
+    try { input = await readBody(request, 1024); }
     catch (cause) { return error(cause.status || 400, "Could not read the work settings."); }
-    const keys = ["action", "accountId", "limit", "resumeLimit"];
-    if (!input || !["pause", "resume"].includes(input.action) ||
+    const keys = control ? ["action", "accountId", "version"] : ["action", "accountId", "limit", "resumeLimit"];
+    const actions = control ? ["restart", "clear"] : ["pause", "resume"];
+    if (!input || !actions.includes(input.action) ||
         !keys.every(key => Object.hasOwn(input, key)) || Object.keys(input).length !== keys.length)
-      return error(400, "Send the current work settings and a pause or resume action.");
+      return error(400, "Check the action and refresh your worker settings.");
   }
   try {
     const now = Date.now();
-    const member = await deskCall(env, "readSessionMember", { sessionHash: await sha256(session), now });
+    const sessionHash = await sha256(session);
+    const member = await deskCall(env, "readSessionMember", { sessionHash, now });
     if (!member?.id) return error(401, "Sign in to Guild Doctor.");
     const memberId = member.id;
     const accountId = await doctorAccountId(memberId);
-    if (!changePace) {
-      const status = await deskCall(env, "doctorWebStatus", { memberId, now });
+    // Clearing a hold needs the signed-in administrator in the same browser.
+    const admin = !request.headers.has("authorization") && !!readCookie(request, "guild_admin") &&
+      (await adminAuth(request, env)).ok === true;
+    if (!writing) {
+      const query = new URL(request.url).searchParams.get("day");
+      const dayStart = query && /^\d{13}$/.test(query) ? Number(query) : undefined;
+      const status = await deskCall(env, "doctorWebStatus", { memberId, now, dayStart, admin });
       return status ? json({ ok: true, accountId, ...status }) : error(401, "Sign in to Guild Doctor.");
     }
     if (input.accountId !== accountId) return error(409, "Your account changed. Refresh before continuing.");
+    if (control) {
+      const { action, version } = input;
+      if (action === "clear" && !admin) return error(403, "Sign in as a Guild admin to clear a cooldown.");
+      if (typeof version !== "string" || !/^[a-f0-9]{64}$/.test(version)) return error(400, "Invalid confirmation.");
+      const changed = await deskCall(env, "doctorControl", { memberId, sessionHash, action, version, admin, now });
+      return changed === true ? json({ ok: true }) : error(409, "Refresh your worker before continuing.");
+    }
     const { action, limit, resumeLimit } = input;
     const result = await deskCall(env, "setWorkLimit", {
       memberId, pace: { action, limit, resumeLimit }, previewSettings: true, now,
@@ -3109,7 +3148,8 @@ export async function handleGuild(request, env, ctx) {
   if (path === "/guild/deploy-check") return checkConversionDelivery(request, env);
   if (path === "/guild/hourly-review") return runHourlyReview(request, env);
   // Dashboard refreshes must not queue analytics or trigger background writes.
-  if (path === "/guild/app/status" || path === "/guild/app/pace") return doctorWeb(request, env, path === "/guild/app/pace");
+  if (path === "/guild/work/doctor-idle") return doctorIdleRequest(request, env);
+  if (["/guild/app/status", "/guild/app/pace", "/guild/app/control"].includes(path)) return doctorWeb(request, env, path);
   try {
     return await handleGuildRequest(request, env, ctx);
   } finally {

@@ -77,7 +77,8 @@ sheet.addEventListener("close", () => {
 });
 
 let data, read, writing = false, receivedAt = 0, checkedAt = 0, count = 15;
-const onActivity = () => location.hash === "#activity";
+const selectedDay = () => /^#activity\/\d{13}$/.test(location.hash) ? Number(location.hash.slice(10)) : null;
+const onActivity = () => location.hash === "#activity" || selectedDay() !== null;
 const now = () => data.now + Math.max(0, Date.now() - receivedAt);
 const day = 86400000;
 const dateTime = new Intl.DateTimeFormat(undefined, {dateStyle:"medium", timeStyle:"short"});
@@ -91,6 +92,7 @@ const limitText = n => n === "continuous" ? "Continuous" : n ? n + (n === 1 ? " 
 function workerStatus() {
   const {paired, limit, lastPoll, reason, cooldownUntil, state, jobs} = data;
   if (!paired) return ["Not paired", "", "Connect a worker on your computer to start automatic pickup."];
+  if (data.controls?.status === "restarting") return ["Restarting", "blue"];
   if (!limit) return ["Paused", "", data.resumeLimit ? "" : "Choose a work allowance to start pickup."];
   if (cooldownUntil > now()) return ["On hold", "orange",
     (reason === "paid_draft_pause" ? "Paid drafts paused. " : "New drafts on hold. ") + "Next check due " + date(cooldownUntil) + "."];
@@ -104,6 +106,8 @@ function workerStatus() {
   if (reason === "capacity_full") return ["Waiting", "orange", "All job slots are in use."];
   if (reason === "practice_pending") return ["Waiting", "orange", "Finish your practice assignment first."];
   if (state === "busy") return ["Busy", "blue", "Another worker holds the assignment."];
+  if (reason === "no_eligible_work" || reason === "no_compatible_work")
+    return ["Waiting", "green", "No eligible jobs at the last check. Pickup is automatic."];
   return ["Waiting", "green", "Checking for eligible jobs automatically."];
 }
 function renderWorker() {
@@ -123,25 +127,106 @@ function renderWorker() {
   $("pace").hidden = !canChange;
   $("setup").hidden = canChange;
   $("pace").replaceChildren(icon(limit ? "pause" : "play"), limit ? "Pause pickup" : "Resume pickup");
-  $("pace").disabled = writing;
+  $("pace").disabled = writing || !!read;
+  renderControls();
   $("stamp").textContent = "Updated " + age(Date.now() - receivedAt);
 }
+function renderControls() {
+  const c = data.controls;
+  const hold = data.cooldownUntil > now();
+  const enabled = Boolean(c?.enabled);
+  $("restart").hidden = !enabled;
+  $("restart").disabled = writing || !!read || !c?.canRestart;
+  $("hold-controls").hidden = !hold || !c;
+  $("clear-hold").hidden = !hold || !c?.canClear;
+  $("clear-hold").disabled = writing || !!read;
+  $("admin-signin").hidden = !hold || !c || c.admin;
+  let copy = "";
+  if (enabled) {
+    if (c.status === "queued") copy = "Restart requested. Waiting for an idle check-in.";
+    else if (c.status === "restarting") copy = "Restart underway. Reconnecting can take about two minutes.";
+    else if (c.status === "unconfirmed") copy = "Restart unconfirmed. Check the service on your computer.";
+    else if (c.status === "expired") copy = "Restart request expired or the worker changed.";
+    else if (c.status === "restarted" && now() - c.confirmedAt < 300000) copy = "Worker restarted " + age(now() - c.confirmedAt) + ".";
+    else if (!c.available) copy = "Restart is available when the worker is idle.";
+    else if (!c.online) copy = "Waiting for an idle check-in before restart.";
+    if (c.retryAt > now() && !["queued", "restarting"].includes(c.status))
+      copy += " Restart available " + date(c.retryAt) + ".";
+  }
+  note("control-status", copy);
+}
+function confirmControl(action) {
+  const { controls, accountId } = data;
+  const clear = action === "clear";
+  if (!(clear ? controls?.canClear : controls?.canRestart)) return;
+  const expected = { action, accountId, version: controls.version };
+  const label = clear ? "Clear cooldown" : "Restart worker";
+  const message = clear
+    ? "Remove this worker’s Guild hold ending " + date(data.cooldownUntil) +
+      ". Other limits stay in place. If the worker is asleep, restart it separately to check for work sooner."
+    : "The paired worker will restart only while idle. This usually takes about two minutes. Your allowance and any cooldown stay in place.";
+  showSheet(label + "?", [el("p", message), el("p", data.limit ?
+    "Automatic pickup can use your agent credits under the current allowance." : "Pickup will stay paused.")],
+    [button("Cancel", () => sheet.close()), button(label, () => changeSetting(expected), true)]);
+}
+$("restart").onclick = () => confirmControl("restart");
+$("clear-hold").onclick = () => confirmControl("clear");
+
+const dayLabel = new Intl.DateTimeFormat("en", { weekday:"short", month:"short", day:"numeric", timeZone:"UTC" });
 function chart() {
-  const { week } = data;
+  const { week, days } = data;
   const max = Math.max(1, ...week);
   const full = new Intl.DateTimeFormat("en", { weekday:"long", month:"short", day:"numeric", timeZone:"UTC" });
-  $("total").textContent = week.reduce((sum, n) => sum + n, 0);
+  const total = week.reduce((sum, n) => sum + n, 0);
+  $("total").textContent = total;
+  const prior = document.activeElement?.dataset.day;
   $("bars").replaceChildren(...week.map((n, i) => {
-    const label = full.format(data.now - day * (6 - i));
+    const start = days?.[i]?.start ?? Math.floor(data.now / day) * day - day * (6 - i);
+    const label = full.format(start);
     const item = el("li"), bar = el("div", "", "bar");
-    item.title = label + " UTC · " + n + (n === 1 ? " start" : " starts");
-    item.setAttribute("aria-label", item.title);
-    bar.style.height = (n / max * 68) + "%";
-    item.append(el("b", String(n)), bar, el("span", label[0]));
+    const target = button("", () => { location.hash = "activity/" + start; });
+    target.dataset.day = String(start);
+    target.title = label + " UTC · " + n + (n === 1 ? " start" : " starts");
+    target.setAttribute("aria-label", "Show jobs for " + target.title);
+    bar.style.height = (n / max * 64) + "%";
+    target.append(el("b", String(n)), bar, el("span", label.slice(0, 3)));
+    item.append(target);
     return item;
   }));
+  if (prior) Array.from($("bars").querySelectorAll("button")).find(b => b.dataset.day === prior)?.focus({preventScroll:true});
+  const automatic = days?.reduce((sum, row) => sum + row.automatic, 0);
+  note("breakdown", days ? automatic + " automatic · " + (total - automatic) + " manual" : "");
+  $("chart-title").nextElementSibling.textContent = "7 days · Select a day";
 }
 
+function showSummary() {
+  const area = $("day-summary");
+  area.replaceChildren();
+  const selected = data.days?.find(row => row.start === data.selectedDay);
+  area.hidden = !onActivity() || !selected;
+  if (area.hidden) return;
+  const header = el("div", "", "summary-heading");
+  const reset = el("a", "All dates", "text-link");
+  reset.href = "#activity";
+  header.append(el("h3", dayLabel.format(selected.start) + " UTC"), reset);
+  const parts = selected.automatic + " automatic · " + selected.manual + " manual";
+  const total = selected.automatic + selected.manual;
+  area.append(header, el("p", total + (total === 1 ? " start · " : " starts · ") + parts));
+  const chips = el("div", "", "outcomes");
+  for (const [key, n] of Object.entries(selected.counts)) {
+    if (!n) continue;
+    const label = statuses[key]?.[0] || "Other";
+    const chip = button(n + " " + label, () => {
+      $("filter").value = $("filter").value === key ? "all" : key;
+      count = 15;
+      renderJobs();
+    });
+    chip.dataset.status = key;
+    chip.dataset.tone = statuses[key]?.[1] || "";
+    chips.append(chip);
+  }
+  area.append(chips);
+}
 const statuses = {
   open: ["In progress", "blue", "open"],
   submitted: ["Submitted", "light", "submitted"], pending_verification: ["In review", "blue", "submitted"],
@@ -152,9 +237,17 @@ const jobState = job => Object.hasOwn(statuses, job.status) ? statuses[job.statu
 const jobMode = job => job.automatic ? "Automatic" : "Manual";
 const jobTitle = job => job.title.replace(/^Proposal draft:\s*/i, "") || "Guild assignment";
 function jobDetails(job) {
-  showSheet(jobTitle(job), [info([
+  const details = [];
+  if (job.explanation) {
+    const reason = el("div", "", "explanation");
+    reason.append(el("strong", job.status === "rejected" ? "Why it was rejected" : "What happened"),
+      el("p", job.explanation));
+    details.push(reason);
+  }
+  showSheet(jobTitle(job), [...details, info([
     ["Status", jobState(job)[0]], ["Pickup", jobMode(job)], ["Started", date(job.claimedAt)],
-    ["Submitted", date(job.submittedAt)], ["Due", job.status === "open" && date(job.expiresAt)],
+    ["Submitted", date(job.submittedAt)], ["Reviewed", date(job.reviewedAt)],
+    ["Review score", Number.isFinite(job.score) ? job.score + " / 100" : ""], ["Due", job.status === "open" && date(job.expiresAt)],
   ])], [link("View in Guild", "/guild/dashboard#claim-" + encodeURIComponent(job.id), true)]);
 }
 function jobRow(job) {
@@ -168,8 +261,9 @@ function jobRow(job) {
   b.setAttribute("aria-haspopup", "dialog");
   const symbol = el("span", "", "job-icon " + type), copy = el("span");
   symbol.append(icon(type));
-  const stamp = job.submittedAt || job.claimedAt;
+  const stamp = Math.max(job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
   copy.append(el("strong", name), el("small", jobMode(job) + (stamp ? " · " + age(now() - stamp) : "")));
+  if (job.explanation && onActivity()) copy.append(el("span", job.explanation, "row-detail"));
   const tag = el("span", label, "status");
   tag.dataset.tone = tone;
   b.append(symbol, copy, tag, icon("next"));
@@ -180,14 +274,32 @@ function renderJobs() {
   if (!data) return;
   const activity = onActivity();
   const filter = $("filter").value, term = $("query").value.trim().toLowerCase();
-  const jobs = activity ? data.jobs.filter(job => (filter === "all" || filter === (jobState(job)[2] || "closed"))
-    && jobTitle(job).toLowerCase().includes(term)) : data.jobs;
+  const mode = activity ? $("sort").value : "activity";
+  const jobs = data.jobs.filter(job => {
+    const status = jobState(job)[2] || (Object.hasOwn(statuses, job.status) ? job.status : "other");
+    return !activity || ((filter === "all" || filter === status) &&
+      (jobTitle(job) + " " + (job.explanation || "")).toLowerCase().includes(term));
+  });
+  const latest = job => Math.max(job.reviewedAt || 0, job.submittedAt || 0, job.claimedAt || 0);
+  const compare = {
+    activity: (a, b) => latest(b) - latest(a),
+    newest: (a, b) => b.claimedAt - a.claimedAt,
+    oldest: (a, b) => a.claimedAt - b.claimedAt,
+    title: (a, b) => jobTitle(a).localeCompare(jobTitle(b)),
+    high: (a, b) => (b.score ?? -1) - (a.score ?? -1),
+    low: (a, b) => (a.score ?? 101) - (b.score ?? 101),
+  };
+  jobs.sort(compare[mode]);
+  for (const chip of $("day-summary").querySelectorAll("[data-status]"))
+    chip.setAttribute("aria-pressed", String(chip.dataset.status === filter));
+  const scope = data.jobCount > data.jobs.length ? " · Latest " + data.jobs.length + " of " + data.jobCount : "";
+  note("matches", activity && jobs.length ? jobs.length + (jobs.length === 1 ? " job" : " jobs") + scope : "");
   const list = $("jobs"), focusId = document.activeElement?.dataset.job;
   list.replaceChildren(...jobs.slice(0, activity ? count : 4).map(jobRow));
   if (focusId) Array.from(list.querySelectorAll("button")).find(b => b.dataset.job === focusId)?.focus({preventScroll:true});
   $("more").hidden = !activity || count >= jobs.length;
   $("clear").hidden = !activity || jobs.length > 0 || (!term && filter === "all");
-  note("empty", jobs.length ? "" : data.jobs.length ? "No jobs match these filters." : "Your assignments will appear here when you pick up work.");
+  note("empty", jobs.length ? "" : data.jobs.length ? "No jobs match these filters." : data.selectedDay ? "No jobs started on this day." : "Your assignments will appear here when you pick up work.");
 }
 function renderView() {
   if (!data) return;
@@ -202,14 +314,16 @@ function renderView() {
     if (item.hash === (activity ? "#activity" : "#overview")) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
   }
+  showSummary();
   renderJobs();
 }
 function resetFilters() {
   $("query").value = "";
   $("filter").value = "all";
+  $("sort").value = "activity";
   count = 15;
 }
-$("query").oninput = $("filter").onchange = () => { count = 15; renderJobs(); };
+$("query").oninput = $("sort").onchange = $("filter").onchange = () => { count = 15; renderJobs(); };
 $("clear").onclick = () => { resetFilters(); renderJobs(); $("query").focus(); };
 $("more").onclick = () => {
   const start = count;
@@ -221,7 +335,10 @@ window.addEventListener("hashchange", () => {
   if (!data) return;
   sheet.close();
   resetFilters();
-  renderView();
+  if (selectedDay() !== (data.selectedDay ?? null) || read) {
+    cancelRead();
+    void refresh();
+  } else renderView();
   $("title").focus({preventScroll:true});
   window.scrollTo(0, 0);
 });
@@ -232,7 +349,7 @@ function clearPrivate() {
   resetFilters();
   $("member").hidden = nav.hidden = $("account").hidden = true;
   $("account").textContent = "";
-  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources"]) $(id).replaceChildren();
+  for (const id of ["jobs", "bars", "total", "notice", "state", "poll", "reason", "allowance", "sources", "control-status", "day-summary", "matches", "breakdown"]) $(id).replaceChildren();
   document.title = "Guild Doctor";
 }
 function welcome(signIn) {
@@ -246,6 +363,7 @@ function welcome(signIn) {
 }
 function busy() {
   $("retry").disabled = $("refresh").disabled = $("pace").disabled = !!read || writing;
+  if (data) renderControls();
 }
 const options = { credentials:"same-origin", mode:"same-origin", cache:"no-store", redirect:"error" };
 async function refresh(message = "") {
@@ -255,7 +373,8 @@ async function refresh(message = "") {
   const timeout = setTimeout(() => request.abort(), 15000);
   busy();
   try {
-    const result = await fetch("/guild/app/status", {...options, signal:request.signal});
+    const key = selectedDay();
+    const result = await fetch("/guild/app/status" + (key === null ? "" : "?day=" + key), {...options, signal:request.signal});
     if (read !== request) return;
     if (result.status === 401) return welcome(true);
     if (!result.ok) throw new Error();
@@ -269,6 +388,10 @@ async function refresh(message = "") {
     $("welcome").hidden = true;
     $("member").hidden = nav.hidden = $("account").hidden = false;
     $("account").textContent = (data.handle || "G")[0].toUpperCase();
+    if (key !== null && next.selectedDay !== key) {
+      history.replaceState(null, "", "#activity");
+      message = "That date is outside the last seven UTC days. Showing recent activity.";
+    }
     note("notice", message);
     renderWorker();
     chart();
@@ -284,19 +407,23 @@ $("retry").onclick = $("refresh").onclick = () => refresh();
 
 // Send the exact settings displayed in the confirmation. The server checks
 // them again with the member session and never accepts a new limit here.
-async function changePace(expected) {
+async function changeSetting(expected) {
   if (writing || !data || read || expected.accountId !== data.accountId) return;
   writing = true;
   sheet.close();
   busy();
   let message = "";
   try {
-    const result = await fetch("/guild/app/pace", {
+    const control = Object.hasOwn(expected, "version");
+    const result = await fetch("/guild/app/" + (control ? "control" : "pace"), {
       ...options, method:"POST", headers:{"content-type":"application/json"},
       body:JSON.stringify(expected), signal:AbortSignal.timeout(15000),
     });
-    if (result.status === 409) message = "Your account or allowance changed. Review the updated settings.";
+    if (result.status === 409) message = control ? "Worker status changed. Check its current state and try again." :
+      "Your account or allowance changed. Review the updated settings.";
+    else if (result.status === 403 && control) message = "Sign in as a Guild admin to clear a cooldown.";
     else if (!result.ok || !(await result.json()).ok) throw new Error();
+    else if (expected.action === "clear") message = "Guild cooldown cleared. Restart the idle worker to check for work sooner.";
   } catch {
     message = "We couldn’t confirm the change. Check the latest worker status before trying again.";
   } finally {
@@ -312,7 +439,7 @@ $("pace").onclick = () => {
     ? "This pauses new assignments for your Guild account. Work already in progress can finish. Your allowance will be saved."
     : "Your worker can claim jobs, use agent credits and submit private drafts again. Existing Guild holds still apply."),
     el("p", "Saved allowance · " + limitText(limit || resumeLimit))],
-    [button("Cancel", () => sheet.close()), button(label, () => changePace(expected), true)]);
+    [button("Cancel", () => sheet.close()), button(label, () => changeSetting(expected), true)]);
 };
 $("account").onclick = () => {
   showSheet(data.handle || "Guild account", [info([
@@ -363,7 +490,8 @@ document.addEventListener("visibilitychange", () => {
 });
 setInterval(() => {
   if (document.hidden || sheet.open || writing || read) return;
-  if (Date.now() - checkedAt >= 60000) void refresh();
+  const restarting = ["queued", "restarting"].includes(data?.controls?.status);
+  if (restarting || Date.now() - checkedAt >= 60000) void refresh();
   else if (data) renderWorker();
 }, 15000);
 void refresh();

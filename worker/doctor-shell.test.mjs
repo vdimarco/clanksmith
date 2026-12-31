@@ -50,7 +50,7 @@ test("only the public Doctor shell enables installation and revalidates on each 
   assert.match(worker.headers.get("content-type"), /^text\/javascript/);
   assert.equal(worker.headers.get("service-worker-allowed"), scope);
   assert.equal(worker.headers.get("cache-control"), "no-store");
-  for (const [path, method] of [["status", "GET"], ["pace", "POST"]]) {
+  for (const [path, method] of [["status", "GET"], ["pace", "POST"], ["control", "POST"]]) {
     const response = await handleRequest(new Request(origin + scope + path, { method }), {
       ASSETS: { fetch: () => assert.fail("private request reached the static assets") },
     });
@@ -106,7 +106,7 @@ test("anonymous public assets refresh online, survive offline and leave other ca
 
 test("no API, query, credential, admin or non-GET request reaches the service worker cache", () => {
   const sw = serviceWorker(() => assert.fail("unexpected fetch"));
-  for (const path of [scope + "status", scope + "pace", scope + "sw.js", scope + "app.js?v=2",
+  for (const path of [scope + "status", scope + "pace", scope + "control", "/guild/work/doctor-idle", scope + "sw.js", scope + "app.js?v=2",
     scope + "?token=anything", "/guild/admin", "/guild/doctor", "https://example.org" + scope]) {
     assert.equal(sw.get(path), undefined, path);
   }

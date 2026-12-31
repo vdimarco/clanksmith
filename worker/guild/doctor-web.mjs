@@ -1,5 +1,8 @@
 import { isActiveClaim } from "./capacity.mjs";
+import { sanitizeShortCopy } from "./agent-copy.mjs";
 import { privateDetails } from "./review-input.mjs";
+import { isMaintenance } from "../fairgame/maintenance.mjs";
+import { isMarketDraft } from "../markets/identity.mjs";
 
 const DAY = 86400000;
 const STATUSES = new Set([
@@ -43,39 +46,110 @@ function displayText(value) {
 }
 
 function newest(a, b) {
-  return Math.max(stamp(b.claimedAt), stamp(b.submittedAt)) - Math.max(stamp(a.claimedAt), stamp(a.submittedAt));
+  return Math.max(stamp(b.claimedAt), stamp(b.submittedAt), stamp(b.reviewedAt)) -
+    Math.max(stamp(a.claimedAt), stamp(a.submittedAt), stamp(a.reviewedAt)) ||
+    stamp(b.submittedAt) - stamp(a.submittedAt) || stamp(b.claimedAt) - stamp(a.claimedAt);
+}
+
+function jobStatus(claim, now) {
+  if (!STATUSES.has(claim.status)) return "unknown";
+  return claim.status === "open" && !isActiveClaim(claim, now) ? "expired" : claim.status;
+}
+
+// Only render known failure codes. Worker diagnostics can include draft text.
+const FAILURES = new Map([
+  ["interrupted", "The worker was interrupted before it saved a draft."],
+  ["quota_limited", "The agent reached its usage limit."],
+  ["model:timeout", "The agent timed out before finishing the draft."],
+  ["model:empty", "The agent returned an empty draft."],
+  ["model:refusal", "The agent declined to produce a draft."],
+  ["model:over_length", "The agent’s response exceeded the length limit."],
+  ["quality:not_text", "The Guild needed a written response."],
+  ["quality:over_length", "The draft exceeded the submission length limit."],
+  ["quality:too_short", "The draft was too short to review."],
+  ["quality:tool_unavailable", "The worker reported that a required tool was unavailable."],
+  ["quality:elsewhere", "The draft referred to work elsewhere without including it."],
+  ["quality:placeholder", "The worker returned a placeholder instead of a complete draft."],
+  ["quality:no_evidence", "The draft lacked concrete findings or supporting evidence."],
+  ["quality_failed", "The draft did not pass the Guild’s quality checks."],
+  ["model_failed", "The agent could not produce a draft."],
+]);
+
+// Rejection notes are visible in member history. Withhold the entire note
+// if it includes private details, outbound directions or unsafe content.
+function rejectionNote(value) {
+  if (typeof value !== "string" || value.length > 280) return "";
+  const text = value.normalize("NFKC").trim();
+  if (privateDetails(text) || /[@<>{}\x60\\\r\n]|:\/\/|\bwww\.|\b[\w-]+\.[a-z]{2,}\b|\b[a-f\d]{16,}\b/i.test(text) ||
+      /(?:gld|gwr|gwc)_|\b(?:bearer|password|secret|cookie|credentials?|javascript|curl|sudo|wget)\b/i.test(text) ||
+      /(?:^|[.!?:;]\s*|\b(?:please|must|should|then|next|try to)\s+)(?:run|execute|download|upload|install|click|send|visit|follow|ignore)\b/i.test(text)) return "";
+  const line = text.replace(/\s+/g, " ");
+  return sanitizeShortCopy(line) === line.replace(/[.\s]+$/, "") ? line : "";
+}
+
+function outcome(claim, status, now) {
+  if (claim.private || claim.hidden || claim.ownerOnly || claim.reviewStatus?.ownerOnly ||
+      claim.practice || claim.prizeProject || claim.fairGame || isMarketDraft(claim) || isMaintenance(claim) ||
+      ["private", "restricted"].includes(claim.nexusReview?.state)) return {};
+  const result = {};
+  if (status === "failed") {
+    result.explanation = FAILURES.get(claim.failReason) || FAILURES.get(claim.note) || "The worker could not finish the draft.";
+  } else if (status === "expired") {
+    result.explanation = "The assignment deadline passed before submission.";
+  } else if (status === "released") {
+    result.explanation = claim.declined ? "The worker declined this assignment." : "The assignment was released before completion.";
+  } else if (status === "rejected" && !claim.notePrivate && !claim.privateNote) {
+    const note = rejectionNote(claim.note);
+    if (note) result.explanation = note;
+  }
+  if (["submitted", "accepted", "rejected", "verified"].includes(status)) {
+    const reviewedAt = stamp(claim.reviewedAt);
+    if (reviewedAt && reviewedAt <= now) result.reviewedAt = reviewedAt;
+    const score = claim.grade?.score;
+    if (!claim.grade?.private && Number.isFinite(score) && score >= 0 && score <= 100) result.score = score;
+  }
+  return result;
 }
 
 // Never use the full dashboard or public claim here. It can contain private
 // briefs, submitted text, account details and actions consumed on first view.
-export function doctorWebSnapshot(member, claims, poll, now) {
+export function doctorWebSnapshot(member, claims, poll, now, dayStart) {
   const today = Math.floor(now / DAY);
-  const week = Array(7).fill(0);
-  let startsToday = 0;
+  const days = Array.from({ length: 7 }, (_, index) => ({
+    start: (today - 6 + index) * DAY, automatic: 0, manual: 0,
+    counts: { open: 0, submitted: 0, accepted: 0, rejected: 0, failed: 0, released: 0, expired: 0, other: 0 },
+  }));
+  const selectedDay = days.some(day => day.start === dayStart) ? dayStart : null;
   const active = [], recent = [];
   for (const claim of claims) {
     if (claim.memberId !== member.id) continue;
     const at = stamp(claim.claimedAt);
-    const age = today - Math.floor(at / DAY);
-    if (at && at <= now && age >= 0 && age < 7) {
-      week[6 - age]++;
-      if (age === 0 && claim.automatic === true) startsToday++;
+    const day = at && at <= now ? days[Math.floor(at / DAY) - today + 6] : null;
+    if (day) {
+      day[claim.automatic === true ? "automatic" : "manual"]++;
+      const status = jobStatus(claim, now);
+      const group = status === "verified" ? "accepted" : status === "pending_verification" ? "submitted" : status;
+      day.counts[Object.hasOwn(day.counts, group) ? group : "other"]++;
     }
+    if (selectedDay !== null && day?.start !== selectedDay) continue;
     if (typeof claim.id !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(claim.id) || !displayText(claim.id)) continue;
     if (isActiveClaim(claim, now)) active.push(claim);
     else recent.push(claim);
   }
   // Reserve room for in-progress jobs even on a very busy account.
-  const jobs = active.sort(newest).concat(recent.sort(newest)).slice(0, 100).sort(newest).map(claim => ({
-    id: claim.id,
-    title: displayText(claim.title) || "Guild assignment",
-    status: !STATUSES.has(claim.status) ? "unknown"
-      : claim.status === "open" && !isActiveClaim(claim, now) ? "expired" : claim.status,
-    automatic: claim.automatic === true,
-    claimedAt: stamp(claim.claimedAt),
-    expiresAt: stamp(claim.expiresAt),
-    submittedAt: stamp(claim.submittedAt),
-  }));
+  const jobCount = active.length + recent.length;
+  const jobs = active.sort(newest).concat(recent.sort(newest)).slice(0, 100).sort(newest).map(claim => {
+    const status = jobStatus(claim, now);
+    return {
+      id: claim.id,
+      title: displayText(claim.title) || "Guild assignment",
+      status, automatic: claim.automatic === true,
+      claimedAt: stamp(claim.claimedAt),
+      expiresAt: stamp(claim.expiresAt),
+      submittedAt: stamp(claim.submittedAt),
+      ...outcome(claim, status, now),
+    };
+  });
   const paired = Boolean(member.workerKey);
   const lastPoll = paired && member.lastPairedWorkPoll <= now ? stamp(member.lastPairedWorkPoll) : 0;
   const latest = lastPoll ? poll : null;
@@ -86,6 +160,7 @@ export function doctorWebSnapshot(member, claims, poll, now) {
     reason: REASONS.has(latest?.reason) ? latest.reason : "",
     cooldownUntil: stamp(latest?.cooldownUntil),
     sourceMode: ["automatic", "selected"].includes(latest?.sourceDrafts) ? latest.sourceDrafts : "",
-    ...pace(member), startsToday, week, jobs,
+    ...pace(member), startsToday: days[6].automatic, week: days.map(day => day.automatic + day.manual),
+    days, selectedDay, jobCount, jobs,
   };
 }
