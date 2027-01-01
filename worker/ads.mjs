@@ -49,7 +49,7 @@ export function postHogConfig(env) {
 }
 
 function campaignPageConfig(path, env) {
-  if (path !== PAID_ONBOARDING_PATH && !/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
+  if (path !== "" && path !== PAID_ONBOARDING_PATH && !/^\/(?:agent-tasks|guild|jobs(?:\/(?:x[0-9]+(?:-[0-9]+)?|gh-expensify-[0-9]+))?)\/?$/.test(path)) return null;
   return postHogConfig(env);
 }
 

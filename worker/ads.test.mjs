@@ -89,3 +89,12 @@ test("browser privacy signals suppress the paid Guild pixel before initializatio
     assert.doesNotMatch(html, /bzrcdn|oaiq\.js/);
   }
 });
+
+test("homepage includes configured analytics for public visits only", async () => {
+  const configured = { POSTHOG_REGION: "us", POSTHOG_PROJECT_TOKEN: "phc_Test",
+    ASSETS: {fetch: () => env.ASSETS.fetch(new Request("https://clanksmith.com/page"))} };
+  for (const headers of [{}, {dnt:"1"}, {"sec-gpc":"1"}, {cookie:"guild_session=fixture"}]) {
+    const res = await handleRequest(new Request("https://clanksmith.com/?utm_source=x",{headers}),configured);
+    assert.equal((await res.text()).includes("data-ph-token"),!Object.keys(headers).length);
+  }
+});

@@ -191,6 +191,12 @@ export function bind(win = globalThis) {
     else if (name === "lead_created") capture("lead_created");
   };
   capture("$pageview");
+  const workOrder = path === "/" && doc.querySelector("#request-form");
+  if (workOrder?.addEventListener) {
+    // Count the handoff to X once per page. No form fields or intent URLs.
+    workOrder.addEventListener("input", () => capture("work_order_started"), { once: true });
+    workOrder.addEventListener("work-order-ready", () => capture("x_draft_requested"), { once: true });
+  }
   const paidForm = doc.querySelector('form[action="/guild/onboarding/paid/join"]');
   if (paidForm?.addEventListener && allowsConversionTracking(win)) {
     // Anonymous page events only. Never read the email, challenge response or form data.

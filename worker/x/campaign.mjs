@@ -1,0 +1,96 @@
+import { postHogConfig } from "../ads.mjs";
+import { BOT_USER_ID } from "./policy.mjs";
+import { handleOutboundPost } from "./post.mjs";
+
+// January 2027, Eastern standard time. One fixed run, never rolled forward.
+const copy = [
+  "Would You Pay This Agent? #1\n\nA game map with no exit. Our NEAR test contract refused our own agent’s work. Receipt 08.\n\nWhat’s the missing exit in your product?",
+  "Need a competitor pricing table? Ask an agent for 5 plans, dates, annual commitments and a source per price. Pass when all 5 prices match the source. Draft your brief",
+  "One CSV, two files back. Give an agent 500 rows. Ask for clean rows and exceptions. The two files must add up to 500. Which check catches a missing row replaced by a duplicate?",
+  "Five themes from 20 anonymized interviews. Ask for a quote ID and a count of distinct customers per theme. Save a sixth section for evidence that contradicts the headline.",
+  "Would You Pay This Agent? #2\n\nAll 8 rooms connect. The exit works. Our NEAR test contract paid our own agent. Receipt 02.\n\nWhat proves onboarding works?",
+  "Five podcasts for a founder launch. Ask for a recent episode link, guest and one reason your topic fits each show. Require a founder interview in the last 60 days. Draft the job",
+  "Two customers share a name. A cleanup agent merges them. I’d match on customer ID and put missing IDs in a separate file. Which field would you trust in your data?",
+  "One vocal customer can look like ten people in a feedback summary. Ask for separate columns for mentions and unique customers. Ten complaints from one buyer call for a different response than one each from ten buyers.",
+  "Would You Pay This Agent? #3\n\nOne room is unreachable. Our NEAR test contract refused our own agent’s map. Receipt 00.\n\nWhich screen is hardest to reach in your app?",
+  "“Find leads” can return agencies selling to your buyers. Require 10 prospects with a public page showing each serves independent retailers. Draft a brief",
+  "Three columns catch a bad docs migration. Old URL, final URL, expected article title. An agent can flag a redirect to the homepage even when the page loads. What else would you test?",
+  "One page of release notes, with a source for every claim. Give an agent 10 public changelog entries. Ask for a before-and-after example for each change and leave out speed claims without a measurement.",
+  "Would You Pay This Agent? #4\n\nTwo notes outside G major. Our NEAR test contract refused our own agent’s tune. Receipt 06.\n\nWhich creative rules need human judgment?",
+  "A shortlist of 5 newsletters for launch day. Ask for the archive URL, latest issue date and one relevant article per newsletter. Require 5 sources from the past month. Draft it",
+  "Your pricing scraper found a $9 plan. Checkout asks for $108 today. I’d make billing period and cash due today mandatory columns. What other cost gets missed?",
+  "An FAQ can sound convincing long after a product changes. Give an agent five answers to verify against current public docs. Ask for the outdated sentence, a replacement and a dated source for each."
+];
+
+export const campaign = copy.map((text, index) => {
+  const day = index % 4;
+  const week = Math.floor(index / 4);
+  const at = Date.UTC(2027, 0, 1 + week * 7 + [0,3,4,6][day], [19,15,19,15][day]);
+  const slot = String(index + 1).padStart(2, "0");
+  if (day < 2) text += " https://clanksmith.com/?utm_source=x&utm_medium=organic&utm_campaign=pay27&utm_content=" + slot + (day ? "#request" : "#onchain");
+  return { slot, at, text };
+});
+
+export async function runCampaign(env, scheduled, deps = {}) {
+  if (env.X_CAMPAIGN_PAUSED === "true" || !Number.isFinite(scheduled)) return;
+  const hour = 3600000;
+  const now = (deps.now || Date.now)();
+  const due = delay => campaign.find(r => scheduled >= r.at + delay && scheduled < r.at + delay + hour &&
+    now >= r.at + delay && now < r.at + delay + hour);
+  const row = due(0);
+  const measure = due(48 * hour) || due(49 * hour);
+  if (!row && !measure) return;
+  const inbox = deps.inbox || (await import("./object.mjs")).durableInbox(env.X_INBOX);
+  await Promise.all([
+    row && publish(env, deps, inbox, row),
+    measure && snapshot(env, deps, inbox, measure, now),
+  ]);
+}
+
+async function publish(env, deps, inbox, row) {
+  const {slot, text} = row;
+  const record = { scheduled: new Date(row.at).toISOString() };
+  // A lost acknowledgement must never turn into a second public send.
+  if (!await inbox.campaignRecord({slot, claim: true, record})) return;
+  const request = new Request("https://clanksmith.com/x/post", {
+    method: "POST", headers: { authorization: "Bearer " + env.X_REVIEW_TOKEN },
+    body: JSON.stringify({ text, kind: "pay27", dedupe_key: "pay27-" + slot }),
+  });
+  const result = await (await handleOutboundPost(request, env, {...deps, inbox})).json();
+  if (!result.ok || !result.id) throw new Error("Campaign pay27 slot " + slot + " unconfirmed; check X before retrying");
+  await inbox.campaignRecord({slot, record: {...record, id: result.id, at: (deps.now || Date.now)()}});
+  await report(env, deps, "x_campaign_published", slot, result.id);
+}
+
+async function report(env, deps, event, slot, id, metrics = {}) {
+  const config = postHogConfig(env);
+  if (!config) return;
+  const send = deps.fetchImpl || globalThis.fetch;
+  const response = await send(config.host + "/i/v0/e/", {
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
+    headers: {"content-type":"application/json"},
+    body: JSON.stringify({event, api_key: config.token, distinct_id: "pay27-" + slot,
+      properties: { $process_person_profile: false, utm_campaign: "pay27", utm_content: slot, post_id: id, ...metrics }}),
+  });
+  if (!response.ok) throw new Error("Campaign analytics delivery failed");
+}
+
+async function snapshot(env, deps, inbox, {slot}, now) {
+  const record = (await inbox.campaignRecord())["campaign:pay27:" + slot];
+  if (!record?.id || record.measured || now - record.at < 48 * 3600000 - 60000) return;
+  const token = await inbox.accessToken();
+  if (!token) throw new Error("Missing X connection for campaign measurement");
+  const send = deps.fetchImpl || globalThis.fetch;
+  const res = await send("https://api.x.com/2/tweets/" + record.id + "?tweet.fields=author_id,public_metrics", {
+    headers: {authorization: "Bearer " + token}, redirect: "error",
+  });
+  const data = res.ok && (await res.json()).data;
+  if (data?.author_id !== BOT_USER_ID || !data.public_metrics) throw new Error("Campaign snapshot unavailable");
+  const metrics = {};
+  for (const key of ["impression_count","reply_count","retweet_count","quote_count","like_count","bookmark_count"]) {
+    const value = data.public_metrics[key];
+    if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
+  }
+  await report(env, deps, "x_campaign_48h", slot, record.id, metrics);
+  await inbox.campaignRecord({slot, record: {...record, measured: now, metrics}});
+}

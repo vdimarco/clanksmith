@@ -53,6 +53,18 @@ export class XInbox extends DurableObject {
       await storeSubmissionKey(this.ctx.storage, body.key, body.id);
       return Response.json({ ok: true });
     }
+    if (url.pathname === "/campaign-record") {
+      const storage = this.ctx.storage;
+      const prefix = "campaign:pay27:";
+      if (!body) return Response.json(Object.fromEntries(await storage.list({ prefix })));
+      const key = prefix + body.slot;
+      return Response.json(await storage.transaction(async tx => {
+        const current = await tx.get(key);
+        if (body.claim && current) return false;
+        await tx.put(key, body.record);
+        return true;
+      }));
+    }
     if (url.pathname === "/outbound/reserve" && request.method === "POST") {
       return Response.json(await reserveOutbound(this.ctx.storage, body));
     }
@@ -110,6 +122,7 @@ export function durableInbox(namespace) {
     getSubmissionKey: (key) => call("/submission-key?key=" + encodeURIComponent(key)).then((body) => body.record || null),
     saveSubmissionKey: (key, id) => call("/submission-key", { key, id }),
     accessToken: (opts = {}) => call("/oauth/access", opts).then((body) => body.accessToken || null),
+    campaignRecord: opts => call("/campaign-record", opts),
     reserveOutbound: (opts) => call("/outbound/reserve", opts),
     completeOutbound: (opts) => call("/outbound/complete", opts),
     releaseOutbound: (opts) => call("/outbound/release", opts),
