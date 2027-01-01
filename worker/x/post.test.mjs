@@ -559,6 +559,7 @@ test("late X reads are bounded, never republish, and distinguish errors from zer
       return Response.json({});
     }
     assert.equal(opts.method,undefined);
+    assert.equal(opts.redirect, "manual"); // workerd rejects error without fetch_redirect_error
     reads++;
     if (reads === 1) return new Response("",{status:429});
     return Response.json({data:{id:"123",author_id:BOT_USER_ID,public_metrics:{impression_count:8,like_count:0}}});

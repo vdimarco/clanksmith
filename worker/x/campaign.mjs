@@ -116,7 +116,7 @@ async function collect(env, deps, inbox, slot, record, now, window, field) {
     const lookup = async token => {
       stage = "lookup";
       const res = await send("https://api.x.com/2/tweets/" + record.id + "?tweet.fields=author_id,public_metrics", {
-        headers: {authorization: "Bearer " + token}, redirect: "error", signal: AbortSignal.timeout(8000),
+        headers: {authorization: "Bearer " + token}, redirect: "manual", signal: AbortSignal.timeout(8000),
       });
       status = res.status;
       return res.ok ? (await res.json()).data : null;
