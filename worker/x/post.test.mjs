@@ -539,3 +539,40 @@ test("pay27 publishes 16 originals once, snapshots metrics and exposes only link
   assert.equal(posts.length,16);
   assert.deepEqual(Object.keys(posts[0]),["scheduled","url"]);
 });
+
+test("late X reads are bounded, never republish, and distinguish errors from zero counts", async () => {
+  const {recoverCampaign} = await import("./campaign.mjs");
+  const at = Date.UTC(2027,0,1,19);
+  const records = {"campaign:pay27:01":{id:"123",at}};
+  const inbox = {campaignRecord: async opts => {
+    if (!opts) return records;
+    const key = "campaign:pay27:" + opts.slot;
+    if (opts.claim && records[key]) return false;
+    records[key] = opts.record;
+    return true;
+  }};
+  const events = [];
+  let reads = 0;
+  const fetchImpl = async (url,opts) => {
+    if (url.includes("posthog.com")) {
+      events.push(JSON.parse(opts.body));
+      return Response.json({});
+    }
+    assert.equal(opts.method,undefined);
+    reads++;
+    if (reads === 1) return new Response("",{status:429});
+    return Response.json({data:{id:"123",author_id:BOT_USER_ID,public_metrics:{impression_count:8,like_count:0}}});
+  };
+  const run = hour => recoverCampaign({POSTHOG_REGION:"us",POSTHOG_PROJECT_TOKEN:"phc_Test",X_BEARER_TOKEN:"fake"},inbox,at+hour*3600000,{fetchImpl});
+  await Promise.all([run(5),run(5)]);
+  assert.equal(reads,1);
+  assert.equal(events[0].properties.x_status,429);
+  assert.equal(events[0].properties.impression_count,undefined);
+  await run(13);
+  await run(25);
+  assert.equal(reads,2);
+  assert.equal(events[1].event,"x_campaign_late_90m");
+  assert.equal(events[1].properties.age_seconds,46800);
+  assert.equal(events[1].properties.impression_count,8);
+  assert.equal(records["campaign:pay27:01"].early,undefined);
+});

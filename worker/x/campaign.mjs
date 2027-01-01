@@ -40,9 +40,11 @@ export async function runCampaign(env, scheduled, deps = {}) {
   const row = due(0);
   const early = due(1.5 * hour) || due(2.5 * hour);
   const measure = due(48 * hour) || due(49 * hour);
-  if (!row && !early && !measure) return;
+  const recovery = due(4 * hour) || due(12 * hour) || due(24 * hour) || due(51 * hour);
+  if (!row && !early && !measure && !recovery) return;
   const inbox = deps.inbox || (await import("./object.mjs")).durableInbox(env.X_INBOX);
   await Promise.all([
+    recovery && recoverCampaign(env, inbox, now, deps),
     row && publish(env, deps, inbox, row),
     early && snapshot(env, deps, inbox, early, now, "90m", 90),
     measure && snapshot(env, deps, inbox, measure, now, "48h", 2880),
@@ -82,20 +84,67 @@ async function snapshot(env, deps, inbox, {slot}, now, window, minutes) {
   const early = window === "90m";
   if (!record?.id || (early ? record.early : record.measured) ||
       now - record.at < (minutes - 1) * 60000) return;
-  const token = await inbox.accessToken();
-  if (!token) throw new Error("Missing X connection for campaign measurement");
-  const send = deps.fetchImpl || globalThis.fetch;
-  const res = await send("https://api.x.com/2/tweets/" + record.id + "?tweet.fields=author_id,public_metrics", {
-    headers: {authorization: "Bearer " + token}, redirect: "error",
-  });
-  const data = res.ok && (await res.json()).data;
-  if (data?.author_id !== BOT_USER_ID || !data.public_metrics) throw new Error("Campaign snapshot unavailable");
-  const metrics = { age_seconds: Math.round((now - record.at) / 1000) };
-  for (const key of ["impression_count","reply_count","retweet_count","quote_count","like_count","bookmark_count"]) {
-    const value = data.public_metrics[key];
-    if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
+  await collect(env, deps, inbox, slot, record, now, window, early ? "early" : "final");
+}
+
+// Late observations are separate from the original comparison windows.
+// A feed read can recover an overdue sample, never schedule or send a post.
+export async function recoverCampaign(env, inbox, now, deps = {}) {
+  if (env.X_CAMPAIGN_PAUSED === "true") return;
+  const records = await inbox.campaignRecord();
+  for (const {slot} of campaign) {
+    const record = records["campaign:pay27:" + slot];
+    if (!record?.id || !Number.isFinite(record.at)) continue;
+    const hours = (now - record.at) / 3600000;
+    if (hours < 3.5 || hours >= 72) continue;
+    const early = hours < 48;
+    if (early ? record.early || record.lateEarly : hours < 50 || record.measured || record.lateFinal) continue;
+    const field = early ? "lateEarly" : "lateFinal";
+    // One atomic attempt per fixed window, even under concurrent reads.
+    const bucket = hours < 12 ? 0 : hours < 24 ? 1 : hours < 50 ? 2 : 3;
+    if (!await inbox.campaignRecord({slot: slot + ":retry:" + bucket, claim:true, record:{at:now}})) continue;
+    await collect(env, deps, inbox, slot, record, now, early ? "late_90m" : "late_48h", field);
   }
-  await report(env, deps, "x_campaign_" + window, slot, record.id, metrics);
-  const sample = { measured: now, metrics };
-  await inbox.campaignRecord({slot, record: early ? {...record, early: sample} : {...record, ...sample}});
+}
+
+async function collect(env, deps, inbox, slot, record, now, window, field) {
+  let stage = "token";
+  let status = 0;
+  const age_seconds = Math.round((now - record.at) / 1000);
+  try {
+    const send = deps.fetchImpl || globalThis.fetch;
+    const lookup = async token => {
+      stage = "lookup";
+      const res = await send("https://api.x.com/2/tweets/" + record.id + "?tweet.fields=author_id,public_metrics", {
+        headers: {authorization: "Bearer " + token}, redirect: "error", signal: AbortSignal.timeout(8000),
+      });
+      status = res.status;
+      return res.ok ? (await res.json()).data : null;
+    };
+    // Public counters are readable with app authentication independently of the writer.
+    let data = env.X_BEARER_TOKEN ? await lookup(env.X_BEARER_TOKEN) : null;
+    if (!data && (!status || [401,403].includes(status))) {
+      stage = "user_token";
+      const token = await inbox.accessToken();
+      if (token) data = await lookup(token);
+    }
+    if (!data) throw new Error("Missing response");
+    stage = "author";
+    if (String(data.author_id) !== BOT_USER_ID || (data.id && data.id !== record.id)) throw new Error("Unexpected author or post");
+    stage = "metrics";
+    if (!data.public_metrics) throw new Error("No public metrics");
+    const metrics = { age_seconds };
+    for (const key of ["impression_count","reply_count","retweet_count","quote_count","like_count","bookmark_count"]) {
+      const value = data.public_metrics[key];
+      if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
+    }
+    stage = "delivery";
+    await report(env, deps, "x_campaign_" + window, slot, record.id, metrics);
+    const sample = { measured: now, metrics };
+    await inbox.campaignRecord({slot, record: field === "final" ? {...record, ...sample} : {...record, [field]: sample}});
+  } catch {
+    const diagnostic = {stage, x_status: status, age_seconds, sample_window: window};
+    console.error(JSON.stringify({event:"x.campaign.error",slot,...diagnostic}));
+    await report(env, deps, "x_campaign_error", slot, record.id, diagnostic);
+  }
 }
