@@ -576,3 +576,11 @@ test("late X reads are bounded, never republish, and distinguish errors from zer
   assert.equal(events[1].properties.impression_count,8);
   assert.equal(records["campaign:pay27:01"].early,undefined);
 });
+
+test("the campaign counter view includes public counts only, preserving missing data", async () => {
+  const {publicCounters} = await import("./campaign.mjs");
+  assert.equal(publicCounters({id:"123"}), null);
+  const metrics = {reply_count:0, impression_count:9, unrelated:"unrelated", url_link_clicks:13};
+  assert.deepEqual(publicCounters({lateEarly:{metrics,measured:0}}),
+    {as_of:"1970-01-01T00:00:00.000Z",reply_count:0,impression_count:9});
+});

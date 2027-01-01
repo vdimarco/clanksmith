@@ -14,7 +14,7 @@ import { connectorMetadata } from "./guild/connector-auth.mjs";
 import { privyReady } from "./guild/privy.mjs";
 import { collectJobs, jobsJsonResponse, jobsResponse } from "./x/boardjob.mjs";
 import { handleX } from "./x/handle.mjs";
-import { recoverCampaign } from "./x/campaign.mjs";
+import { publicCounters, recoverCampaign } from "./x/campaign.mjs";
 import { handleOutboundPost } from "./x/post.mjs";
 import { handleJobSubmission } from "./x/submit-http.mjs";
 
@@ -105,10 +105,12 @@ async function routeSite(request, env, options = {}) {
   if (url.pathname === "/x/campaign.json" && request.method === "GET") {
     const inbox = options.inbox || await boardInbox(env);
     if (!inbox?.campaignRecord) return new Response(null, { status: 503 });
+    const counters = url.searchParams.get("public_metrics") === "1";
+    if (counters) await recoverCampaign(env, inbox, Date.now());
     const records = await inbox.campaignRecord();
-    if (options.ctx?.waitUntil) options.ctx.waitUntil(recoverCampaign(env, inbox, Date.now()));
     const posts = Object.values(records).filter(r => /^\d{1,20}$/.test(r.id))
-      .map(r => ({ scheduled: r.scheduled, url: "https://x.com/clanksmith/status/" + r.id }));
+      .map(r => ({ scheduled: r.scheduled, url: "https://x.com/clanksmith/status/" + r.id,
+        ...(counters ? {public_metrics:publicCounters(r)} : {}) }));
     return Response.json({ campaign: "pay27", posts }, { headers: { "cache-control": "public, max-age=60" } });
   }
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
