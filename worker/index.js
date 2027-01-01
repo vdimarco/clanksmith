@@ -7,6 +7,7 @@ import relay, { ClanksmithRelay } from "../mcp/worker.mjs";
 import { retryGuildAnalytics, retryGuildNudges, retryPayoutNotes, retrySignupAlerts, sweepAutoRegrade, sweepAutoReview } from "./guild.mjs";
 import { sweepDeadJobs } from "./guild/deadjobs.mjs";
 import { handleRequest } from "./site.mjs";
+import { runCampaign } from "./x/campaign.mjs";
 import { warmScheduled } from "./x/schedule.mjs";
 
 export { ClanksmithRelay };
@@ -27,6 +28,7 @@ export default {
       }));
       return;
     }
+    ctx.waitUntil(runCampaign(env, event.scheduledTime));
     ctx.waitUntil(warmScheduled(env));
     ctx.waitUntil(refreshFairGame(env).then(result => {
       if (result?.ok) console.log(JSON.stringify({ event: "guild.fairgame_backup", result: "ok",

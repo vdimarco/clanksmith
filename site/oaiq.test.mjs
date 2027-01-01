@@ -225,3 +225,15 @@ test("paid form events are anonymous page analytics only, with no Ads conversion
     assert.deepEqual(pixel.map(a=>a[1]),blocked?[]:["contents_viewed"]);
   }
 });
+
+test("work order start and valid draft handoff retain campaign tags without content", () => {
+  const document = new EventTarget(), form = new EventTarget(), events = [];
+  document.querySelector = s => s === "#request-form" ? form : s === "script[data-ph-token]" ?
+    { dataset: { phToken: "phc_Test", phHost: "https://us.i.posthog.com" } } : null;
+  bind({document, crypto, navigator:{}, location:new URL("https://clanksmith.com/?utm_campaign=pay27&utm_content=02&text=private"),
+    fetch:async (_,opts) => events.push(JSON.parse(opts.body))});
+  for (const name of ["input","input","work-order-ready","work-order-ready"]) form.dispatchEvent(new Event(name));
+  assert.deepEqual(events.map(e => e.event),["$pageview","work_order_started","x_draft_requested"]);
+  assert.equal(events[2].properties.utm_content,"02");
+  assert.ok(!JSON.stringify(events).includes("private"));
+});

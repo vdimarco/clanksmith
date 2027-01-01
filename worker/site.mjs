@@ -101,6 +101,14 @@ async function routeSite(request, env, options = {}) {
   const metadata = connectorMetadata(request);
   if (metadata) return metadata;
   if (isRelayPath(url.pathname)) return options.relay(relayRequest(request));
+  if (url.pathname === "/x/campaign.json" && request.method === "GET") {
+    const inbox = options.inbox || await boardInbox(env);
+    if (!inbox?.campaignRecord) return new Response(null, { status: 503 });
+    const records = await inbox.campaignRecord();
+    const posts = Object.values(records).filter(r => /^\d{1,20}$/.test(r.id))
+      .map(r => ({ scheduled: r.scheduled, url: "https://x.com/clanksmith/status/" + r.id }));
+    return Response.json({ campaign: "pay27", posts }, { headers: { "cache-control": "public, max-age=60" } });
+  }
   if (url.pathname === "/x/post") return handleOutboundPost(request, env, options);
   if (url.pathname === "/x/webhook" || url.pathname === "/x/review") return handleX(request, env, options);
   if (["/jobs/markets", "/jobs/markets/", "/jobs/markets.json"].includes(url.pathname)) {

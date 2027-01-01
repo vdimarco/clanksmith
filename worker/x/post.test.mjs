@@ -490,3 +490,46 @@ test("the default fetch is not called with the session as this", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("pay27 publishes 16 originals once, snapshots metrics and exposes only links", async () => {
+  const { campaign, runCampaign } = await import("./campaign.mjs");
+  const inbox = createMemoryInbox();
+  const records = {};
+  inbox.campaignRecord = async opts => {
+    if (!opts) return records;
+    const key = "campaign:pay27:" + opts.slot;
+    if (opts.claim && records[key]) return false;
+    records[key] = opts.record;
+    return true;
+  };
+  inbox.accessToken = async () => USER;
+  const x = xFetch();
+  const events = [];
+  let now;
+  const deps = { inbox, now: () => now, fetchImpl: async (url, options) => {
+    if (url.includes("posthog.com")) {
+      assert.ok(!options.headers.authorization);
+      events.push(JSON.parse(options.body));
+      return Response.json({});
+    }
+    if (url.includes("?tweet.fields")) return Response.json({data:{author_id:BOT_USER_ID,public_metrics:{impression_count:32,reply_count:0}}});
+    return x(url, options);
+  }};
+  const settings = env({POSTHOG_REGION:"us", POSTHOG_PROJECT_TOKEN:"phc_Test"});
+  now = campaign[0].at;
+  await runCampaign({...settings,X_CAMPAIGN_PAUSED:"true"}, now, deps);
+  assert.equal(x.calls.length, 0);
+  for (now -= 3600000; now <= campaign[0].at + 31*86400000; now += 1800000) {
+    await runCampaign(settings, now, deps);
+    await runCampaign(settings, now, deps);
+  }
+  assert.equal(x.tweets().length,16);
+  assert.equal(new Set(x.tweets().map(t => t.body.text)).size,16);
+  assert.match(x.tweets()[0].body.text,/Would You Pay This Agent\? #1/);
+  assert.equal(events.length,32);
+  assert.equal(events.filter(e => e.event === "x_campaign_48h" && e.properties.impression_count === 32).length,16);
+  const response = await handleRequest(new Request("https://clanksmith.com/x/campaign.json"), settings, deps);
+  const {posts} = await response.json();
+  assert.equal(posts.length,16);
+  assert.deepEqual(Object.keys(posts[0]),["scheduled","url"]);
+});

@@ -94,7 +94,10 @@ if (form) {
   form.addEventListener("input", update);
   form.addEventListener("change", update);
   form.addEventListener("submit", (event) => {
-    try { form.querySelector('input[name="text"]').value = buildRequestPost(values()); }
+    try {
+      form.querySelector('input[name="text"]').value = buildRequestPost(values());
+      form.dispatchEvent(new Event("work-order-ready"));
+    }
     catch (error) {
       event.preventDefault();
       status.textContent = error.message;
