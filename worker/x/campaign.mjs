@@ -101,7 +101,7 @@ export async function recoverCampaign(env, inbox, now, deps = {}) {
     if (early ? record.early || record.lateEarly : hours < 50 || record.measured || record.lateFinal) continue;
     const field = early ? "lateEarly" : "lateFinal";
     // One atomic attempt per fixed window, even under concurrent reads.
-    const bucket = hours < 12 ? 0 : hours < 24 ? 1 : hours < 50 ? 2 : 3;
+    const bucket = hours < 4.5 ? 0 : hours < 12 ? "4h30" : hours < 24 ? 1 : hours < 50 ? 2 : 3;
     if (!await inbox.campaignRecord({slot: slot + ":retry:" + bucket, claim:true, record:{at:now}})) continue;
     await collect(env, deps, inbox, slot, record, now, early ? "late_90m" : "late_48h", field);
   }
@@ -138,13 +138,28 @@ async function collect(env, deps, inbox, slot, record, now, window, field) {
       const value = data.public_metrics[key];
       if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
     }
-    stage = "delivery";
-    await report(env, deps, "x_campaign_" + window, slot, record.id, metrics);
+    stage = "storage";
     const sample = { measured: now, metrics };
     await inbox.campaignRecord({slot, record: field === "final" ? {...record, ...sample} : {...record, [field]: sample}});
+    stage = "delivery";
+    await report(env, deps, "x_campaign_" + window, slot, record.id, metrics);
   } catch {
     const diagnostic = {stage, x_status: status, age_seconds, sample_window: window};
+    await inbox.campaignRecord({slot:slot + ":error",record:diagnostic});
     console.error(JSON.stringify({event:"x.campaign.error",slot,...diagnostic}));
     await report(env, deps, "x_campaign_error", slot, record.id, diagnostic);
   }
+}
+
+
+// Only the public fields from X, never the full inbox record or analytics payload.
+export function publicCounters(record) {
+  const latest = record.lateFinal || (record.measured ? record : null) || record.lateEarly || record.early;
+  if (!latest?.metrics) return null;
+  const counts = {};
+  for (const key of ["impression_count","reply_count","retweet_count","quote_count","like_count","bookmark_count"]) {
+    const value = latest.metrics[key];
+    if (Number.isSafeInteger(value) && value >= 0) counts[key] = value;
+  }
+  return {as_of:new Date(latest.measured).toISOString(), ...counts};
 }
