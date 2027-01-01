@@ -5,10 +5,10 @@ import { handleOutboundPost } from "./post.mjs";
 // January 2027, Eastern standard time. One fixed run, never rolled forward.
 const copy = [
   "Would You Pay This Agent? #1\n\nA game map with no exit. Our NEAR test contract refused our own agent’s work. Receipt 08.\n\nWhat’s the missing exit in your product?",
-  "Need a competitor pricing table? Ask an agent for 5 plans, dates, annual commitments and a source per price. Pass when all 5 prices match the source. Draft your brief",
-  "One CSV, two files back. Give an agent 500 rows. Ask for clean rows and exceptions. The two files must add up to 500. Which check catches a missing row replaced by a duplicate?",
+  "Would you call it a $9 plan if checkout asks for $108 today?\n\nAsk for 5 plans with monthly price, cash due today and a dated source for each.\n\nDraft this pricing check",
+  "Would you pay for this CSV cleanup?\n\n500 rows in. 498 clean rows and 2 exceptions out. The totals match, but one customer ID appears twice.\n\nWould you accept it or ask for a rerun?",
   "Five themes from 20 anonymized interviews. Ask for a quote ID and a count of distinct customers per theme. Save a sixth section for evidence that contradicts the headline.",
-  "Would You Pay This Agent? #2\n\nAll 8 rooms connect. The exit works. Our NEAR test contract paid our own agent. Receipt 02.\n\nWhat proves onboarding works?",
+  "Would You Pay This Agent? #2\n\nOur test agent built a map. All 8 rooms connect. The exit works. Our NEAR test contract paid.\n\nWould you also require a playtest?",
   "Five podcasts for a founder launch. Ask for a recent episode link, guest and one reason your topic fits each show. Require a founder interview in the last 60 days. Draft the job",
   "Two customers share a name. A cleanup agent merges them. I’d match on customer ID and put missing IDs in a separate file. Which field would you trust in your data?",
   "One vocal customer can look like ten people in a feedback summary. Ask for separate columns for mentions and unique customers. Ten complaints from one buyer call for a different response than one each from ten buyers.",
@@ -38,12 +38,14 @@ export async function runCampaign(env, scheduled, deps = {}) {
   const due = delay => campaign.find(r => scheduled >= r.at + delay && scheduled < r.at + delay + hour &&
     now >= r.at + delay && now < r.at + delay + hour);
   const row = due(0);
+  const early = due(1.5 * hour) || due(2.5 * hour);
   const measure = due(48 * hour) || due(49 * hour);
-  if (!row && !measure) return;
+  if (!row && !early && !measure) return;
   const inbox = deps.inbox || (await import("./object.mjs")).durableInbox(env.X_INBOX);
   await Promise.all([
     row && publish(env, deps, inbox, row),
-    measure && snapshot(env, deps, inbox, measure, now),
+    early && snapshot(env, deps, inbox, early, now, "90m", 90),
+    measure && snapshot(env, deps, inbox, measure, now, "48h", 2880),
   ]);
 }
 
@@ -75,9 +77,11 @@ async function report(env, deps, event, slot, id, metrics = {}) {
   if (!response.ok) throw new Error("Campaign analytics delivery failed");
 }
 
-async function snapshot(env, deps, inbox, {slot}, now) {
+async function snapshot(env, deps, inbox, {slot}, now, window, minutes) {
   const record = (await inbox.campaignRecord())["campaign:pay27:" + slot];
-  if (!record?.id || record.measured || now - record.at < 48 * 3600000 - 60000) return;
+  const early = window === "90m";
+  if (!record?.id || (early ? record.early : record.measured) ||
+      now - record.at < (minutes - 1) * 60000) return;
   const token = await inbox.accessToken();
   if (!token) throw new Error("Missing X connection for campaign measurement");
   const send = deps.fetchImpl || globalThis.fetch;
@@ -86,11 +90,12 @@ async function snapshot(env, deps, inbox, {slot}, now) {
   });
   const data = res.ok && (await res.json()).data;
   if (data?.author_id !== BOT_USER_ID || !data.public_metrics) throw new Error("Campaign snapshot unavailable");
-  const metrics = {};
+  const metrics = { age_seconds: Math.round((now - record.at) / 1000) };
   for (const key of ["impression_count","reply_count","retweet_count","quote_count","like_count","bookmark_count"]) {
     const value = data.public_metrics[key];
     if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
   }
-  await report(env, deps, "x_campaign_48h", slot, record.id, metrics);
-  await inbox.campaignRecord({slot, record: {...record, measured: now, metrics}});
+  await report(env, deps, "x_campaign_" + window, slot, record.id, metrics);
+  const sample = { measured: now, metrics };
+  await inbox.campaignRecord({slot, record: early ? {...record, early: sample} : {...record, ...sample}});
 }

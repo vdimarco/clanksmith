@@ -526,7 +526,13 @@ test("pay27 publishes 16 originals once, snapshots metrics and exposes only link
   assert.equal(x.tweets().length,16);
   assert.equal(new Set(x.tweets().map(t => t.body.text)).size,16);
   assert.match(x.tweets()[0].body.text,/Would You Pay This Agent\? #1/);
-  assert.equal(events.length,32);
+  assert.equal(events.length,48);
+  const early = events.filter(e => e.event === "x_campaign_90m");
+  assert.equal(early.length,16);
+  assert.ok(early.every(e => e.properties.age_seconds === 5400 && e.properties.reply_count === 0 &&
+    e.properties.impression_count === 32 && !("like_count" in e.properties)));
+  assert.ok(Object.values(records).every(r => r.early.metrics.age_seconds === 5400 &&
+    r.metrics.age_seconds === 172800));
   assert.equal(events.filter(e => e.event === "x_campaign_48h" && e.properties.impression_count === 32).length,16);
   const response = await handleRequest(new Request("https://clanksmith.com/x/campaign.json"), settings, deps);
   const {posts} = await response.json();
