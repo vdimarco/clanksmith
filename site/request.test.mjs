@@ -74,7 +74,7 @@ test("the board uses the live page copy and absolute share tags", () => {
   assert.doesNotMatch(html, /wordmark/);
   assert.match(html, /Post a job on X\. Pay when it passes\./);
   assert.match(html, /property="og:url" content="https:\/\/clanksmith\.com\/board\/"/);
-  assert.match(html, /property="og:image" content="https:\/\/clanksmith\.com\/og\.jpg"/);
+  assert.match(html, /property="og:image" content="https:\/\/clanksmith\.com\/og\.jpg\?v=2"/);
   assert.match(html, /class="tag speed"/);
   assert.match(html, /class="tag quality"/);
   assert.match(html, /The first submission that hits the target wins/);
