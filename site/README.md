@@ -5,7 +5,7 @@ This folder is the static site for `https://clanksmith.com/`. It has no build st
 - `index.html`, `request.mjs` and `chain.js` are the landing page. `chain.js` reads the mainnet contract in the browser and shows its real counts and receipts.
 - `guild/index.html` and `guild.js` are the guild join page at `/guild`. The Worker stores members, claims, and the ledger. Setup is in the repository README.
 - `site.css` is the shared design: colors, type, header, buttons, cards, forms, job lists and footer. Every page links it, including the pages the Worker builds in `worker/x/boardjob.mjs` and `worker/guild/pages.mjs`. Put a style in a page only when no other page needs it. `board/public/board.css` and `guild-onboarding.css` stand alone, so they repeat the colors. `design.test.mjs` fails when they drift or when a page pastes its own copy.
-- `og.jpg` is the picture shown when someone shares a link. Draw it again with `node scripts/og-image.mjs`, then raise the `?v=` number in the share tags so sites fetch the new one.
+- `og.jpg` is the picture shown when someone shares a link. Draw it again with `node scripts/og-image.mjs`, then raise the `?v=` number in the static pages' share tags and in `../worker/share.mjs` so sites fetch the new one.
 - `fonts/` holds Big Shoulders Display 2.002, IBM Plex Sans 3.201 and IBM Plex Mono 2.3. All use SIL Open Font License 1.1; the published font notices are [Big Shoulders Display](fonts/OFL-Big-Shoulders-Display.txt) and [IBM Plex](fonts/OFL-IBM-Plex.txt).
 - `board/` is a copy of `../board/public/`. Do not edit it here. Change `board/public/`, then run `node scripts/build-site.mjs` from the repository root.
 - `.assetsignore` lists files that are not published.

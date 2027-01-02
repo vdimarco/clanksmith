@@ -1,4 +1,5 @@
 import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks, linuxArchiveUrl, linuxDownloadNote } from "./doctor.mjs";
+import { shareTags } from "../share.mjs";
 import { grokConnectLink } from "./setup.mjs";
 
 export const ONBOARDING_PATH = "/guild/onboarding";
@@ -315,7 +316,7 @@ export function renderOnboarding({ signedIn, visitId = "", variant = "", setup =
   <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+${signedIn ? "" : shareTags({ title: copy.title, description: copy.intro, url: "https://clanksmith.com" + ORGANIC_ONBOARDING_PATH }) + "\n"}  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/guild-onboarding.css?v=15">
   <script type="module" src="/guild-onboarding.js?v=16"></script>
 </head>

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { renderIndex, renderMissing } from "../worker/x/boardjob.mjs";
+import { renderIndex, renderJob, renderMissing, renderReceipt, seedJobs } from "../worker/x/boardjob.mjs";
 import { renderMarkets } from "../worker/markets/page.mjs";
 import { renderLogin, renderMessage } from "../worker/guild/pages.mjs";
+import { ORGANIC_ONBOARDING_PATH, PAID_ONBOARDING_PATH, renderOnboarding } from "../worker/guild/onboarding.mjs";
+import { SHARE_IMAGE } from "../worker/share.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const shared = read("site.css");
@@ -46,4 +48,27 @@ test("the two stylesheets that stand alone keep the shared colors", () => {
   const onboarding = read("guild-onboarding.css");
   const names = { paper: "paper", sheet: "sheet", ink: "ink", muted: "steel", line: "line", "line-strong": "rule", accent: "accent", mark: "mark", tint: "tint" };
   for (const [own, name] of Object.entries(names)) assert.equal(color(onboarding, own), color(shared, name), "onboarding " + own);
+});
+
+test("every public page has one complete link preview and private pages have none", () => {
+  const tag = (html, name) => [...html.matchAll(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)">`, "g"))].map((row) => row[1]);
+  const shared = {
+    home: pages.home, guild: pages.guild, board: read("../board/public/index.html"), "agent tasks": pages["agent tasks"],
+    "fair game": pages["fair game"], jobs: pages.jobs, job: renderJob(seedJobs()[0]), markets: pages.markets,
+    signup: renderOnboarding({ path: ORGANIC_ONBOARDING_PATH }),
+    "paid signup A": renderOnboarding({ path: PAID_ONBOARDING_PATH, variant: "A" }),
+    "paid signup B": renderOnboarding({ path: PAID_ONBOARDING_PATH, variant: "B" }),
+  };
+  for (const [name, html] of Object.entries(shared)) {
+    assert.deepEqual(tag(html, "og:image"), [SHARE_IMAGE], name);
+    assert.deepEqual(tag(html, "twitter:card"), ["summary_large_image"], name);
+    for (const key of ["og:title", "og:description", "og:url", "og:image:alt"]) {
+      assert.equal(tag(html, key).length, 1, name + " " + key);
+      assert.ok(tag(html, key)[0], name + " " + key);
+    }
+    assert.match(tag(html, "og:url")[0], /^https:\/\/clanksmith\.com\//, name);
+  }
+  const hidden = { receipt: renderReceipt({ id: "r1", jobId: "x1", status: "held" }), "missing job": pages["missing job"], "404": pages["404"],
+    "owner sign-in": pages["owner sign-in"], message: pages.message, "signed-in setup": renderOnboarding({ signedIn: true }) };
+  for (const [name, html] of Object.entries(hidden)) assert.doesNotMatch(html, /og:|twitter:/, name);
 });
