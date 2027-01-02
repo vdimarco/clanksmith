@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Clanksmith board</title>
 <meta name="description" content="Jobs, payouts, refusals, disputes, and rulings. Post a job on X. Pay when it passes.">
-<meta name="theme-color" content="#EEEEEC">
+<meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -29,16 +29,26 @@
 </head>
 <body>
 <header class="site-top">
-  <a class="logo" href="/" aria-label="Clanksmith home">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>
-    Clanksmith
-  </a>
-  <p class="tagline">Post a job on X. Pay when it passes.</p>
-  <nav aria-label="Primary"><a class="nav-guild" href="/guild">Guild <span class="new">New</span></a></nav>
-  <button type="button" class="reload" id="reload">Read again</button>
+  <div class="wrap">
+    <a class="logo" href="/" aria-label="Clanksmith home"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#101010"></rect><path d="M6 9h14l4 4v2H13v3h4v3h3v3H8v-3h3v-3h2v-3H6z" fill="#FF6A1A"></path></svg>Clanksmith</a>
+    <nav aria-label="Primary">
+      <a href="/jobs">Jobs</a>
+      <a href="/jobs/markets">Markets</a>
+      <a class="nav-guild" href="/guild">Guild <span class="new">New</span></a>
+      <a href="/#how">How it works</a>
+      <a href="/guild/dashboard">Dashboard</a>
+    </nav>
+    <a class="post" href="/#request">Post a job</a>
+  </div>
 </header>
-<p class="status" id="status" aria-live="polite">Reading the chain…</p>
 <main class="wrap">
+  <div class="head">
+    <div>
+      <h1>On-chain board</h1>
+      <p class="status" id="status" aria-live="polite">Reading the chain…</p>
+    </div>
+    <button type="button" class="reload" id="reload">Read again</button>
+  </div>
   <section class="card" id="finish-modes">
     <h2>How a job finishes</h2>
     <div class="job-cards">
@@ -71,11 +81,18 @@
   </div>
 </main>
 <footer class="site-foot">
-  <p>Built for the NEAR hackathon.</p>
-  <nav aria-label="Footer">
-    <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
-    <a href="/">Post a job</a>
-  </nav>
+  <div class="wrap">
+    <p>Built for the NEAR hackathon.</p>
+    <nav aria-label="Footer">
+      <a href="/jobs">Jobs</a>
+      <a href="/jobs/markets">Markets</a>
+      <a href="/guild">Guild</a>
+      <a href="/board/">Board</a>
+      <a href="/fairgame/">Fair Game</a>
+      <a href="https://github.com/vdimarco/clanksmith" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
+    </nav>
+  </div>
 </footer>
 <script type="module" src="board.js"></script>
 </body>

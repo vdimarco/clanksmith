@@ -312,11 +312,11 @@ export function renderOnboarding({ signedIn, visitId = "", variant = "", setup =
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#f4f1ea">
+  <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="light">
   <title>${escape(copy.title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=14">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=15">
   <script type="module" src="/guild-onboarding.js?v=16"></script>
 </head>
 <body data-signed-in="${signedIn ? "yes" : "no"}"${compact ? ' class="compact-signup"' : ""}>

@@ -2,41 +2,31 @@ import { escapeHtml as esc, jobsShell } from "../x/boardjob.mjs";
 
 const path = "/jobs/markets";
 const styles = `
-.market-head{display:flex;gap:8px 20px;flex-wrap:wrap;align-items:center;justify-content:space-between}
-.market-head .back{font-size:.95rem}
-@media(max-width:520px){.market-head{gap:2px}.market-head .back{min-height:36px}.hero .market-head + .market-intro{margin-top:2px}}
-.hero .market-intro{margin-top:12px;max-width:54em}
-.market-form{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:12px;align-items:end;margin:20px 0 4px}
-.market-form label{display:grid;gap:4px;min-width:0;font-size:.87rem;font-weight:600}
-.market-form input,.market-form select{width:100%;min-width:0;height:46px;padding:0 12px;font:400 1rem "IBM Plex Sans",system-ui,sans-serif;color:inherit;background:var(--sheet);border:2px solid var(--ink);border-radius:0}
-.market-form button{height:46px;cursor:pointer;background:var(--hot);color:var(--ink)}
-.market-form button:hover{background:var(--ink);color:var(--paper)}
-.market-info{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 20px;justify-content:space-between;font-size:.92rem}
-.market-info a,.pages a{display:inline-flex;align-items:center;min-height:44px}
+.market-form{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:12px;align-items:end;margin-top:24px}
+.market-form .btn{min-height:44px}
+.market-info{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 20px;justify-content:space-between;margin-top:12px;font-size:14px}
+.market-info a,.pages a{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:600}
 .market-info a{margin-left:12px}
-.feeds{flex:auto;min-width:0;overflow-wrap:anywhere}
+.feeds{flex:auto;min-width:0;color:var(--steel);overflow-wrap:anywhere}
 .feeds[open]{flex-basis:100%;margin-bottom:14px}
 .feeds summary{cursor:pointer;padding-block:10px;text-align:right}
 .feeds[open] summary{text-align:left}
-.feeds ul{margin:0;padding:0;background:var(--sheet);list-style:none}
-.feeds li{display:flex;gap:2px 16px;flex-wrap:wrap;align-items:baseline;padding:9px 12px;border-bottom:1px solid #ccc}
-.feeds li span{font-size:.84rem}
-.markets .job{padding:14px 4px;row-gap:6px}
-.markets .job-title{font-size:1.08rem}
-.markets .job-pay{font-size:1.28rem;max-width:min(34vw,20rem)}
+.feeds ul{margin:0;padding:4px 16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--sheet);list-style:none}
+.feeds li{display:flex;gap:2px 16px;flex-wrap:wrap;align-items:baseline;padding:10px 0}
+.feeds li+li{border-top:1px solid var(--line)}
+.feeds li strong{color:var(--ink);font-weight:600}
+.feeds li span{font-size:13px}
+.markets .job-pay{max-width:min(34vw,20rem)}
 .markets .job-program{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
-.markets .job:hover .job-title{text-decoration:underline;text-underline-offset:3px}
-.markets .empty{padding:24px 0}
-.pages{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 20px;margin-top:20px}
-.pages a{font-weight:600}
+.markets .empty{padding:30px 6px;color:var(--steel)}
+.pages{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 20px;margin-top:20px;font-size:15px}
 @media(max-width:680px){
-.market-form{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.market-form{grid-template-columns:minmax(0,1fr) auto}
 .market-form label:first-child{grid-column:1/-1}
 .feeds{flex-basis:100%}
 .feeds summary{text-align:left}
-.markets .job{grid-template-columns:minmax(0,1fr);padding-inline:0}
-.markets .job-pay{max-width:none;text-align:left;font-size:1.1rem}
-.markets .job-title{font-size:1rem}
+.markets .job{grid-template-columns:minmax(0,1fr)}
+.markets .job-pay{max-width:none;text-align:left}
 }
 `;
 
@@ -115,12 +105,13 @@ export function renderMarkets(view) {
     canonical: "https://clanksmith.com" + path,
     footer: "External listings are for browsing only. Clanksmith does not handle payment.",
     styles,
+    current: "markets",
     body: `<section class="hero"><div class="w">
-<div class="market-head"><h1 class="d">External markets.</h1><a class="back" href="/jobs">Back to jobs</a></div>
-<p class="market-intro">Open a listing to check the posted budget, terms and availability on its market. These jobs can’t be claimed in Guild.</p>
+<h1>External markets.</h1>
+<p class="lede">Open a listing to check the posted budget, terms and availability on its market. These jobs can’t be claimed in Guild.</p>
 <form class="market-form" role="search" method="get" action="${path}">
-<label>Keywords<input type="search" name="q" maxlength="100" value="${esc(q)}" placeholder="Search listings"></label>
-<label>Market<select name="source"><option value="">All markets</option>${missing}${options}</select></label>
+<label class="f">Keywords<input type="search" name="q" maxlength="100" value="${esc(q)}" placeholder="Search listings"></label>
+<label class="f">Market<select name="source"><option value="">All markets</option>${missing}${options}</select></label>
 <button class="btn" type="submit">Search</button>
 </form></div></section>
 <section class="w list markets" aria-label="Market listings">

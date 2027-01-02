@@ -19,7 +19,7 @@ const view = {
 };
 
 test("Jobs and the signed-in dashboard both link to the markets page", () => {
-  assert.match(renderIndex([]), /href="\/jobs\/markets">Browse external markets/);
+  assert.match(renderIndex([]), /href="\/jobs\/markets">Markets/);
   const dash = { member: { handle: "Member" }, workLimit: 2, workStarts: 1, claims: [] };
   assert.match(renderMemberDashboard({ dash }), /href="\/jobs\/markets">Markets/);
 });

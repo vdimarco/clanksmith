@@ -7,7 +7,7 @@ export function renderAccountSwitch(escapedSiteKey) {
   <meta name="robots" content="noindex">
   <title>Switch account · Clanksmith Guild</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/guild-onboarding.css?v=13">
+  <link rel="stylesheet" href="/guild-onboarding.css?v=15">
 </head>
 <body>
   <header class="bar"><div class="bar-inner">
