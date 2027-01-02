@@ -1,4 +1,5 @@
 import { closedRounds } from "../guild/pipeline.mjs";
+import { shareTags } from "../share.mjs";
 // Public job pages on clanksmith.com for a bounty a program already pays.
 // Nothing here moves money. The chain board at /board/ stays a ledger of escrow receipts.
 
@@ -318,7 +319,7 @@ function guildHref(search) {
   return "/guild" + (query ? "?" + query : "");
 }
 
-function shell({ title, description, canonical, body, guild = "/guild", styles = "", current = "",
+function shell({ title, description, canonical, body, share = true, guild = "/guild", styles = "", current = "",
   footer = "Payment on these jobs comes from the program, not from Clanksmith." }) {
   const guildLink = esc(guild);
   const on = (name) => current === name ? ' aria-current="page"' : "";
@@ -330,7 +331,7 @@ function shell({ title, description, canonical, body, guild = "/guild", styles =
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonical)}">
-<meta name="theme-color" content="#ffffff">
+${share ? shareTags({ title, description, url: canonical }) + "\n" : ""}<meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -523,6 +524,7 @@ export function renderReceipt(receipt, options = {}) {
     title: "Report receipt",
     description: "Private receipt for a Clanksmith job report.",
     canonical: "https://clanksmith.com/jobs/receipts/" + (receipt?.id || ""),
+    share: false,
     guild: options.guild || "/guild",
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
@@ -542,6 +544,7 @@ export function renderMissing(options = {}) {
     title: "Job not found",
     description: "That job is not on the Clanksmith board.",
     canonical: "https://clanksmith.com/jobs",
+    share: false,
     guild: options.guild || "/guild",
     body: `<section class="hero"><div class="w"><h1>No job here.</h1><p class="lede"><a href="/jobs">See the jobs that are listed.</a></p></div></section>`,
   });
