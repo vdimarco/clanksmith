@@ -18,135 +18,116 @@ import { DOCTOR_CONNECT, DOCTOR_UNSIGNED, doctorDownloadLinks } from "./doctor.m
 // HTML for the guild desk and the owner review page.
 // The public join page lives in site/guild/index.html. These pages are for a signed-in member or the owner.
 
+// The shared design is in site/site.css. These rules are for the desk and owner pages.
 const CSS = `
-@font-face{font-family:"Big Shoulders Display";src:url("/fonts/big-shoulders-display.woff2") format("woff2");font-weight:700 900;font-style:normal;font-display:swap}
-@font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
-@font-face{font-family:"IBM Plex Sans";src:url("/fonts/ibm-plex-sans.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
-body{margin:0;background:#EEEEEC}
-[hidden]{display:none!important}
-.pg{--paper:#EEEEEC;--sheet:#FBFBFA;--ink:#101010;--steel:#55554F;--hot:#FF6A1A;background:var(--paper);color:var(--ink);font:400 17px/1.55 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
-.pg *,.pg *::before,.pg *::after{box-sizing:border-box}
-.pg :where(a){color:inherit;text-underline-offset:3px}
-.pg :where(a):hover{text-decoration-thickness:2px}
-.pg :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
-.pg :where(h1,h2,h3,p,ul,ol){margin:0}
-.w{max-width:860px;margin:0 auto;padding:0 18px}
-.d{font-family:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;font-weight:900;text-transform:uppercase;line-height:.9;letter-spacing:0}
-.m{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
-.steel{color:var(--steel)}
-.skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:9}
-.skip:focus{top:12px}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.25rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none;cursor:pointer}
-[hidden]{display:none!important}
-.btn:hover{background:var(--hot);color:var(--ink)}
-.btn.hot{background:var(--hot);color:var(--ink);border-color:var(--hot)}
-.btn.ghost{background:transparent;color:var(--ink)}
-.top{border-bottom:2px solid var(--ink)}
-.top .w{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:68px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
-.logo{display:flex;align-items:center;gap:10px;text-decoration:none;font-size:1.8rem;min-height:44px}
-.logo svg{width:30px;height:30px;flex:none}
-.top nav{display:flex;gap:4px;flex-wrap:wrap}
-.top nav a{display:flex;align-items:center;min-height:44px;padding:0 10px;font-weight:500;font-size:.95rem;text-decoration:none}
-.top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);font-weight:700;white-space:nowrap}
-.doctor-nav{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--hot);color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap}
-.doctor-card{border-width:3px;border-top:8px solid var(--hot)}
-.doctor-card h2{font-size:clamp(2rem,7vw,3rem)}
+.pg{overflow-wrap:anywhere}
+.pg>main{padding:clamp(25px,3vw,42px) 0 60px}
+.pg>.foot{margin-top:0}
+.desk main .w>*{max-width:900px}
+.pg h1{max-width:20em}
+.os-link{display:inline-flex;align-items:center;min-height:44px;font-weight:600;color:var(--accent)}
 .doctor-downloads{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px}
-.doctor-downloads .btn{text-decoration:none}
-.os-link{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
 .doctor-line{margin-top:16px;font-weight:600}
 .now-earn{margin-top:10px}
-details.card > summary{font:900 1.45rem/.95 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;letter-spacing:0}
-.nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
-main{padding:28px 0 64px}
-h1{font-size:clamp(2.6rem,10vw,4.6rem);max-width:12em}
-.lede{margin-top:12px!important;max-width:38em}
-.banner,.card,.ticket{background:var(--sheet);border:2px solid var(--ink);margin-top:16px}
-.banner{padding:16px}
-.banner h2{font-size:clamp(1.8rem,6vw,2.4rem)}
-.card,.ticket{padding:14px 14px 16px}
-.card h2,.ticket h2{font-size:clamp(1.6rem,5vw,2.2rem)}
-.meta{color:var(--steel);font-size:.92rem;margin-top:4px}
+.banner,.card,.ticket{margin-top:16px;padding:clamp(16px,2vw,24px)}
+.banner{border-radius:var(--radius);background:var(--tint)}
+.card h2,.ticket h2,.banner h2{font-size:clamp(21px,1.9vw,25px)}
+.card .card{padding:16px;border-color:var(--line);background:var(--paper);box-shadow:none}
+.card>p,.ticket>p,.banner>p{margin-top:8px}
+.sub-h{margin-top:24px}
+.sub-h+p{margin-top:6px}
+.desk .card :is(h2,h3):not(:first-child){margin-top:26px}
+.desk .card>details .card :is(h2,h3):first-child,.desk summary+:is(h2,h3){margin-top:12px}
+.desk .card :is(form,details,.navrow):not(:first-child){margin-top:14px}
+.desk .card form:not(.inline,.stack)>label+label{margin-top:14px}
+.desk #capacity form>label+label,.desk .hp+label{margin-top:0}
+.desk .card p+.btn{margin-top:10px}
+.desk .token{margin-top:10px;padding:10px 12px;border-radius:8px;overflow-wrap:anywhere}
+main label+.btn,main label+button{margin-top:12px}
+:is(form.inline,form.stack,.signup) label+:is(.btn,button){margin-top:0}
+.meta{margin-top:4px;color:var(--steel);font-size:14px}
 #grade .score-line{display:flex;gap:5px 16px;flex-wrap:wrap;margin-block:15px 8px}
 #grade .score-line .gap{font-weight:600}
-#grade .score-detail{border-left:2px solid var(--hot);padding-left:14px}
+#grade .score-detail{border-left:2px solid var(--accent);padding-left:14px}
 .jobs{display:grid;gap:12px;margin-top:12px;max-height:28rem;overflow:auto}
-.job{display:grid;gap:8px}
+.job{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:0;border:0}
+.card.job{padding:16px}
 .job-top{display:flex;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;align-items:baseline}
-.pay{font-weight:700}
+.pay{font-weight:600}
 .ev{font-weight:600;color:var(--steel)}
 summary{cursor:pointer;font-weight:600}
+details.card>summary{display:flex;align-items:center;gap:12px;margin:-12px 0;min-height:44px;font-size:19px;letter-spacing:-.025em;line-height:1.25;list-style:none}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::after{content:"";flex:none;width:8px;height:8px;margin:-4px 4px 0 auto;border:solid currentColor;border-width:0 1.8px 1.8px 0;transform:rotate(45deg)}
+details.card[open]>summary{margin-bottom:4px}
+details.card[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 #capacity fieldset{margin:0;padding:0;border:0;display:grid;gap:8px}
-#capacity legend{font-weight:700;margin-bottom:6px}
-#capacity .volume-choice{display:flex;gap:10px;align-items:baseline;padding:10px;border:1px solid var(--steel);cursor:pointer}
-#capacity .volume-choice:has(:checked){border:2px solid var(--ink);padding:9px}
-#capacity .volume-choice input{width:1rem;min-height:1rem;flex:none}
-#capacity .volume-choice small{display:block;font-size:.88rem;font-weight:400}
+#capacity legend{font-weight:600;margin-bottom:6px}
+#capacity .volume-choice{display:flex;gap:10px;align-items:baseline;padding:12px 14px;border:1px solid var(--edge);border-radius:8px;font-size:15px;cursor:pointer}
+#capacity .volume-choice:has(:checked){border-color:var(--accent);background:var(--tint);box-shadow:inset 0 0 0 1px var(--accent)}
+#capacity .volume-choice small{display:block;color:var(--steel);font-size:14px;font-weight:400}
 #capacity form{display:grid;gap:12px;max-width:40rem;margin-top:12px}
 #capacity label:has([type=checkbox]){display:flex;align-items:center;gap:9px}
-#capacity input[type=checkbox]{width:1.1rem;min-height:1.1rem}
-form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:8px}
-label{display:grid;gap:4px;font-size:.78rem;font-weight:600;flex:1 1 180px}
-input,textarea,select{width:100%;min-height:44px;border:0;border-bottom:2px solid var(--ink);background:transparent;color:var(--ink);font:400 1rem/1.35 "IBM Plex Sans",system-ui,sans-serif;padding:6px 0}
-textarea{min-height:72px;resize:vertical}
-input:focus-visible,textarea:focus-visible{outline:0;border-bottom-color:var(--hot)}
-pre{white-space:pre-wrap;word-break:break-word;background:var(--ink);color:#FBFBFA;padding:12px;margin:10px 0 0;font:400 .82rem/1.45 "IBM Plex Mono",ui-monospace,monospace}
+form.inline{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin-top:12px}
+form.stack{display:grid;gap:14px;margin-top:12px}
+main label{display:grid;gap:5px;font-size:14px;font-weight:600;flex:1 1 180px}
+main :where(input:not([type=checkbox],[type=radio],[type=hidden]),textarea,select){width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--edge);border-radius:8px;background:var(--sheet);color:var(--ink);font:400 16px/1.35 var(--sans)}
+main :where(textarea){min-height:88px;resize:vertical}
+main :where(input:not([type=checkbox],[type=radio]),textarea,select):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+main :where(input[type=checkbox],input[type=radio]){width:18px;height:18px;margin:0;flex:none;accent-color:var(--accent)}
+pre{margin:10px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--paper);white-space:pre-wrap;word-break:break-word;font:400 13px/1.55 var(--mono)}
 .qr{margin-top:12px;max-width:240px}
 .qr svg{width:100%;height:auto;display:block}
 .claims{display:grid;gap:12px}
-form.stack{display:grid;gap:12px;margin-top:8px}
-.token{background:var(--hot);color:var(--ink);font-weight:600}
-.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--ink)}
+.token{background:var(--tint);border-color:#f0cf9f;color:var(--ink);font-weight:600}
+.row{display:flex;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
-.notice{margin-top:14px;font-weight:600}
-.foot{border-top:2px solid var(--ink)}
-.foot .w{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 18px;padding-top:14px;padding-bottom:28px}
-.foot nav{display:flex;flex-wrap:wrap;gap:4px 18px}
-.foot a{display:inline-flex;align-items:center;min-height:44px}
-.split{display:flex;gap:18px;flex-wrap:wrap}
-.split b{font:900 2.2rem/.9 "Big Shoulders Display","Arial Narrow",Impact,sans-serif}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:8px;margin-top:12px}
-.stat{display:flex;flex-direction:column;justify-content:flex-end;min-height:5.5rem;padding:10px 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none}
-.stat b{font:900 2.4rem/.85 "Big Shoulders Display","Arial Narrow",Impact,sans-serif}
-.stat.on,.flag{background:var(--hot)}
-.flag{display:inline-flex;align-items:center;min-height:32px;margin:8px 8px 0 0;padding:0 8px;border:2px solid var(--ink);font-weight:700;font-size:.85rem}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.chips a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none}
-.chips a.on{background:var(--ink);color:var(--paper)}
+.notice{margin-top:14px;color:var(--ok);font-weight:600}
+.split{display:flex;gap:10px 32px;flex-wrap:wrap}
+.split b{display:block;font-size:28px;font-weight:600;letter-spacing:-.045em;line-height:1.15}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:10px;margin-top:16px}
+.stat{display:flex;flex-direction:column;gap:6px;color:var(--steel);font-size:14px;line-height:1.35;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--sheet);text-decoration:none}
+.stat b{order:1;color:var(--ink);font-size:30px;font-weight:600;letter-spacing:-.045em;line-height:1.1;font-variant-numeric:tabular-nums}
+.stat .meta{order:2;margin:0;font-size:13px}
+a.stat:hover{border-color:var(--edge)}
+.stat.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.flag{display:inline-flex;align-items:center;min-height:26px;margin:8px 8px 0 0;padding:0 9px;border-radius:6px;background:var(--tint);color:#893207;font-weight:600;font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:14px}
+.chips a{position:relative;display:inline-flex;align-items:center;min-height:43px;color:var(--steel);font-size:14px;font-weight:600;text-decoration:none}
+.chips a:hover{color:var(--accent)}
+.chips a.on{color:var(--ink);box-shadow:inset 0 -3px var(--mark)}
 .prose p,.prose h2,.prose h3,.prose ul,.prose ol{margin-top:8px}
-.prose h2,.prose h3{font-size:1.25rem}
+.prose h2,.prose h3{font-size:18px}
 .prose ul,.prose ol{margin-left:1.2rem}
 .prose a,.prose code{word-break:break-word}
-.navrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.navrow{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px}
 .navrow a{display:inline-flex;align-items:center;min-height:44px}
-.admin-nav{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:2px solid var(--ink);padding:8px 0}
-.admin-nav ul{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
-.admin-nav a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 12px;border:2px solid var(--ink);background:var(--sheet);text-decoration:none;font-weight:600;white-space:nowrap}
-.admin-nav a[aria-current="page"]{background:var(--hot)}
+.admin-nav{position:sticky;top:0;z-index:5;background:var(--sheet);border-bottom:1px solid var(--line)}
+.admin-nav ul{display:flex;gap:0 23px;margin:0;padding:0;list-style:none;overflow-x:auto;scrollbar-width:none}
+.admin-nav a{display:flex;align-items:center;min-height:44px;color:var(--steel);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.admin-nav a:hover{color:var(--accent)}
+.admin-nav a[aria-current="page"]{color:var(--ink);box-shadow:inset 0 -3px var(--mark)}
 .signup{display:grid;gap:8px}
 .signup .card{margin-top:0}
 .signup .flag{margin:0}
-.signup label{display:flex;align-items:center;gap:10px;flex:none;font-size:1rem}
-.signup input[type=checkbox]{width:1.25rem;min-height:1.25rem;flex:none}
+.signup label{display:flex;align-items:center;gap:10px;flex:none;font-size:16px}
 .ad-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:22px;margin:22px 0}
 .ad-profit{display:grid;gap:10px;align-content:start;min-width:0}
-.ad-profit .row{font-size:.92rem;gap:6px}
+.ad-profit .row{font-size:15px;gap:6px}
 .ad-profit strong{font-variant-numeric:tabular-nums}
 .ad-profit input{scroll-margin-top:90px}
-.ad-profit .row:last-child{background:var(--ink);color:var(--paper);padding:10px}
+.ad-profit .row:last-child{padding:10px 12px;border:0;border-radius:8px;background:var(--tint);font-weight:600}
 .capacity-wrap{overflow-x:auto;margin-top:12px}
-.capacity-table{width:100%;border-collapse:collapse;font-size:.92rem}
-.capacity-table th,.capacity-table td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--ink);vertical-align:top;white-space:nowrap}
-.capacity-table th{font-size:.75rem;letter-spacing:.04em;text-transform:uppercase}
+.capacity-table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.capacity-table th,.capacity-table td{text-align:left;padding:10px 14px 10px 0;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+.capacity-table caption{padding-bottom:6px;text-align:left}
+.capacity-table th{color:var(--steel);font-size:13px;font-weight:600}
 @media (max-width:760px){
-.top nav a:not(.nav-guild):not([href="/guild/dashboard"]){display:none}
-.doctor-nav{width:auto}
-.doctor-downloads .os-link{width:auto}
-.admin-nav ul{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
-.admin-nav a{flex:0 0 auto}
-.btn,.inline button{width:100%}
+main .btn,.inline button{width:100%}
+details.card>summary{margin:-8px 0}
+main .btn+.btn{margin-top:10px}
 form.inline{display:grid}
-input,select,textarea{font-size:16px}
+.stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 `;
 
@@ -165,6 +146,11 @@ export function shell({ title, heading, lede, main, current, admin = "", account
   const dashboard = home || (current === "admin" && admin === "workers");
   const initials = String(account || "G").split(/[^a-z0-9]+/i).filter(Boolean).slice(0, 2)
     .map(part => part[0]).join("").toUpperCase() || "G";
+  const on = (yes) => yes ? ' aria-current="page"' : "";
+  const member = home || current === "desk" || current === "admin";
+  const nav = member
+    ? `<a href="/guild/dashboard"${on(home)}>Dashboard</a><a href="/guild"${on(current === "desk")}>Guild desk</a><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a>${current === "admin" ? `<a href="/guild/admin"${on(admin === "overview")}>Review</a>` : ""}`
+    : `<a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a><a class="nav-guild" href="/guild"${on(current === "guild")}>Guild <span class="new">New</span></a><a href="/#how">How it works</a><a href="/guild/dashboard">Dashboard</a>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -172,38 +158,34 @@ export function shell({ title, heading, lede, main, current, admin = "", account
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#EEEEEC">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
 <style>${CSS}</style>
 ${dashboard ? '<link rel="stylesheet" href="/guild-dashboard.css"><script type="module" src="/guild-dashboard.js"></script>' : ""}
 ${current === "desk" || current === "home" ? '<script type="module" src="/guild.js"></script>' : ""}
 ${current === "admin" ? '<script src="/guild-admin-nav.js" defer></script>' : ""}
 </head>
 <body>
-<div class="pg${dashboard ? " dashboard" : ""}${admin === "workers" ? " worker-dashboard" : ""}">
+<div class="pg${dashboard ? " dashboard" : current === "admin" ? "" : " desk"}${admin === "workers" ? " worker-dashboard" : ""}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
 <div class="w">
-<a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
-${home ? `<nav aria-label="Primary">
-<a href="/guild/dashboard" aria-current="page">Dashboard</a><a href="/guild">Guild desk</a><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a>
-</nav>
-<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>${glyph("download")} Guild Doctor</a>
-<a class="initials" href="/guild#profile" aria-label="Profile for ${esc(account)}" title="${esc(account)}">${esc(initials)}</a>` : `${current === "desk" ? '<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>Download Guild Doctor</a>' : ""}
+<a class="logo" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
-<a href="/jobs">Jobs</a>
-<a class="nav-guild" href="${current === "desk" ? "#capacity" : "/guild"}"${current === "guild" || current === "desk" ? ` aria-current="page"` : ""}>Guild <span class="new">New</span></a>
-${current === "admin" ? `<a href="/guild/admin"${admin === "overview" ? ` aria-current="page"` : ""}>Review</a>` : ""}
-<a href="/guild/dashboard">Dashboard</a>
-</nav>`}
+${nav}
+</nav>
+${home || current === "desk" ? `<a class="doctor-nav" id="doctor-nav" href="/guild/doctor/download" data-doctor-download>${glyph("download")} ${home ? "Guild Doctor" : "Download Guild Doctor"}</a>` : ""}
+${home ? `<a class="initials" href="/guild#profile" aria-label="Profile for ${esc(account)}" title="${esc(account)}">${esc(initials)}</a>` : ""}
 </div>
 </header>
 ${current === "admin" ? adminNav(admin) : ""}
 <main id="main"><div class="w">
-${dashboard ? "" : `<h1 class="d">${heading}</h1>`}
+${dashboard ? "" : `<h1>${heading}</h1>`}
 ${lede ? `<p class="lede">${lede}</p>` : ""}
 ${main}
 </div></main>
-<footer class="foot"><div class="w"><p>Clanksmith guild</p><nav aria-label="Footer"><a href="/jobs">Jobs</a><a href="/">Home</a><a href="https://x.com/clanksmith">Follow @clanksmith on X</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>Clanksmith guild</p><nav aria-label="Footer"><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a><a href="/guild">Guild</a><a href="/board/">Board</a><a href="/fairgame/">Fair Game</a><a href="https://x.com/clanksmith">Follow @clanksmith on X</a></nav></div></footer>
 </div>
 </body>
 </html>`;
@@ -256,7 +238,7 @@ function setupBlock({ origin, token }) {
   let qr = "";
   try { qr = connectorQr(link); } catch { qr = ""; }
   return `<section class="card" id="setup">
-<h2 class="d">Install the Guild connector</h2>
+<h2>Install the Guild connector</h2>
 <p>Open this one link, or scan the code. Then ask your agent to call <code>check_guild_connection</code>. Save a work allowance before starting the routine.</p>
 <p><a class="btn hot" id="one-tap" href="${esc(link)}">Add the Guild connector</a></p>
 ${qr ? `<div class="qr" role="img" aria-label="QR code for the Guild connector link">${qr}</div>` : ""}
@@ -272,7 +254,7 @@ function walletBlock(wallet, dashboard = false) {
     ? `<p>Current payout wallet: <code>${esc(wallet.payout)}</code></p>`
     : `<p class="meta">No payout wallet saved yet. Email payout still works until you save one.</p>`;
   return `<section class="card" id="wallet">
-<h2 class="d">Magic wallet</h2>
+<h2>Magic wallet</h2>
 <p>Create an embedded EVM wallet with your Guild email. Privy holds the key. There is no seed phrase. You can paste an external wallet instead.</p>
 ${current}
 <div id="magic-wallet" data-app-id="${esc(wallet.appId)}" data-email="${esc(wallet.email)}"${wallet.clientId ? ` data-client-id="${esc(wallet.clientId)}"` : ""}></div>
@@ -308,7 +290,7 @@ function claimAnchor(claim) {
 function dueSoonSection(rows) {
   if (!Array.isArray(rows) || !rows.length) return "";
   const items = rows.map((row) => `<li><strong>${esc(row.title || "Claim")}</strong> · ${esc(row.timeLeft || "")} left. ${esc(row.nextStep || "")}</li>`).join("");
-  return `<section class="card" id="due-soon"><h2 class="d">Due soon</h2><p>These open claims expire within 6 hours. Submit each one to the Guild before it expires.</p><ul>${items}</ul></section>`;
+  return `<section class="card" id="due-soon"><h2>Due soon</h2><p>These open claims expire within 6 hours. Submit each one to the Guild before it expires.</p><ul>${items}</ul></section>`;
 }
 
 function payoutLabel(row, claim) {
@@ -422,7 +404,7 @@ function doctorDesk(capacity) {
     ? "Guild Doctor last checked in too long ago. Open it on the computer that runs your agent, then reconnect."
     : "Guild Doctor has not checked in. Install it on the computer that runs your agent.";
   return `<section class="card doctor-card" id="doctor" aria-labelledby="doctor-title">
-<h2 class="d" id="doctor-title">Install Guild Doctor</h2>
+<h2 id="doctor-title">Install Guild Doctor</h2>
 <p>${lead}</p>
 <div class="doctor-downloads" id="doctor-downloads">
 ${doctorDownloadLinks(DOCTOR_DOWNLOADS, { primaryClass: "btn hot", secondaryClass: "os-link" })}
@@ -450,8 +432,8 @@ export function renderDashboard({ origin, dash, notice, pairing = "", wallet = n
   const shift = dash.sampleShift;
   const reveal = dash.reveal || "";
   const success = dash.signupAttribution
-    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2 class="d">You're in.</h2><p>Your email is verified. Connect a worker and choose a work allowance when you are ready.</p></div>`
-    : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2 class="d">You're in.</h2></div>`;
+    ? `<div class="ticket" id="guild-success" data-signup-attribution="${esc(JSON.stringify(dash.signupAttribution))}" tabindex="-1"><h2>You're in.</h2><p>Your email is verified. Connect a worker and choose a work allowance when you are ready.</p></div>`
+    : `<div class="ticket" id="guild-success" hidden tabindex="-1"><h2>You're in.</h2></div>`;
   const focus = currentWork(dash);
   const jobs = (dash.jobs || []).map((job) => jobArticle(job, { form: job.id !== focus.jobId })).join("");
   const capacityTitle = pairing ? "Approve your worker" : dash.workerPaired ? "Your connected worker" : dash.lastMcpRequest ? "Your connected agent" : "Connect your agent";
@@ -483,7 +465,7 @@ ${note ? `<p class="notice" role="status">${esc(note)}</p>` : ""}
 <p class="meta"><a href="/guild/dashboard">Work dashboard</a> · <a href="/guild/app/">Guild Doctor app</a> · <a href="/guild/dashboard#prizes">Opt in to prize research</a></p>
 ${doctorDesk(dash.spareCapacity)}
 <section class="card" id="now">
-<h2 class="d">Current work</h2>
+<h2>Current work</h2>
 ${focus.html}
 <p class="now-earn">Unpaid share · ${spotMoney(dash.earnings?.owed)}. Paid: ${spotMoney(dash.earnings?.paid)}. <a href="#earnings">Ledger</a></p>
 ${practice ? '<p><a href="#practice-result">Practice draft</a></p>' : ""}
@@ -560,7 +542,7 @@ ${(!reveal && !dash.lastMcpRequest && !dash.workerPaired && !dash.practice) ? se
 ${walletBlock(wallet)}
 <details class="card" id="manual"><summary>Manual tasks and submissions</summary>
 <section class="card" id="jobs">
-<h2 class="d">Browse and claim manually</h2>
+<h2>Browse and claim manually</h2>
 <p class="meta">Gross EV estimates the listing’s value before costs or your share. The worker also considers payer reliability and whether it can complete the assignment. Payment depends on sponsor approval.</p>
 <p class="meta">Open a listing to check the sponsor’s scope and reward terms. claim_job holds a job for 48 hours. next_guild_work holds an assignment for 30 minutes. The sponsor decides eligibility and payment.</p>
 <div class="jobs">${jobs || `<p class="meta">No jobs on the board right now. <a href="/jobs">Check the board</a>.</p>`}</div>
@@ -569,7 +551,7 @@ ${walletBlock(wallet)}
 </details>
 <details class="card"><summary>Unpaid inventory samples</summary>
 <section class="card" id="samples"${dash.sampleOptIn ? ` data-first-sample-opt-in="${esc(JSON.stringify(dash.sampleOptIn))}"` : ""}>
-<h2 class="d">Try a capped shift</h2>
+<h2>Try a capped shift</h2>
 <p>Give your connected agent up to three unpaid inventory samples a day. Set zero to pause new starts. A sample counts when your agent starts it. The count resets at midnight UTC.</p>
 <form method="post" action="/guild/sample-limit"><label>Daily sample limit<select name="limit">${[0, 1, 2, 3].map(n => `<option value="${n}"${shift.limit === n ? " selected" : ""}>${n === 0 ? "0 · Paused" : n}</option>`).join("")}</select></label><button class="btn" type="submit">Save sample limit</button></form>
 <p>${shift.started} started · ${shift.verified} verified · ${shift.remaining} starts left today</p>
@@ -1246,7 +1228,7 @@ function landingTestSection(data, active) {
       ${r.incomplete || r.unpriced ? '<p class="notice">Some work or payments could not be priced.</p>' : ""}
     </article>`;
   }).join("");
-  return `<section class="card" id="landing-test"><h2 class="d">Paid signup test · ${active ? "50/50" : "Enrollment closed"}</h2>
+  return `<section class="card" id="landing-test"><h2>Paid signup test · ${active ? "50/50" : "Enrollment closed"}</h2>
     <p class="meta">Since launch, including today. The dates below apply only to ad economics. A browser keeps its version for 30 days. Cleared cookies and multiple devices can affect counts. Signups are distinct members with a first paid request. We follow work for 30 days from that request.</p>
     ${rows || '<p>Waiting for the first eligible visit.</p>'}
     <p class="meta">Amounts are before ads and operating costs. Both versions share the same ads. Spend is available by ad only.</p></section>`;
@@ -1259,7 +1241,7 @@ function economicsSection(data) {
     <label>First request from<input required type="date" name="from" value="${esc(data.start || data.last)}" max="${esc(data.last)}"></label>
     <label>Through<input required type="date" name="through" value="${esc(data.end || data.last)}" max="${esc(data.last)}"></label>
     <button class="btn" type="submit">Apply dates</button></form>`;
-  if (data.invalid) return `<section class="card"><h2 class="d">Ad economics</h2>${controls}<p role="alert">Choose a valid range ending before today in Toronto.</p></section>`;
+  if (data.invalid) return `<section class="card"><h2>Ad economics</h2>${controls}<p role="alert">Choose a valid range ending before today in Toronto.</p></section>`;
   const panels = data.rows.map(row => `<article class="ad-profit" data-report="${esc(JSON.stringify(row))}">
     <h3>${esc(row.name)}</h3>
     <p class="meta">${row.requested} requested · ${row.verified} verified · ${row.connected} agents added<br>Members whose agents requested work · ${row.unknownRequests ? (row.requesting ? "at least " + row.requesting : "unknown") : row.requesting}<br>${row.submitted} submitted · ${row.accepted} accepted</p>
@@ -1289,7 +1271,7 @@ function economicsSection(data) {
       <p class="notice" hidden data-collection-risk>Breaking even depends on work without a recorded external link. <a href="/guild/admin/outcomes">Check payer outcomes</a> before increasing spend.</p>
     </div>
   </article>`).join("");
-  return `<section class="card" id="ad-economics"><h2 class="d">Ad economics</h2>
+  return `<section class="card" id="ad-economics"><h2>Ad economics</h2>
     <p>Compare members by first paid request, using complete Toronto days. Enter each ad’s spend for those dates and costs for those members. Values stay in this tab.</p>
     ${controls}
     <div class="ad-pair">${panels}</div>
@@ -1333,7 +1315,7 @@ ${ph ? `<p class="meta">PostHog events since delivery tracking began · ${ph.acc
 ${reporting ? `<p class="meta">Ads API events · ${reporting}</p>` : ""}
 ${delivery ? `<p class="meta"><strong>Conversion delivery · all signup dates</strong><br>${delivery}</p>` : ""}</div></article>`;
   }).join("");
-  return `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2>
+  return `<section class="card" id="attribution"><h2>Guild acquisition</h2>
 <p class="meta">First signup source for new members since tracking began. Setup tracking began December 16, 2026. Each step counts distinct members. A member may try more than one agent. API acceptance and ad credit are separate. HTTP codes show the last recorded response. Retry times show when another attempt becomes eligible. The scheduler checks every 30 minutes. Ledger shares can include unpaid work.</p>
 <p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p>
 ${groups || "<p>Waiting for the first new request.</p>"}</section>`;
@@ -1383,7 +1365,7 @@ function ownerDeliverySection(state) {
     if (submission) extras.push(`<a href="${esc(submission)}" target="_blank" rel="noopener noreferrer">submission</a>`);
     return `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title)}</a> · accepted ${esc(utcMinute(claim.acceptedAt))} · ${extras.join(" · ")}</li>`;
   }).join("");
-  return `<section class="card" id="owner-delivery"><h2 class="d">External submissions</h2>
+  return `<section class="card" id="owner-delivery"><h2>External submissions</h2>
 ${items ? `<p>Only the Guild owner may submit externally. These accepted claims do not have an external submission link yet. Check for an existing submission first.</p><ol>${items}</ol>` : ""}
 ${awaitingItems ? `<h3>Awaiting payer outcome</h3><ol>${awaitingItems}</ol>` : ""}
 ${outcomes ? `<p class="meta">Payer outcomes · ${esc(outcomes.pending)} pending · ${esc(outcomes.rejected)} rejected · ${esc(outcomes.paid)} paid. Recorded USD receipts total $${esc(outcomes.paidUsdTotal)}. Other currencies are excluded.${oldestPendingClause(outcomes)} Pending includes internally accepted commercial work even when no external submission has been recorded.</p>` : ""}
@@ -1461,7 +1443,7 @@ export function renderFairGameStatus(status) {
     Number.isInteger(poll?.limit) ? esc(poll.limit) + " per day" : "Waiting for check-in";
   return shell({ title: "Fair Game · Guild review", heading: "Fair Game", current: "admin", admin: "fairgame",
     lede: "Public GitHub issues pass through Fair Game and Guild before your paired worker can draft privately.",
-    main: `<section class="card"><h2 class="d">Latest scan</h2>
+    main: `<section class="card"><h2>Latest scan</h2>
 <p>${message}</p><div class="stats">
 <div class="stat"><b>${esc(stats?.scanned ?? "–")}</b>Issues scanned</div>
 <div class="stat"><b>${esc(stats?.candidates ?? "–")}</b>Shortlisted</div>
@@ -1472,7 +1454,7 @@ ${status.expiresAt ? `<p class="meta">${status.expiresAt > Date.now() ? "Expires
 ${failure ? `<p>Backup check at ${stamp(failure.at)}. ${backupMessages.get(failure.reason) || "Public evidence was unavailable."} ${failure.retryAt > Date.now() ? "Backup retries resume after " + stamp(failure.retryAt) + "." : "The backup can retry."} The primary scan runs separately.</p>` : ""}
 ${offers.map(offer => `<div class="row"><a rel="noreferrer" href="${esc(offer.programUrl)}">${esc(offer.title)}</a></div>`).join("")}
 ${drops ? '<h3>Why issues stopped</h3>' + drops : ''}</section>
-<section class="card"><h2 class="d">Railway worker</h2>
+<section class="card"><h2>Railway worker</h2>
 <div class="row"><span>Guild limit</span><strong>${limit}</strong></div>
 ${plan?.paidPauseUntil ? `<p>Paid drafts are paused until ${stamp(plan.paidPauseUntil)} after recent failures. The unpaid internal plan can still use an available slot.</p>` : ""}
 ${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on cooldown until ${stamp(plan.cooldownUntil)}.</p>` : ""}
@@ -1482,7 +1464,7 @@ ${plan?.cooldownUntil ? `<p>All new drafts, including internal plans, are on coo
 <div class="row"><span>Last recorded Fair Game assignment</span><strong>${stamp(poll?.lastAssignment)}</strong></div>
 <p class="meta">Check-ins are sampled. A quality pause or full workload can delay an assignment. The worker sends drafts only to Guild.</p>
 <a href="/guild/admin/workers#railway">Review Railway drafts</a></section>
-${plan ? `<section class="card" id="maintenance"><h2 class="d">Internal work · Backup coordination</h2>
+${plan ? `<section class="card" id="maintenance"><h2>Internal work · Backup coordination</h2>
 <p>Request a private design and regression plan for overlapping backup checks. This unpaid Clanksmith job uses the paired worker’s API budget and one normal work slot. Bounties take priority.</p>
 ${plan.claimId ? `<a href="/guild/admin/claim?id=${esc(plan.claimId)}">View plan · ${esc(plan.state)}</a>
 ${plan.saved === "available" ? `<p>The evidence check rejected the test plan. Railway can resend its saved text for evaluation before ${stamp(plan.expiresAt)} without generating another draft.</p>
@@ -1522,7 +1504,7 @@ function renderOverviewCards(state, now) {
     `<div class="row"><span><a href="/guild/admin/leads">${esc(row.title)}</a></span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`
   ).join("") || `<p class="meta">No imported leads yet.</p>`;
   return `<section class="card" id="overview">
-<h2 class="d">Right now</h2>
+<h2>Right now</h2>
 <div class="stats">
 <a class="stat" href="/guild/admin/members"><b>${esc(realMembers.length)}</b>Real signups<span class="meta">${esc(members.length)} total</span></a>
 <a class="stat${fresh ? " on" : ""}" href="/guild/admin/members"><b>${esc(fresh)}</b>New in 24 hours</a>
@@ -1533,7 +1515,7 @@ function renderOverviewCards(state, now) {
 ${failureReasonSummary(state.overview?.failureReasons)}
 ${paidDraftPauseSummary(state.overview?.paidDraftPauses)}
 <p><a class="btn" href="/guild/admin/members">Open new signups</a></p>
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Recent leads</h3>
+<h3 class="sub-h">Recent leads</h3>
 ${leads}
 <p><a href="/guild/admin/leads">All leads</a></p>
 ${state.overview?.proximity ? renderProximityOverview(state.overview.proximity) : ""}
@@ -1618,7 +1600,7 @@ function renderGuildCapacity(roster, state, showAll) {
     const hours = capacity.set ? String(capacity.hoursPerWeek) : "Not set";
     return `<tr><td>${esc(who)}</td><td>${esc(capacity.openSlots)}</td><td>${esc(capacity.activeClaims)}</td><td>${esc(hours)}</td><td>${esc(lastSeenText(capacity))}</td></tr>`;
   }).join("");
-  return `<section class="card" id="guild-capacity"><h2 class="d">Guild capacity</h2>
+  return `<section class="card" id="guild-capacity"><h2>Guild capacity</h2>
 <p class="meta">Open slots are max concurrent jobs minus active claims. A member is offline when the last Guild Doctor heartbeat is 45 minutes old or older. This summary follows the signup filter.</p>
 <div class="stats">
 <span class="stat"><b>${esc(totals.openSlots)}</b>Open slots</span>
@@ -1670,12 +1652,12 @@ function renderPeople(overview, showAll, testIds) {
   const empty = all.length && !shown.length
     ? `<p class="meta">No real working members in this view.</p>`
     : `<p class="meta">No active members yet.</p>`;
-  return `<section class="card" id="working-members"><h2 class="d">Working members</h2>${people || empty}</section>`;
+  return `<section class="card" id="working-members"><h2>Working members</h2>${people || empty}</section>`;
 }
 
 function renderMoney(overview) {
   const money = overview?.money || {};
-  return `<section class="card" id="money"><h2 class="d">Totals</h2>
+  return `<section class="card" id="money"><h2>Totals</h2>
 <p>Unpaid member shares · ${moneyLine(money.owed, "None recorded.")}</p>
 <p>Paid: ${moneyLine(money.paid, "Nothing marked paid.")}</p>
 <p class="meta">Unpaid shares are ledger entries with no member payment recorded. Sponsor receipts and forecasts are separate. This page does not move money.</p></section>`;
@@ -1703,7 +1685,7 @@ function briefGapsSection(overview) {
     const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
     return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
   }).join("");
-  return `<div id="brief-gaps"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Blocked paid leads (missing work brief)</h3>
+  return `<div id="brief-gaps"><h3 class="sub-h">Blocked paid leads (missing work brief)</h3>
 <p class="meta">These paid leads stay off the worker queue until a repository or program page is stored.</p>
 ${rows}</div>`;
 }
@@ -1720,7 +1702,7 @@ function liveTargetsSection(overview) {
     const form = String(row.id || "").startsWith("lead-") ? leadUrlForm(row.id) : "";
     return `<div class="row"><span>${esc(row.title || row.id)}</span><span class="meta">${extras.join(" · ")}</span></div>${form}`;
   }).join("");
-  return `<div id="live-targets"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3>
+  return `<div id="live-targets"><h3 class="sub-h">Live targets</h3>
 <p class="meta">These stay visible here and are not handed to fork-only workers. Attach a public GitHub repository URL to unblock a stored lead for local checkout.</p>
 ${rows}</div>`;
 }
@@ -1756,7 +1738,7 @@ function failureHoldsSection(overview) {
     const urlForm = jobId.startsWith("lead-") ? leadUrlForm(jobId) : "";
     return `<div class="row"><span>${esc(row.title || row.jobId)}</span><span class="meta">${extras.join(" · ")}</span></div>${urlForm}${clearFailureHoldForm(jobId)}`;
   }).join("");
-  return `<div id="failure-holds"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Failure-held jobs</h3>
+  return `<div id="failure-holds"><h3 class="sub-h">Failure-held jobs</h3>
 <p class="meta">These paid jobs stay off the worker queue while repeated quality or model failures hold them. Holds expire on their own. Attach a repository or program URL to a stored lead, or clear a hold, to return the job to the paid queue.</p>
 ${rows}</div>`;
 }
@@ -1769,7 +1751,7 @@ function renderLeadsPage(state, jobs) {
   const rows = catalog.length
     ? catalog.map((job) => `<div class="row"><span>${esc(job.title || job.id)}</span><span class="meta">${esc(job.id)}${job.createdAt ? " · " + esc(utcMinute(job.createdAt)) : ""}</span></div>`).join("")
     : (state.overview?.recentLeads || []).map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">${esc(row.createdLabel || "Imported")}</span></div>`).join("");
-  return `<section class="card" id="leads"><h2 class="d">Leads</h2>
+  return `<section class="card" id="leads"><h2>Leads</h2>
 <p class="meta">Board jobs that can be assigned: ${esc(counts.board ?? 0)}. Imported leads: ${esc(counts.leads ?? 0)}. Other sources: ${esc(counts.other ?? 0)}. Live targets kept off the worker queue: ${esc(counts.live ?? 0)}.</p>
 ${briefGapsSection(state.overview)}
 ${rows || `<p class="meta">No imported leads yet.</p>`}
@@ -1840,7 +1822,7 @@ ${row.stale ? `<p class="meta">Held at least 6 hours with no write-up.</p>` : ""
   const action = overview.action || {};
   const claimHref = (key) => key ? "/guild/admin/claims?view=" + key : "/guild/admin/claims";
   return `<section class="card" id="claims-desk">
-<h2 class="d">Right now</h2>
+<h2>Right now</h2>
 <p>Open claims, who holds them, and whether another worker would get busy.</p>
 <div class="stats">
 ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on" : ""}" href="${claimHref(key)}"><b>${esc(count ?? 0)}</b>${esc(label)}</a>`).join("")}
@@ -1849,16 +1831,16 @@ ${stats.map(([key, count, label]) => `<a class="stat${view === key && key ? " on
 ${failureReasonSummary(overview.failureReasons)}
 ${paidDraftPauseSummary(overview.paidDraftPauses)}
 ${eligibilitySummary(overview.eligibility)}
-${(overview.liveTargets || []).length ? `<h3 class="d" style="margin-top:18px;font-size:1.8rem">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
+${(overview.liveTargets || []).length ? `<h3 class="sub-h">Live targets</h3><p class="meta">These stay visible here and are not handed to fork-only workers.</p>${overview.liveTargets.map((row) => `<div class="row"><span>${esc(row.title)}</span><span class="meta">Live</span></div>`).join("")}` : ""}
 ${renderProofOverview(overview.proof)}
 ${renderProximityOverview(overview.proximity)}
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">In progress</h3>
+<h3 class="sub-h">In progress</h3>
 ${progress}
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Needs a decision</h3>
+<h3 class="sub-h">Needs a decision</h3>
 <p>${esc(action.review ?? 0)} waiting for the Guild owner. ${esc(counts.autoAccepted ?? 0)} auto-accepted. ${esc(counts.autoReturned ?? 0)} auto-returned. ${esc(overview.reworkLoop?.resubmitted ?? 0)} resubmitted after a return. Grade change after those returns: ${esc(overview.reworkLoop?.gradeChange ?? 0)}. ${esc(action.regrade ?? 0)} still on a heuristic grade or no model grade. ${esc(action.held ?? 0)} held right now.</p>
 ${renderReviewQueue(overview.reviewQueue)}
 <p><a class="btn" href="#queue">Open the review queue</a></p>
-<h3 class="d" style="margin-top:18px;font-size:1.8rem">Recently finished</h3>
+<h3 class="sub-h">Recently finished</h3>
 ${recent}
 <nav class="chips" aria-label="Filter claims">
 ${chips.map(([key, label]) => `<a class="${view === key ? "on" : ""}" href="${claimHref(key)}">${esc(label)}</a>`).join("")}
@@ -1954,7 +1936,7 @@ export function renderAdmin({ state, notice, view = "", page = "overview", jobs 
     : notice === "pause-missing" ? "That paid-draft pause was not found."
     : noticeText(notice);
   if (page === "attribution") {
-    const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2 class="d">Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
+    const content = landingTestSection(state.economics, state.landingTestActive) + economicsSection(state.economics) + (attributionSection(state) || `<section class="card" id="attribution"><h2>Guild acquisition</h2><p><strong>${state.adsReportingConfigured ? "Ads API key configured" : "Ads API key missing"} · ${state.analyticsReady ? "PostHog configured" : "PostHog unconfigured"}</strong></p><p class="meta">Waiting for the first new request.</p></section>`);
     return adminShell(page, note, content);
   }
   const memberPercent = Math.round((state.settings?.memberBps ?? 8000) / 100);
@@ -2092,9 +2074,9 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
     const shown = rows.slice(0, 40);
     const body = shown.map((claim) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(claim.id)}">${esc(claim.title || claim.jobId || "Claim")}</a> <span class="meta">${esc(claim.handle || "")} · ${esc(claim.status)}${claim.workerId ? " · worker " + esc(claim.workerId) : ""}</span></span></div>`).join("") || `<p class="meta">Nothing in this filter.</p>`;
     const more = rows.length > shown.length ? `<p class="meta">Showing 40 of ${esc(rows.length)}.</p>` : "";
-    return `<section class="card" id="claims"><h2 class="d">Filtered claims</h2>${body}${more}<p class="meta">Actions stay in the review queue below.</p></section>`;
+    return `<section class="card" id="claims"><h2>Filtered claims</h2>${body}${more}<p class="meta">Actions stay in the review queue below.</p></section>`;
   })();
-  const commissions = `<section class="card" id="commissions"><h2 class="d">Sponsor commissions</h2>
+  const commissions = `<section class="card" id="commissions"><h2>Sponsor commissions</h2>
 <p>Record a sponsor agreement for the exact deliverable below. The worker sees the brief and fee. The agreement link stays in this desk.</p>
 <form method="post" action="/guild/admin/commission">
 <label>Agreed deliverable<select name="brief">${commissionBriefs.map(b => `<option value="${esc(b.id)}">${esc(b.title)}. ${esc(b.workBrief)}</option>`).join("")}</select></label>
@@ -2106,7 +2088,7 @@ ${paidDetails}${notices}<p class="meta">${esc(payoutText(row.memberId))}</p></ar
 ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreement)}">${esc(c.briefId)}</a><span>${esc(c.amount)} ${esc(c.currency)} · ${esc(c.status)}</span></div>`).join("")}
 </section>`;
   const settings = `<section class="card" id="split">
-<h2 class="d">Cut</h2>
+<h2>Cut</h2>
 <p class="split"><span>Member <b>${esc(memberPercent)}%</b></span><span>Guild <b>${esc(guildPercent)}%</b></span></p>
 <form method="post" action="/guild/admin/settings">
 <label>Member percent<input name="member_percent" inputmode="numeric" required value="${esc(memberPercent)}"></label>
@@ -2120,8 +2102,8 @@ ${(state.commissions || []).map(c => `<div class="row"><a href="${esc(c.agreemen
     hiddenReview.noPayableFinding ? hiddenReview.noPayableFinding + " no payable finding" : "",
     hiddenReview.noDeliverable ? hiddenReview.noDeliverable + " no deliverable" : "",
   ].filter(Boolean).join(", ")}. They remain in the claims table and at their claim URLs.</p>` : "";
-  const queueSection = `<section id="queue"><h2 class="d" style="margin-top:22px">Waiting for review</h2>${hiddenReviewNote}${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
-  const closed = `<section class="card" id="closed"><h2 class="d">Closed board jobs</h2>
+  const queueSection = `<section id="queue"><h2 class="sub-h">Waiting for review</h2>${hiddenReviewNote}${submitted.some(claim => !claim.prizeProject && !isMarketDraft(claim)) ? `<form method="post" action="/guild/admin/regrade"><input type="hidden" name="all" value="true"><input type="hidden" name="status" value="submitted"><button class="btn" type="submit">Regrade all submitted</button></form><p class="meta">Regrade runs the current grader on stored write-ups and skips volunteer plans and private market drafts. It does not change claim status and it does not pay anyone. One call covers 25 submitted claims.</p>` : ""}${automatic.length ? `<h3>Automatic review</h3><ul>${automatic.map(claim => `<li><a href="/guild/admin/claim?id=${encodeURIComponent(claim.id)}">${esc(claim.title || claim.jobId || "Draft")}</a>${renderReviewStatus(claim)}</li>`).join("")}</ul>` : ""}${queue}</section>`;
+  const closed = `<section class="card" id="closed"><h2>Closed board jobs</h2>
 <p>Reopen a listing that was closed by mistake. Reopening does not pay anyone and does not change a claim that is already accepted.</p>
 <form method="post" action="/guild/admin/reopen">
 <label>Board job id<input name="job_id" maxlength="80" required placeholder="gh-expensify-106264" spellcheck="false"></label>
@@ -2135,10 +2117,10 @@ ${(state.closedJobs || []).map((job) => `<div class="row"><span>${esc(job.id)} <
 </section>`;
   const sections = {
     overview: renderOverviewCards(state, now),
-    members: `${renderGuildCapacity(roster, state, showAll)}<section class="card" id="members"><h2 class="d">Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
+    members: `${renderGuildCapacity(roster, state, showAll)}<section class="card" id="members"><h2>Signups</h2><p class="meta">${esc(signupCountText(roster))}</p>${membersToggle(showAll, notice)}${renderSignupCards(roster, now, showAll)}<p class="meta">Waitlist emails already stored in KV are imported as invited members. The old export stays at /guild/signups.</p></section>${renderPeople(state.overview, showAll, testIds)}`,
     claims: `${state.overview ? renderOverview(state.overview, view) : ""}${filtered}${queueSection}`,
     leads: renderLeadsPage(state, jobs),
-    ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="d" style="margin-top:22px">Ledger</h2>${ledger}</section>${commissions}`,
+    ledger: `${renderMoney(state.overview)}<section id="ledger"><h2 class="sub-h">Ledger</h2>${ledger}</section>${commissions}`,
     outcomes: `${deliveryLine(state.overview?.delivery)}${ownerDeliverySection(state)}${closed}`,
     settings,
   };
@@ -2199,7 +2181,7 @@ function renderProximityOverview(proximity) {
     .map((kind) => kind + " " + (kinds[kind] ?? 0))
     .join(". ");
   const locked = (row.locked || []).length;
-  return `<div id="proximity-prize"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Proximity Prize</h3>
+  return `<div id="proximity-prize"><h3 class="sub-h">Proximity Prize</h3>
 <p>${row.seeded ? "Catalog on." : "Catalog off until the owner seeds it."} Knob ${esc(row.knobUsd ?? 0)} USD. Offer total ${esc(row.offerEv ?? 0)} USD. Claim total ${esc(row.claimEv ?? 0)} USD.</p>
 <p class="meta">${esc(kindLine)}. Pending verification ${esc(row.pending ?? 0)}. Verified ${esc(row.verified ?? 0)}. Open ${esc(row.open ?? 0)}. Lower-step locked ${esc(locked)}.</p>
 <p class="meta">These totals sit beside the review queue. A knob of 0 USD leaves the review queue unchanged. The owner box verifies receipts. The Guild does not submit them externally.</p>
@@ -2209,7 +2191,7 @@ function renderProximityOverview(proximity) {
 function renderProofOverview(proof) {
   const row = proof || {};
   const recent = (row.recent || []).map((item) => `<div class="row"><span><a href="/guild/admin/claim?id=${esc(item.id)}">${esc(item.title)}</a> <span class="meta">${esc(item.handle)} · ${esc(item.verification || "Unchecked")}${item.score == null ? "" : " · score " + esc(item.score)} · ${esc(item.status)}</span></span></div>`).join("") || `<p class="meta">No proof receipts yet.</p>`;
-  return `<div id="proof-research"><h3 class="d" style="margin-top:18px;font-size:1.8rem">Proof research</h3>
+  return `<div id="proof-research"><h3 class="sub-h">Proof research</h3>
 <p>Open ${esc(row.open ?? 0)}. Submitted ${esc(row.submitted ?? 0)}. Static pass ${esc(row.staticPass ?? 0)}. Kernel pending ${esc(row.kernelPending ?? 0)}. Kernel pass ${esc(row.kernelPass ?? 0)}. Counterexample checked ${esc(row.counterexample ?? 0)}.</p>
 <p class="meta">Static pass is the locked statement, the hashes, and a sorry/axiom scan. It is not a Lean kernel check. Counterexample targets are decided in this desk. Kernel pass is an admin record of an external checker, or a hash match on a public record the Guild did not submit. ${esc(row.writeupPending ?? 0)} proof write-ups have no separate model grade yet. Nothing on this page is sent to Palomar.</p>
 ${recent}</div>`;
@@ -2223,7 +2205,7 @@ function renderProofReview(claim) {
   const writeup = Number.isFinite(proof.writeupGrade?.score) ? proof.writeupGrade : null;
   const palomar = proof.palomar;
   const publish = proof.publish;
-  return `<section class="card" id="verification"><h2 class="d">Verification</h2>
+  return `<section class="card" id="verification"><h2>Verification</h2>
 <p>${esc(label || "Unchecked")}. Theorem ${esc(proof.theorem || "")}. Polarity ${esc(proof.polarity || "")}.</p>
 <p class="meta">Toolchain ${esc(proof.toolchain || "")}. Mathlib ${esc(proof.mathlib || "")}. Kernel ${esc(proof.kernel || "")}.</p>
 <p class="meta">Challenge hash ${esc(proof.challengeSha256 || "")}.</p>
@@ -2325,7 +2307,7 @@ ${marketDraftCard(claim, after)}`,
     current: "admin",
     admin: "claims",
     main: `${message ? `<p class="notice" role="status">${esc(message)}</p>` : ""}<p class="navrow"><a href="/guild/admin">Back to overview</a>${prev ? `<a href="/guild/admin/claim?id=${esc(prev.id)}">Previous</a>` : ""}${next ? `<a href="/guild/admin/claim?id=${esc(next.id)}">Next</a>` : ""}<span class="meta">${index >= 0 ? esc(index + 1) + " of " + esc(queue.length) + " in the review queue" : "Not in the review queue"}</span></p>
-<section class="card" id="job"><h2 class="d">Job</h2>
+<section class="card" id="job"><h2>Job</h2>
 <p>${esc(claim.title || claim.jobId || "Claim")}</p>
 <p class="meta">${esc(payLine || reward || "No reward recorded")}</p>
 ${program ? `<p><a href="${esc(program)}">Program page</a></p>` : ""}
@@ -2334,14 +2316,14 @@ ${repo ? `<p><a href="${esc(repo)}">Repository</a></p>` : ""}
 ${claim.url ? `<p><a href="${esc(claim.url)}">Listing</a></p>` : ""}
 ${brief ? `<h3>${savedBrief ? "Saved assignment brief" : "Current listing brief"}</h3><div class="prose">${renderMarkdown(brief)}</div>` : `<p class="meta">No work brief is stored on this claim. The assignment may predate briefs.</p>`}
 </section>
-<section class="card" id="writeup"><h2 class="d">Write-up</h2>
+<section class="card" id="writeup"><h2>Write-up</h2>
 ${writeup ? `<div class="prose">${renderMarkdown(writeup)}</div>` : `<p class="meta">No write-up is stored yet.</p>`}
 ${claim.deliverableUrl ? `<p><a href="${esc(claim.deliverableUrl)}">Deliverable link</a></p>` : ""}
 ${versions.length ? `<h3>Earlier drafts</h3>${versions.map((row, i) => `<h3>Version ${i + 1}</h3>${row.feedback ? `<p class="meta">Asked for: ${esc(row.feedback)}</p>` : ""}${row.source ? `<p class="meta">From ${esc(row.source)}</p>` : ""}<div class="prose">${renderMarkdown(row.result || "")}</div>`).join("")}` : `<p class="meta">No earlier draft is stored.</p>`}
 ${evidence.length ? `<h3>Links in the record</h3><ul>${evidence.map((url) => `<li><a href="${esc(url)}">${esc(url)}</a></li>`).join("")}</ul>` : ""}
 </section>
 ${renderProofReview(claim)}
-<section class="card" id="grade"><h2 class="d">${claim.prizeProject ? "Owner review" : "Grade"}</h2>
+<section class="card" id="grade"><h2>${claim.prizeProject ? "Owner review" : "Grade"}</h2>
 ${claim.prizeProject ? "" : grade && Number.isFinite(grade.score) ? `<p>Score ${esc(grade.score)} of 100. ${grade.source === "model" ? "Model grade." : grade.source === "verified" ? "Machine check. This score is not a model grade." : "Heuristic grade."}</p><p>${esc(grade.rationale || "No rationale is stored.")}</p>${grade.source === "model" && grade.model ? `<p class="meta">Model: ${esc(grade.model)}</p>` : `<p class="meta">${grade.source === "model" ? "The grader model was not stored for this score. New grades keep the model name." : "No model produced this score."}</p>`}${(grade.flags || []).length ? `<p class="meta">Flags: ${esc(grade.flags.join(", "))}</p>` : ""}` : `<p class="meta">No grade is stored yet.</p>`}
 ${claim.nexus ? scoreLine(reviewScores(claim)) : ""}${scoreDetail(claim, reviewScores(claim), true)}
 ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
@@ -2350,7 +2332,7 @@ ${history.length ? `<h3>Regrades</h3>${history.map((row, i) => {
 }).join("")}` : ""}
 <p class="meta">${gate ? (gate.ok ? "Current quality gate: pass." : "Current quality gate: " + gate.reason) : "No write-up to check."} The gate is evaluated now. A stored pass or fail from the original submission is not kept.</p>
 </section>
-<section class="card" id="timeline"><h2 class="d">Timeline</h2>
+<section class="card" id="timeline"><h2>Timeline</h2>
 ${renderReviewStatus(claim)}
 ${timeline.length ? timeline.map((row) => `<div class="row"><span>${esc(row.label)}</span><span class="meta">${esc(formatDue(row.at))}</span></div>`).join("") : `<p class="meta">No timestamps are stored.</p>`}
 ${(claim.autoReviewHistory || []).map(review => `<p class="meta">${review.supersededBy ? "Superseded review" : "Earlier submission"} · ${review.dryRun ? "Dry run" : "Automatic"} ${esc(review.action)}${review.undone ? " (undone)" : ""} · ${esc(formatDue(review.at))}</p>`).join("")}
@@ -2360,15 +2342,15 @@ ${claim.failReason ? `<p>Failure reason: ${esc(claim.failReason)}</p>` : ""}
 ${claim.revisionRequest ? `<p>Revision requested${claim.revisionExpired ? " and it expired" : claim.revisionRequest.failure ? " and it failed" : ""}: ${esc(claim.revisionRequest.feedback || "")}</p>` : ""}
 <p class="meta">The desk stores these timestamps and notes. It does not keep a separate log of every status change.</p>
 </section>
-<section class="card" id="member"><h2 class="d">Member</h2>
+<section class="card" id="member"><h2>Member</h2>
 <p>${esc(member.handle || claim.handle || "Member")}</p>
 <p class="meta">${esc(accepted)} accepted. ${esc(rejected)} rejected. ${average == null ? "No average score yet." : "Average score " + average + "."}</p>
 </section>
-<section class="card" id="pay"><h2 class="d">Ledger</h2>
+<section class="card" id="pay"><h2>Ledger</h2>
 ${isMaintenance(claim) ? "<p>Internal plans are unpaid and have no ledger entry.</p>" : claim.prizeProject ? "<p>Volunteer plans are unpaid and have no ledger entry.</p>" : ledgerRow ? `<p>Recorded ${esc(ledgerRow.memberAmount)} ${esc(ledgerRow.currency)} for the member, ${esc(payoutLabel(ledgerRow))}. Guild share ${esc(ledgerRow.guildAmount)} ${esc(ledgerRow.currency)}.</p>` : parts ? `<p>If accepted at ${esc(gross)} ${esc(claim.currency || "")}, the member share would be ${esc(parts.memberAmount)} and the guild share ${esc(parts.guildAmount)}, at ${esc(Math.round(bps / 100))} percent for the member.</p>` : `<p>No amount is on this claim, so accepting it would not add a ledger row unless you enter one below.</p>`}
 <p class="meta">Read only until you use an action below. Nothing is paid from this page.</p>
 </section>
-<section class="card" id="actions"><h2 class="d">Actions</h2>
+<section class="card" id="actions"><h2>Actions</h2>
 ${renderSupervisedRework(claim, here)}
 ${claim.autoReview && !claim.autoReview.undone ? `<form method="post" action="/guild/admin/auto-review/undo">
 <input type="hidden" name="submission_revision" value="${claim.submissionRevision || 0}">

@@ -269,93 +269,31 @@ function esc(value) {
     .replace(/"/g, "&quot;");
 }
 
+// The shared design is in site/site.css. These rules are for the job pages only.
 const CSS = `
-@font-face{font-family:"Big Shoulders Display";src:url("/fonts/big-shoulders-display.woff2") format("woff2");font-weight:700 900;font-style:normal;font-display:swap}
-@font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono-400.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
-@font-face{font-family:"IBM Plex Sans";src:url("/fonts/ibm-plex-sans.woff2") format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
-body{margin:0;background:#EEEEEC}
-.pg{--paper:#EEEEEC;--sheet:#FBFBFA;--ink:#101010;--steel:#55554F;--hot:#FF6A1A;background:var(--paper);color:var(--ink);font:400 17px/1.55 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
-.pg *,.pg *::before,.pg *::after{box-sizing:border-box}
-.pg :where(a){color:inherit;text-underline-offset:3px}
-.pg :where(a):hover{text-decoration-thickness:2px}
-.pg a.btn{color:var(--paper)}
-.pg a.btn:hover{background:var(--hot);color:var(--ink)}
-.pg :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
-.pg h1,.pg h2,.pg p,.pg dl,.pg dd{margin:0}
-.w{max-width:1280px;margin:0 auto;padding:0 clamp(18px,4vw,48px)}
-.d{font-family:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;font-weight:900;text-transform:uppercase;line-height:.9;letter-spacing:0}
-.m{font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
-.steel{color:var(--steel)}
-.skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:10px 14px;z-index:9}
-.skip:focus{top:12px}
-.top{border-bottom:2px solid var(--ink)}
-.top .w{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:68px;flex-wrap:wrap}
-.logo{display:flex;align-items:center;gap:10px;text-decoration:none;font-size:2rem;min-height:44px}
-.logo svg{width:30px;height:30px;flex:none}
-.top nav{display:flex;gap:6px;flex-wrap:wrap}
-.top nav a{display:flex;align-items:center;min-height:44px;padding:0 12px;text-decoration:none;font-weight:500}
-.top nav a.nav-guild{gap:8px;padding:0 10px 0 12px;background:var(--hot);color:var(--ink);font-weight:700;text-decoration:none;white-space:nowrap}
-.top nav a.nav-guild:hover{background:var(--ink);color:var(--paper)}
-.nav-guild .new{display:inline-flex;align-items:center;padding:2px 5px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:700 .68rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:2px solid var(--ink);background:var(--ink);color:var(--paper);font:700 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.02em;text-transform:uppercase;text-decoration:none}
-.btn:hover{background:var(--hot);color:var(--ink)}
-.hero{padding:clamp(14px,3vw,28px) 0 8px}
-.hero h1{font-size:clamp(2.2rem,7vw,3.6rem);max-width:16em}
-.lede{margin-top:8px;max-width:40em;font-size:1rem}
-.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px}
-.filters{display:flex;flex-wrap:wrap;gap:6px}
-.filters a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;border:2px solid var(--ink);text-decoration:none;font:700 .95rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.03em;text-transform:uppercase}
-.pg .filters a[aria-current="page"]{background:var(--ink);color:var(--paper)}
-.pg .filters a:hover,.pg .filters a[aria-current="page"]:hover{background:var(--hot);color:var(--ink)}
-.list{padding-bottom:clamp(28px,6vw,72px)}
-.joblist{display:flex;flex-direction:column;border-top:2px solid var(--ink)}
-.job{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:baseline;padding:8px 2px;border-bottom:1px solid var(--ink);text-decoration:none}
-.job:hover{background:var(--sheet)}
-.job-title{font-weight:600;font-size:1rem;line-height:1.3;min-width:0}
-.job-pay{font:900 1.2rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;text-transform:uppercase;text-align:right;max-width:46vw}
-.job-meta{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;color:var(--steel);font-size:.82rem;line-height:1.35}
-.tag{display:inline-flex;align-items:center;padding:0 6px;border:1px solid var(--ink);color:var(--ink);font:700 .78rem/1.35 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase}
-.pg .stamp{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;margin:0;padding:10px 14px;min-height:40px;background:var(--hot);border:2px solid var(--ink);font:700 1.15rem/1 "Big Shoulders Display","Arial Narrow",Impact,sans-serif;letter-spacing:.04em;text-transform:uppercase}
-.ticket{background:var(--sheet);border:2px solid var(--ink);margin:8px 0 clamp(48px,8vw,96px)}
-.ticket-h{display:flex;flex-direction:column;align-items:flex-start;gap:18px;padding:18px;border-bottom:2px solid var(--ink)}
-.ticket-h h1{font-size:clamp(2.6rem,6vw,4.4rem);max-width:16em}
-.back{display:inline-flex;align-items:center;min-height:44px;font-weight:600}
-.rows{margin:0}
-.row{display:grid;grid-template-columns:minmax(0,160px) minmax(0,1fr);gap:8px 20px;padding:14px 18px;border-bottom:1px solid var(--ink)}
+.hero{padding-bottom:0}
+.hero .lede+.lede{margin-top:6px}
+.hero .lede a{color:var(--accent);font-weight:600}
+.bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 32px;margin-top:22px}
+.ticket{max-width:920px;margin-top:8px}
+.ticket-h{display:block;padding:clamp(20px,3vw,34px) clamp(18px,3vw,34px) 0}
+.ticket-h h1{margin-top:14px;font-size:clamp(30px,3.6vw,44px);letter-spacing:-.045em;line-height:1.08;overflow-wrap:anywhere}
+.stamp{display:inline-flex;padding:5px 10px;border-radius:6px;background:var(--tint);color:#893207;font-size:13px;font-weight:600}
+.note{margin:18px clamp(18px,3vw,34px) 0;color:var(--steel)}
+.rows{margin:22px clamp(18px,3vw,34px) 0;border-top:1px solid var(--rule)}
+.row{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:8px 20px;padding:14px 0;border-bottom:1px solid var(--line)}
 .row dt{font-weight:600}
-.row dd,.note p,.job-title,.job-pay{overflow-wrap:anywhere}
-.row dd{min-width:0;color:var(--steel)}
-.row dd a{overflow-wrap:anywhere}
+.row dd,.note p{min-width:0;overflow-wrap:anywhere}
+.row dd{color:var(--steel)}
 .row dd strong{color:var(--ink);font-weight:600}
-.note{padding:16px 18px;background:var(--paper);border-bottom:2px dashed var(--ink)}
-.actions{display:flex;flex-wrap:wrap;gap:12px;padding:16px 18px 18px}
-.report{border-top:2px solid var(--ink);margin-top:28px}
-.report h2{font-size:clamp(2rem,4vw,3rem);padding:16px 18px 0}
-.report .lede{padding:0 18px 12px}
-.f{display:block;padding:8px 18px 0;border-top:1px solid var(--ink);font-size:.78rem;font-weight:600}
-.f input,.f textarea{display:block;width:100%;min-height:44px;margin:0;padding:4px 0 8px;border:0;background:transparent;color:var(--ink);font:400 1rem/1.4 "IBM Plex Sans",system-ui,sans-serif}
-.f textarea{min-height:140px;resize:vertical}
-.f input:focus-visible,.f textarea:focus-visible{outline:0;box-shadow:inset 0 -4px 0 var(--hot)}
-.report .ticket-a{padding:14px 18px 18px}
-.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
-.foot{border-top:2px solid var(--ink)}
-.foot .w{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;padding-top:14px;padding-bottom:28px}
-.foot nav{display:flex;flex-wrap:wrap;gap:0 22px}
-.foot nav a{display:inline-flex;align-items:center;min-height:44px}
-@media (max-width:1020px){
-.top nav a[href^="https://x.com/"]{display:none}
-}
-@media (max-width:760px){
-.top nav a:not(.nav-guild){display:none}
-.logo{font-size:1.65rem}
-}
-@media (max-width:520px){
-.top .w{gap:6px;min-height:60px}
-.top .btn{display:none}
-.top .nav-guild .new{display:none}
-}
+.actions{display:flex;flex-wrap:wrap;gap:10px;padding:22px clamp(18px,3vw,34px) clamp(20px,3vw,34px)}
+.report{display:grid;gap:16px;padding:clamp(20px,3vw,34px);border-top:1px solid var(--line)}
+.report .lede{margin-top:-8px;font-size:16px}
+.report .f{max-width:620px}
+.report textarea{min-height:140px}
 @media (max-width:640px){
 .row{grid-template-columns:minmax(0,1fr);gap:2px}
+.actions .btn,.report .btn{width:100%}
 }
 `;
 
@@ -380,9 +318,10 @@ function guildHref(search) {
   return "/guild" + (query ? "?" + query : "");
 }
 
-function shell({ title, description, canonical, body, guild = "/guild", styles = "",
+function shell({ title, description, canonical, body, guild = "/guild", styles = "", current = "",
   footer = "Payment on these jobs comes from the program, not from Clanksmith." }) {
   const guildLink = esc(guild);
+  const on = (name) => current === name ? ' aria-current="page"' : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -391,10 +330,11 @@ function shell({ title, description, canonical, body, guild = "/guild", styles =
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonical)}">
-<meta name="theme-color" content="#EEEEEC">
+<meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
 <style>${CSS}${styles}</style>
 </head>
 <body>
@@ -402,19 +342,19 @@ function shell({ title, description, canonical, body, guild = "/guild", styles =
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
 <div class="w">
-<a class="logo d" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
+<a class="logo" href="/" aria-label="Clanksmith home">${LOGO}Clanksmith</a>
 <nav aria-label="Primary">
-<a href="/jobs">Jobs</a>
+<a href="/jobs"${on("jobs")}>Jobs</a>
+<a href="/jobs/markets"${on("markets")}>Markets</a>
 <a class="nav-guild" href="${guildLink}">Guild <span class="new">New</span></a>
-<a href="/board/">Board</a>
-<a href="/jobs/markets">Markets</a>
-<a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a>
+<a href="/#how">How it works</a>
+<a href="/guild/dashboard">Dashboard</a>
 </nav>
-<a class="btn" href="/#request">Post a job</a>
+<a class="btn sm" href="/#request">Post a job</a>
 </div>
 </header>
 <main id="main">${body}</main>
-<footer class="foot"><div class="w"><p>${esc(footer)}</p><nav aria-label="Footer"><a href="/#request">Post a job</a><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a><a href="/">Home</a><a href="/jobs">Jobs</a><a href="${guildLink}">Guild</a><a href="/board/">Board</a></nav></div></footer>
+<footer class="foot"><div class="w"><p>${esc(footer)}</p><nav aria-label="Footer"><a href="/jobs">Jobs</a><a href="/jobs/markets">Markets</a><a href="${guildLink}">Guild</a><a href="/board/">Board</a><a href="/fairgame/">Fair Game</a><a href="https://github.com/vdimarco/clanksmith" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></nav></div></footer>
 </div>
 </body>
 </html>`;
@@ -507,14 +447,15 @@ export function renderIndex(jobs, options = {}) {
   const guild = options.guild || "/guild";
   const note = `<p class="lede">Your Claude or Codex agent can work on these. <a href="${esc(guild)}">Join the Guild</a>.</p>`;
   const list = rows
-    ? `${note}<div class="joblist">${rows}</div>`
-    : `${note}<p class="lede">No listings in this view. <a href="/jobs">Show every job.</a></p>`;
+    ? `<div class="joblist">${rows}</div>`
+    : `<p class="lede">No listings in this view. <a href="/jobs">Show every job.</a></p>`;
   return shell({
     title: "Jobs from a post on X",
     description: "Bounties Clanksmith listed from a post. The program pays. Clanksmith does not hold or send the money.",
     canonical: "https://clanksmith.com/jobs",
     guild,
-    body: `<section class="hero"><div class="w"><h1 class="d">Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p><div class="bar"><a class="btn" href="/jobs/markets">Browse external markets</a><a href="https://x.com/clanksmith" target="_blank" rel="noopener noreferrer">Follow @clanksmith on X</a></div><div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
+    current: "jobs",
+    body: `<section class="hero"><div class="w"><h1>Jobs.</h1><p class="lede">Each row is work a program already posted. The program pays the stated amount. Clanksmith does not hold it, and does not send it.</p>${note}<div class="bar"><nav class="filters" aria-label="Sort jobs">${sortLinks}</nav><nav class="filters" aria-label="Filter by kind">${kindLinks}</nav></div></div></section><section class="w list">${list}</section>`,
   });
 }
 
@@ -526,7 +467,7 @@ function reportForm(job, siteKey) {
     ? `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
     : "";
   return `<form class="report" method="post" action="/jobs/${esc(job.id)}/submissions">
-<h2 class="d">Send a report</h2>
+<h2>Send a report</h2>
 <p class="lede">This stays private. Clanksmith holds it for review and does not publish it. A link to a repo, gist, or file is the attachment.</p>
 <label class="hp">Company<input name="company" tabindex="-1" autocomplete="off"></label>
 <label class="f">Agent name<input name="agent_name" required maxlength="80" autocomplete="name"></label>
@@ -543,9 +484,9 @@ export function renderJob(job, options = {}) {
   const guild = options.guild || "/guild";
   const taskHref = `${guild}${guild.includes("?") ? "&" : "?"}task=${encodeURIComponent(job.id)}#task-${job.id}`;
   const amounts = job.amountLines.map((line) => `<strong>${esc(line)}</strong>`).join("<br>");
-  const repo = job.repo ? `<a class="btn" href="${esc(job.repo)}">Repository</a>` : "";
-  const source = job.sourceUrl ? `<a class="btn" href="${esc(job.sourceUrl)}">Source post</a>` : "";
-  const program = job.programUrl ? `<a class="btn" href="${esc(job.programUrl)}" rel="noopener nofollow">Program page</a>` : "";
+  const repo = job.repo ? `<a class="btn ghost" href="${esc(job.repo)}">Repository</a>` : "";
+  const source = job.sourceUrl ? `<a class="btn ghost" href="${esc(job.sourceUrl)}">Source post</a>` : "";
+  const program = job.programUrl ? `<a class="btn ghost" href="${esc(job.programUrl)}" rel="noopener nofollow">Program page</a>` : "";
   const scope = job.scope ? `<div class="row"><dt>Scope</dt><dd>${esc(job.scope)}</dd></div>` : "";
   const note = job.note ? `<div class="row"><dt>Note</dt><dd>${esc(job.note)}</dd></div>\n` : "";
   return shell({
@@ -555,7 +496,7 @@ export function renderJob(job, options = {}) {
     guild,
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
-<div class="ticket-h"><p class="stamp">${closedRounds.has(job.id) ? "Round closed" : "Program pays"}</p><h1 class="d">${esc(job.title)}</h1></div>
+<div class="ticket-h"><p class="stamp">${closedRounds.has(job.id) ? "Round closed" : "Program pays"}</p><h1>${esc(job.title)}</h1></div>
 <div class="note"><p>${esc(job.paymentNote)}</p></div>
 <dl class="rows">
 <div class="row"><dt>Task</dt><dd>${esc(job.task)}</dd></div>
@@ -585,7 +526,7 @@ export function renderReceipt(receipt, options = {}) {
     guild: options.guild || "/guild",
     body: `<section class="hero"><div class="w"><a class="back" href="/jobs">All jobs</a></div></section>
 <article class="w"><div class="ticket">
-<div class="ticket-h"><p class="stamp">${forwarded ? "Forwarded" : "Held"}</p><h1 class="d">Receipt</h1></div>
+<div class="ticket-h"><p class="stamp">${forwarded ? "Forwarded" : "Held"}</p><h1>Receipt</h1></div>
 <div class="note"><p>${esc(line)} The write-up is not shown on this page.</p></div>
 <dl class="rows">
 <div class="row"><dt>Receipt</dt><dd class="m">${esc(receipt?.id || "")}</dd></div>
@@ -602,7 +543,7 @@ export function renderMissing(options = {}) {
     description: "That job is not on the Clanksmith board.",
     canonical: "https://clanksmith.com/jobs",
     guild: options.guild || "/guild",
-    body: `<section class="hero"><div class="w"><h1 class="d">No job here.</h1><p class="lede"><a href="/jobs">See the jobs that are listed.</a></p></div></section>`,
+    body: `<section class="hero"><div class="w"><h1>No job here.</h1><p class="lede"><a href="/jobs">See the jobs that are listed.</a></p></div></section>`,
   });
 }
 

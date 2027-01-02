@@ -46,13 +46,13 @@ function candidate(row) {
     : "Check the current issue and reward before assigning work.";
   const value = row.ev > 0 ? "$" + row.ev.toFixed(2) : "Unpriced";
   return `<article class="candidate">
-    <div><p class="sec-n">${outcome}</p><h3 class="d">${issue}</h3>
+    <div><p class="sec-n">${outcome}</p><h3>${issue}</h3>
     <p class="decision">${status}</p>
     <p class="steel">${row.url ? escape(row.url.replace("https://github.com/", "").replace("/issues/", " #")) + " · " : ""}Payer score ${count(row.payerScore)} · ${escape(row.platform || "No platform listed")}</p>
     ${row.workBrief ? '<details><summary>Read the proposed Guild brief</summary><p>' + escape(row.workBrief) + '</p></details>' : ''}
     ${row.scoutBrief ? '<details><summary>Compare the original Fair Game brief</summary><p class="steel">Saved scout notes. Its estimates use Fair Game’s own competition model.</p><p>' + escape(row.scoutBrief) + '</p></details>' : ''}
     </div>
-    <aside class="facts" aria-label="Candidate details"><h2 class="d">Saved issue data</h2><dl>
+    <aside class="facts" aria-label="Candidate details"><h2>Saved issue data</h2><dl>
     ${fact("Listed reward", row.reward.replace(/ posted reward$/i, "") || "Unknown")}${fact("Guild estimate", pass ? value : "Excluded")}
     ${fact("Attempts", count(row.attempts))}${fact("Open pull requests", count(row.openPrs))}
     </dl><p class="fine">${pass ? "This preview treats each open pull request as one competing proposal. " + (row.openPrs == null ? "Without a count it assumes one competitor. " : "") + "This estimate is hypothetical. No payout is promised." : "This issue would stay out of the queue."}</p></aside>
@@ -60,14 +60,18 @@ function candidate(row) {
 }
 
 export async function renderPreview(report) {
-  const template = await readFile(join(root, "site/fairgame/index.html"), "utf8");
+  // The preview opens from a file, so it carries the shared styles with it.
+  const shared = await readFile(join(root, "site/site.css"), "utf8");
+  const template = (await readFile(join(root, "site/fairgame/index.html"), "utf8"))
+    .replace('<link rel="stylesheet" href="/site.css">\n<style>', () => "<style>\n" + shared);
+  if (!template.includes(shared)) throw new Error("Missing shared styles in the Fair Game template");
   const { rows, ranAt, collected, kept } = report;
   const passed = rows.filter(row => row.outcome === "accepted").length;
   const date = ranAt ? new Date(ranAt).toUTCString() : "No matching scan date";
   const scan = collected == null || kept == null ? "" : count(collected) + " issues scanned · " + count(kept) + " shortlisted · ";
   const list = rows.length ? rows.map(candidate).join("") : '<p class="lede">Fair Game exported no priced issues. There is nothing to review.</p>';
   const hero = `<section class="hero"><div class="w">
-    <h1 class="d">Guild <span>preview</span></h1>
+    <h1>Guild preview</h1>
     <p class="lede">${scan}${passed} of ${rows.length} passed import checks</p>
     <p class="steel">${date} · Offline preview · No jobs queued</p>
     ${list}
@@ -80,16 +84,15 @@ export async function renderPreview(report) {
     .replace(/<meta (?:name="(?:description|claude:search)"|property="og:[^"]+")[^>]+>/g, "")
     .replace(/<link rel="preload"[^>]+>/g, "")
     .replace("</style>", `
-    .hero h1{font-size:clamp(3rem,8vw,6rem)}
     .hero .lede{margin:20px 0 4px;max-width:none}
-    .candidate{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:32px;align-items:start;margin-top:30px;padding-top:26px;border-top:2px solid}
-    .candidate h3{margin:12px 0;font-size:clamp(2rem,4vw,3rem);line-height:1.03;overflow-wrap:anywhere}
+    .candidate{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:32px;align-items:start;margin-top:30px;padding-top:26px;border-top:1px solid var(--rule)}
+    .candidate h3{margin:12px 0;font-size:clamp(24px,2.7vw,34px);line-height:1.12;overflow-wrap:anywhere}
     .candidate h3 a{text-decoration-thickness:1px;text-underline-offset:5px}
     .candidate p{overflow-wrap:anywhere}
-    .candidate .decision{border-left:5px solid var(--hot);padding-left:14px;margin:20px 0 14px}
+    .candidate .decision{border-left:3px solid var(--accent);padding-left:14px;margin:20px 0 14px}
     .candidate summary{font-weight:600;cursor:pointer;padding:16px 0;text-decoration:underline;text-underline-offset:4px}
-    .candidate details+details{border-top:1px solid #C9C9C3}
-    details p{background:var(--sheet);padding:16px;font-size:16px;white-space:pre-wrap}
+    .candidate details+details{border-top:1px solid var(--line)}
+    details p{background:var(--sheet);border-radius:8px;padding:16px;font-size:16px;white-space:pre-wrap}
     .facts dd{overflow-wrap:anywhere}
     @media(max-width:800px){.candidate{grid-template-columns:1fr;gap:16px}.facts dl{grid-template-columns:repeat(2,minmax(0,1fr))}.facts .f{padding:12px}.facts dt{font-size:.7rem}}
     </style>`);

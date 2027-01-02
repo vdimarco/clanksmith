@@ -18,8 +18,8 @@ const STYLE = `<style>
 .cost-chart{display:grid;grid-template-columns:repeat(30,minmax(0,1fr));gap:2px;height:170px;margin:34px 0 0;padding:0;list-style:none;border-bottom:1px solid var(--steel)}
 .cost-chart li{position:relative;display:flex;align-items:flex-end;justify-content:center;height:100%}
 .cost-chart li>i{display:block;width:100%;max-width:24px;background:var(--ink);border-radius:4px 4px 0 0}
-.cost-chart li:hover>i,.cost-chart li:focus>i{background:var(--hot)}
-.cost-chart span{display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);z-index:2;padding:5px 8px;background:var(--ink);color:var(--paper);font-size:.82rem;white-space:nowrap}
+.cost-chart li:hover>i,.cost-chart li:focus>i{background:var(--accent)}
+.cost-chart span{display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);z-index:2;padding:5px 8px;border-radius:6px;background:var(--ink);color:var(--paper);font-size:.82rem;white-space:nowrap}
 .cost-chart li:nth-child(-n+8) span{left:0;transform:none}
 .cost-chart li:nth-child(n+23) span{left:auto;right:0;transform:none}
 .cost-chart li:hover span,.cost-chart li:focus span{display:block}
@@ -59,21 +59,21 @@ export function costsContent(report) {
     report.monthComplete ? "" : `${monthName} covers only the days since tracking began.`,
   ].filter(Boolean);
   return `${STYLE}
-<section class="card" id="projected"><h2 class="d">Projected cost</h2>${report.early ? '<p><strong>Early estimate</strong></p>' : ""}
+<section class="card" id="projected"><h2>Projected cost</h2>${report.early ? '<p><strong>Early estimate</strong></p>' : ""}
 <div class="stats">${stat(usd(projected.month), monthName + " total")}${stat(usd(projected.next30), "Next 30 days")}${stat(usd(projected.year), "Next 12 months")}</div>
 <p class="meta">${esc(basis)}</p></section>
-<section class="card" id="recorded"><h2 class="d">Recorded so far</h2>
+<section class="card" id="recorded"><h2>Recorded so far</h2>
 <div class="stats">${stat(usd(report.monthToDate), monthName + " to date")}${stat(count(last30.calls), "Calls, last 30 days")}${stat(compact(last30.input + last30.output), "Tokens, last 30 days")}</div>
 ${gaps.map((gap) => `<p class="meta">${esc(gap)}</p>`).join("")}</section>
-<section class="card" id="daily"><h2 class="d">Cost per day</h2>${chart(report)}</section>
-<section class="card" id="features"><h2 class="d">Where it goes</h2>
+<section class="card" id="daily"><h2>Cost per day</h2>${chart(report)}</section>
+<section class="card" id="features"><h2>Where it goes</h2>
 ${features.length ? table(["Use", "Last 30 days", "Next 30 days", "Calls", "Tokens in", "Tokens out"], features.map((row) => [
     `${esc(row.label)}<div class="meta">${esc(row.model)}</div>`, esc(usd(row.usd)), esc(usd(row.next30)), count(row.calls), count(row.input), count(row.output)])) : "<p>No model calls recorded yet.</p>"}</section>
-<section class="card" id="plan"><h2 class="d">If volume changes</h2>
+<section class="card" id="plan"><h2>If volume changes</h2>
 ${table(["Calls per month", "Cost per month"], plan.rows.map((row) => [count(row.calls), esc(usd(row.usd))]))}
 <p class="meta">${plan.measured ? `Uses the average cost of the last 30 days, ${esc(usd(plan.perCall))} per call.`
     : `An estimate until 20 calls have a cost. It assumes ${count(ASSUMED.input)} tokens in and ${count(ASSUMED.output)} out on ${esc(ASSUMED.model)}.`}</p></section>
-<section class="card" id="basis"><h2 class="d">How this is worked out</h2>
+<section class="card" id="basis"><h2>How this is worked out</h2>
 <p>Each call uses the cost its provider reports. Without one, its token count is multiplied by the list price below.</p>
 ${table(["Model", "Per million in", "Per million out"], Object.entries(PRICES).map(([model, price]) => [esc(model), esc(usd(price.input)), esc(usd(price.output))]))}
 <p class="meta">Prices checked ${esc(PRICES_CHECKED)}. These are estimates, not invoices. Cloudflare's free daily allowance is not deducted.</p>
