@@ -523,21 +523,78 @@ test("pay27 publishes 16 originals once, snapshots metrics and exposes only link
     await runCampaign(settings, now, deps);
     await runCampaign(settings, now, deps);
   }
-  assert.equal(x.tweets().length,16);
-  assert.equal(new Set(x.tweets().map(t => t.body.text)).size,16);
+  const replies = x.tweets().filter(t => t.body.reply);
+  assert.equal(x.tweets().length,19);
+  assert.equal(new Set(x.tweets().map(t => t.body.text)).size,19);
+  // Each verdict answers our own question, and only the verdict carries the link.
+  assert.deepEqual(replies.map(t => t.body.reply.in_reply_to_tweet_id),
+    ["05","09","13"].map(slot => records["campaign:pay27:" + slot].id));
+  assert.deepEqual(replies.map(t => t.body.text), campaign.filter(r => r.verdict).map(r => r.verdict));
+  for (const r of campaign) {
+    assert.ok(r.text.length <= 280 && (r.verdict || "").length <= 280, r.slot);
+    if (r.verdict) assert.ok(!r.text.includes("https://") && r.verdict.includes("utm_content=" + r.slot + "#onchain"));
+  }
   assert.match(x.tweets()[0].body.text,/Would You Pay This Agent\? #1/);
-  assert.equal(events.length,48);
+  assert.equal(events.length,51);
+  assert.equal(events.filter(e => e.event === "x_campaign_verdict_published").length,3);
+  assert.deepEqual([...new Set(events.filter(e => e.properties.format === "two_step").map(e => e.properties.utm_content))],["05","09","13"]);
   const early = events.filter(e => e.event === "x_campaign_90m");
   assert.equal(early.length,16);
   assert.ok(early.every(e => e.properties.age_seconds === 5400 && e.properties.reply_count === 0 &&
     e.properties.impression_count === 32 && !("like_count" in e.properties)));
-  assert.ok(Object.values(records).every(r => r.early.metrics.age_seconds === 5400 &&
+  assert.ok(Object.values(records).filter(r => r.id).every(r => r.early.metrics.age_seconds === 5400 &&
     r.metrics.age_seconds === 172800));
   assert.equal(events.filter(e => e.event === "x_campaign_48h" && e.properties.impression_count === 32).length,16);
   const response = await handleRequest(new Request("https://clanksmith.com/x/campaign.json"), settings, deps);
   const {posts} = await response.json();
   assert.equal(posts.length,16);
   assert.deepEqual(Object.keys(posts[0]),["scheduled","url"]);
+});
+
+test("a verdict retries only a clear refusal and its reply is not counted as audience", async () => {
+  const { campaign, runCampaign, publicCounters } = await import("./campaign.mjs");
+  const row = campaign.find(r => r.slot === "05");
+  const run = async (failure, metricsFail) => {
+    const inbox = createMemoryInbox(), records = {}, sent = [];
+    inbox.campaignRecord = async opts => {
+      if (!opts) return records;
+      const key = "campaign:pay27:" + opts.slot;
+      if (opts.claim && records[key]) return false;
+      records[key] = opts.record;
+      return true;
+    };
+    inbox.accessToken = async () => USER;
+    const x = xFetch();
+    let now, failures = 1;
+    const deps = { inbox, now: () => now, fetchImpl: async (url, options) => {
+      if (url.includes("?tweet.fields")) {
+        const isReply = url.includes("/" + records["campaign:pay27:05:verdict:1"]?.reply_id + "?");
+        if (isReply && metricsFail) throw new Error("offline");
+        return Response.json({data:{author_id:BOT_USER_ID,public_metrics:{impression_count:isReply ? 7 : 32,reply_count:3}}});
+      }
+      const body = options?.method === "POST" ? JSON.parse(options.body) : {};
+      if (body.reply) {
+        sent.push(now);
+        if (failures-- > 0) return failure();
+      }
+      return x(url, options);
+    }};
+    for (now = row.at; now <= row.at + 3*3600000; now += 1800000) await runCampaign(env(), now, deps).catch(() => {});
+    return { records, sent: sent.map(t => (t - row.at) / 3600000) };
+  };
+  const refused = () => Response.json({detail:"Too Many Requests"},{status:429});
+  const retried = await run(refused);
+  assert.deepEqual(retried.sent,[0,1]);
+  const counts = publicCounters(retried.records["campaign:pay27:05"]);
+  assert.equal(counts.reply_count,3);
+  assert.equal(counts.audience_reply_count,2);
+  assert.equal(counts.verdict_impression_count,7);
+  const partial = publicCounters((await run(refused,true)).records["campaign:pay27:05"]);
+  assert.equal(partial.impression_count,32);
+  assert.equal(partial.verdict_impression_count,undefined);
+  // A lost connection or a server error may have posted. Never send a second one.
+  assert.deepEqual((await run(() => { throw new Error("lost"); })).sent,[0]);
+  assert.deepEqual((await run(() => new Response("",{status:503}))).sent,[0]);
 });
 
 test("late X reads are bounded, never republish, and distinguish errors from zero counts", async () => {
